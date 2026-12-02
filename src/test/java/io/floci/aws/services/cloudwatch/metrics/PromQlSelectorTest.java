@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
@@ -10,6 +11,7 @@ import java.util.TreeMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PromQlSelectorTest {
@@ -86,6 +88,47 @@ class PromQlSelectorTest {
         assertBadData("{\"m\", x=~\"(a)\\\\1\"}", "invalid regular expression");
         assertBadData("{\"m\", x=~\"a(?=b)\"}", "invalid regular expression");
         assertTrue(selects("{\"m\", x=~\"a.b\"}", series(Map.of("__name__", "m", "x", "a\nb"))));
+    }
+
+    @Test
+    void aRegularExpressionGoWouldFindTooLargeIsRefusedBeforeItIsCompiled() {
+        PromQlException large = assertThrows(PromQlException.class, () -> assertTimeoutPreemptively(
+                Duration.ofSeconds(10), () -> PromQlSelector.parse("{\"m\", x=~\"((a{1000}){1000}){1000}\"}")));
+        assertEquals("invalid regular expression \"((a{1000}){1000}){1000}\": expression too large",
+                large.getMessage());
+        assertBadData("{\"m\", x=~\"" + "(".repeat(1_001) + "a" + ")".repeat(1_001) + "\"}",
+                "expression nests too deeply");
+        // Each character a quoted block holds counts, as Go counts it.
+        assertBadData("{\"m\", x=~\"((\\\\Q" + "a".repeat(4_900) + "\\\\E){1000}){1000}\"}", "expression too large");
+        assertTrue(selects("{\"m\", x=~\"\\\\Qa.b\\\\E\"}", series(Map.of("__name__", "m", "x", "a.b"))));
+        assertFalse(selects("{\"m\", x=~\"\\\\Qa.b\\\\E\"}", series(Map.of("__name__", "m", "x", "axb"))));
+        // An empty group still counts, so repeating it does too, as Go refuses it.
+        assertBadData("{\"m\", x=~\"((|){1000}){1000}\"}", "expression too large");
+        // Within Go's bounds, counted repeats compile.
+        assertTrue(selects("{\"m\", x=~\"(a{2}){3}\"}", series(Map.of("__name__", "m", "x", "aaaaaa"))));
+    }
+
+    @Test
+    void aPatternIsSizedAsGoSizesItWithUnicodeClassesAtWhatRe2jCopies() {
+        assertEquals(3, PromQlRegex.size("()"));
+        assertEquals(5, PromQlRegex.size("(|)"));
+        assertEquals(3, PromQlRegex.size("a|b"));
+        assertEquals(3, PromQlRegex.size("a*"));
+        assertEquals(2, PromQlRegex.size("a+?"));
+        assertEquals(8, PromQlRegex.size("a{2,5}"));
+        assertEquals(3, PromQlRegex.size("a{0,}"));
+        assertEquals(4, PromQlRegex.size("a{3,}"));
+        assertEquals(1, PromQlRegex.size("(?:a)"));
+        assertEquals(1, PromQlRegex.size("(?i)a"));
+        assertEquals(3, PromQlRegex.size("(?P<x>a)"));
+        assertEquals(1, PromQlRegex.size("[a-z]"));
+        assertEquals(PromQlRegex.UNICODE_CLASS_SIZE, PromQlRegex.size("\\pL"));
+        assertEquals(1 + PromQlRegex.UNICODE_CLASS_SIZE, PromQlRegex.size("[\\pL]"));
+        assertEquals(2 + PromQlRegex.UNICODE_CLASS_SIZE, PromQlRegex.size("[\\p{Greek}]"));
+        // A request's Unicode classes spend its budget as the ranges re2j copies into each.
+        assertTrue(selects("{\"m\", x=~\"" + "\\\\pL".repeat(700) + "|a\"}",
+                series(Map.of("__name__", "m", "x", "a"))));
+        assertBadData("{\"m\", x=~\"" + "\\\\pL".repeat(800) + "\"}", "may compile to at most 100000 instructions");
     }
 
     @Test

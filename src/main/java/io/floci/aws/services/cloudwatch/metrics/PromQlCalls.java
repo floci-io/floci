@@ -1,0 +1,695 @@
+package io.floci.aws.services.cloudwatch.metrics;
+
+import com.google.re2j.Matcher;
+import com.google.re2j.Pattern;
+import io.floci.aws.services.cloudwatch.metrics.PromQlExpr.Call;
+import io.floci.aws.services.cloudwatch.metrics.PromQlExpr.MatrixSelector;
+import io.floci.aws.services.cloudwatch.metrics.PromQlExpr.Subquery;
+import io.floci.aws.services.cloudwatch.metrics.PromQlExpr.VectorSelector;
+import io.floci.aws.services.cloudwatch.metrics.PromQlSelector.Op;
+import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Sample;
+import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Scalar;
+import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Series;
+import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Text;
+import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Vector;
+
+import java.math.BigDecimal;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
+import java.util.function.DoubleUnaryOperator;
+import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
+
+/**
+ * PromQL's functions over float samples, as Prometheus 3.0's {@code promql/functions.go} evaluates them. A function
+ * of an instant vector maps each sample, one of a range vector reduces each series' samples, and both drop the metric
+ * name, save {@code last_over_time}, {@code sort}, {@code sort_desc}, {@code label_replace} and {@code label_join},
+ * which keep it.
+ */
+final class PromQlCalls {
+
+    private PromQlCalls() {
+    }
+
+    static PromQlValue call(PromQlEngine engine, Call call, long t) {
+        String name = call.function().name();
+        List<PromQlExpr> args = call.args();
+        return switch (name) {
+            case "time" -> new Scalar(t / 1000.0);
+            case "pi" -> new Scalar(Math.PI);
+            case "scalar" -> {
+                List<Sample> samples = engine.vector(args.getFirst(), t).samples();
+                yield new Scalar(samples.size() == 1 ? samples.getFirst().value() : Double.NaN);
+            }
+            case "vector" -> new Vector(List.of(new Sample(new TreeMap<>(), t, engine.scalar(args.getFirst(), t))));
+            case "absent" -> new Vector(absent(engine.vector(args.getFirst(), t).samples().isEmpty(), args.getFirst(),
+                    t));
+            case "absent_over_time" -> new Vector(reduced(engine, args.getFirst(), t,
+                    range -> absent(range.isEmpty(), args.getFirst(), t)));
+            case "sort", "sort_desc" -> new Vector(sort(engine.vector(args.getFirst(), t).samples(),
+                    "sort_desc".equals(name)));
+            case "label_replace" -> new Vector(labelReplace(engine, args, t));
+            case "label_join" -> new Vector(labelJoin(engine, args, t));
+            // A selector's samples keep their own time, which timestamp() gives; anything else is of the evaluation
+            // time, as Prometheus evaluates it.
+            case "timestamp" -> new Vector(map(engine.vector(args.getFirst(), t).samples(), t,
+                    sample -> (args.getFirst() instanceof VectorSelector ? sample.millis() : t) / 1000.0));
+            case "clamp" -> {
+                double min = engine.scalar(args.get(1), t);
+                double max = engine.scalar(args.get(2), t);
+                yield new Vector(max < min ? List.of() : map(engine.vector(args.getFirst(), t).samples(), t,
+                        sample -> Math.max(min, Math.min(max, sample.value()))));
+            }
+            case "clamp_min" -> {
+                double min = engine.scalar(args.get(1), t);
+                yield new Vector(map(engine.vector(args.getFirst(), t).samples(), t,
+                        sample -> Math.max(min, sample.value())));
+            }
+            case "clamp_max" -> {
+                double max = engine.scalar(args.get(1), t);
+                yield new Vector(map(engine.vector(args.getFirst(), t).samples(), t,
+                        sample -> Math.min(max, sample.value())));
+            }
+            case "round" -> {
+                double toNearest = args.size() > 1 ? engine.scalar(args.get(1), t) : 1;
+                double inverse = 1 / toNearest;
+                yield new Vector(map(engine.vector(args.getFirst(), t).samples(), t,
+                        sample -> Math.floor(sample.value() * inverse + 0.5) / inverse));
+            }
+            case "day_of_month", "day_of_week", "day_of_year", "days_in_month", "hour", "minute", "month", "year" ->
+                    new Vector(date(name, args.isEmpty() ? List.of(new Sample(new TreeMap<>(), t, t / 1000.0))
+                            : engine.vector(args.getFirst(), t).samples(), t));
+            case "rate", "increase", "delta" -> new Vector(extrapolated(engine, args.getFirst(), t, name));
+            case "quantile_over_time" -> {
+                double q = engine.scalar(args.getFirst(), t);
+                yield new Vector(overTime(engine, args.get(1), t,
+                        series -> quantileOfCopy(engine, q, series.values())));
+            }
+            case "predict_linear" -> {
+                double seconds = engine.scalar(args.get(1), t);
+                yield new Vector(overTime(engine, args.getFirst(), t, 2, series -> {
+                    double[] fit = regression(series, t);
+                    return fit[1] + fit[0] * seconds;
+                }));
+            }
+            default -> {
+                DoubleUnaryOperator math = math(name);
+                if (math != null) {
+                    yield new Vector(map(engine.vector(args.getFirst(), t).samples(), t,
+                            sample -> math.applyAsDouble(sample.value())));
+                }
+                yield new Vector(rangeFunction(engine, name, args.getFirst(), t));
+            }
+        };
+    }
+
+    // ---------------------------------------------------------------------------------------------- instant vectors
+
+    private static DoubleUnaryOperator math(String name) {
+        return switch (name) {
+            case "abs" -> Math::abs;
+            case "ceil" -> Math::ceil;
+            case "floor" -> Math::floor;
+            case "exp" -> Math::exp;
+            case "sqrt" -> Math::sqrt;
+            case "ln" -> Math::log;
+            case "log2" -> PromQlCalls::log2;
+            case "log10" -> Math::log10;
+            case "sgn" -> value -> value > 0 ? 1 : value < 0 ? -1 : value;
+            case "deg" -> Math::toDegrees;
+            case "rad" -> Math::toRadians;
+            case "acos" -> Math::acos;
+            case "asin" -> Math::asin;
+            case "atan" -> Math::atan;
+            case "cos" -> Math::cos;
+            case "sin" -> Math::sin;
+            case "tan" -> Math::tan;
+            case "cosh" -> Math::cosh;
+            case "sinh" -> Math::sinh;
+            case "tanh" -> Math::tanh;
+            case "acosh" -> PromQlCalls::acosh;
+            case "asinh" -> PromQlCalls::asinh;
+            case "atanh" -> PromQlCalls::atanh;
+            default -> null;
+        };
+    }
+
+    private static final double LN2 = 0.693147180559945309417232121458176568;
+    private static final double NEAR_ZERO = 0x1p-28;
+    private static final double LARGE = 0x1p28;
+
+    /** Go's {@code math.Log2}: exact for a power of two. */
+    static double log2(double x) {
+        if (Double.isNaN(x) || x < 0) {
+            return Double.NaN;
+        }
+        if (x == 0) {
+            return Double.NEGATIVE_INFINITY;
+        }
+        if (Double.isInfinite(x)) {
+            return x;
+        }
+        int exponent = Math.getExponent(x);
+        double scaled = x;
+        int shift = 0;
+        if (exponent < Double.MIN_EXPONENT) {
+            scaled = x * 0x1p54;
+            shift = 54;
+            exponent = Math.getExponent(scaled);
+        }
+        // Scaled down by the exponent, never divided by a power of two a double cannot hold.
+        double fraction = Math.scalb(scaled, -(exponent + 1));
+        int power = exponent + 1 - shift;
+        return fraction == 0.5 ? power - 1 : Math.log(fraction) * (1 / LN2) + power;
+    }
+
+    /** Go's {@code math.Asinh}, stable for small and large arguments. */
+    static double asinh(double x) {
+        if (Double.isNaN(x) || Double.isInfinite(x)) {
+            return x;
+        }
+        double magnitude = Math.abs(x);
+        double result;
+        if (magnitude > LARGE) {
+            result = Math.log(magnitude) + LN2;
+        } else if (magnitude > 2) {
+            result = Math.log(2 * magnitude + 1 / (Math.sqrt(magnitude * magnitude + 1) + magnitude));
+        } else if (magnitude < NEAR_ZERO) {
+            result = magnitude;
+        } else {
+            result = Math.log1p(magnitude + magnitude * magnitude / (1 + Math.sqrt(1 + magnitude * magnitude)));
+        }
+        return x < 0 ? -result : result;
+    }
+
+    /** Go's {@code math.Acosh}, stable for large arguments and those near 1. */
+    static double acosh(double x) {
+        if (x < 1 || Double.isNaN(x)) {
+            return Double.NaN;
+        }
+        if (x == 1) {
+            return 0;
+        }
+        if (x >= LARGE) {
+            return Math.log(x) + LN2;
+        }
+        if (x > 2) {
+            return Math.log(2 * x - 1 / (x + Math.sqrt(x * x - 1)));
+        }
+        double t = x - 1;
+        return Math.log1p(t + Math.sqrt(2 * t + t * t));
+    }
+
+    /** Go's {@code math.Atanh}, stable for small arguments. */
+    static double atanh(double x) {
+        if (x < -1 || x > 1 || Double.isNaN(x)) {
+            return Double.NaN;
+        }
+        if (x == 1 || x == -1) {
+            return x * Double.POSITIVE_INFINITY;
+        }
+        double magnitude = Math.abs(x);
+        double result;
+        if (magnitude < NEAR_ZERO) {
+            result = magnitude;
+        } else if (magnitude < 0.5) {
+            double doubled = magnitude + magnitude;
+            result = 0.5 * Math.log1p(doubled + doubled * magnitude / (1 - magnitude));
+        } else {
+            result = 0.5 * Math.log1p((magnitude + magnitude) / (1 - magnitude));
+        }
+        return x < 0 ? -result : result;
+    }
+
+    /** Each sample's new value, at the evaluation time, without its metric name. */
+    private static List<Sample> map(List<Sample> samples, long t, ToDoubleFunction<Sample> value) {
+        List<Sample> result = new ArrayList<>(samples.size());
+        for (Sample sample : samples) {
+            result.add(new Sample(PromQlEngine.withoutName(sample.labels()), t, value.applyAsDouble(sample)));
+        }
+        return PromQlEngine.unique(result);
+    }
+
+    private static List<Sample> sort(List<Sample> samples, boolean descending) {
+        List<Sample> sorted = new ArrayList<>(samples);
+        sorted.sort((left, right) -> {
+            boolean leftNaN = Double.isNaN(left.value());
+            boolean rightNaN = Double.isNaN(right.value());
+            if (leftNaN || rightNaN) {
+                return Boolean.compare(leftNaN, rightNaN);
+            }
+            return descending ? Double.compare(right.value(), left.value())
+                    : Double.compare(left.value(), right.value());
+        });
+        return sorted;
+    }
+
+    private static List<Sample> date(String name, List<Sample> samples, long t) {
+        return map(samples, t, sample -> {
+            double seconds = sample.value();
+            if (!Double.isFinite(seconds)) {
+                return Double.NaN;
+            }
+            ZonedDateTime time;
+            try {
+                time = Instant.ofEpochSecond((long) Math.floor(seconds)).atZone(ZoneOffset.UTC);
+            } catch (DateTimeException e) {
+                return Double.NaN;
+            }
+            return switch (name) {
+                case "day_of_month" -> time.getDayOfMonth();
+                case "day_of_week" -> time.getDayOfWeek().getValue() % 7;
+                case "day_of_year" -> time.getDayOfYear();
+                case "days_in_month" -> YearMonth.from(time).lengthOfMonth();
+                case "hour" -> time.getHour();
+                case "minute" -> time.getMinute();
+                case "month" -> time.getMonthValue();
+                default -> time.getYear();
+            };
+        });
+    }
+
+    /**
+     * A sample labelled with the equality matchers of the absent selector, but the metric name, a label two of them
+     * name dropped, as Prometheus's {@code absent} labels it; none when the argument has samples.
+     */
+    private static List<Sample> absent(boolean empty, PromQlExpr arg, long t) {
+        if (!empty) {
+            return List.of();
+        }
+        PromQlSelector selector = switch (arg) {
+            case VectorSelector vector -> vector.selector();
+            case MatrixSelector matrix -> matrix.vector().selector();
+            default -> null;
+        };
+        SortedMap<String, String> labels = new TreeMap<>();
+        if (selector != null) {
+            Set<String> has = new HashSet<>();
+            for (PromQlSelector.Matcher matcher : selector.matchers()) {
+                if (PromQlSeries.NAME.equals(matcher.name())) {
+                    continue;
+                }
+                if (matcher.op() == Op.EQUAL && has.add(matcher.name())) {
+                    labels.put(matcher.name(), matcher.value());
+                } else {
+                    labels.remove(matcher.name());
+                }
+            }
+        }
+        return List.of(new Sample(labels, t, 1));
+    }
+
+    private static List<Sample> labelReplace(PromQlEngine engine, List<PromQlExpr> args, long t) {
+        String destination = text(engine, args.get(1), t);
+        String replacement = text(engine, args.get(2), t);
+        String source = text(engine, args.get(3), t);
+        String regex = text(engine, args.get(4), t);
+        Pattern pattern;
+        try {
+            pattern = engine.scan().pattern(regex);
+        } catch (IllegalArgumentException e) {
+            throw PromQlEngine.execution("invalid regular expression in label_replace(): " + regex);
+        }
+        if (!LEGACY_LABEL_NAME.matcher(destination).matches()) {
+            throw PromQlEngine.execution("invalid destination label name in label_replace(): " + destination);
+        }
+        List<Sample> result = new ArrayList<>();
+        for (Sample sample : engine.vector(args.getFirst(), t).samples()) {
+            engine.scan().work();
+            String value = sample.labels().getOrDefault(source, "");
+            Matcher matcher = pattern.matcher(value);
+            if (!matcher.matches()) {
+                result.add(sample);
+                continue;
+            }
+            // The expansion is charged at its length before it is built.
+            write(engine, destination, expandInto(matcher, replacement, null));
+            String expanded = expand(matcher, replacement);
+            result.add(new Sample(relabelled(sample.labels(), destination, expanded), sample.millis(),
+                    sample.value()));
+        }
+        return PromQlEngine.unique(result);
+    }
+
+    /**
+     * Counts a label a function writes, of a value of {@code length} characters not yet built, against what the query
+     * may hold: until it ends, or until the step of a subquery it is written in does ({@link PromQlScan#write}).
+     */
+    private static void write(PromQlEngine engine, String name, long length) {
+        engine.scan().write(96 + 2L * (name.length() + length));
+    }
+
+    private static SortedMap<String, String> relabelled(SortedMap<String, String> original, String name,
+                                                        String value) {
+        SortedMap<String, String> labels = new TreeMap<>(original);
+        if (value.isEmpty()) {
+            labels.remove(name);
+        } else {
+            labels.put(name, value);
+        }
+        return labels;
+    }
+
+    /**
+     * {@code template} with Go's {@code regexp.Expand} references to the match's groups: {@code $1}, {@code ${1}},
+     * {@code $name}, {@code ${name}}, and {@code $$} for a dollar sign; a group that does not exist is empty.
+     */
+    static String expand(Matcher matcher, String template) {
+        StringBuilder out = new StringBuilder();
+        expandInto(matcher, template, out);
+        return out.toString();
+    }
+
+    /** The length of {@link #expand}'s expansion, appended to {@code out} unless it is null. */
+    private static long expandInto(Matcher matcher, String template, StringBuilder out) {
+        long length = 0;
+        int i = 0;
+        while (i < template.length()) {
+            char c = template.charAt(i);
+            if (c != '$' || i + 1 >= template.length()) {
+                length += append(out, String.valueOf(c));
+                i++;
+                continue;
+            }
+            char next = template.charAt(i + 1);
+            if (next == '$') {
+                length += append(out, "$");
+                i += 2;
+                continue;
+            }
+            String name;
+            int end;
+            if (next == '{') {
+                int close = template.indexOf('}', i + 2);
+                if (close < 0) {
+                    length += append(out, String.valueOf(c));
+                    i++;
+                    continue;
+                }
+                name = template.substring(i + 2, close);
+                end = close + 1;
+            } else {
+                end = i + 1;
+                while (end < template.length() && (Character.isLetterOrDigit(template.charAt(end))
+                        || template.charAt(end) == '_')) {
+                    end++;
+                }
+                name = template.substring(i + 1, end);
+            }
+            if (name.isEmpty()) {
+                length += append(out, String.valueOf(c));
+                i++;
+                continue;
+            }
+            length += append(out, group(matcher, name));
+            i = end;
+        }
+        return length;
+    }
+
+    private static long append(StringBuilder out, String text) {
+        if (out != null) {
+            out.append(text);
+        }
+        return text.length();
+    }
+
+    private static String group(Matcher matcher, String name) {
+        String value;
+        try {
+            if (name.chars().allMatch(Character::isDigit)) {
+                int index = Integer.parseInt(name);
+                value = index <= matcher.groupCount() ? matcher.group(index) : null;
+            } else {
+                value = matcher.group(name);
+            }
+        } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
+            value = null;
+        }
+        return value == null ? "" : value;
+    }
+
+    private static List<Sample> labelJoin(PromQlEngine engine, List<PromQlExpr> args, long t) {
+        String destination = text(engine, args.get(1), t);
+        String separator = text(engine, args.get(2), t);
+        List<String> sources = new ArrayList<>();
+        for (PromQlExpr source : args.subList(3, args.size())) {
+            String label = text(engine, source, t);
+            if (label.isEmpty()) {
+                throw PromQlEngine.execution("invalid source label name in label_join(): " + label);
+            }
+            sources.add(label);
+        }
+        if (destination.isEmpty()) {
+            throw PromQlEngine.execution("invalid destination label name in label_join(): " + destination);
+        }
+        List<Sample> result = new ArrayList<>();
+        for (Sample sample : engine.vector(args.getFirst(), t).samples()) {
+            engine.scan().work();
+            List<String> values = new ArrayList<>();
+            long length = (long) separator.length() * Math.max(0, sources.size() - 1);
+            for (String source : sources) {
+                String value = sample.labels().getOrDefault(source, "");
+                values.add(value);
+                length += value.length();
+            }
+            // The joined value is charged at its length before it is built.
+            write(engine, destination, length);
+            String joined = String.join(separator, values);
+            result.add(new Sample(relabelled(sample.labels(), destination, joined), sample.millis(),
+                    sample.value()));
+        }
+        return PromQlEngine.unique(result);
+    }
+
+    /**
+     * The label names {@code label_replace} writes to, as Prometheus 3.0 checks them: {@code model.LabelNameRE},
+     * {@code ^[a-zA-Z_][a-zA-Z0-9_]*$}. {@code label_join} takes any name that is not empty, and every name a query can
+     * spell is valid UTF-8.
+     */
+    private static final Pattern LEGACY_LABEL_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
+
+    /** The quantile of a range's values, sorted in a copy that is held while it is. */
+    private static double quantileOfCopy(PromQlEngine engine, double q, double[] values) {
+        long bytes = (long) Double.BYTES * values.length;
+        engine.scan().hold(0, bytes);
+        try {
+            return PromQlAggregations.quantile(q, values.clone());
+        } finally {
+            engine.scan().release(0, bytes);
+        }
+    }
+
+    private static String text(PromQlEngine engine, PromQlExpr expr, long t) {
+        return ((Text) engine.eval(expr, t)).value();
+    }
+
+    // ---------------------------------------------------------------------------------------------- range vectors
+
+    /** A range argument reduced, its samples given back to the query once reduced. */
+    private static List<Sample> reduced(PromQlEngine engine, PromQlExpr arg, long t,
+                                        Function<List<Series>, List<Sample>> reduce) {
+        List<Series> range = ((PromQlValue.Matrix) engine.eval(arg, t)).series();
+        try {
+            return reduce.apply(range);
+        } finally {
+            engine.release(range);
+        }
+    }
+
+    private static List<Sample> rangeFunction(PromQlEngine engine, String name, PromQlExpr arg, long t) {
+        return switch (name) {
+            case "avg_over_time" -> overTime(engine, arg, t, series -> PromQlAggregations.mean(series.values()));
+            case "sum_over_time" -> overTime(engine, arg, t, series -> PromQlAggregations.sum(series.values()));
+            case "count_over_time" -> overTime(engine, arg, t, series -> series.size());
+            case "min_over_time" -> overTime(engine, arg, t,
+                    series -> PromQlAggregations.extreme(series.values(), false));
+            case "max_over_time" -> overTime(engine, arg, t,
+                    series -> PromQlAggregations.extreme(series.values(), true));
+            case "stddev_over_time" -> overTime(engine, arg, t,
+                    series -> Math.sqrt(PromQlAggregations.variance(series.values())));
+            case "stdvar_over_time" -> overTime(engine, arg, t,
+                    series -> PromQlAggregations.variance(series.values()));
+            case "present_over_time" -> overTime(engine, arg, t, series -> 1);
+            case "last_over_time" -> reduced(engine, arg, t, range -> {
+                List<Sample> result = new ArrayList<>();
+                for (Series series : range) {
+                    result.add(new Sample(series.labels(), t, series.values()[series.size() - 1]));
+                }
+                return result;
+            });
+            case "changes" -> overTime(engine, arg, t, series -> {
+                int changes = 0;
+                for (int i = 1; i < series.size(); i++) {
+                    double previous = series.values()[i - 1];
+                    double current = series.values()[i];
+                    if (current != previous && !(Double.isNaN(current) && Double.isNaN(previous))) {
+                        changes++;
+                    }
+                }
+                return changes;
+            });
+            case "resets" -> overTime(engine, arg, t, series -> {
+                int resets = 0;
+                for (int i = 1; i < series.size(); i++) {
+                    if (series.values()[i] < series.values()[i - 1]) {
+                        resets++;
+                    }
+                }
+                return resets;
+            });
+            case "irate", "idelta" -> overTime(engine, arg, t, 2, series -> {
+                int last = series.size() - 1;
+                double current = series.values()[last];
+                double previous = series.values()[last - 1];
+                double difference = "irate".equals(name) && current < previous ? current : current - previous;
+                if ("idelta".equals(name)) {
+                    return difference;
+                }
+                long interval = series.millis()[last] - series.millis()[last - 1];
+                return interval == 0 ? Double.NaN : difference / (interval / 1000.0);
+            });
+            case "deriv" -> overTime(engine, arg, t, 2, series -> regression(series, series.millis()[0])[0]);
+            default -> throw new IllegalStateException("not a function: " + name);
+        };
+    }
+
+    private static List<Sample> overTime(PromQlEngine engine, PromQlExpr arg, long t,
+                                         ToDoubleFunction<Series> reduce) {
+        return overTime(engine, arg, t, 1, reduce);
+    }
+
+    /** Each series with at least {@code least} samples reduced to a value, without its metric name. */
+    private static List<Sample> overTime(PromQlEngine engine, PromQlExpr arg, long t, int least,
+                                         ToDoubleFunction<Series> reduce) {
+        return reduced(engine, arg, t, range -> {
+            List<Sample> result = new ArrayList<>();
+            for (Series series : range) {
+                engine.scan().work();
+                if (series.size() >= least) {
+                    result.add(new Sample(PromQlEngine.withoutName(series.labels()), t,
+                            reduce.applyAsDouble(series)));
+                }
+            }
+            return PromQlEngine.unique(result);
+        });
+    }
+
+    /**
+     * {@code rate}, {@code increase} and {@code delta}: the change over the samples in range, counter resets added
+     * back for a counter, extrapolated to the range's boundaries as Prometheus's {@code extrapolatedRate} does, and
+     * for {@code rate} per second of the range.
+     */
+    private static List<Sample> extrapolated(PromQlEngine engine, PromQlExpr arg, long t, String name) {
+        boolean counter = !"delta".equals(name);
+        long rangeMillis;
+        long end;
+        switch (arg) {
+            case MatrixSelector matrix -> {
+                rangeMillis = matrix.rangeMillis();
+                end = engine.timeOf(matrix.vector().at(), matrix.vector().offsetMillis(), t);
+            }
+            case Subquery subquery -> {
+                rangeMillis = subquery.rangeMillis();
+                end = engine.timeOf(subquery.at(), subquery.offsetMillis(), t);
+            }
+            default -> throw new IllegalStateException("not a range: " + arg);
+        }
+        long start = end - rangeMillis;
+        return overTime(engine, arg, t, 2, series -> {
+            int last = series.size() - 1;
+            double result = series.values()[last] - series.values()[0];
+            if (counter) {
+                double previous = series.values()[0];
+                for (int i = 1; i < series.size(); i++) {
+                    double current = series.values()[i];
+                    if (current < previous) {
+                        result += previous;
+                    }
+                    previous = current;
+                }
+            }
+            double toStart = (series.millis()[0] - start) / 1000.0;
+            double toEnd = (end - series.millis()[last]) / 1000.0;
+            double sampled = (series.millis()[last] - series.millis()[0]) / 1000.0;
+            double average = sampled / last;
+            double threshold = average * 1.1;
+            if (toStart >= threshold) {
+                toStart = average / 2;
+            }
+            if (counter && result > 0 && series.values()[0] >= 0) {
+                double toZero = sampled * (series.values()[0] / result);
+                if (toZero < toStart) {
+                    toStart = toZero;
+                }
+            }
+            if (toEnd >= threshold) {
+                toEnd = average / 2;
+            }
+            double factor = (sampled + toStart + toEnd) / sampled;
+            if ("rate".equals(name)) {
+                factor /= rangeMillis / 1000.0;
+            }
+            return result * factor;
+        });
+    }
+
+    /**
+     * The least-squares slope per second of a series' samples and their value at {@code interceptMillis}, as
+     * Prometheus's {@code linearRegression}.
+     */
+    private static double[] regression(Series series, long interceptMillis) {
+        double n = 0;
+        double sumX = 0;
+        double sumY = 0;
+        double sumXY = 0;
+        double sumX2 = 0;
+        boolean constant = true;
+        double first = series.values()[0];
+        for (int i = 0; i < series.size(); i++) {
+            double x = (series.millis()[i] - interceptMillis) / 1000.0;
+            double y = series.values()[i];
+            constant &= y == first;
+            n++;
+            sumX += x;
+            sumY += y;
+            sumXY += x * y;
+            sumX2 += x * x;
+        }
+        if (constant && Double.isFinite(first)) {
+            return new double[] {0, first};
+        }
+        double covXY = sumXY - sumX * sumY / n;
+        double varX = sumX2 - sumX * sumX / n;
+        double slope = covXY / varX;
+        double intercept = sumY / n - slope * sumX / n;
+        return new double[] {slope, intercept};
+    }
+
+    /**
+     * A float as Prometheus writes a sample value ({@code strconv.FormatFloat(v, 'f', -1, 64)}): the shortest decimal
+     * that reads back as it, never in exponent notation; {@code NaN}, {@code +Inf} and {@code -Inf} as Prometheus
+     * spells them.
+     */
+    static String format(double value) {
+        if (Double.isNaN(value)) {
+            return "NaN";
+        }
+        if (Double.isInfinite(value)) {
+            return value > 0 ? "+Inf" : "-Inf";
+        }
+        if (value == 0) {
+            return 1 / value < 0 ? "-0" : "0";
+        }
+        return new BigDecimal(Double.toString(value)).stripTrailingZeros().toPlainString();
+    }
+}

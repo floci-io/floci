@@ -3032,8 +3032,9 @@ operations, which neither botocore nor the Service Reference model, are authoriz
 permissions for PromQL" table gives the paths of each, which its own script vendors
 (`tools/aws/fetch_cloudwatch_promql_permissions.py`) with the paths each operation's page gives as its valid URIs: an
 operation is authorized as the first action its paths require, and needs each further one on every request (a
-companion with `always`, which a request is checked as whatever it sets). So `GetSeries` and `GetLabels` are checked as `cloudwatch:ListMetrics`, and the table gives
-`QueryMetrics`, which Floci does not serve yet, `cloudwatch:GetMetricData` with `cloudwatch:ListMetrics` always. A
+companion with `always`, which a request is checked as whatever it sets). So `GetSeries` and `GetLabels` are
+checked as `cloudwatch:ListMetrics`, and `QueryMetrics` as `cloudwatch:GetMetricData` with `cloudwatch:ListMetrics`
+always. A
 package a request names with no `namespace` is checked with its namespace empty, as the guide writes
 such an ARN (`package/my_domain/my_repo/npm//react`), and a package group by its pattern percent-encoded as
 CodeArtifact writes it into the group's ARN (`/npm/team/*` is `/npm/team/%2a`): a variable the reference names

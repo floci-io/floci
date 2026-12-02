@@ -1,0 +1,594 @@
+package io.floci.aws.services.cloudwatch.metrics;
+
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.testing.StorageFactories;
+import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest;
+import io.opentelemetry.proto.common.v1.AnyValue;
+import io.opentelemetry.proto.common.v1.KeyValue;
+import io.opentelemetry.proto.metrics.v1.Gauge;
+import io.opentelemetry.proto.metrics.v1.Metric;
+import io.opentelemetry.proto.metrics.v1.NumberDataPoint;
+import io.opentelemetry.proto.metrics.v1.ResourceMetrics;
+import io.opentelemetry.proto.metrics.v1.ScopeMetrics;
+import jakarta.ws.rs.core.GenericEntity;
+import jakarta.ws.rs.core.StreamingOutput;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The engine's results on small, known data, checked against what Prometheus 3.0's algorithms give for it: a counter
+ * {@code requests} sampled every 15 seconds, {@code job="a"} rising by 10 and {@code job="b"} flat at 5, and a gauge
+ * {@code temp} per {@code host}.
+ */
+class PromQlEngineTest {
+
+    private static final String ACCOUNT = "111111111111";
+    private static final String REGION = "eu-west-1";
+    private static final long T0 = 1_780_617_600_000L;
+    private static final long STEP = 15_000;
+
+    @TempDir
+    Path directory;
+
+    private PromQlQueries queries;
+    private OtlpMetricsService metrics;
+
+    @BeforeEach
+    void ingest() {
+        metrics = new OtlpMetricsService(StorageFactories.open(directory, "memory", ACCOUNT));
+        List<NumberDataPoint> points = new ArrayList<>();
+        for (int i = 0; i <= 4; i++) {
+            points.add(point(T0 + i * STEP, 10 * i, "job", "a"));
+            points.add(point(T0 + i * STEP, 5, "job", "b"));
+        }
+        List<NumberDataPoint> temps = List.of(point(T0 + 60_000, 20, "host", "x"), point(T0 + 60_000, 30, "host", "y"),
+                point(T0 + 60_000, 25, "host", "z"));
+        metrics.ingest(REGION, request(gauge("requests", points), gauge("temp", temps)).toByteArray());
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        context.setRegion(REGION);
+        queries = new PromQlQueries(metrics, context);
+    }
+
+    @Test
+    void aSelectorTakesEachSeriesLatestSampleWithinTheLookback() {
+        assertEquals(Map.of("requests{job=a}", 40.0, "requests{job=b}", 5.0), vector("{\"requests\"}", T0 + 60_000));
+        assertEquals(Map.of("requests{job=a}", 20.0), vector("{\"requests\", job=\"a\"}", T0 + 44_000));
+        // A sample more than five minutes old is stale, and offset and @ move the time read.
+        assertEquals(Map.of(), vector("{\"requests\"}", T0 + 60_000 + 300_000));
+        assertEquals(Map.of("requests{job=a}", 10.0), vector("{\"requests\", job=\"a\"} offset 45s", T0 + 60_000));
+        assertEquals(Map.of("requests{job=a}", 30.0), vector("{\"requests\", job=\"a\"} @ " + (T0 + 45_000) / 1000,
+                T0 + 600_000));
+    }
+
+    @Test
+    void rateIncreaseAndDeltaExtrapolateAsPrometheusDoes() {
+        // (t-1m, t] holds 10, 20, 30, 40 at 15 s spacing: increase 30 extrapolated by 60/45.
+        assertEquals(40.0, vector("increase({\"requests\", job=\"a\"}[1m])", T0 + 60_000).get("{job=a}"), 1e-9);
+        assertEquals(40.0 / 60, vector("rate({\"requests\", job=\"a\"}[1m])", T0 + 60_000).get("{job=a}"), 1e-12);
+        assertEquals(0.0, vector("rate({\"requests\", job=\"b\"}[1m])", T0 + 60_000).get("{job=b}"));
+        assertEquals(40.0, vector("delta({\"requests\", job=\"a\"}[1m])", T0 + 60_000).get("{job=a}"), 1e-9);
+        assertEquals(10.0 / 15, vector("irate({\"requests\", job=\"a\"}[1m])", T0 + 60_000).get("{job=a}"), 1e-12);
+        assertEquals(10.0, vector("idelta({\"requests\", job=\"a\"}[1m])", T0 + 60_000).get("{job=a}"));
+        assertEquals(10.0 / 15, vector("deriv({\"requests\", job=\"a\"}[2m])", T0 + 60_000).get("{job=a}"), 1e-12);
+        assertEquals(40.0 + 600 * 10.0 / 15, vector("predict_linear({\"requests\", job=\"a\"}[2m], 600)",
+                T0 + 60_000).get("{job=a}"), 1e-9);
+    }
+
+    @Test
+    void overTimeFunctionsReduceEachSeries() {
+        long t = T0 + 60_000;
+        assertEquals(25.0, vector("avg_over_time({\"requests\", job=\"a\"}[1m])", t).get("{job=a}"));
+        assertEquals(100.0, vector("sum_over_time({\"requests\", job=\"a\"}[1m])", t).get("{job=a}"));
+        assertEquals(5.0, vector("count_over_time({\"requests\", job=\"a\"}[2m])", t).get("{job=a}"));
+        assertEquals(10.0, vector("min_over_time({\"requests\", job=\"a\"}[1m])", t).get("{job=a}"));
+        assertEquals(40.0, vector("max_over_time({\"requests\", job=\"a\"}[1m])", t).get("{job=a}"));
+        assertEquals(Math.sqrt(125), vector("stddev_over_time({\"requests\", job=\"a\"}[1m])", t).get("{job=a}"),
+                1e-12);
+        assertEquals(32.5, vector("quantile_over_time(0.75, {\"requests\", job=\"a\"}[1m])", t).get("{job=a}"));
+        assertEquals(3.0, vector("changes({\"requests\", job=\"a\"}[1m])", t).get("{job=a}"));
+        // last_over_time keeps the metric name.
+        assertEquals(Map.of("requests{job=a}", 40.0), vector("last_over_time({\"requests\", job=\"a\"}[1m])", t));
+        assertEquals(Map.of("{job=c}", 1.0), vector("absent_over_time({\"requests\", job=\"c\"}[1m])", t));
+    }
+
+    @Test
+    void aggregationsGroupByOrWithoutLabels() {
+        long t = T0 + 60_000;
+        assertEquals(Map.of("{}", 75.0), vector("sum({\"temp\"})", t));
+        assertEquals(Map.of("{}", 25.0), vector("avg({\"temp\"})", t));
+        assertEquals(Map.of("{}", 3.0), vector("count({\"temp\"})", t));
+        assertEquals(Map.of("{job=a}", 40.0, "{job=b}", 5.0), vector("max by (job) ({\"requests\"})", t));
+        assertEquals(Map.of("{job=a}", 40.0, "{job=b}", 5.0), vector("min without () ({\"requests\"})", t));
+        assertEquals(List.of("temp{host=y}", "temp{host=z}"), keys(queries.instant("topk(2, {\"temp\"})", t, null)));
+        assertEquals(List.of("temp{host=x}"), keys(queries.instant("bottomk(1, {\"temp\"})", t, null)));
+        assertEquals(Map.of("{}", 27.5), vector("quantile(0.75, {\"temp\"})", t));
+        assertEquals(Map.of("{}", Math.sqrt(50.0 / 3)), vector("stddev({\"temp\"})", t));
+        assertEquals(Map.of("{v=5}", 1.0, "{v=40}", 1.0), vector("count_values(\"v\", {\"requests\"})", t));
+    }
+
+    @Test
+    void binaryOperatorsMatchVectorsAndDropTheMetricName() {
+        long t = T0 + 60_000;
+        assertEquals(Map.of("{job=a}", 80.0, "{job=b}", 10.0), vector("{\"requests\"} * 2", t));
+        // A comparison filters and keeps the name; with bool it answers 1 or 0 without it.
+        assertEquals(Map.of("requests{job=a}", 40.0), vector("{\"requests\"} > 10", t));
+        assertEquals(Map.of("requests{job=a}", 40.0), vector("10 < {\"requests\"}", t));
+        assertEquals(Map.of("{job=a}", 1.0, "{job=b}", 0.0), vector("{\"requests\"} > bool 10", t));
+        assertEquals(Map.of("{job=a}", 8.0, "{job=b}", 1.0),
+                vector("{\"requests\"} / ignoring () {\"requests\"} offset 0s * 0 + {\"requests\"} / 5", t));
+        assertEquals(Map.of("requests{job=a}", 40.0), vector("{\"requests\"} and {\"requests\"} > 10", t));
+        assertEquals(Map.of("requests{job=b}", 5.0), vector("{\"requests\"} unless {\"requests\"} > 10", t));
+        assertEquals(Map.of("{job=a}", 40.0 / 75, "{job=b}", 5.0 / 75),
+                vector("{\"requests\"} / on () group_left sum({\"temp\"})", t));
+        assertEquals(1.0, scalar("1 == bool 1", t));
+        assertEquals(8.0, scalar("2 ^ 3", t));
+    }
+
+    @Test
+    void anOperationPrometheusCannotEvaluateIsAnExecutionError() {
+        long t = T0 + 60_000;
+        PromQlException manyToMany = assertThrows(PromQlException.class,
+                () -> queries.instant("{\"requests\"} + on () {\"requests\"}", t, null));
+        assertEquals(422, manyToMany.status());
+        assertEquals("execution", manyToMany.errorType());
+        assertTrue(manyToMany.getMessage().startsWith("found duplicate series for the match group {}"),
+                manyToMany.getMessage());
+        // Both series become requests{job="x"}.
+        PromQlException sameLabels = assertThrows(PromQlException.class, () -> queries.instant(
+                "label_replace({\"requests\"}, \"job\", \"x\", \"job\", \".*\")", t, null));
+        assertEquals("vector cannot contain metrics with the same labelset", sameLabels.getMessage());
+    }
+
+    @Test
+    void labelFunctionsSortingAndScalars() {
+        long t = T0 + 60_000;
+        assertEquals(Map.of("requests{job=a, team=team-a}", 40.0), vector("label_replace({\"requests\", job=\"a\"}, "
+                + "\"team\", \"team-$1\", \"job\", \"(.*)\")", t));
+        assertEquals(Map.of("requests{job=a, pair=a/requests}", 40.0), vector("label_join({\"requests\", job=\"a\"}, "
+                + "\"pair\", \"/\", \"job\", \"__name__\")", t));
+        assertEquals(List.of("temp{host=x}", "temp{host=z}", "temp{host=y}"),
+                keys(queries.instant("sort({\"temp\"})", t, null)));
+        assertEquals(List.of("temp{host=y}", "temp{host=z}", "temp{host=x}"),
+                keys(queries.instant("sort_desc({\"temp\"})", t, null)));
+        assertEquals((T0 + 60_000) / 1000.0, scalar("time()", t));
+        assertEquals(40.0, scalar("scalar({\"requests\", job=\"a\"})", t));
+        assertTrue(Double.isNaN(scalar("scalar({\"requests\"})", t)));
+        assertEquals(Map.of("{}", 3.0), vector("vector(3)", t));
+        assertEquals(Map.of("{job=a}", 30.0, "{job=b}", 10.0), vector("clamp({\"requests\"}, 10, 30)", t));
+        assertEquals(Map.of("{host=x}", 20.0), vector("round({\"temp\", host=\"x\"} + 0.4)", t));
+        assertEquals(Map.of("{}", 1.0), vector("absent({\"nosuch\"})", t));
+        assertEquals(Map.of(), vector("absent({\"temp\"})", t));
+        assertEquals(Map.of("{}", 5.0), vector("day_of_month(vector(" + T0 / 1000 + "))", t));
+        assertEquals((T0 + 60_000) / 1000.0, vector("timestamp({\"temp\", host=\"x\"})", T0 + 90_000)
+                .get("{host=x}"));
+        assertEquals((T0 + 90_000) / 1000.0, vector("timestamp({\"temp\", host=\"x\"} * 1)", T0 + 90_000)
+                .get("{host=x}"));
+    }
+
+    @Test
+    void aSubqueryEvaluatesItsExpressionAtEachStep() {
+        long t = T0 + 60_000;
+        PromQlValue value = queries.instant("{\"requests\", job=\"a\"}[1m:15s]", t, null).value();
+        PromQlValue.Series series = ((PromQlValue.Matrix) value).series().getFirst();
+        assertEquals(List.of(10.0, 20.0, 30.0, 40.0), Arrays.stream(series.values()).boxed().toList());
+        // Steps at :30 and :60 sum to 25 and 45.
+        assertEquals(45.0, vector("max_over_time(sum({\"requests\"})[1m:30s])", t).get("{}"));
+    }
+
+    @Test
+    void aQueryHoldingMoreSamplesThanPrometheusAllowsIsRefused(@TempDir Path other) {
+        OtlpMetricsService metrics = new OtlpMetricsService(StorageFactories.open(other, "memory", ACCOUNT));
+        metrics.ingest(REGION, request(gauge("requests", List.of(point(T0, 1, "job", "a"), point(T0 + STEP, 2, "job",
+                "a"), point(T0 + 2 * STEP, 3, "job", "a")))).toByteArray());
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        context.setRegion(REGION);
+        PromQlScan.Limits limits = PromQlScan.Limits.GUIDE;
+        PromQlQueries small = new PromQlQueries(metrics, context, new PromQlScan.Limits(limits.maxSeriesPerWindow(),
+                limits.maxSamplesPerWindow(), limits.executionTimeout(), limits.nanoTime(), 5, 0, new AtomicLong()));
+        assertEquals(1, ((PromQlValue.Vector) small.instant("{\"requests\"}", T0 + 30_000, null).value())
+                .samples().size());
+
+        PromQlException refused = assertThrows(PromQlException.class,
+                () -> small.instant("max_over_time({\"requests\"}[1m:5s])", T0 + 30_000, null));
+
+        assertEquals(422, refused.status());
+        assertEquals("query processing would load too many samples into memory in query execution",
+                refused.getMessage());
+    }
+
+    @Test
+    void aDateOutsideWhatATimestampHoldsIsNaN() {
+        assertTrue(Double.isNaN(vector("day_of_month(vector(1e300))", T0).get("{}")));
+        assertTrue(Double.isNaN(vector("year(vector(-Inf))", T0).get("{}")));
+    }
+
+    @Test
+    void parenthesesAroundAnArgumentChangeNothing() {
+        long t = T0 + 60_000;
+        assertEquals(40.0 / 60, vector("rate(({\"requests\", job=\"a\"}[1m]))", t).get("{job=a}"), 1e-12);
+        assertEquals(t / 1000.0, vector("timestamp(({\"temp\", host=\"x\"}))", t + 30_000).get("{host=x}"));
+        assertEquals(Map.of("{job=c}", 1.0), vector("absent(({\"requests\", job=\"c\"}))", t));
+    }
+
+    @Test
+    void absentLabelsFollowPrometheus() {
+        long t = T0 + 60_000;
+        // A label another matcher also names, however, is dropped, as is the metric name.
+        assertEquals(Map.of("{env=x}", 1.0), vector("absent({\"nosuch\", job=\"a\", job!=\"b\", env=\"x\"})", t));
+        assertEquals(Map.of("{}", 1.0), vector("absent({\"nosuch\", job=\"a\", job=\"b\"})", t));
+    }
+
+    @Test
+    void matchingAgainstAnEmptySideIsEmptyBeforeAnyDuplicateIsFound() {
+        assertEquals(Map.of(), vector("{\"nosuch\"} + on () {\"requests\"}", T0 + 60_000));
+    }
+
+    @Test
+    void mathAndMeansFollowGoAndPrometheus() {
+        assertEquals(-23.718998110500402, vector("asinh(vector(-1e10))", T0).get("{}"), 1e-12);
+        assertEquals(23.718998110500402, vector("acosh(vector(1e10))", T0).get("{}"), 1e-12);
+        assertEquals(1e-10, vector("atanh(vector(1e-10))", T0).get("{}"), 1e-24);
+        assertEquals(3.0, vector("log2(vector(8))", T0).get("{}"));
+        assertEquals(-1074.0, vector("log2(vector(4.9e-324))", T0).get("{}"));
+        assertEquals(1023.0, vector("log2(vector(8.98846567431158e307))", T0).get("{}"));
+        assertEquals(1024.0, vector("log2(vector(1.7976931348623157e308))", T0).get("{}"));
+        // Two finite values averaging to a finite mean, though their sum overflows.
+        assertEquals(1e308, vector("avg(vector(1e308) or label_replace(vector(1e308), \"a\", \"b\", \"\", \"\"))",
+                T0).get("{}"));
+        assertEquals(1.0, vector("quantile(1, vector(1) or label_replace(vector(NaN), \"a\", \"b\", \"\", \"\"))", T0)
+                .get("{}"));
+        assertEquals(Double.NaN, vector("quantile(0, vector(1) or label_replace(vector(NaN), \"a\", \"b\", \"\", "
+                + "\"\"))", T0).get("{}"));
+    }
+
+    @Test
+    void aReservationIsRefusedPastTheBudgetAndGivenBackOnce() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        AtomicLong pool = new AtomicLong();
+        PromQlScan.Limits limits = new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 1_000, pool);
+        assertEquals(422, assertThrows(PromQlException.class, () -> PromQlScan.reserve(limits, 2_000)).status());
+        assertEquals(0, pool.get());
+        PromQlScan.Charge charge = PromQlScan.reserve(limits, 600);
+        assertEquals(600, pool.get());
+        charge.close();
+        charge.close();
+        assertEquals(0, pool.get());
+    }
+
+    @Test
+    void aQueryMayHoldNoMoreMemoryThanItsBudget(@TempDir Path other) {
+        OtlpMetricsService metrics = new OtlpMetricsService(StorageFactories.open(other, "memory", ACCOUNT));
+        List<NumberDataPoint> points = new ArrayList<>();
+        for (int i = 0; i <= 4; i++) {
+            points.add(point(T0 + i * STEP, i, "job", "a"));
+            points.add(point(T0 + i * STEP, i, "job", "b"));
+        }
+        metrics.ingest(REGION, request(gauge("requests", points)).toByteArray());
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        context.setRegion(REGION);
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        // Each inner subquery's samples are given back once reduced: counted for good they would pass 30.
+        PromQlQueries thirty = new PromQlQueries(metrics, context, new PromQlScan.Limits(guide.maxSeriesPerWindow(),
+                guide.maxSamplesPerWindow(), guide.executionTimeout(), guide.nanoTime(), 30, 0, new AtomicLong()));
+        assertEquals(2, ((PromQlValue.Matrix) thirty.instant(
+                "max_over_time({\"requests\"}[1m:15s])[2m:30s]", T0 + 60_000, null).value()).series().size());
+        PromQlQueries tiny = new PromQlQueries(metrics, context, new PromQlScan.Limits(guide.maxSeriesPerWindow(),
+                guide.maxSamplesPerWindow(), guide.executionTimeout(), guide.nanoTime(), 1_000, 100, new AtomicLong()));
+        PromQlException refused = assertThrows(PromQlException.class,
+                () -> tiny.instant("{\"requests\"}", T0 + 60_000, null));
+        assertEquals("query processing would load too many samples into memory in query execution",
+                refused.getMessage());
+    }
+
+    @Test
+    void queriesRunningAtOnceShareOneMemoryBudget() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlScan.Limits shared = new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 1_000, new AtomicLong());
+        PromQlScan first = new PromQlScan(shared);
+        PromQlScan second = new PromQlScan(shared);
+        first.hold(0, 600);
+
+        assertThrows(PromQlException.class, () -> second.hold(0, 600));
+        second.close();
+        first.close();
+
+        assertEquals(0, shared.heldBytes().get());
+        try (PromQlScan third = new PromQlScan(shared)) {
+            third.hold(0, 600);
+        }
+        assertEquals(0, shared.heldBytes().get());
+    }
+
+    @Test
+    void aRefusedQueryGivesBackAllItHeldWhicheverLimitRefusedIt() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        AtomicLong pool = new AtomicLong();
+        PromQlQueries fewSamples = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(),
+                guide.maxSamplesPerWindow(), guide.executionTimeout(), guide.nanoTime(), 3, 0, pool));
+        assertThrows(PromQlException.class, () -> fewSamples.instant("{\"requests\"}[1m]", T0 + 60_000, null));
+        assertEquals(0, pool.get());
+        PromQlQueries fewBytes = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 100, pool));
+        assertThrows(PromQlException.class, () -> fewBytes.instant("{\"requests\"}", T0 + 60_000, null));
+        assertEquals(0, pool.get());
+    }
+
+    @Test
+    void theLabelsLabelFunctionsWriteCountAgainstTheBudget() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries budget = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 20_000, new AtomicLong()));
+        budget.instant("label_replace({\"requests\"}, \"team\", \"x\", \"job\", \".*\")", T0 + 60_000, null);
+        // Labels written at each step of a subquery are given back as the step ends, so the 61 steps' do not add up
+        // to the 60 kB they would take together.
+        String perStep = "x".repeat(200);
+        budget.instant("count_over_time(label_replace({\"requests\"}, \"team\", \"" + perStep
+                + "\", \"job\", \".*\")[1h:1s])", T0 + 60_000, null);
+        // Two 5,000-character labels take about 20 kB.
+        PromQlException refused = assertThrows(PromQlException.class, () -> budget.instant(
+                "label_replace({\"requests\"}, \"team\", \"" + "x".repeat(5_000) + "\", \"job\", \".*\")",
+                T0 + 60_000, null));
+        assertEquals("query processing would load too many samples into memory in query execution",
+                refused.getMessage());
+    }
+
+    @Test
+    void anExpansionIsChargedBeforeItIsBuiltAndLabelsASubqueryKeepsUntilItIsReleased() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries budget = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 30_000, new AtomicLong()));
+        // 2,500 references to an eight-character name expand to 20,000 characters for each series.
+        String references = "$1".repeat(2_500);
+        assertThrows(PromQlException.class, () -> budget.instant("label_replace({\"requests\"}, \"copy\", \""
+                + references + "\", \"__name__\", \"(.*)\")", T0 + 60_000, null));
+        // A new tick label at each of 600 steps, each with a 4,000-character payload, kept by the subquery.
+        PromQlQueries roomy = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 200_000, new AtomicLong()));
+        PromQlException kept = assertThrows(PromQlException.class, () -> roomy.instant(
+                "count_over_time(label_replace(count_values(\"tick\", vector(time())), \"payload\", \""
+                        + "x".repeat(4_000) + "\", \"\", \"\")[10m:1s])", T0 + 60_000, null));
+        assertEquals("query processing would load too many samples into memory in query execution",
+                kept.getMessage());
+    }
+
+    @Test
+    void aRegularExpressionGoWouldFindTooLargeIsRefusedBeforeItIsCompiled() {
+        PromQlException replace = assertThrows(PromQlException.class, () -> assertTimeoutPreemptively(
+                Duration.ofSeconds(10), () -> queries.instant("label_replace({\"requests\"}, \"d\", \"x\", "
+                        + "\"job\", \"((a{1000}){1000}){1000}\")", T0 + 60_000, null)));
+        assertEquals("invalid regular expression in label_replace(): ((a{1000}){1000}){1000}", replace.getMessage());
+    }
+
+    @Test
+    void aResultKeepsItsMemoryChargeUntilItsResponseIsWritten() throws IOException {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        AtomicLong pool = new AtomicLong();
+        PromQlQueries charged = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 0, pool));
+        PromQlQueries.Result result = charged.instant("{\"requests\", job=\"a\"}", T0 + 60_000, null);
+        assertTrue(pool.get() > 0);
+
+        Object entity = PromQlResponses.query(result).getEntity();
+        StreamingOutput body = (StreamingOutput) (entity instanceof GenericEntity<?> generic ? generic.getEntity()
+                : entity);
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        body.write(written);
+
+        assertEquals(0, pool.get());
+        assertTrue(written.toString(StandardCharsets.UTF_8).contains("\"value\":[1780617660.000,\"40\"]"),
+                written.toString(StandardCharsets.UTF_8));
+        // Closing again, as the request's end does, gives back nothing more.
+        result.close();
+        assertEquals(0, pool.get());
+        assertEquals("-1.005", PromQlResponses.seconds(-1_005));
+    }
+
+    @Test
+    void labelsWrittenByNestedCallsAddUpUntilTheQueryEnds() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries budget = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 45_000, new AtomicLong()));
+        String value = "x".repeat(3_000);
+        String inner = "label_replace({\"requests\"}, \"a\", \"" + value + "\", \"job\", \".*\")";
+        // One call's two labels take about 12 kB, and its vector as much again, which fits; the second call's add
+        // twice that again.
+        budget.instant(inner, T0 + 60_000, null).close();
+        assertThrows(PromQlException.class, () -> budget.instant("label_replace(" + inner + ", \"b\", \"" + value
+                + "\", \"job\", \".*\")", T0 + 60_000, null));
+    }
+
+    @Test
+    void aSampleExactlyTheLookbackOldIsStale() {
+        // "most recent sample is less than the lookback period ago": the last sample is at T0 + 60 s.
+        assertEquals(Map.of(), vector("{\"requests\", job=\"a\"}", T0 + 60_000 + 300_000));
+        assertEquals(Map.of("requests{job=a}", 40.0), vector("{\"requests\", job=\"a\"}", T0 + 60_000 + 299_999));
+    }
+
+    @Test
+    void aRequestsRegularExpressionsShareOneBudgetAndCompileOnce() {
+        long t = T0 + 60_000;
+        // Each pattern is about 60,000 instructions: one fits a request's 100,000, two do not.
+        String large = "(a{1000}){60}";
+        queries.instant("{\"requests\", job=~\"" + large + "|a\"}", t, null).close();
+        PromQlException two = assertThrows(PromQlException.class, () -> queries.instant(
+                "{\"requests\", job=~\"" + large + "|a\", job!~\"" + large + "|c\"}", t, null));
+        assertEquals(400, two.status());
+        assertTrue(two.getMessage().contains("may compile to at most 100000 instructions"), two.getMessage());
+        // The selectors' patterns and label_replace's share the request's budget.
+        PromQlException shared = assertThrows(PromQlException.class, () -> queries.instant("label_replace("
+                + "{\"requests\", job=~\"" + large + "|a\"}, \"t\", \"x\", \"job\", \"" + large + "\")", t, null));
+        assertEquals("invalid regular expression in label_replace(): " + large, shared.getMessage());
+        // label_replace's pattern is compiled once for the query, however many steps evaluate it.
+        assertEquals(2, ((PromQlValue.Vector) queries.instant("count_over_time(label_replace({\"requests\"}, \"t\", "
+                + "\"x\", \"job\", \"" + large + "\")[1m:1s])", t, null).value()).samples().size());
+    }
+
+    @Test
+    void labelsAReducedRangePassesOnStayCharged() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries budget = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 3_000_000, new AtomicLong()));
+        String arm = "last_over_time(label_replace(count_values(\"tick\", vector(time())), \"%s\", \""
+                + "x".repeat(4_000) + "\", \"\", \"\")[2m:1s])";
+        // 120 tick label sets of about 8 kB each, kept by the range and by the vector reducing it: one arm fits, both
+        // arms' do not.
+        budget.instant(arm.formatted("p"), T0 + 60_000, null).close();
+        assertThrows(PromQlException.class, () -> budget.instant(arm.formatted("p") + " or " + arm.formatted("q"),
+                T0 + 60_000, null));
+    }
+
+    @Test
+    void countValuesSetsItsLabelBeforeGrouping() {
+        long t = T0 + 60_000;
+        String values = "vector(1) or label_replace(vector(2), \"x\", \"y\", \"\", \"\")";
+        // without drops the value's label, so both samples count in one group.
+        assertEquals(Map.of("{}", 2.0), vector("count_values without (v, x) (\"v\", " + values + ")", t));
+        // by keeps it beside its grouping.
+        assertEquals(Map.of("{v=1}", 1.0, "{v=2, x=y}", 1.0),
+                vector("count_values by (x) (\"v\", " + values + ")", t));
+    }
+
+    @Test
+    void theVectorsAQueryComputesCountAgainstItsBudget() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries budget = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 12_000, new AtomicLong()));
+        String selector = "{\"requests\"}";
+        budget.instant(selector, T0 + 60_000, null).close();
+        // Two hundred levels of and each hold their two samples, the label sets they carry on counted once.
+        assertThrows(PromQlException.class, () -> budget.instant(
+                (selector + " and ").repeat(200) + selector, T0 + 60_000, null));
+    }
+
+    @Test
+    void aLabelSetCarriedOnIsCountedOnce() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries budget = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 45_000, new AtomicLong()));
+        String large = "label_replace({\"requests\"}, \"big\", \"" + "x".repeat(3_000) + "\", \"\", \"\")";
+        // Two 6 kB label sets, carried through a hundred sorts, which count only their samples again.
+        assertEquals(2, ((PromQlValue.Vector) budget.instant("sort(".repeat(100) + large + ")".repeat(100),
+                T0 + 60_000, null).value()).samples().size());
+    }
+
+    @Test
+    void aSelectorKeepsOnlyTheSamplesItReads() {
+        List<NumberDataPoint> day = new ArrayList<>();
+        for (long minute = 0; minute <= 1_440; minute++) {
+            day.add(point(T0 - 86_400_000L + minute * 60_000, minute, "job", "busy"));
+        }
+        metrics.ingest(REGION, request(gauge("busy", day)).toByteArray());
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries few = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), 100, 0, new AtomicLong()));
+        // Each side reads its own five minutes, a dozen samples, not the day between them.
+        assertEquals(Map.of("{job=busy}", 1_440.0), vectorOf(few,
+                "{\"busy\"} + {\"busy\"} offset 1d", T0));
+        assertThrows(PromQlException.class, () -> few.instant("{\"busy\"}[1d]", T0, null));
+    }
+
+    @Test
+    void labelFunctionsCheckTheirLabelNamesAsPrometheusDoes() {
+        long t = T0 + 60_000;
+        PromQlException replace = assertThrows(PromQlException.class, () -> queries.instant(
+                "label_replace({\"requests\"}, \"bad label\", \"x\", \"job\", \".*\")", t, null));
+        assertEquals(422, replace.status());
+        assertEquals("invalid destination label name in label_replace(): bad label", replace.getMessage());
+        PromQlException join = assertThrows(PromQlException.class, () -> queries.instant(
+                "label_join({\"requests\"}, \"d\", \",\", \"\")", t, null));
+        assertEquals("invalid source label name in label_join(): ", join.getMessage());
+        // label_join takes a UTF-8 name, as Prometheus 3 does.
+        assertEquals(2, ((PromQlValue.Vector) queries.instant(
+                "label_join({\"requests\"}, \"@team.name\", \",\", \"job\")", t, null).value()).samples().size());
+    }
+
+    private PromQlQueries queries(PromQlScan.Limits limits) {
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        context.setRegion(REGION);
+        return new PromQlQueries(metrics, context, limits);
+    }
+
+    @Test
+    void aResultOverTheLimitIsTruncatedWithTheGuidesWarning() {
+        PromQlQueries.Result result = queries.instant("{\"temp\"}", T0 + 60_000, 2);
+        assertEquals(2, ((PromQlValue.Vector) result.value()).samples().size());
+        assertEquals(List.of("result truncated to the maximum of 2 series; refine the query or use the limit "
+                + "parameter"), result.warnings());
+        assertInstanceOf(PromQlValue.Scalar.class, queries.instant("1 + 1", T0, null).value());
+        assertInstanceOf(PromQlValue.Text.class, queries.instant("\"text\"", T0, null).value());
+    }
+
+    private Map<String, Double> vector(String query, long t) {
+        return vectorOf(queries, query, t);
+    }
+
+    private static Map<String, Double> vectorOf(PromQlQueries queries, String query, long t) {
+        Map<String, Double> values = new LinkedHashMap<>();
+        for (PromQlValue.Sample sample : ((PromQlValue.Vector) queries.instant(query, t, null).value()).samples()) {
+            values.put(text(sample.labels()), sample.value());
+        }
+        return values;
+    }
+
+    private double scalar(String query, long t) {
+        return ((PromQlValue.Scalar) queries.instant(query, t, null).value()).value();
+    }
+
+    private static List<String> keys(PromQlQueries.Result result) {
+        return ((PromQlValue.Vector) result.value()).samples().stream().map(sample -> text(sample.labels())).toList();
+    }
+
+    /** A label set as {@code name{label=value, ...}}, its account and Region labels left out. */
+    private static String text(Map<String, String> labels) {
+        StringBuilder text = new StringBuilder(labels.getOrDefault(PromQlSeries.NAME, "")).append('{');
+        boolean first = true;
+        for (Map.Entry<String, String> label : labels.entrySet()) {
+            if (label.getKey().equals(PromQlSeries.NAME) || label.getKey().startsWith("@aws.")) {
+                continue;
+            }
+            text.append(first ? "" : ", ").append(label.getKey()).append('=').append(label.getValue());
+            first = false;
+        }
+        return text.append('}').toString();
+    }
+
+    private static ExportMetricsServiceRequest request(Metric... metrics) {
+        return ExportMetricsServiceRequest.newBuilder().addResourceMetrics(ResourceMetrics.newBuilder()
+                .addScopeMetrics(ScopeMetrics.newBuilder().addAllMetrics(List.of(metrics)))).build();
+    }
+
+    private static Metric gauge(String name, List<NumberDataPoint> points) {
+        return Metric.newBuilder().setName(name).setGauge(Gauge.newBuilder().addAllDataPoints(points)).build();
+    }
+
+    private static NumberDataPoint point(long millis, double value, String key, String label) {
+        return NumberDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L).setAsDouble(value)
+                .addAttributes(KeyValue.newBuilder().setKey(key).setValue(AnyValue.newBuilder().setStringValue(label)))
+                .build();
+    }
+}

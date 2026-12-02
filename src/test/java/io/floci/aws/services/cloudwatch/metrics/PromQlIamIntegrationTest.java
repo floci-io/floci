@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -52,6 +54,21 @@ class PromQlIamIntegrationTest {
         labelValues(querier).then().statusCode(403).body(containsString("cloudwatch:ListMetrics"));
     }
 
+    /**
+     * QueryMetrics needs both actions the PromQL permissions give a query: "To execute PromQL queries, you need both
+     * cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions".
+     */
+    @Test
+    void aQueryNeedsGetMetricDataAndListMetrics() {
+        UserCredentials lister = user("promql-qlist-" + suffix(), "cloudwatch:ListMetrics");
+        UserCredentials querier = user("promql-qget-" + suffix(), "cloudwatch:GetMetricData");
+        UserCredentials both = user("promql-qboth-" + suffix(), "cloudwatch:GetMetricData", "cloudwatch:ListMetrics");
+
+        query(both).then().statusCode(200).body("status", equalTo("success"));
+        query(lister).then().statusCode(403).body(containsString("cloudwatch:GetMetricData"));
+        query(querier).then().statusCode(403).body(containsString("cloudwatch:ListMetrics"));
+    }
+
     @Test
     void anUnsignedRequestIsRefused() {
         given().queryParam("match[]", "{\"m\"}").queryParam("start", 0).queryParam("end", 60)
@@ -68,6 +85,10 @@ class PromQlIamIntegrationTest {
         return signed(caller).contentType("application/x-www-form-urlencoded").body("").post("/api/v1/labels");
     }
 
+    private static Response query(UserCredentials caller) {
+        return signed(caller).queryParam("query", "sum({\"m\"})").queryParam("time", 60).get("/api/v1/query");
+    }
+
     private static Response labelValues(UserCredentials caller) {
         return signed(caller).get("/api/v1/label/__name__/values");
     }
@@ -76,11 +97,14 @@ class PromQlIamIntegrationTest {
         return given().filter(AwsRequestSigner.signedAs(caller.accessKeyId(), caller.secretAccessKey(), "monitoring"));
     }
 
-    private UserCredentials user(String name, String action) {
+    private UserCredentials user(String name, String... actions) {
         UserCredentials keys = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), name);
+        List<String> statements = new ArrayList<>();
+        for (String action : actions) {
+            statements.add(EnforcementFixtures.statement("Allow", action, "*"));
+        }
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), name, "grant",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[" + EnforcementFixtures.statement("Allow", action, "*")
-                        + "]}");
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}");
         return keys;
     }
 
