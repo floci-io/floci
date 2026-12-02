@@ -42,6 +42,18 @@ public class GlueJsonHandler {
             "StartWorkflowRun", "StopWorkflowRun", "ResumeWorkflowRun", "GetWorkflowRun", "GetWorkflowRuns",
             "GetWorkflow", "BatchGetWorkflows",
             "StartTrigger");
+    private static final Set<String> DEFAULT_CATALOG_ONLY_ACTIONS = Set.of(
+            "CreateDatabase", "UpdateDatabase", "DeleteDatabase",
+            "CreateTable", "UpdateTable", "DeleteTable", "BatchDeleteTable",
+            "DeleteTableVersion", "BatchDeleteTableVersion",
+            "CreatePartition", "UpdatePartition", "BatchUpdatePartition", "BatchCreatePartition",
+            "DeletePartition", "BatchDeletePartition", "CreatePartitionIndex", "DeletePartitionIndex",
+            "UpdateColumnStatisticsForTable", "DeleteColumnStatisticsForTable",
+            "UpdateColumnStatisticsForPartition", "DeleteColumnStatisticsForPartition",
+            "CreateUserDefinedFunction", "UpdateUserDefinedFunction", "DeleteUserDefinedFunction",
+            "GetPartition", "GetPartitions", "BatchGetPartition", "GetPartitionIndexes",
+            "GetTableVersion", "GetTableVersions", "GetColumnStatisticsForTable",
+            "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions");
 
     private final GlueService glueService;
     private final GlueJobRunService jobRunService;
@@ -98,6 +110,7 @@ public class GlueJsonHandler {
     }
 
     private Response dispatch(String action, JsonNode request, String region, String authorization) throws Exception {
+        requireDefaultCatalogForUnsupportedActions(action, request, region);
         return switch (action) {
             case "CreateDatabase" -> {
                 Database db = mapper.treeToValue(request.get("DatabaseInput"), Database.class);
@@ -707,6 +720,26 @@ public class GlueJsonHandler {
             }
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
         };
+    }
+
+    private void requireDefaultCatalogForUnsupportedActions(String action, JsonNode request, String region) {
+        if (!DEFAULT_CATALOG_ONLY_ACTIONS.contains(action)) {
+            return;
+        }
+        String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+        try {
+            if (catalogService.isDefaultCatalog(catalogId)) {
+                return;
+            }
+            catalogService.getCatalog(catalogId, region);
+        } catch (AwsException e) {
+            if ("CreateDatabase".equals(action) && "EntityNotFoundException".equals(e.getErrorCode())) {
+                throw new AwsException("InvalidInputException", "Catalog not found: " + catalogId, 400);
+            }
+            throw e;
+        }
+        throw new AwsException("InvalidInputException",
+                "Glue " + action + " does not support catalog " + catalogId, 400);
     }
 
     private Map<String, String> readStringMap(JsonNode request, String field) {

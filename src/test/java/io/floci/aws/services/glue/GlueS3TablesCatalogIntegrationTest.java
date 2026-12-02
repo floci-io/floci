@@ -161,6 +161,66 @@ class GlueS3TablesCatalogIntegrationTest {
     }
 
     @Test
+    void deletingAFederatedTableDoesNotDeleteTheDefaultCatalogTable() {
+        integrate();
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            String catalogId = "s3tablescatalog/" + bucket.getName();
+            glue("DeleteTable", "{\"CatalogId\":\"" + catalogId
+                    + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("GetTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}").statusCode(200)
+                    .body("Table.Name", equalTo("orders"));
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
+    void unsupportedFederatedReadDoesNotReadTheDefaultCatalog() {
+        integrate();
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            String catalogId = ACCOUNT + ":s3tablescatalog/" + bucket.getName();
+            glue("GetPartitionIndexes", "{\"CatalogId\":\"" + catalogId
+                    + "\",\"DatabaseName\":\"sales\",\"TableName\":\"orders\"}").statusCode(400)
+                    .body("__type", equalTo("InvalidInputException"));
+            glue("GetPartitionIndexes", "{\"DatabaseName\":\"sales\",\"TableName\":\"orders\"}")
+                    .statusCode(200);
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
+    void unknownCatalogCannotDeleteTheDefaultTable() {
+        glue("CreateDatabase", "{\"CatalogId\":\"" + ACCOUNT
+                + "\",\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            glue("DeleteTable", "{\"CatalogId\":\"missing-catalog\",\"DatabaseName\":\"sales\","
+                    + "\"Name\":\"orders\"}").statusCode(400)
+                    .body("__type", equalTo("EntityNotFoundException"));
+            glue("GetTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}").statusCode(200);
+            glue("CreateDatabase", "{\"CatalogId\":\"missing-catalog\","
+                    + "\"DatabaseInput\":{\"Name\":\"other\"}}").statusCode(400)
+                    .body("__type", equalTo("InvalidInputException"));
+            glue("GetDatabase", "{\"Name\":\"other\"}").statusCode(400)
+                    .body("__type", equalTo("EntityNotFoundException"));
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+            glue("DeleteDatabase", "{\"Name\":\"other\"}");
+        }
+    }
+
+    @Test
     void aTableWithoutMetadataYetKeepsItsWarehouseLocation() {
         integrate();
         S3Table fresh = RequestScopes.callAs(ACCOUNT, REGION, () -> s3Tables.createTable(bucket.getArn(), "sales",
