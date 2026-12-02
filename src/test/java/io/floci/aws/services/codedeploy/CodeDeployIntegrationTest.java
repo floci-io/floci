@@ -12,7 +12,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigAlreadyExistsException;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotExistException;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
 import software.amazon.awssdk.services.codedeploy.model.InvalidTrafficRoutingConfigurationException;
 import software.amazon.awssdk.services.codedeploy.model.TrafficRoutingConfig;
 
@@ -32,6 +34,28 @@ class CodeDeployIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void duplicateDeploymentConfigKeepsTheOriginalIdAndTrafficSettings() {
+        String name = "existing-config-" + UUID.randomUUID();
+        TrafficRoutingConfig original = trafficStep("Canary", 25, 5);
+        try (CodeDeployClient client = AwsTestClients.create(
+                CodeDeployClient.builder(), "000000000000", Region.US_EAST_1)) {
+            String id = client.createDeploymentConfig(request -> request.deploymentConfigName(name)
+                    .computePlatform("Lambda").trafficRoutingConfig(original)).deploymentConfigId();
+            try {
+                assertThrows(DeploymentConfigAlreadyExistsException.class,
+                        () -> client.createDeploymentConfig(request -> request.deploymentConfigName(name)
+                                .computePlatform("Lambda").trafficRoutingConfig(trafficStep("Linear", 50, 2))));
+                DeploymentConfigInfo stored = client.getDeploymentConfig(request -> request.deploymentConfigName(name))
+                        .deploymentConfigInfo();
+                assertEquals(id, stored.deploymentConfigId());
+                assertEquals(original, stored.trafficRoutingConfig());
+            } finally {
+                client.deleteDeploymentConfig(request -> request.deploymentConfigName(name));
+            }
+        }
     }
 
     @ParameterizedTest

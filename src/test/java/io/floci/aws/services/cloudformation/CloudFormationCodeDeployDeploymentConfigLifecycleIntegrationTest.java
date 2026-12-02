@@ -8,18 +8,18 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotExistException;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
 
-import java.time.Duration;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.services.cloudformation.CfnStackTestSupport.createUpdateChangeSet;
+import static io.floci.aws.services.cloudformation.CfnStackTestSupport.replacement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -154,19 +154,9 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
 
         private void assertReplacementPreview(String properties) {
             String changeSet = "preview-" + UUID.randomUUID();
-            cfn.createChangeSet(request -> request.stackName(stack).changeSetName(changeSet)
-                    .changeSetType("UPDATE").templateBody(template(properties, false)));
+            createUpdateChangeSet(cfn, stack, changeSet, template(properties, false));
             try {
-                await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                        .untilAsserted(() -> assertEquals("CREATE_COMPLETE",
-                                cfn.describeChangeSet(request -> request.stackName(stack).changeSetName(changeSet))
-                                        .statusAsString()));
-                ResourceChange change = cfn.describeChangeSet(request -> request.stackName(stack)
-                        .changeSetName(changeSet)).changes().getFirst().resourceChange();
-                assertEquals("True", change.replacementAsString());
-                assertEquals("Modify", change.actionAsString());
-                assertEquals("Config", change.logicalResourceId());
-                assertEquals("AWS::CodeDeploy::DeploymentConfig", change.resourceType());
+                assertEquals(List.of("True"), replacement(cfn, stack, changeSet, "Config"));
             } finally {
                 cfn.deleteChangeSet(request -> request.stackName(stack).changeSetName(changeSet));
             }

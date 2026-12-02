@@ -553,11 +553,11 @@ public class CodeDeployService {
 
     // ---- Deployment Configs ----
 
-    public DeploymentConfig createDeploymentConfig(String region, String name,
-                                                    Map<String, Object> minimumHealthyHosts,
-                                                    String computePlatform,
-                                                    Map<String, Object> trafficRoutingConfig,
-                                                    Map<String, Object> zonalConfig) {
+    public synchronized DeploymentConfig createDeploymentConfig(String region, String name,
+                                                                Map<String, Object> minimumHealthyHosts,
+                                                                String computePlatform,
+                                                                Map<String, Object> trafficRoutingConfig,
+                                                                Map<String, Object> zonalConfig) {
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
@@ -614,7 +614,7 @@ public class CodeDeployService {
         return cfg;
     }
 
-    public void deleteDeploymentConfig(String region, String name) {
+    public synchronized void deleteDeploymentConfig(String region, String name) {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot delete a built-in deployment configuration.", 400);
