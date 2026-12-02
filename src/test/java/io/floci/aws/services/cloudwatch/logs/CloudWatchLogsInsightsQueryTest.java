@@ -560,6 +560,18 @@ class CloudWatchLogsInsightsQueryTest {
     }
 
     @Test
+    void escapedSlashInRegexKeepsDisjunctionAndFollowingStage() {
+        String group = "insights/regex-slash-stages";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "a/b");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "c");
+
+        assertEquals(List.of("a/b", "c"), rowsFor(group,
+                "fields @message | filter @message like /a\\/b/ or @message like /c/ | sort @message asc")
+                .stream().map(row -> row.get("@message")).toList());
+    }
+
+    @Test
     void queryAggregatesCountsAndLatestValuesByHour() {
         String group = "insights/stats";
         createGroupStream(service, group, "s-1");

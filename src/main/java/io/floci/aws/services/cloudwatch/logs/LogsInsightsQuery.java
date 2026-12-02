@@ -155,15 +155,23 @@ final class LogsInsightsQuery {
             i = close < 0 ? s.length() : close + 1;
         }
         while (i < s.length() && s.charAt(i) == '/' && i > 0 && Character.isWhitespace(s.charAt(i - 1))) {
-            int close = i + 1;
-            boolean escaped = false;
-            while (close < s.length() && (s.charAt(close) != '/' || escaped)) {
-                escaped = s.charAt(close) == '\\' && !escaped;
-                close++;
-            }
-            i = close < s.length() ? close + 1 : s.length();
+            int close = firstUnescapedSlash(s, i + 1);
+            i = close >= 0 ? close + 1 : s.length();
         }
         return i;
+    }
+
+    /** First unescaped slash at or after {@code from}, or -1 when none exists. */
+    private static int firstUnescapedSlash(String s, int from) {
+        boolean escaped = false;
+        for (int i = from; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' && !escaped) {
+                return i;
+            }
+            escaped = c == '\\' && !escaped;
+        }
+        return -1;
     }
 
     private void applyStage(String cmd, String args) {
@@ -405,17 +413,7 @@ final class LogsInsightsQuery {
             String raw = like.group(3).trim();
             boolean negate = like.group(2) != null;
             if (raw.length() >= 2 && raw.startsWith("/") && raw.endsWith("/")) {
-                int closingSlash = -1;
-                boolean escaped = false;
-                for (int i = 1; i < raw.length(); i++) {
-                    char c = raw.charAt(i);
-                    if (c == '/' && !escaped) {
-                        closingSlash = i;
-                        break;
-                    }
-                    escaped = c == '\\' && !escaped;
-                }
-                if (closingSlash != raw.length() - 1) {
+                if (firstUnescapedSlash(raw, 1) != raw.length() - 1) {
                     return null;
                 }
                 try {
