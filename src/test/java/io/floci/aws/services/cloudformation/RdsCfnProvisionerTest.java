@@ -419,6 +419,25 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void provisionsDbClusterInTheSubnetGroupTheTemplateNames() {
+        DbCluster cluster = mock(DbCluster.class);
+        when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean()))
+                .thenReturn(cluster);
+
+        provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql",
+                 "DBSubnetGroupName":"app-subnets"}
+                """);
+
+        verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
+                null, null, null, false, null, "app-subnets", null, false, "us-east-1",
+                null, null, null, false, null, null, false, null, false);
+    }
+
+    @Test
     void provisionsDbClusterWithServerlessV2Scaling() {
         DbCluster cluster = mock(DbCluster.class);
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
