@@ -41,8 +41,8 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 | `DeleteMetricFilter` | Delete a metric filter |
 | `TestMetricFilter` | Run a filter pattern over sample messages and return the matches with their extracted values |
 | `PutResourcePolicy` | Create or update an account-level (`policyName`) or log-group-scoped (`resourceArn`) resource policy; a scoped policy gets a generated name and a `revisionId`, and `expectedRevisionId` guards an update |
-| `DescribeResourcePolicies` | List account-level resource policies, or log-group-scoped ones with `policyScope=RESOURCE` |
-| `DeleteResourcePolicy` | Delete an account-level policy by `policyName`, or a scoped policy by `resourceArn` with its current `expectedRevisionId`. A superseded revision answers `OperationAbortedException`, and so does an id Floci never issued, where AWS answers `InvalidParameterException` |
+| `DescribeResourcePolicies` | List account-level resource policies, or log-group-scoped ones with `policyScope=RESOURCE`; `resourceArn` narrows the list to that log group (and implies `RESOURCE`), and an unknown `policyScope` is a `ValidationException` |
+| `DeleteResourcePolicy` | Delete an account-level policy by `policyName`, or a scoped policy by `resourceArn` with its current `expectedRevisionId`. A superseded revision answers `OperationAbortedException`; an id Floci never issued answers `InvalidParameterException` (`Invalid ExpectedRevisionId`), as on `PutResourcePolicy` |
 | `PutDestination` | Create or update a cross-account subscription destination, with optional tags on creation |
 | `PutDestinationPolicy` | Create or update the access policy for a destination |
 | `PutAccountPolicy` | Create or update an account-level Logs policy |

@@ -75,6 +75,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     private final StorageBackend<String, SubscriptionFilter> subscriptionFilterStore;
     private final StorageBackend<String, MetricFilter> metricFilterStore;
     private final StorageBackend<String, ResourcePolicy> resourcePolicyStore;
+    private final Set<String> issuedRevisionIds = ConcurrentHashMap.newKeySet();
     private final RegionResolver regionResolver;
     /**
      * What ingestion and group deletion tell the rest of the emulator, so features AWS drives from
@@ -1396,7 +1397,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
         if (scoped && existing != null && expectedRevisionId != null
                 && !expectedRevisionId.equals(existing.getRevisionId())) {
-            throw revisionConflict();
+            throw revisionConflict(expectedRevisionId);
         }
         ResourcePolicy policy = new ResourcePolicy();
         policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
@@ -1406,15 +1407,18 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         if (scoped) {
             policy.setResourceArn(resourceArn);
             policy.setRevisionId(UUID.randomUUID().toString());
+            issuedRevisionIds.add(policy.getRevisionId());
         }
         resourcePolicyStore.put(key, policy);
         return policy;
     }
 
-    public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String region) {
+    public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String resourceArn, String region) {
         List<ResourcePolicy> policies = resourcePolicyStore.scan(
                 key -> key.startsWith(resourcePolicyKeyPrefix(region)));
-        policies.removeIf(p -> (p.getResourceArn() != null) != resourceScope);
+        policies.removeIf(p -> (p.getResourceArn() != null) != resourceScope
+                || (resourceArn != null && !scopedKey(resourceArn).equals(
+                        p.getResourceArn() == null ? null : scopedKey(p.getResourceArn()))));
         policies.sort(Comparator.comparing(ResourcePolicy::getPolicyName));
         return policies;
     }
@@ -1428,13 +1432,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         resourcePolicyStore.delete(key);
     }
 
-    /** shortcut: any revision that is not the current one is "stale", AWS also tells never-issued ids apart (InvalidParameterException). */
     public void deleteResourcePolicyByArn(String resourceArn, String expectedRevisionId, String region) {
         String key = resourcePolicyKey(region, scopedKey(resourceArn));
         ResourcePolicy policy = resourcePolicyStore.get(key).orElseThrow(() -> new AwsException(
                 "ResourceNotFoundException", "The specified resource policy does not exist.", 400));
         if (!expectedRevisionId.equals(policy.getRevisionId())) {
-            throw revisionConflict();
+            throw revisionConflict(expectedRevisionId);
         }
         resourcePolicyStore.delete(key);
     }
@@ -1443,7 +1446,11 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         return "arn:" + resourceArn.replaceAll(":\\*$", "");
     }
 
-    private static AwsException revisionConflict() {
+    /** A revision this store never issued is invalid; one it issued and has since superseded is a conflict. */
+    private AwsException revisionConflict(String expectedRevisionId) {
+        if (!issuedRevisionIds.contains(expectedRevisionId)) {
+            return new AwsException("InvalidParameterException", "Invalid ExpectedRevisionId", 400);
+        }
         return new AwsException("OperationAbortedException",
                 "A conflicting operation is currently in progress against this resource. Please try again.", 400);
     }

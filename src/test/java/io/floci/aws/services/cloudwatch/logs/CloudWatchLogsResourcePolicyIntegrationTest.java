@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.CloudWatchLogsException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.OperationAbortedException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.PolicyScope;
@@ -109,6 +110,81 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
                     () -> logs.deleteResourcePolicy(request -> request.resourceArn(arn)));
             logs.deleteResourcePolicy(request -> request.resourceArn(arn)
                     .expectedRevisionId(resourcePolicyFor(logs, arn).revisionId()));
+        }
+    }
+
+    @Test
+    void aNeverIssuedExpectedRevisionIsInvalidOnPutAndDeleteButASupersededOneIsAborted() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            String oldRevision = resourcePolicyFor(logs, arn).revisionId();
+            String current = oldRevision;
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)
+                    .expectedRevisionId(current));
+            String newRevision = resourcePolicyFor(logs, arn).revisionId();
+
+            InvalidParameterException put = assertThrows(InvalidParameterException.class,
+                    () -> logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)
+                            .expectedRevisionId(oldRevision + "-never-issued")));
+            assertEquals("Invalid ExpectedRevisionId", put.awsErrorDetails().errorMessage());
+            InvalidParameterException delete = assertThrows(InvalidParameterException.class,
+                    () -> logs.deleteResourcePolicy(request -> request.resourceArn(arn)
+                            .expectedRevisionId(oldRevision + "-never-issued")));
+            assertEquals("Invalid ExpectedRevisionId", delete.awsErrorDetails().errorMessage());
+
+            assertThrows(OperationAbortedException.class,
+                    () -> logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT)
+                            .expectedRevisionId(oldRevision)));
+            assertEquals(newRevision, resourcePolicyFor(logs, arn).revisionId());
+
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn).expectedRevisionId(newRevision));
+        }
+    }
+
+    @Test
+    void describeResourcePoliciesFiltersByResourceArnAndValidatesThePolicyScope() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        String other = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            logs.putResourcePolicy(request -> request.resourceArn(other).policyDocument(DOCUMENT));
+
+            List<ResourcePolicy> only = logs.describeResourcePolicies(request -> request
+                    .resourceArn(arn).policyScope(PolicyScope.RESOURCE)).resourcePolicies();
+            assertEquals(1, only.size());
+            assertEquals(arn, only.get(0).resourceArn());
+            assertTrue(logs.describeResourcePolicies(request -> request.resourceArn(arn + "-none")
+                    .policyScope(PolicyScope.RESOURCE)).resourcePolicies().isEmpty());
+
+            assertEquals("ValidationException", assertThrows(CloudWatchLogsException.class,
+                    () -> logs.describeResourcePolicies(request -> request.policyScope("BOGUS")))
+                    .awsErrorDetails().errorCode());
+
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn)
+                    .expectedRevisionId(resourcePolicyFor(logs, arn).revisionId()));
+            logs.deleteResourcePolicy(request -> request.resourceArn(other)
+                    .expectedRevisionId(resourcePolicyFor(logs, other).revisionId()));
+        }
+    }
+
+    @Test
+    void putResourcePolicyRejectsBothANameAndAnArn() {
+        try (CloudWatchLogsClient logs = client()) {
+            InvalidParameterException e = assertThrows(InvalidParameterException.class,
+                    () -> logs.putResourcePolicy(request -> request.policyName("p").policyDocument(DOCUMENT)
+                            .resourceArn("arn:aws:logs:us-east-1:000000000000:log-group:x")));
+            assertEquals("Both policy name and resource arn cannot be specified",
+                    e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void scopedDeleteOfAnUnknownArnIsResourceNotFound() {
+        try (CloudWatchLogsClient logs = client()) {
+            assertThrows(ResourceNotFoundException.class, () -> logs.deleteResourcePolicy(
+                    request -> request.resourceArn("arn:aws:logs:us-east-1:000000000000:log-group:none-"
+                            + UUID.randomUUID()).expectedRevisionId("r")));
         }
     }
 
