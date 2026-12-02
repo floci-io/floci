@@ -164,6 +164,22 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         return response(200).set("User", get(account, "user", namespace + "/" + name));
     }
 
+    public ObjectNode listUsers(String account, String namespace, int maximum, String token) {
+        String prefix = key(account, "user", namespace + "/");
+        List<ObjectNode> found = resources.scanForAccount(account, value -> value.startsWith(prefix)).stream()
+                .map(QuickSightResource::document)
+                .map(ObjectNode::deepCopy).toList();
+        return page(found, maximum, token, account + ":" + regions.getRegion() + ":users:" + namespace,
+                "UserList", value -> value.path("UserName").asText());
+    }
+
+    public synchronized ObjectNode deleteUser(String account, String namespace, String name) {
+        String id = namespace + "/" + name;
+        get(account, "user", id);
+        resources.deleteForAccount(account, key(account, "user", id));
+        return response(200);
+    }
+
     public ObjectNode searchDashboards(String account, JsonNode request) {
         JsonNode filters = request.path("Filters");
         if (!filters.isArray() || filters.size() != 1
