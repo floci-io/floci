@@ -2610,6 +2610,22 @@ requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which retur
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied. The routed protocol determines the status, not just the request's content type.
 
+The message names the caller, the action, the resource and the policy type that refused the request,
+in the format the IAM User Guide gives most denials ("Access denied error message examples"):
+`User: <caller ARN> is not authorized to perform: <action> on resource: <resource> because no
+identity-based policy allows the <action> action`, or `... with an explicit deny in an identity-based
+policy: <policy ARN>` for an explicit deny, with no ARN when an inline policy denies. The caller is an
+IAM user, the account root, or an assumed role's session (`assumed-role/<role>/<session>`). The policy
+type is the first that refuses, by its explicit deny or by the allow it lacks, in the order AWS was
+recorded naming them: service control policies, identity-based policies, the permissions boundary,
+then the session policy. A resource-based policy's explicit deny is named first, and its missing allow
+across accounts last, as S3 names them. The policy evaluator's decision record says which, so the message comes from the same
+evaluation that refused the request. The guide notes that some services word their denials otherwise;
+Floci gives this format for every service, except that S3 answers `Access Denied` alone to a caller
+outside the bucket owner's organization and EC2's `UnauthorizedOperation` puts `You are not authorized to
+perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
+object, keeps `User is not authorized to perform: <action>`.
+
 A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
 Secrets Manager, Elastic Load Balancing, ECR,
 Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud

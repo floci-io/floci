@@ -111,11 +111,32 @@ public class IamPolicyEvaluator {
 
     /**
      * Why a request was decided as it was. {@code statement} is null for an implicit deny, which no
-     * statement caused.
+     * statement caused. {@code refusal} is what an access denied message names for a refused request,
+     * null for an allowed one.
      */
-    public record DecisionRecord(Outcome outcome, PolicyLayer layer, DecidingStatement statement) {
+    public record DecisionRecord(Outcome outcome, PolicyLayer layer, DecidingStatement statement, Refusal refusal) {
+
+        public DecisionRecord(Outcome outcome, PolicyLayer layer, DecidingStatement statement) {
+            this(outcome, layer, statement, null);
+        }
+
         public Decision decision() {
             return outcome == Outcome.ALLOW ? Decision.ALLOW : Decision.DENY;
+        }
+    }
+
+    /**
+     * The policy family an access denied message names, and how it refused: by an explicit deny, whose
+     * statement it gives, or by the allow it lacks, when {@code statement} is null.
+     */
+    public record Refusal(Outcome outcome, PolicyLayer layer, DecidingStatement statement) {
+
+        private static Refusal explicitDeny(DecidingStatement statement) {
+            return new Refusal(Outcome.EXPLICIT_DENY, statement.layer(), statement);
+        }
+
+        private static Refusal noAllow(PolicyLayer layer) {
+            return new Refusal(Outcome.IMPLICIT_DENY, layer, null);
         }
     }
 
@@ -280,10 +301,89 @@ public class IamPolicyEvaluator {
                 accountRelationship, loweredAction, resource, ctx);
     }
 
-    /** The decision over documents parsed and organization levels walked once by the caller. */
+    /** As {@link #explain} for a resource with no policy of its own, as {@link #evaluate} decides it. */
+    public DecisionRecord explain(CallerContext caller, String action, String resource,
+                                  Map<String, List<String>> conditionCtx) {
+        return explain(caller, ResourcePolicyDecision.NEUTRAL, ResourceAccountRelationship.SAME_ACCOUNT, action,
+                resource, conditionCtx);
+    }
+
+    /**
+     * The decision over documents parsed and organization levels walked once by the caller, with what an access
+     * denied message names when it is a refusal.
+     */
     private DecisionRecord decide(SimulatedPolicies policies, ResourcePolicyDecision resourcePolicyDecision,
                                   ResourceAccountRelationship accountRelationship, String loweredAction,
                                   String resource, Map<String, List<String>> ctx) {
+        DecisionRecord decided = decideOutcome(policies, resourcePolicyDecision, accountRelationship, loweredAction,
+                resource, ctx);
+        return decided.outcome() == Outcome.ALLOW ? decided
+                : new DecisionRecord(decided.outcome(), decided.layer(), decided.statement(),
+                        refusal(policies, decided, resourcePolicyDecision, accountRelationship, loweredAction,
+                                resource, ctx));
+    }
+
+    /**
+     * What an access denied message names for a refused request: the first policy family that refuses it, by its
+     * explicit deny or by the allow it lacks, in the order AWS was recorded naming them for
+     * {@code lambda:PassNetworkConnector} (#6699): the organization levels, identity policies, the permissions
+     * boundary, then the session policy. So identity policies with no allow are named before an explicit deny in the
+     * boundary, which the decision itself puts first. A resource policy's explicit deny is named before the rest, and
+     * its missing allow across accounts after them, as S3 names them (S3 User Guide, "Troubleshoot access denied (403
+     * Forbidden) errors").
+     */
+    private Refusal refusal(SimulatedPolicies policies, DecisionRecord decided,
+                            ResourcePolicyDecision resourcePolicyDecision,
+                            ResourceAccountRelationship accountRelationship, String loweredAction, String resource,
+                            Map<String, List<String>> ctx) {
+        ResourcePolicyDecision resolvedDecision = resourcePolicyDecision == null
+                ? ResourcePolicyDecision.NEUTRAL : resourcePolicyDecision;
+        boolean crossAccount = accountRelationship == null
+                || accountRelationship == ResourceAccountRelationship.CROSS_ACCOUNT;
+        if (resolvedDecision == ResourcePolicyDecision.EXPLICIT_DENY) {
+            return Refusal.explicitDeny(resourceStatement());
+        }
+        if (policies.scp().refusal() != null) {
+            return policies.scp().refusal();
+        }
+        DecidingStatement identityDeny = firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), true,
+                loweredAction, resource, ctx);
+        if (identityDeny != null) {
+            return Refusal.explicitDeny(identityDeny);
+        }
+        if (firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), false, loweredAction, resource, ctx) == null) {
+            return Refusal.noAllow(PolicyLayer.IDENTITY);
+        }
+        if (policies.boundary() != null) {
+            DecidingStatement boundaryDeny = firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1, policies.boundary(),
+                    true, loweredAction, resource, ctx);
+            if (boundaryDeny != null) {
+                return Refusal.explicitDeny(boundaryDeny);
+            }
+            boolean directSameAccountUserGrant = !crossAccount
+                    && resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+            if (!directSameAccountUserGrant && firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1,
+                    policies.boundary(), false, loweredAction, resource, ctx) == null) {
+                return Refusal.noAllow(PolicyLayer.PERMISSIONS_BOUNDARY);
+            }
+        }
+        if (policies.session() != null) {
+            DecidingStatement sessionDeny = firstMatch(PolicyLayer.SESSION, -1, policies.session(), true,
+                    loweredAction, resource, ctx);
+            if (sessionDeny != null) {
+                return Refusal.explicitDeny(sessionDeny);
+            }
+            if (firstMatch(PolicyLayer.SESSION, -1, policies.session(), false, loweredAction, resource, ctx) == null) {
+                return Refusal.noAllow(PolicyLayer.SESSION);
+            }
+        }
+        // What is left is the decision's own: a resource policy that grants nothing across accounts.
+        return new Refusal(decided.outcome(), decided.layer(), decided.statement());
+    }
+
+    private DecisionRecord decideOutcome(SimulatedPolicies policies, ResourcePolicyDecision resourcePolicyDecision,
+                                         ResourceAccountRelationship accountRelationship, String loweredAction,
+                                         String resource, Map<String, List<String>> ctx) {
         List<CachedDocument> identityDocs = policies.identity();
         List<CachedDocument> sessionDocs = policies.session();
         List<CachedDocument> boundaryDocs = policies.boundary();
@@ -1209,15 +1309,16 @@ public class IamPolicyEvaluator {
     private ScpWalk scpWalk(List<List<String>> scpLevels, String action, String resource,
                             Map<String, List<String>> ctx) {
         if (scpLevels == null) {
-            return new ScpWalk(null, true);
+            return new ScpWalk(null, true, null);
         }
         boolean allows = true;
+        Refusal refusal = null;
         for (int level = 0; level < scpLevels.size(); level++) {
             ParsedDocuments parsed = parseAllTracked(scpLevels.get(level));
             DecidingStatement deny = firstMatch(PolicyLayer.SERVICE_CONTROL, level, parsed.documents(), true,
                     action, resource, ctx);
             if (deny != null) {
-                return new ScpWalk(deny, false);
+                return new ScpWalk(deny, false, refusal != null ? refusal : Refusal.explicitDeny(deny));
             }
             if (!allows) {
                 continue;
@@ -1226,13 +1327,18 @@ public class IamPolicyEvaluator {
             if (parsed.anyFailed()
                     || (!levelStmts.isEmpty() && !anyExplicitAllow(levelStmts, action, resource, ctx))) {
                 allows = false;
+                refusal = Refusal.noAllow(PolicyLayer.SERVICE_CONTROL);
             }
         }
-        return new ScpWalk(null, allows);
+        return new ScpWalk(null, allows, refusal);
     }
 
-    /** What {@link #scpWalk} found: the first explicit Deny or null, and whether every level passes. */
-    private record ScpWalk(DecidingStatement firstDeny, boolean allows) {
+    /**
+     * What {@link #scpWalk} found: the first explicit Deny or null, whether every level passes, and the first level
+     * that refuses, by its explicit deny or the allow it lacks, which an access denied message names; null when none
+     * does.
+     */
+    private record ScpWalk(DecidingStatement firstDeny, boolean allows, Refusal refusal) {
     }
 
     // -----------------------------------------------------------------------

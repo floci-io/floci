@@ -522,7 +522,8 @@ list of values holds, the NOR of no values.
 The caller's own policy is read for it as well, and that half was already here: the generated
 tagging table has `sts:AssumeRole` and `sts:GetFederationToken` requiring `sts:TagSession` of a
 request that carries `Tags`, which [enforcement](iam.md#iam-enforcement-mode) reads before the
-operation runs, answering `User is not authorized to perform: sts:TagSession`. So a tagged
+operation runs, answering `User: <caller> is not authorized to perform: sts:TagSession on resource:
+<resource>` with the policy type that refused it. So a tagged
 `AssumeRole` is held to both permissions, the caller's and the role's, and a tagged
 `GetFederationToken` to the caller's alone, having no trust policy to read. The two operations that
 take their tags from an assertion or a token carry no `Tags` member, so nothing asks their caller's
