@@ -11,14 +11,16 @@ import java.io.InputStream;
  * Parses client-supplied MIME (SES raw messages, EKS user data) within fixed limits on its shape, so a
  * message cannot make the emulator build an unbounded object graph before anything accepts or rejects it.
  *
- * <p>The limits are mime4j's own defaults, set explicitly so that a mime4j upgrade does not move them.
- * SES documents no limit on the number of parts or the nesting depth; real mail stays far below both.
- * Line and per-entity header limits keep the values mime4j has always used.
+ * <p>The part limit is SES's quota of 500 MIME parts, which is not adjustable
+ * (https://docs.aws.amazon.com/ses/latest/dg/quotas.html). The nesting depth and the message-wide header
+ * budgets are mime4j's own defaults, which SES documents no counterpart for, and the line and per-entity
+ * header limits keep the values mime4j has always used. All are set explicitly so that a mime4j upgrade
+ * does not move them.
  */
 public final class MimeMessages {
 
-    /** MIME entities (body parts and embedded messages) in one message, the top level not counted. */
-    public static final int MAX_PART_COUNT = 512;
+    /** MIME entities (body parts and embedded messages) in one message, the top level not counted: SES's quota. */
+    public static final int MAX_PART_COUNT = 500;
 
     /** Multiparts and embedded messages nested inside each other. */
     public static final int MAX_NESTING_DEPTH = 64;

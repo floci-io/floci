@@ -60,7 +60,7 @@
             </dependency>
             <!-- mime4j 0.8.15 caps the part count, the nesting depth and the header fields of a whole
                  message; 0.8.12, which the Quarkus BOM manages, caps none of them. SES and EKS user data
-                 parse client-supplied MIME, through the limits in SesMimeLimits. -->
+                 parse client-supplied MIME, through the limits in MimeMessages. -->
             <dependency>
                 <groupId>org.apache.james</groupId>
                 <artifactId>apache-mime4j-core</artifactId>

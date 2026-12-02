@@ -52,6 +52,39 @@ class MimeMessagesTest {
         assertTrue(input.read < bytes.length / 10, "read " + input.read + " of " + bytes.length + " bytes");
     }
 
+    @Test
+    void headerFieldsSpreadAcrossPartsWithinTheMessageBudgetAreParsed() throws IOException {
+        // 20 parts of 800 fields: each part is under its own limit of 1,000, the message under 16,384.
+        assertEquals(20, ((Multipart) MimeMessages.parse(stream(partsWithHeaders(20, 800, 10))).getBody()).getCount());
+    }
+
+    @Test
+    void headerFieldsSpreadAcrossPartsOverTheMessageBudgetAreRefused() {
+        // 21 parts of 800 fields: still under 1,000 in every part, 16,800 in all.
+        assertThrows(IOException.class, () -> MimeMessages.parse(stream(partsWithHeaders(21, 800, 10))));
+    }
+
+    @Test
+    void headerBytesSpreadAcrossPartsWithinTheMessageBudgetAreParsed() throws IOException {
+        // 4 parts of 270 fields of about 900 bytes: about 970 KB, under the 1 MB budget.
+        assertEquals(4, ((Multipart) MimeMessages.parse(stream(partsWithHeaders(4, 270, 890))).getBody()).getCount());
+    }
+
+    @Test
+    void headerBytesSpreadAcrossPartsOverTheMessageBudgetAreRefused() {
+        // 4 parts of 300 such fields: about 1.08 MB in all, with no part near its own limits.
+        assertThrows(IOException.class, () -> MimeMessages.parse(stream(partsWithHeaders(4, 300, 890))));
+    }
+
+    private static String partsWithHeaders(int parts, int fieldsPerPart, int valueLength) {
+        String field = "X-Pad: " + "a".repeat(valueLength) + "\r\n";
+        StringBuilder mime = new StringBuilder("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
+        for (int i = 0; i < parts; i++) {
+            mime.append("--b\r\n").append(field.repeat(fieldsPerPart)).append("Content-Type: text/plain\r\n\r\nx\r\n");
+        }
+        return mime.append("--b--\r\n").toString();
+    }
+
     private static String multipart(int parts) {
         StringBuilder mime = new StringBuilder("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
         for (int i = 0; i < parts; i++) {
