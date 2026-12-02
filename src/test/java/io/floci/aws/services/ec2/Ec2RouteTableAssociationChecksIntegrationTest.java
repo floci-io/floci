@@ -49,6 +49,24 @@ class Ec2RouteTableAssociationChecksIntegrationTest {
     }
 
     @Test
+    void crossVpcAssociationRefusalPrecedesDryRun() {
+        String vpcA = call(200, "CreateVpc", "CidrBlock", "10.205.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String vpcB = call(200, "CreateVpc", "CidrBlock", "10.206.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String subnetB = call(200, "CreateSubnet", "VpcId", vpcB, "CidrBlock", "10.206.1.0/24")
+                .getString("CreateSubnetResponse.subnet.subnetId");
+        String rtb = call(200, "CreateRouteTable", "VpcId", vpcA)
+                .getString("CreateRouteTableResponse.routeTable.routeTableId");
+
+        XmlPath err = call(400, "AssociateRouteTable", "RouteTableId", rtb, "SubnetId", subnetB, "DryRun", "true");
+        assertEquals("InvalidParameterValue", err.getString("Response.Errors.Error.Code"));
+        assertEquals("route table " + rtb + " and subnet " + subnetB + " belong to different networks",
+                err.getString("Response.Errors.Error.Message"));
+        // read back: the dry run created nothing
+        XmlPath rt = call(200, "DescribeRouteTables", "RouteTableId.1", rtb);
+        assertEquals("", rt.getString("DescribeRouteTablesResponse.routeTableSet.item.associationSet.item.subnetId"));
+    }
+
+    @Test
     void mainAssociationCannotBeDisassociated() {
         String vpc = call(200, "CreateVpc", "CidrBlock", "10.203.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
         String mainAssoc = call(200, "DescribeRouteTables", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpc,
