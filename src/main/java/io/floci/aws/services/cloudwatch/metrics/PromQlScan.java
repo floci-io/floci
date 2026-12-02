@@ -116,9 +116,12 @@ final class PromQlScan implements AutoCloseable {
     @FunctionalInterface
     interface SelectedPoint {
 
-        /** {@code first} is whether the series is selected for the first time. */
+        /**
+         * {@code first} is whether the series is selected for the first time; {@code histogram} is a histogram
+         * sample's stored histogram, not yet converted ({@link #convert}), null for a float sample.
+         */
         void point(SortedMap<String, String> labels, Fingerprint fingerprint, boolean first, long millis,
-                   double value);
+                   double value, PromQlSeries.StoredHistogram histogram);
     }
 
     private final Limits limits;
@@ -201,8 +204,15 @@ final class PromQlScan implements AutoCloseable {
             case PromQlValue.Vector vector -> computed(vector.samples());
             case PromQlValue.Matrix matrix -> {
                 long bytes = 0;
+                Set<PromQlHistogram> histograms = Collections.newSetFromMap(new IdentityHashMap<>());
                 for (PromQlValue.Series series : matrix.series()) {
-                    bytes += SERIES_BYTES + labelBytes(series.labels()) + (long) series.size() * SAMPLE_BYTES;
+                    bytes += SERIES_BYTES + labelBytes(series.labels()) + (long) series.samples() * SAMPLE_BYTES;
+                    for (PromQlHistogram histogram : series.histograms()) {
+                        // A histogram the steps carried on is one object, however many samples share it.
+                        if (histograms.add(histogram)) {
+                            bytes += histogram.bytes();
+                        }
+                    }
                 }
                 yield bytes;
             }
@@ -211,11 +221,15 @@ final class PromQlScan implements AutoCloseable {
         };
     }
 
-    /** About what samples a query computes take, with their labels. */
+    /** About what samples a query computes take, with their labels and histograms, each histogram object once. */
     static long computed(List<PromQlValue.Sample> samples) {
         long bytes = (long) samples.size() * COMPUTED_SAMPLE_BYTES;
+        Set<PromQlHistogram> histograms = Collections.newSetFromMap(new IdentityHashMap<>());
         for (PromQlValue.Sample sample : samples) {
             bytes += labelBytes(sample.labels());
+            if (sample.histogram() != null && histograms.add(sample.histogram())) {
+                bytes += sample.histogram().bytes();
+            }
         }
         return bytes;
     }
@@ -226,7 +240,7 @@ final class PromQlScan implements AutoCloseable {
      */
     void run(Iterable<byte[]> requests, String account, String region, List<PromQlSelector> selectors, long from,
              long to, SelectedPoint selected) {
-        PromQlSeries.forEachPoint(requests, account, region, (labels, millis, value) -> {
+        PromQlSeries.forEachPoint(requests, account, region, (labels, millis, value, histogram) -> {
             work();
             if (millis < from || millis > to) {
                 return;
@@ -234,9 +248,26 @@ final class PromQlScan implements AutoCloseable {
             Fingerprint fingerprint = fingerprint(labels);
             if (selects(selectors, labels, fingerprint)) {
                 boolean first = count(fingerprint, millis);
-                selected.point(labels, fingerprint, first, millis, value);
+                selected.point(labels, fingerprint, first, millis, value, histogram);
             }
         });
+    }
+
+    /** About what converting a stored histogram takes for each of its bucket counts: their copies as it converts. */
+    static final long CONVERSION_BYTES_PER_BUCKET = 32;
+
+    /**
+     * A stored histogram the query keeps, converted once what the conversion takes is held, and given back as it
+     * ends; null when the point carries no sample.
+     */
+    PromQlHistogram convert(PromQlSeries.StoredHistogram stored) {
+        long bytes = CONVERSION_BYTES_PER_BUCKET * stored.buckets();
+        hold(0, bytes);
+        try {
+            return stored.convert();
+        } finally {
+            release(0, bytes);
+        }
     }
 
     /**

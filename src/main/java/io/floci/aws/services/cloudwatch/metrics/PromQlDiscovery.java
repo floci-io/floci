@@ -94,7 +94,7 @@ public class PromQlDiscovery {
         // Closed, so the scan gives back what its bookkeeping held.
         try (PromQlScan scan = new PromQlScan(limits)) {
             scan.run(metrics.eachRequest(region), requestContext.getAccountId(), region, selectors, from, to,
-                    (labels, fingerprint, first, millis, value) -> {
+                    (labels, fingerprint, first, millis, value, histogram) -> {
                         if (first) {
                             selected.accept(labels);
                         }

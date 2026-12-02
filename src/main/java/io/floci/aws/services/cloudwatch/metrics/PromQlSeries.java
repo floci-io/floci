@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -43,6 +44,10 @@ import static io.floci.aws.services.cloudwatch.metrics.OtlpMetricsValidation.get
 final class PromQlSeries {
 
     static final String NAME = "__name__";
+    /** The label the guide's "Querying histogram metrics" reads a histogram from: {@code histogram}. */
+    static final String TYPE = "__type__";
+    /** A histogram's aggregation temporality, {@code cumulative} or {@code delta}, as the guide labels it. */
+    static final String TEMPORALITY = "__temporality__";
     static final String ACCOUNT = "@aws.account";
     static final String REGION = "@aws.region";
     static final String RESOURCE = "@resource.";
@@ -65,10 +70,24 @@ final class PromQlSeries {
     private PromQlSeries() {
     }
 
-    /** A data point of a stored request: the labels of its series, its time in milliseconds and its value. */
+    /**
+     * A data point of a stored request: the labels of its series, its time in milliseconds and its value, or, for a
+     * histogram sample, its stored histogram, converted only by a reader that keeps it.
+     */
     @FunctionalInterface
     interface PointVisitor {
-        void point(SortedMap<String, String> labels, long millis, double value);
+        void point(SortedMap<String, String> labels, long millis, double value, StoredHistogram histogram);
+    }
+
+    /**
+     * A stored exponential histogram data point not yet converted: how many bucket counts it stores, which its
+     * conversion takes memory for, and the conversion, null when the point carries no sample.
+     */
+    interface StoredHistogram {
+
+        int buckets();
+
+        PromQlHistogram convert();
     }
 
     /**
@@ -98,8 +117,9 @@ final class PromQlSeries {
 
     /**
      * Visits each data point the stored OTLP export requests of an account in a Region carry, a request at a time, with
-     * the labels of its series. A gauge's or a sum's number data points are read; a data point flagged as having no
-     * recorded value carries no sample.
+     * the labels of its series. A gauge's or a sum's number data points are read as float samples, an exponential
+     * histogram's data points as histogram samples; a data point flagged as having no recorded value carries no
+     * sample.
      */
     static void forEachPoint(Iterable<byte[]> requests, String account, String region, PointVisitor visitor) {
         OtlpMetricsDecoder decoder = new OtlpMetricsDecoder();
@@ -143,6 +163,9 @@ final class PromQlSeries {
             points = OtlpDescriptors.GAUGE_DATA_POINTS;
         } else if (data == OtlpDescriptors.SUM_FIELD) {
             points = OtlpDescriptors.SUM_DATA_POINTS;
+        } else if (data == OtlpDescriptors.EXPONENTIAL_HISTOGRAM_FIELD) {
+            readExponentialHistogram(name, (DynamicMessage) metric.getField(data), scopeLabels, visitor);
+            return;
         } else {
             return;
         }
@@ -154,15 +177,104 @@ final class PromQlSeries {
             if (value == null) {
                 continue;
             }
-            SortedMap<String, String> labels = new TreeMap<>();
-            putAttributes(labels, "", getList(point, OtlpDescriptors.NUMBER_POINT_ATTRIBUTES));
-            labels.keySet().removeIf(key -> !isDatapointAttribute(key));
-            labels.putAll(scopeLabels);
-            put(labels, NAME, name);
+            SortedMap<String, String> labels =
+                    labels(point, OtlpDescriptors.NUMBER_POINT_ATTRIBUTES, scopeLabels, name);
             long millis = Math.floorDiv((Long) point.getField(OtlpDescriptors.NUMBER_POINT_TIME_UNIX_NANO),
                     NANOS_PER_MILLI);
-            visitor.point(labels, millis, value);
+            visitor.point(labels, millis, value, null);
         }
+    }
+
+    /**
+     * An exponential histogram's data points as native histograms, as Prometheus's OTLP translator converts them
+     * ({@link PromQlHistogram#fromOtlpExponential}), each series labelled {@code __type__="histogram"} and with its
+     * {@code __temporality__}. A data point whose scale Prometheus refuses carries no sample.
+     */
+    private static void readExponentialHistogram(String name, DynamicMessage histogram,
+                                                 Map<String, String> scopeLabels, PointVisitor visitor) {
+        String temporality = switch (((EnumValueDescriptor) histogram.getField(
+                OtlpDescriptors.EXP_HISTOGRAM_TEMPORALITY)).getNumber()) {
+            case 1 -> "delta";
+            case 2 -> "cumulative";
+            default -> null;
+        };
+        for (DynamicMessage point : getList(histogram, OtlpDescriptors.EXPONENTIAL_HISTOGRAM_DATA_POINTS)) {
+            if ((((Integer) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_FLAGS)) & FLAG_NO_RECORDED_VALUE) != 0) {
+                continue;
+            }
+            SortedMap<String, String> labels =
+                    labels(point, OtlpDescriptors.EXP_HISTOGRAM_POINT_ATTRIBUTES, scopeLabels, name);
+            labels.put(TYPE, "histogram");
+            put(labels, TEMPORALITY, temporality);
+            long millis = Math.floorDiv((Long) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_TIME_UNIX_NANO),
+                    NANOS_PER_MILLI);
+            visitor.point(labels, millis, 0, stored(name, point));
+        }
+    }
+
+    /** A stored exponential histogram point, converted when a reader keeps it. */
+    private static StoredHistogram stored(String name, DynamicMessage point) {
+        DynamicMessage positive = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_POSITIVE);
+        DynamicMessage negative = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_NEGATIVE);
+        int buckets = positive.getRepeatedFieldCount(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS)
+                + negative.getRepeatedFieldCount(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS);
+        return new StoredHistogram() {
+
+            @Override
+            public int buckets() {
+                return buckets;
+            }
+
+            @Override
+            public PromQlHistogram convert() {
+                try {
+                    return exponentialSample(point);
+                } catch (RuntimeException e) {
+                    // A stored point that fails to convert has no sample, rather than failing the query reading it.
+                    LOG.warnv(e, "Skipping a stored exponential histogram data point of {0} that does not convert",
+                            name);
+                    return null;
+                }
+            }
+        };
+    }
+
+    private static PromQlHistogram exponentialSample(DynamicMessage point) {
+        DynamicMessage positive = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_POSITIVE);
+        DynamicMessage negative = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_NEGATIVE);
+        return PromQlHistogram.fromOtlpExponential(
+                (Integer) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SCALE),
+                unsigned((Long) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_ZERO_COUNT)),
+                unsigned((Long) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_COUNT)),
+                (Double) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SUM),
+                (Integer) positive.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET), counts(positive),
+                (Integer) negative.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET), counts(negative));
+    }
+
+    /** A data point's series labels: its attributes, the labels of its scope and resource, and the metric name. */
+    private static SortedMap<String, String> labels(DynamicMessage point, FieldDescriptor attributes,
+                                                    Map<String, String> scopeLabels, String name) {
+        SortedMap<String, String> labels = new TreeMap<>();
+        putAttributes(labels, "", getList(point, attributes));
+        labels.keySet().removeIf(key -> !isDatapointAttribute(key));
+        labels.putAll(scopeLabels);
+        put(labels, NAME, name);
+        return labels;
+    }
+
+    private static long[] counts(DynamicMessage buckets) {
+        @SuppressWarnings("unchecked")
+        List<Long> counts = (List<Long>) buckets.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS);
+        long[] result = new long[counts.size()];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = counts.get(i);
+        }
+        return result;
+    }
+
+    /** An OTLP unsigned 64-bit count, one past a long's range read as itself. */
+    private static double unsigned(long value) {
+        return value >= 0 ? value : value + 0x1p64;
     }
 
     private static Double numberValue(DynamicMessage point) {

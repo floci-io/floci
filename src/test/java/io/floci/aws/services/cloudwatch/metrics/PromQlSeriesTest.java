@@ -7,6 +7,9 @@ import io.opentelemetry.proto.common.v1.ArrayValue;
 import io.opentelemetry.proto.common.v1.InstrumentationScope;
 import io.opentelemetry.proto.common.v1.KeyValue;
 import io.opentelemetry.proto.common.v1.KeyValueList;
+import io.opentelemetry.proto.metrics.v1.AggregationTemporality;
+import io.opentelemetry.proto.metrics.v1.ExponentialHistogram;
+import io.opentelemetry.proto.metrics.v1.ExponentialHistogramDataPoint;
 import io.opentelemetry.proto.metrics.v1.Gauge;
 import io.opentelemetry.proto.metrics.v1.Histogram;
 import io.opentelemetry.proto.metrics.v1.HistogramDataPoint;
@@ -152,12 +155,47 @@ class PromQlSeriesTest {
         assertEquals(Map.of(MILLIS + 1000, 8.0), series.values().iterator().next());
     }
 
+    @Test
+    void anExponentialHistogramIsReadAsNativeHistogramsLabelledWithItsTypeAndTemporality() {
+        Metric latency = Metric.newBuilder().setName("latency").setExponentialHistogram(ExponentialHistogram
+                .newBuilder().setAggregationTemporality(AggregationTemporality.AGGREGATION_TEMPORALITY_DELTA)
+                .addDataPoints(exponential(MILLIS, 0, 4).setPositive(ExponentialHistogramDataPoint.Buckets
+                        .newBuilder().setOffset(0).addBucketCounts(1).addBucketCounts(3)))
+                // Prometheus refuses a scale below -4, and a point flagged as having no recorded value has none.
+                .addDataPoints(exponential(MILLIS + 1000, -5, 1))
+                .addDataPoints(exponential(MILLIS + 2000, 0, 1).setFlags(1)))
+                .build();
+        Map<SortedMap<String, String>, List<String>> read = new LinkedHashMap<>();
+        PromQlSeries.forEachPoint(List.of(request(ResourceMetrics.newBuilder().addScopeMetrics(
+                        ScopeMetrics.newBuilder().addMetrics(latency))).toByteArray()), "111111111111", "eu-west-1",
+                (labels, millis, value, histogram) -> {
+                    // A point whose conversion Prometheus refuses has no sample.
+                    PromQlHistogram converted = histogram.convert();
+                    if (converted != null) {
+                        read.computeIfAbsent(labels, key -> new ArrayList<>()).add(millis + " " + converted);
+                    }
+                });
+
+        assertEquals(1, read.size());
+        SortedMap<String, String> labels = read.keySet().iterator().next();
+        assertEquals("histogram", labels.get("__type__"));
+        assertEquals("delta", labels.get("__temporality__"));
+        assertEquals("latency", labels.get("__name__"));
+        assertEquals(List.of(MILLIS + " {count:4, sum:6, (1,2]:1, (2,4]:3}"), read.get(labels));
+    }
+
+    private static ExponentialHistogramDataPoint.Builder exponential(long millis, int scale, long count) {
+        return ExponentialHistogramDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L).setScale(scale)
+                .setCount(count).setSum(6);
+    }
+
     /** Each series' samples, as the stored requests' data points give them. */
     private static Map<SortedMap<String, String>, Map<Long, Double>> read(String account, String region,
                                                                          byte[]... requests) {
         Map<SortedMap<String, String>, Map<Long, Double>> series = new LinkedHashMap<>();
         PromQlSeries.forEachPoint(List.of(requests), account, region,
-                (labels, millis, value) -> series.computeIfAbsent(labels, key -> new TreeMap<>()).put(millis, value));
+                (labels, millis, value, histogram) -> series.computeIfAbsent(labels, key -> new TreeMap<>())
+                        .put(millis, value));
         return series;
     }
 

@@ -53,13 +53,8 @@ final class PromQlResponses {
                 json.writeObjectPropertyStart("data");
                 writeValue(json, result.value(), result.millis());
                 json.writeEndObject();
-                if (!result.warnings().isEmpty()) {
-                    json.writeArrayPropertyStart("warnings");
-                    for (String warning : result.warnings()) {
-                        json.writeString(warning);
-                    }
-                    json.writeEndArray();
-                }
+                writeStrings(json, "warnings", result.warnings());
+                writeStrings(json, "infos", result.infos());
                 json.writeEndObject();
             }
         };
@@ -71,7 +66,7 @@ final class PromQlResponses {
             case PromQlValue.Scalar scalar -> {
                 json.writeStringProperty("resultType", "scalar");
                 json.writeName("result");
-                writePoint(json, millis, PromQlCalls.format(scalar.value()));
+                writePoint(json, millis, PromQlCalls.formatJson(scalar.value()));
             }
             case PromQlValue.Text text -> {
                 json.writeStringProperty("resultType", "string");
@@ -84,8 +79,13 @@ final class PromQlResponses {
                 for (PromQlValue.Sample sample : vector.samples()) {
                     json.writeStartObject();
                     writeMetric(json, sample.labels());
-                    json.writeName("value");
-                    writePoint(json, millis, PromQlCalls.format(sample.value()));
+                    if (sample.histogram() != null) {
+                        json.writeName("histogram");
+                        writeHistogramPoint(json, millis, sample.histogram());
+                    } else {
+                        json.writeName("value");
+                        writePoint(json, millis, PromQlCalls.formatJson(sample.value()));
+                    }
                     json.writeEndObject();
                 }
                 json.writeEndArray();
@@ -96,11 +96,22 @@ final class PromQlResponses {
                 for (PromQlValue.Series series : matrix.series()) {
                     json.writeStartObject();
                     writeMetric(json, series.labels());
-                    json.writeArrayPropertyStart("values");
-                    for (int i = 0; i < series.size(); i++) {
-                        writePoint(json, series.millis()[i], PromQlCalls.format(series.values()[i]));
+                    // A series' float samples under values and its histogram samples under histograms, each only
+                    // when it has some, as Prometheus writes a series.
+                    if (series.size() > 0) {
+                        json.writeArrayPropertyStart("values");
+                        for (int i = 0; i < series.size(); i++) {
+                            writePoint(json, series.millis()[i], PromQlCalls.formatJson(series.values()[i]));
+                        }
+                        json.writeEndArray();
                     }
-                    json.writeEndArray();
+                    if (series.histograms().length > 0) {
+                        json.writeArrayPropertyStart("histograms");
+                        for (int i = 0; i < series.histograms().length; i++) {
+                            writeHistogramPoint(json, series.histogramMillis()[i], series.histograms()[i]);
+                        }
+                        json.writeEndArray();
+                    }
                     json.writeEndObject();
                 }
                 json.writeEndArray();
@@ -114,6 +125,46 @@ final class PromQlResponses {
             json.writeStringProperty(label.getKey(), label.getValue());
         }
         json.writeEndObject();
+    }
+
+    private static void writeStrings(JsonGenerator json, String name, List<String> values) {
+        if (!values.isEmpty()) {
+            json.writeArrayPropertyStart(name);
+            for (String value : values) {
+                json.writeString(value);
+            }
+            json.writeEndArray();
+        }
+    }
+
+    /**
+     * A histogram sample as Prometheus's API writes one: {@code [time, {"count": ..., "sum": ..., "buckets": [[rule,
+     * lower, upper, count], ...]}]}, its buckets with a count lowest first and no buckets field without any.
+     */
+    private static void writeHistogramPoint(JsonGenerator json, long millis, PromQlHistogram histogram) {
+        json.writeStartArray();
+        json.writeNumber(seconds(millis));
+        json.writeStartObject();
+        json.writeStringProperty("count", PromQlCalls.formatJson(histogram.count()));
+        json.writeStringProperty("sum", PromQlCalls.formatJson(histogram.sum()));
+        boolean[] started = {false};
+        histogram.forEachBucket((rule, lower, upper, count) -> {
+            if (!started[0]) {
+                json.writeArrayPropertyStart("buckets");
+                started[0] = true;
+            }
+            json.writeStartArray();
+            json.writeNumber(rule);
+            json.writeString(PromQlCalls.formatJson(lower));
+            json.writeString(PromQlCalls.formatJson(upper));
+            json.writeString(PromQlCalls.formatJson(count));
+            json.writeEndArray();
+        });
+        if (started[0]) {
+            json.writeEndArray();
+        }
+        json.writeEndObject();
+        json.writeEndArray();
     }
 
     private static void writePoint(JsonGenerator json, long millis, String value) {

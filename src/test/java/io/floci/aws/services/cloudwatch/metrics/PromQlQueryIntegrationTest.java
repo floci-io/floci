@@ -209,6 +209,37 @@ class PromQlQueryIntegrationTest {
         }
     }
 
+    @Test
+    void aHistogramIsAnsweredAsPrometheusWritesOne() {
+        String latency = "http.server.request.duration." + UUID.randomUUID().toString().replace("-", "");
+        String json = """
+                {"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"%s","exponentialHistogram":{
+                "aggregationTemporality":2,"dataPoints":[{"timeUnixNano":"%d","count":"4","sum":6,"scale":0,
+                "positive":{"offset":0,"bucketCounts":["1","3"]}}]}}]}]}]}
+                """.formatted(latency, seconds * 1_000_000_000L);
+        given().filter(SIGNER).contentType("application/json").body(json).post("/v1/metrics").then().statusCode(200);
+        String histogram = "{\"count\":\"4\",\"sum\":\"6\",\"buckets\":[[0,\"1\",\"2\",\"1\"],[0,\"2\",\"4\",\"3\"]]}";
+
+        signed().queryParam("query", "{\"" + latency + "\"}").queryParam("time", seconds)
+                .get("/api/v1/query")
+                .then().statusCode(200)
+                .body("data.result[0].metric.__type__", equalTo("histogram"))
+                .body("data.result[0].metric.__temporality__", equalTo("cumulative"))
+                .body("data.result[0].value", nullValue())
+                .body(containsString("\"histogram\":[" + seconds + ".000," + histogram + "]"));
+        signed().queryParam("query", "{\"" + latency + "\"}").queryParam("start", seconds)
+                .queryParam("end", seconds).queryParam("step", 60)
+                .get("/api/v1/query_range")
+                .then().statusCode(200)
+                .body("data.result[0].values", nullValue())
+                .body(containsString("\"histograms\":[[" + seconds + ".000," + histogram + "]]"));
+        signed().queryParam("query", "max({\"" + latency + "\"})").queryParam("time", seconds)
+                .get("/api/v1/query")
+                .then().statusCode(200)
+                .body("data.result", empty())
+                .body("infos", equalTo(List.of("PromQL info: ignored histogram in max aggregation (1:5)")));
+    }
+
     private static RequestSpecification signed() {
         return given().filter(SIGNER);
     }
