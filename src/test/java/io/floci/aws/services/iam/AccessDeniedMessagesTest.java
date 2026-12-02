@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -10,6 +9,7 @@ import io.floci.aws.services.iam.IamService.HeldPolicies;
 import io.floci.aws.services.iam.IamService.HeldPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +26,7 @@ class AccessDeniedMessagesTest {
     private static final String NO_IDENTITY_ALLOW =
             "because no identity-based policy allows the lambda:PassNetworkConnector action";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
 
     @Test
     void eachPolicyTypeIsWordedAsAwsWordsIt() {

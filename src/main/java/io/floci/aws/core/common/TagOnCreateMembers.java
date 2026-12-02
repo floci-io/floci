@@ -1,7 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,7 +31,7 @@ final class TagOnCreateMembers {
 
     static final String RESOURCE_NAME = "aws/iam-tag-on-create.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     /**
      * A member of a request that carries tags: a list of tag structures, whose key and value members are
@@ -104,7 +105,7 @@ final class TagOnCreateMembers {
                 for (JsonNode member : entry.path("tags")) {
                     members.add(member(operation.getKey(), member));
                 }
-                entries.put(operation.getKey(), new Entry(entry.path("tagging").get(0).asText(),
+                entries.put(operation.getKey(), new Entry(entry.path("tagging").get(0).asString(),
                         entry.path("createAction").asBoolean(false), entry.path("requestTags").asBoolean(false),
                         List.copyOf(members)));
             } else {
@@ -115,11 +116,11 @@ final class TagOnCreateMembers {
         document.path("resourceArns").properties().forEach(namespace -> {
             Map<String, String> types = new LinkedHashMap<>();
             namespace.getValue().properties().forEach(type -> {
-                if (!type.getValue().asText("").startsWith("arn:${Partition}:")) {
+                if (!type.getValue().asString("").startsWith("arn:${Partition}:")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
                             + type.getKey() + " no ARN");
                 }
-                types.put(type.getKey(), type.getValue().asText());
+                types.put(type.getKey(), type.getValue().asString());
             });
             resourceArns.put(namespace.getKey(), Map.copyOf(types));
         });
@@ -133,15 +134,15 @@ final class TagOnCreateMembers {
         return new Table(Map.copyOf(entries), Set.copyOf(byHand), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
-                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNode::asText).toList()),
+                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNode::asString).toList()),
                 Map.copyOf(resourceArns));
     }
 
     private static Member member(String operation, JsonNode member) {
-        String path = member.path("member").asText("");
+        String path = member.path("member").asString("");
         List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
-        String key = member.hasNonNull("key") ? member.get("key").asText() : null;
-        String value = member.hasNonNull("value") ? member.get("value").asText() : null;
+        String key = member.hasNonNull("key") ? member.get("key").asString() : null;
+        String value = member.hasNonNull("value") ? member.get("value").asString() : null;
         PassedRoleMembers.Into last = steps == null ? null : steps.getLast().into();
         if (last != PassedRoleMembers.Into.LIST && last != PassedRoleMembers.Into.MAP
                 || (last == PassedRoleMembers.Into.LIST) != (key != null && value != null)) {
@@ -149,12 +150,12 @@ final class TagOnCreateMembers {
                     + ", which is no path to a tag list or map");
         }
         List<PassedRoleMembers.Step> querySteps = member.hasNonNull("query")
-                ? PassedRoleMembers.steps(member.get("query").asText()) : steps;
+                ? PassedRoleMembers.steps(member.get("query").asString()) : steps;
         if (querySteps == null || querySteps.getLast().into() != last) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + " from a form by no path to a tag list or map");
         }
-        String resourceType = member.hasNonNull("resourceType") ? member.get("resourceType").asText() : null;
+        String resourceType = member.hasNonNull("resourceType") ? member.get("resourceType").asString() : null;
         if (resourceType != null && (steps.size() < 2 || steps.getFirst().into() != PassedRoleMembers.Into.LIST)) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + " by resource type, though they are no list of tag specifications");

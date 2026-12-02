@@ -1,13 +1,5 @@
 package io.floci.aws.services.sqs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -36,6 +28,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -517,7 +516,7 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    private static final ObjectMapper MIGRATION_MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+    private static final ObjectMapper MIGRATION_MAPPER = new JsonMapper();
 
     /** Whether two stored values hold the same data, compared as the storage layer serializes them. */
     private static boolean sameValue(Object a, Object b) {
@@ -1265,7 +1264,7 @@ public class SqsService implements Resettable, ResourceProvider {
     }
 
     private static final ObjectMapper REDRIVE_POLICY_MAPPER =
-            new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            new JsonMapper();
 
     /**
      * AWS stores RedrivePolicy and RedriveAllowPolicy as compact JSON, so a document sent with
@@ -1289,7 +1288,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     continue;
                 }
                 compact = REDRIVE_POLICY_MAPPER.writeValueAsString(document);
-            } catch (JsonProcessingException ignored) {
+            } catch (JacksonException ignored) {
                 continue;
             }
             if (!compact.equals(value)) {
@@ -1631,10 +1630,10 @@ public class SqsService implements Resettable, ResourceProvider {
         }
         RedrivePolicy parsed;
         try {
-            JsonNode rp = new ObjectMapper().readTree(rawPolicy);
+            JsonNode rp = new JsonMapper().readTree(rawPolicy);
             parsed = new RedrivePolicy(rawPolicy,
                     rp.has("maxReceiveCount") ? rp.get("maxReceiveCount").asInt() : -1,
-                    rp.has("deadLetterTargetArn") ? rp.get("deadLetterTargetArn").asText() : null
+                    rp.has("deadLetterTargetArn") ? rp.get("deadLetterTargetArn").asString() : null
             );
         } catch (Exception e) {
             LOG.warnv("Failed to parse RedrivePolicy for queue {0}", queue.getQueueUrl());
@@ -2129,9 +2128,9 @@ public class SqsService implements Resettable, ResourceProvider {
             return null;
         }
         try {
-            JsonNode policy = new ObjectMapper().readTree(raw);
+            JsonNode policy = new JsonMapper().readTree(raw);
             JsonNode dlqArn = policy.get("deadLetterTargetArn");
-            return dlqArn != null && !dlqArn.isNull() ? dlqArn.asText() : null;
+            return dlqArn != null && !dlqArn.isNull() ? dlqArn.asString() : null;
         } catch (Exception e) {
             return null;
         }
@@ -2211,7 +2210,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 .map(Queue::getTags).filter(Objects::nonNull).orElse(Map.of());
     }
 
-    private static final ObjectMapper POLICY_MAPPER = new ObjectMapper();
+    private static final ObjectMapper POLICY_MAPPER = new JsonMapper();
 
     public void addPermission(String queueUrl, String label, List<String> awsAccountIds,
                               List<String> actionNames, String region) {
@@ -2236,7 +2235,7 @@ public class SqsService implements Resettable, ResourceProvider {
         ArrayNode statements = ensureStatementArray(policy);
 
         for (JsonNode stmt : statements) {
-            if (label.equals(stmt.path("Sid").asText(null))) {
+            if (label.equals(stmt.path("Sid").asString(null))) {
                 throw new AwsException("InvalidParameterValue",
                         "Value " + label + " for parameter Label is invalid. " +
                                 "Reason: Already exists.", 400);
@@ -2279,7 +2278,7 @@ public class SqsService implements Resettable, ResourceProvider {
 
         int removeIndex = -1;
         for (int i = 0; i < statements.size(); i++) {
-            if (label.equals(statements.get(i).path("Sid").asText(null))) {
+            if (label.equals(statements.get(i).path("Sid").asString(null))) {
                 removeIndex = i;
                 break;
             }

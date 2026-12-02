@@ -1,7 +1,5 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -13,6 +11,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,7 @@ class EcrScanningConfigurationTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private EcrService service;
     private EcrRegistryManager registry;
     private EcrJsonHandler handler;
@@ -51,12 +52,12 @@ class EcrScanningConfigurationTest {
 
         JsonNode configs = response.path("scanningConfigurations");
         assertEquals(2, configs.size());
-        assertEquals("scan-on", configs.get(0).path("repositoryName").asText());
+        assertEquals("scan-on", configs.get(0).path("repositoryName").asString());
         assertTrue(configs.get(0).path("scanOnPush").asBoolean());
-        assertEquals("SCAN_ON_PUSH", configs.get(0).path("scanFrequency").asText());
-        assertEquals("scan-off", configs.get(1).path("repositoryName").asText());
+        assertEquals("SCAN_ON_PUSH", configs.get(0).path("scanFrequency").asString());
+        assertEquals("scan-off", configs.get(1).path("repositoryName").asString());
         assertFalse(configs.get(1).path("scanOnPush").asBoolean());
-        assertEquals("MANUAL", configs.get(1).path("scanFrequency").asText());
+        assertEquals("MANUAL", configs.get(1).path("scanFrequency").asString());
         assertTrue(configs.get(0).path("appliedScanFilters").isEmpty());
         JsonNode failures = response.path("failures");
         assertEquals(1, failures.size());
@@ -129,8 +130,8 @@ class EcrScanningConfigurationTest {
     }
 
     private static void assertFailure(JsonNode failure, String name) {
-        assertEquals(name, failure.path("repositoryName").asText());
-        assertEquals("REPOSITORY_NOT_FOUND", failure.path("failureCode").asText());
-        assertTrue(failure.path("failureReason").asText().contains(name));
+        assertEquals(name, failure.path("repositoryName").asString());
+        assertEquals("REPOSITORY_NOT_FOUND", failure.path("failureCode").asString());
+        assertTrue(failure.path("failureReason").asString().contains(name));
     }
 }

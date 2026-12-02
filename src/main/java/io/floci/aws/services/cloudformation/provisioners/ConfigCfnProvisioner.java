@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -15,6 +13,9 @@ import io.floci.aws.services.configservice.model.SourceDetail;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,7 +25,7 @@ import java.util.Set;
 public class ConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(ConfigCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String CONFIG_RULE = "AWS::Config::ConfigRule";
 
     private final AwsConfigService configService;
@@ -128,19 +129,19 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         List<String> values = new ArrayList<>();
-        nodes.forEach(node -> values.add(node.asText()));
+        nodes.forEach(node -> values.add(node.asString()));
         return values;
     }
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private String inputParameters(JsonNode node) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
-        return node.isTextual() ? node.asText() : node.toString();
+        return node.isString() ? node.asString() : node.toString();
     }
 }

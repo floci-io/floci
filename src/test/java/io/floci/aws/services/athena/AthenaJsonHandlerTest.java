@@ -1,8 +1,9 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -18,7 +19,7 @@ import static org.mockito.Mockito.when;
 /** A request's list members reach the service as the strings they hold, in order, and as none when absent. */
 class AthenaJsonHandlerTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private AthenaService athenaService;
     private AthenaJsonHandler handler;
 

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -12,6 +11,7 @@ import io.floci.aws.services.organizations.model.OrganizationalUnit;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -295,9 +295,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : tagsNode) {
-            String key = tag.path("Key").asText(null);
+            String key = tag.path("Key").asString(null);
             if (key != null && !key.isBlank()) {
-                tags.put(key, tag.path("Value").asText(""));
+                tags.put(key, tag.path("Value").asString(""));
             }
         }
         return tags;

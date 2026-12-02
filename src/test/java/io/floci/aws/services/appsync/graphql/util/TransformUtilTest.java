@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql.util;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TransformUtilTest {
 
-    private final TransformUtil transform = new TransformUtil(new ObjectMapper());
+    private final TransformUtil transform = new TransformUtil(new JsonMapper());
 
     @Test
     void toDynamoDBFilterExpression_null() {

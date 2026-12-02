@@ -1,9 +1,5 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -23,6 +19,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -270,7 +270,7 @@ public class LambdaNetworkConnectorsController {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private List<String> stringList(JsonNode node) {
@@ -278,7 +278,7 @@ public class LambdaNetworkConnectorsController {
             return null;
         }
         List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(item.asText()));
+        node.forEach(item -> out.add(item.asString()));
         return out;
     }
 }

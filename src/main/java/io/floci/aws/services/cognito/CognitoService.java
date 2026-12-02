@@ -1,10 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -64,10 +59,15 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URLEncoder;
@@ -139,7 +139,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final String UNCONFIGURED_CLOUDFRONT_DOMAIN_SUFFIX = null;
 
     private static final Logger LOG = Logger.getLogger(CognitoService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     /** The scope of every access token from an API sign-in such as InitiateAuth, and what the user's own operations need. */
     private static final String USER_ADMIN_SCOPE = "aws.cognito.signin.user.admin";
     private static final List<String> API_SIGN_IN_SCOPES = List.of(USER_ADMIN_SCOPE);
@@ -3097,8 +3097,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private boolean hasLinkedIdentity(CognitoUser user, String providerName, String userId) {
         for (JsonNode identity : readIdentities(user)) {
-            if (providerName.equals(identity.path("providerName").asText())
-                    && userId.equals(identity.path("userId").asText())) {
+            if (providerName.equals(identity.path("providerName").asString())
+                    && userId.equals(identity.path("userId").asString())) {
                 return true;
             }
         }
@@ -3113,7 +3113,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     return stored;
                 }
                 LOG.warnv("Discarding non-array identities attribute for user {0}", user.getUsername());
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv(e, "Discarding malformed identities attribute for user {0}", user.getUsername());
             }
         }
@@ -3195,8 +3195,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         ArrayNode reconciled = MAPPER.createArrayNode();
         long dateCreated = System.currentTimeMillis();
         for (JsonNode identity : identities) {
-            if (provider.getProviderName().equals(identity.path("providerName").asText())
-                    && subject.equals(identity.path("userId").asText())) {
+            if (provider.getProviderName().equals(identity.path("providerName").asString())
+                    && subject.equals(identity.path("userId").asString())) {
                 if (identity.has("dateCreated") && identity.path("dateCreated").isIntegralNumber()) {
                     dateCreated = identity.path("dateCreated").asLong();
                 }
@@ -5370,7 +5370,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static String encodeJsonBase64Url(Map<String, Object> claims) {
         try {
             return Base64Url.encode(MAPPER.writeValueAsBytes(claims));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Failed to serialize JWT claims", e);
         }
     }
@@ -6343,8 +6343,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         JsonNode header = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[0]));
         JsonNode claims = MAPPER.readTree(Base64.getUrlDecoder().decode(parts[1]));
-        if (!"RS256".equals(header.path("alg").asText())
-                || !"JWT".equalsIgnoreCase(header.path("typ").asText())) {
+        if (!"RS256".equals(header.path("alg").asString())
+                || !"JWT".equalsIgnoreCase(header.path("typ").asString())) {
             throw new IllegalArgumentException("unsupported JWT algorithm");
         }
         String issuer = textClaim(claims, "iss");
@@ -6366,7 +6366,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private static String textClaim(JsonNode claims, String name) {
         JsonNode value = claims.path(name);
-        return value.isTextual() && !value.asText().isBlank() ? value.asText() : null;
+        return value.isString() && !value.asString().isBlank() ? value.asString() : null;
     }
 
     private static long requiredNumericClaim(JsonNode claims, String name) {

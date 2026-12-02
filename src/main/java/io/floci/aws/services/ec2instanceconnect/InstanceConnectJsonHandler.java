@@ -1,8 +1,5 @@
 package io.floci.aws.services.ec2instanceconnect;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -11,6 +8,9 @@ import io.floci.aws.services.iam.RequestCallerResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.Set;
@@ -78,7 +78,7 @@ public class InstanceConnectJsonHandler {
         String instanceId = required(request, "InstanceId");
         String osUser = required(request, "InstanceOSUser");
         String publicKey = required(request, "SSHPublicKey");
-        String zone = request.path("AvailabilityZone").asText(null);
+        String zone = request.path("AvailabilityZone").asString(null);
 
         if (instanceId.length() < 10 || instanceId.length() > 32 || !INSTANCE_ID.matcher(instanceId).matches()) {
             throw invalid("Invalid instance ID: " + instanceId);
@@ -136,10 +136,10 @@ public class InstanceConnectJsonHandler {
 
     private static String required(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || value.isNull() || value.asText().isEmpty()) {
+        if (value == null || value.isNull() || value.asString().isEmpty()) {
             throw invalid(field + " is required.");
         }
-        return value.asText();
+        return value.asString();
     }
 
     /** One OpenSSH public key line: a supported type, its base64 blob carrying the same type, RSA of 2048 bits or more. */

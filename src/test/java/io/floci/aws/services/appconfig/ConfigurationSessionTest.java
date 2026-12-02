@@ -1,15 +1,15 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ConfigurationSessionTest {
     @Test
     void legacySessionWithoutPollIntervalUsesAwsDefault() throws Exception {
-        ConfigurationSession session = new ObjectMapper().readValue(
+        ConfigurationSession session = new JsonMapper().readValue(
                 "{\"id\":\"legacy\",\"applicationId\":\"app\",\"environmentId\":\"env\",\"configurationProfileId\":\"profile\"}",
                 ConfigurationSession.class);
 

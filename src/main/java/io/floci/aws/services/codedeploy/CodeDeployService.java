@@ -1,9 +1,5 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -33,6 +29,10 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -92,7 +92,7 @@ public class CodeDeployService {
         this.ssmCommandService = ssmCommandService;
         this.ec2Service = ec2Service;
         this.mapper = mapper;
-        this.yamlMapper = new ObjectMapper(new YAMLFactory());
+        this.yamlMapper = new YAMLMapper();
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.hookCallbackTimeout = hookCallbackTimeout;
@@ -1118,27 +1118,27 @@ public class CodeDeployService {
         try {
             JsonNode root = yamlMapper.readTree(content);
             if (root.has("os")) {
-                info.os = root.get("os").asText("linux");
+                info.os = root.get("os").asString("linux");
             }
             JsonNode hooksNode = root.get("hooks");
             if (hooksNode != null && hooksNode.isObject()) {
-                hooksNode.fields().forEachRemaining(entry -> {
+                hooksNode.properties().iterator().forEachRemaining(entry -> {
                     String hookName = entry.getKey();
                     JsonNode steps = entry.getValue();
                     List<Map<String, Object>> stepList = new ArrayList<>();
                     if (steps.isArray()) {
                         steps.forEach(s -> {
                             Map<String, Object> step = new java.util.LinkedHashMap<>();
-                            if (s.has("location")) { step.put("location", s.get("location").asText()); }
+                            if (s.has("location")) { step.put("location", s.get("location").asString()); }
                             if (s.hasNonNull("timeout")) {
                                 JsonNode value = s.get("timeout");
                                 int timeout = value.asInt(0);
-                                if ((!value.isNumber() && !value.isTextual()) || timeout <= 0) {
+                                if ((!value.isNumber() && !value.isString()) || timeout <= 0) {
                                     throw new IllegalArgumentException("Invalid script timeout");
                                 }
                                 step.put("timeout", timeout);
                             }
-                            if (s.has("runas")) { step.put("runas", s.get("runas").asText("root")); }
+                            if (s.has("runas")) { step.put("runas", s.get("runas").asString("root")); }
                             stepList.add(step);
                         });
                     }
@@ -1255,22 +1255,22 @@ public class CodeDeployService {
             if (resources != null && resources.isArray() && !resources.isEmpty()) {
                 JsonNode firstResource = resources.get(0);
                 if (firstResource.isObject()) {
-                    JsonNode resourceNode = firstResource.fields().next().getValue();
+                    JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.functionName = props.path("Name").asText(null);
-                    info.aliasName = props.path("Alias").asText(null);
-                    info.currentVersion = props.path("CurrentVersion").asText(null);
-                    info.targetVersion = props.path("TargetVersion").asText(null);
+                    info.functionName = props.path("Name").asString(null);
+                    info.aliasName = props.path("Alias").asString(null);
+                    info.currentVersion = props.path("CurrentVersion").asString(null);
+                    info.targetVersion = props.path("TargetVersion").asString(null);
                 }
             }
             JsonNode hooks = root.get("Hooks");
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asText(null);
+                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asString(null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asText(null);
+                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asString(null);
                     }
                 }
             }
@@ -1306,12 +1306,12 @@ public class CodeDeployService {
             if (resources != null && resources.isArray() && !resources.isEmpty()) {
                 JsonNode firstResource = resources.get(0);
                 if (firstResource.isObject()) {
-                    JsonNode resourceNode = firstResource.fields().next().getValue();
+                    JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.taskDefinition = props.path("TaskDefinition").asText(null);
+                    info.taskDefinition = props.path("TaskDefinition").asString(null);
                     JsonNode lbInfo = props.path("LoadBalancerInfo");
                     if (!lbInfo.isMissingNode()) {
-                        info.containerName = lbInfo.path("ContainerName").asText(null);
+                        info.containerName = lbInfo.path("ContainerName").asString(null);
                         info.containerPort = lbInfo.path("ContainerPort").asInt(80);
                     }
                 }
@@ -1320,16 +1320,16 @@ public class CodeDeployService {
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeInstall")) {
-                        info.beforeInstall = hook.get("BeforeInstall").asText(null);
+                        info.beforeInstall = hook.get("BeforeInstall").asString(null);
                     }
                     if (hook.has("AfterInstall")) {
-                        info.afterInstall = hook.get("AfterInstall").asText(null);
+                        info.afterInstall = hook.get("AfterInstall").asString(null);
                     }
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asText(null);
+                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asString(null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asText(null);
+                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asString(null);
                     }
                 }
             }

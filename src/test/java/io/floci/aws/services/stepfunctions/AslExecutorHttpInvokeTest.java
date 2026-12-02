@@ -1,7 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -11,10 +9,9 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.quarkus.logging.Log;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.mutiny.Uni;
-import io.vertx.core.json.JsonObject;
 import io.vertx.core.MultiMap;
+import io.vertx.core.json.JsonObject;
 import io.vertx.mutiny.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.mutiny.core.http.HttpServer;
 import io.vertx.mutiny.core.http.HttpServerRequest;
 import io.vertx.mutiny.ext.web.Router;
@@ -26,6 +23,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -53,7 +53,7 @@ class AslExecutorHttpInvokeTest {
             "arn:aws:events:%s:%s:connection/missing/11111111-1111-1111-1111-111111111111"
                     .formatted(REGION, ACCOUNT);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private final List<RecordedRequest> receivedRequests = new CopyOnWriteArrayList<>();
     private final List<String> connectionNames = new ArrayList<>();
 
@@ -296,7 +296,7 @@ class AslExecutorHttpInvokeTest {
         assertEquals(List.of("Amazon|StepFunctions|HttpInvoke|" + REGION), request.headerValues("User-Agent"));
         assertEquals("application/json", request.firstHeader("Content-Type"));
         JsonNode body = objectMapper.readTree(request.body());
-        assertEquals("cust-123", body.path("customerId").asText());
+        assertEquals("cust-123", body.path("customerId").asString());
         assertTrue(body.path("active").asBoolean());
     }
 
@@ -325,10 +325,10 @@ class AslExecutorHttpInvokeTest {
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
         List<String> fields = new ArrayList<>();
-        output.fieldNames().forEachRemaining(fields::add);
+        output.propertyNames().iterator().forEachRemaining(fields::add);
         assertEquals(List.of("StatusCode", "StatusText", "Headers", "ResponseBody"), fields);
         assertEquals(201, output.path("StatusCode").asInt());
-        assertEquals("Created", output.path("StatusText").asText());
+        assertEquals("Created", output.path("StatusText").asString());
         assertTrue(output.path("Headers").path("Content-Type").isArray());
         assertTrue(output.path("ResponseBody").isNull());
     }

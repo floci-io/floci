@@ -1,11 +1,5 @@
 package io.floci.aws.services.cloudwatch.dashboards;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -20,6 +14,11 @@ import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -69,8 +68,7 @@ public class CloudWatchDashboardsService {
             Comparator.<Map.Entry<String, Dashboard>>comparingLong(entry -> entry.getValue().getLastModified())
                     .thenComparing(Map.Entry::getKey, Comparator.reverseOrder());
 
-    private static final ObjectReader JSON = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+    private static final ObjectReader JSON = new JsonMapper()
             .readerFor(JsonNode.class);
 
     private final StorageBackend<String, Dashboard> dashboardStore;
@@ -221,7 +219,7 @@ public class CloudWatchDashboardsService {
         JsonNode parsed;
         try {
             parsed = JSON.readValue(dashboardBody);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidBody();
         }
         if (parsed == null || !parsed.isObject()) {

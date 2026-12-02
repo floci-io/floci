@@ -1,6 +1,5 @@
 package io.floci.aws.services.ssm.session;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -14,6 +13,7 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Clock;
@@ -69,7 +69,7 @@ class SsmSessionServiceTest {
         when(gateway.startSession(any(), any())).thenReturn("token");
         when(documents.resolve(region, null, Map.of())).thenReturn(new ResolvedDocument(
                 "SSM-SessionManagerRunShell", "arn:aws:ssm:us-east-1:123456789012:document/SSM-SessionManagerRunShell",
-                new ObjectMapper().createObjectNode(), Map.of()));
+                new JsonMapper().createObjectNode(), Map.of()));
         AccountAwareStorageBackend<SsmSession> storage = AccountAwareStorageBackend.inMemory(account);
         MutableClock clock = new MutableClock();
         SsmSessionService service = new SsmSessionService(storage, gateway, documents,

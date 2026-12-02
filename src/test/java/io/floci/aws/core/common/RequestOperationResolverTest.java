@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
 import io.floci.aws.services.iam.IamActionRegistry;
@@ -16,6 +15,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -41,7 +41,7 @@ class RequestOperationResolverTest {
     private final ResolvedServiceCatalog catalog =
             new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     private final RequestOperationResolver resolver = new RequestOperationResolver(new IamActionRegistry(),
-            new AwsQueryServiceResolver(catalog), new ResourceArnBuilder(new ObjectMapper()), catalog);
+            new AwsQueryServiceResolver(catalog), new ResourceArnBuilder(new JsonMapper()), catalog);
 
     @Test
     void aQueryCallResolvesToTheOperationItsActionNames() {

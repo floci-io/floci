@@ -1,7 +1,5 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateNetworkResponse;
@@ -34,6 +32,9 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -77,7 +78,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
             "arn:aws:secretsmanager:us-east-1:000000000000:secret:data-refresh";
     private static final int POSTGRES_PORT = 5432;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private final List<RdsAuthProxy> proxies = new ArrayList<>();
     private DockerClient dockerClient;
     private ContainerLifecycleManager lifecycleManager;
@@ -257,7 +258,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
         request.put("database", DATABASE);
         request.put("sql", "SELECT system_identifier::text FROM pg_control_system()");
         ObjectNode response = dataService.executeStatement(request, REGION);
-        String value = response.path("records").path(0).path(0).path("stringValue").asText();
+        String value = response.path("records").path(0).path(0).path("stringValue").asString();
         assertFalse(value.isBlank(), "PostgreSQL must return its system identifier");
         return value;
     }

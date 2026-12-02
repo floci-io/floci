@@ -1,10 +1,5 @@
 package io.floci.aws.services.quicksight;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -20,6 +15,11 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ObjectNode;
 
 @Path("/accounts/{account}")
 @Consumes(MediaType.APPLICATION_JSON)
@@ -69,7 +69,7 @@ public class QuickSightController {
     public Response createDataSet(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "dataset", request.path("DataSetId").asText(), request));
+        return response(service.create(account, "dataset", request.path("DataSetId").asString(), request));
     }
 
     @GET
@@ -91,7 +91,7 @@ public class QuickSightController {
     public Response createDataSource(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "datasource", request.path("DataSourceId").asText(), request));
+        return response(service.create(account, "datasource", request.path("DataSourceId").asString(), request));
     }
 
     @GET
@@ -177,6 +177,6 @@ public class QuickSightController {
     }
 
     private Response response(ObjectNode body) {
-        return Response.status(body.path("Status").asInt(200)).header("x-amzn-RequestId", body.path("RequestId").asText()).entity(body).build();
+        return Response.status(body.path("Status").asInt(200)).header("x-amzn-RequestId", body.path("RequestId").asString()).entity(body).build();
     }
 }

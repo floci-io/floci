@@ -1,6 +1,5 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -17,6 +16,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -420,7 +420,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), legacy.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), legacy.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(
+                new JsonMapper().writeValueAsString(
                         CertificateMetadata.create(sans, "dev")));
 
         new TlsConfigSource();
@@ -449,7 +449,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), gen.toPem(expired));
         Files.writeString(tlsDir.resolve("floci-server.key"), gen.toPem(keyPair.getPrivate()));
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+                new JsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
         assertTrue(ca.isIssuedByUs(expired), "the expired leaf is ours, so only validity can reject it");
 
         new TlsConfigSource();

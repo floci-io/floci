@@ -1,6 +1,6 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -60,6 +60,6 @@ final class PaymentCryptographyMembers {
         if (node.isBoolean()) {
             return node.asBoolean();
         }
-        return node.asText();
+        return node.asString();
     }
 }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -13,6 +12,8 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -38,7 +39,7 @@ class AppSyncDataSourceAuthorizerTest {
 
     private final IamService iam = mock(IamService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
     private final EmulatorConfig config = mock(EmulatorConfig.class);
     private final EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);

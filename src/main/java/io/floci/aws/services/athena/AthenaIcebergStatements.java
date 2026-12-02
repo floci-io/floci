@@ -1,10 +1,5 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -19,6 +14,11 @@ import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -450,7 +450,7 @@ public class AthenaIcebergStatements {
             return;
         }
         try {
-            removeUnreferencedFiles(loaded.path("metadata-location").asText(), metadata, cutoff, metadataFilesToKeep);
+            removeUnreferencedFiles(loaded.path("metadata-location").asString(), metadata, cutoff, metadataFilesToKeep);
         } finally {
             sweep.unlock();
         }
@@ -476,7 +476,7 @@ public class AthenaIcebergStatements {
         Set<Long> retained = new HashSet<>();
         for (JsonNode ref : refs.values()) {
             long head = ref.path("snapshot-id").asLong();
-            if ("tag".equals(ref.path("type").asText())) {
+            if ("tag".equals(ref.path("type").asString())) {
                 retained.add(head);
                 continue;
             }
@@ -501,7 +501,7 @@ public class AthenaIcebergStatements {
     private ObjectNode commitExpiry(String database, String table, JsonNode metadata, List<Long> expired) {
         ObjectNode commit = mapper.createObjectNode();
         ArrayNode requirements = commit.putArray("requirements");
-        requirements.addObject().put("type", "assert-table-uuid").put("uuid", metadata.path("table-uuid").asText());
+        requirements.addObject().put("type", "assert-table-uuid").put("uuid", metadata.path("table-uuid").asString());
         ObjectNode main = requirements.addObject().put("type", "assert-ref-snapshot-id").put("ref", "main");
         JsonNode mainRef = metadata.path("refs").path("main");
         if (mainRef.hasNonNull("snapshot-id")) {
@@ -527,7 +527,7 @@ public class AthenaIcebergStatements {
      */
     private void removeUnreferencedFiles(String metadataLocation, JsonNode metadata, long cutoff,
                                          long metadataFilesToKeep) {
-        TableLocation location = TableLocation.of(metadata.path("location").asText());
+        TableLocation location = TableLocation.of(metadata.path("location").asString());
         if (location == null || location.prefix().isEmpty() || !location.ownedBy(s3, regionResolver.getAccountId())) {
             // Athena's VACUUM expects a table in a folder, not at a bucket's root, and deletes as the caller.
             return;
@@ -535,7 +535,7 @@ public class AthenaIcebergStatements {
         Set<String> referenced = new HashSet<>();
         addS3Uri(referenced, metadataLocation);
         List<String> previousMetadata = new ArrayList<>();
-        metadata.path("metadata-log").forEach(entry -> previousMetadata.add(entry.path("metadata-file").asText()));
+        metadata.path("metadata-log").forEach(entry -> previousMetadata.add(entry.path("metadata-file").asString()));
         Set<String> expiredMetadata = new HashSet<>();
         for (int i = 0; i < previousMetadata.size(); i++) {
             addS3Uri(i >= previousMetadata.size() - metadataFilesToKeep ? referenced : expiredMetadata,
@@ -544,11 +544,11 @@ public class AthenaIcebergStatements {
         List<Long> snapshotIds = new ArrayList<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
             snapshotIds.add(snapshot.path("snapshot-id").asLong());
-            addS3Uri(referenced, snapshot.path("manifest-list").asText(null));
+            addS3Uri(referenced, snapshot.path("manifest-list").asString(null));
         }
         // Table and partition statistics files (Puffin and the like) the metadata still lists.
         for (String statistics : List.of("statistics", "partition-statistics")) {
-            metadata.path(statistics).forEach(file -> addS3Uri(referenced, file.path("statistics-path").asText(null)));
+            metadata.path(statistics).forEach(file -> addS3Uri(referenced, file.path("statistics-path").asString(null)));
         }
         referenced.addAll(filesOf(metadataLocation, snapshotIds));
         Instant before = Instant.ofEpochMilli(cutoff);
@@ -616,17 +616,17 @@ public class AthenaIcebergStatements {
 
     private static long longProperty(JsonNode properties, String name, long fallback) {
         JsonNode value = properties.get(name);
-        if (value == null || value.asText().isBlank()) {
+        if (value == null || value.asString().isBlank()) {
             return fallback;
         }
         try {
-            long parsed = Long.parseLong(value.asText().trim());
+            long parsed = Long.parseLong(value.asString().trim());
             if (parsed <= 0) {
-                throw invalid("Table property " + name + " must be a positive number: " + value.asText());
+                throw invalid("Table property " + name + " must be a positive number: " + value.asString());
             }
             return parsed;
         } catch (NumberFormatException e) {
-            throw invalid("Table property " + name + " must be a positive number: " + value.asText());
+            throw invalid("Table property " + name + " must be a positive number: " + value.asString());
         }
     }
 

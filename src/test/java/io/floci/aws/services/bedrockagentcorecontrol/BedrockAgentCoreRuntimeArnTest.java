@@ -1,7 +1,5 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -13,6 +11,9 @@ import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProv
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -28,7 +29,7 @@ class BedrockAgentCoreRuntimeArnTest {
 
     private static final String REGION = "us-east-1";
     private static final String PREFIX = "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final RegionResolver resolver = new RegionResolver(REGION, "000000000000");
     private final BedrockAgentCoreControlService service = new BedrockAgentCoreControlService(
             new InMemoryStorage<>(), resolver, null, new MutableClock());

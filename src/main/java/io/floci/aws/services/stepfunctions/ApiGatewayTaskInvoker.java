@@ -1,8 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -21,6 +18,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -74,13 +75,13 @@ public class ApiGatewayTaskInvoker {
     }
 
     public JsonNode invoke(JsonNode input, StateMachine machine, String credentialsRoleArn) throws Exception {
-        if (!"IAM_ROLE".equals(input.path("AuthType").asText())
-                || !"POST".equals(input.path("Method").asText())
+        if (!"IAM_ROLE".equals(input.path("AuthType").asString())
+                || !"POST".equals(input.path("Method").asString())
                 || input.has("QueryParameters") || input.has("AllowNullValues")) {
             throw unsupported("only REST POST with IAM_ROLE and JSON request body is supported");
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        String endpoint = input.path("ApiEndpoint").asText();
+        String endpoint = input.path("ApiEndpoint").asString();
         int separator = endpoint.indexOf('.');
         String apiId = separator < 0 ? "" : endpoint.substring(0, separator);
         if (!apiId.matches("[a-z0-9]+")
@@ -100,8 +101,8 @@ public class ApiGatewayTaskInvoker {
         if (api.getPolicy() != null && !api.getPolicy().isBlank()) {
             throw unsupported("API resource policies are not supported by this integration");
         }
-        String stage = input.path("Stage").asText();
-        String path = input.path("Path").asText();
+        String stage = input.path("Stage").asString();
+        String path = input.path("Path").asString();
         if (path.startsWith("/")) {
             path = path.substring(1);
         }
@@ -156,11 +157,11 @@ public class ApiGatewayTaskInvoker {
             result.set("Headers", mapper.valueToTree(response.headers().map()));
             try {
                 result.set("ResponseBody", mapper.readTree(text));
-            } catch (IOException ignored) {
+            } catch (JacksonException ignored) {
                 result.put("ResponseBody", text);
             }
             return result;
-        } catch (IOException error) {
+        } catch (JacksonException | IOException error) {
             throw new AslExecutor.FailStateException("ApiGateway." + error.getClass().getSimpleName(),
                     "API request could not complete");
         }
@@ -225,10 +226,10 @@ public class ApiGatewayTaskInvoker {
             }
             List<String> strings = new ArrayList<>();
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.asText().chars().anyMatch(ch -> ch < 32 && ch != '\t' || ch == 127 || ch > 255)) {
+                if (!value.isString() || value.asString().chars().anyMatch(ch -> ch < 32 && ch != '\t' || ch == 127 || ch > 255)) {
                     throw unsupported("header name or value is not supported");
                 }
-                strings.add(value.asText());
+                strings.add(value.asString());
             }
             result.put(name, strings);
         });

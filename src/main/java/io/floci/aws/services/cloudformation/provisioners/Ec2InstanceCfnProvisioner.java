@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -17,6 +13,11 @@ import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -63,7 +64,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // rollbackUpdate to put back.
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final Ec2Service ec2Service;
     /** How long {@link #delete} waits for a terminated instance; package-visible so tests can shorten it. */
@@ -94,8 +95,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // An instance may reference a LaunchTemplate for its config; fields the
         // properties don't set resolve from the template's data, as on AWS.
         JsonNode ltRef = props != null ? engine.resolveNode(props.get("LaunchTemplate")) : null;
-        String ltId = ltRef != null ? ltRef.path("LaunchTemplateId").asText(null) : null;
-        String ltName = ltRef != null ? ltRef.path("LaunchTemplateName").asText(null) : null;
+        String ltId = ltRef != null ? ltRef.path("LaunchTemplateId").asString(null) : null;
+        String ltName = ltRef != null ? ltRef.path("LaunchTemplateName").asString(null) : null;
         // Only look one up when the property actually names a template. An Fn::If that selects
         // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
         // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
@@ -104,7 +105,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // A LaunchTemplate the stack references but that does not resolve is a real error, as on
             // AWS: let it fail the resource rather than silently launching with default config.
             ltData = ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
-                    ltRef.path("Version").asText(null), false);
+                    ltRef.path("Version").asString(null), false);
             if (imageId == null || imageId.isBlank()) {
                 imageId = ltData.getImageId();
             }
@@ -544,29 +545,29 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         JsonNode prior;
         try {
             prior = MAPPER.readTree(saved);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the saved in-place update of " + resource.getLogicalId(), e);
         }
         JsonNode profile = prior.path("profile");
         if (profile.isObject()) {
-            restoreIamInstanceProfile(prior.path("region").asText(), resource.getPhysicalId(),
-                    profile.path("arn").isTextual() ? profile.path("arn").asText() : null);
+            restoreIamInstanceProfile(prior.path("region").asString(), resource.getPhysicalId(),
+                    profile.path("arn").isString() ? profile.path("arn").asString() : null);
         }
         JsonNode options = prior.path("options");
         if (options.isObject()) {
             LaunchTemplateData.MetadataOptions restored = new LaunchTemplateData.MetadataOptions();
-            restored.setHttpTokens(options.path("HttpTokens").asText(null));
-            restored.setHttpEndpoint(options.path("HttpEndpoint").asText(null));
-            restored.setHttpProtocolIpv6(options.path("HttpProtocolIpv6").asText(null));
-            restored.setInstanceMetadataTags(options.path("InstanceMetadataTags").asText(null));
+            restored.setHttpTokens(options.path("HttpTokens").asString(null));
+            restored.setHttpEndpoint(options.path("HttpEndpoint").asString(null));
+            restored.setHttpProtocolIpv6(options.path("HttpProtocolIpv6").asString(null));
+            restored.setInstanceMetadataTags(options.path("InstanceMetadataTags").asString(null));
             if (options.path("HttpPutResponseHopLimit").isInt()) {
                 restored.setHttpPutResponseHopLimit(options.path("HttpPutResponseHopLimit").intValue());
             }
-            ec2Service.modifyInstanceMetadataOptions(prior.path("region").asText(), resource.getPhysicalId(), restored);
+            ec2Service.modifyInstanceMetadataOptions(prior.path("region").asString(), resource.getPhysicalId(), restored);
         }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
-        prior.path("declarations").fields()
-                .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), e.getValue().asText()));
+        prior.path("declarations").properties().iterator()
+                .forEachRemaining(e -> resource.getAttributes().put(e.getKey(), e.getValue().asString()));
         resource.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
         return !prior.path("otherChanges").asBoolean(true);
     }
@@ -637,11 +638,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         JsonNode prior;
         try {
             prior = MAPPER.readTree(saved);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the saved declarations of " + resource.getLogicalId(), e);
         }
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(DECLARED_PREFIX));
-        prior.fields().forEachRemaining(e -> resource.getAttributes().put(e.getKey(), e.getValue().asText()));
+        prior.properties().iterator().forEachRemaining(e -> resource.getAttributes().put(e.getKey(), e.getValue().asString()));
     }
 
     /**

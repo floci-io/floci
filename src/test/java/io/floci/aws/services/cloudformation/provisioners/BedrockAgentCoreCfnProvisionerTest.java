@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
@@ -14,6 +11,10 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -60,7 +61,7 @@ class BedrockAgentCoreCfnProvisionerTest {
     private final BedrockAgentCoreControlService runtimes = mock(BedrockAgentCoreControlService.class);
     private final BedrockAgentCoreMemoryService memories = mock(BedrockAgentCoreMemoryService.class);
     private final BedrockAgentCoreCfnProvisioner provisioner = new BedrockAgentCoreCfnProvisioner(runtimes, memories);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
 
     /** A real engine (conditions and intrinsics resolve as in a stack) with no conditions defined. */
     private ProvisionContext ctx(String priorPhysicalId) {

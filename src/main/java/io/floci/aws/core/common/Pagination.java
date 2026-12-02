@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -212,10 +212,10 @@ public final class Pagination {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException(errorCode, field + " must be a string.", 400);
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,

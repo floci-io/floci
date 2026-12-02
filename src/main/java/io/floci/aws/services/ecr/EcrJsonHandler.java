@@ -1,9 +1,5 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
@@ -21,6 +17,10 @@ import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -103,7 +103,7 @@ public class EcrJsonHandler {
             case "GetRepositoryPolicy" -> handleGetRepositoryPolicy(request, region);
             case "DeleteRepositoryPolicy" -> handleDeleteRepositoryPolicy(request, region);
             case "PutRegistryPolicy" -> registryPolicyResponse(
-                    service.putRegistryPolicy(request.path("policyText").asText(null), region));
+                    service.putRegistryPolicy(request.path("policyText").asString(null), region));
             case "GetRegistryPolicy" -> registryPolicyResponse(service.getRegistryPolicy(region));
             case "DeleteRegistryPolicy" -> registryPolicyResponse(service.deleteRegistryPolicy(region));
             case "PutReplicationConfiguration" -> handlePutReplicationConfiguration(request, region);
@@ -112,7 +112,7 @@ public class EcrJsonHandler {
             case "GetRegistryScanningConfiguration" -> handleGetRegistryScanningConfiguration(region);
             case "RegisterPullTimeUpdateExclusion" -> handleRegisterPullTimeUpdateExclusion(request, region);
             case "DeregisterPullTimeUpdateExclusion" -> Response.ok(objectMapper.createObjectNode().put("principalArn",
-                    service.deregisterPullTimeUpdateExclusion(request.path("principalArn").asText(null), region))).build();
+                    service.deregisterPullTimeUpdateExclusion(request.path("principalArn").asString(null), region))).build();
             case "ListPullTimeUpdateExclusions" -> handleListPullTimeUpdateExclusions(request, region);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation",
@@ -122,8 +122,8 @@ public class EcrJsonHandler {
     }
 
     private Response handleAccountSetting(JsonNode request, String region, boolean put) {
-        String name = request.path("name").asText(null);
-        String value = put ? service.putAccountSetting(name, request.path("value").asText(null), region)
+        String name = request.path("name").asString(null);
+        String value = put ? service.putAccountSetting(name, request.path("value").asString(null), region)
                 : service.getAccountSetting(name, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("name", name);
@@ -132,14 +132,14 @@ public class EcrJsonHandler {
     }
 
     private Response handleCreateRepository(JsonNode request, String region) {
-        String repositoryName = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
-        String tagMutability = request.path("imageTagMutability").asText(null);
+        String repositoryName = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
+        String tagMutability = request.path("imageTagMutability").asString(null);
         Boolean scanOnPush = request.path("imageScanningConfiguration").has("scanOnPush")
                 ? request.path("imageScanningConfiguration").path("scanOnPush").asBoolean()
                 : null;
-        String encType = request.path("encryptionConfiguration").path("encryptionType").asText(null);
-        String kmsKey = request.path("encryptionConfiguration").path("kmsKey").asText(null);
+        String encType = request.path("encryptionConfiguration").path("encryptionType").asString(null);
+        String kmsKey = request.path("encryptionConfiguration").path("kmsKey").asString(null);
         Map<String, String> tags = parseTags(request.path("tags"));
 
         Repository repo = service.createRepository(repositoryName, registryId, tagMutability,
@@ -152,13 +152,13 @@ public class EcrJsonHandler {
 
     private Response handleCreatePullThroughCacheRule(JsonNode request, String region) {
         PullThroughCacheRule rule = service.createPullThroughCacheRule(
-                request.path("ecrRepositoryPrefix").asText(null),
-                request.path("upstreamRegistryUrl").asText(null),
-                request.path("registryId").asText(null),
-                request.path("upstreamRegistry").asText(null),
-                request.path("credentialArn").asText(null),
-                request.path("customRoleArn").asText(null),
-                request.path("upstreamRepositoryPrefix").asText(null),
+                request.path("ecrRepositoryPrefix").asString(null),
+                request.path("upstreamRegistryUrl").asString(null),
+                request.path("registryId").asString(null),
+                request.path("upstreamRegistry").asString(null),
+                request.path("credentialArn").asString(null),
+                request.path("customRoleArn").asString(null),
+                request.path("upstreamRepositoryPrefix").asString(null),
                 region);
         return Response.ok(buildPullThroughCacheRule(rule, true, false)).build();
     }
@@ -169,10 +169,10 @@ public class EcrJsonHandler {
                 ? null
                 : parseStringList(prefixesNode);
         PaginatedResult<PullThroughCacheRule> result = service.describePullThroughCacheRules(
-                request.path("registryId").asText(null),
+                request.path("registryId").asString(null),
                 prefixes,
                 parseMaxResults(request.path("maxResults")),
-                request.path("nextToken").asText(null),
+                request.path("nextToken").asString(null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode rules = objectMapper.createArrayNode();
@@ -188,18 +188,18 @@ public class EcrJsonHandler {
 
     private Response handleDeletePullThroughCacheRule(JsonNode request, String region) {
         PullThroughCacheRule rule = service.deletePullThroughCacheRule(
-                request.path("ecrRepositoryPrefix").asText(null),
-                request.path("registryId").asText(null),
+                request.path("ecrRepositoryPrefix").asString(null),
+                request.path("registryId").asString(null),
                 region);
         return Response.ok(buildPullThroughCacheRule(rule, false, false)).build();
     }
 
     private Response handleUpdatePullThroughCacheRule(JsonNode request, String region) {
         PullThroughCacheRule rule = service.updatePullThroughCacheRule(
-                request.path("ecrRepositoryPrefix").asText(null),
-                request.path("registryId").asText(null),
-                request.path("credentialArn").asText(null),
-                request.path("customRoleArn").asText(null),
+                request.path("ecrRepositoryPrefix").asString(null),
+                request.path("registryId").asString(null),
+                request.path("credentialArn").asString(null),
+                request.path("customRoleArn").asString(null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ecrRepositoryPrefix", rule.getEcrRepositoryPrefix());
@@ -219,8 +219,8 @@ public class EcrJsonHandler {
 
     private Response handleValidatePullThroughCacheRule(JsonNode request, String region) {
         PullThroughCacheRule rule = service.validatePullThroughCacheRule(
-                request.path("ecrRepositoryPrefix").asText(null),
-                request.path("registryId").asText(null),
+                request.path("ecrRepositoryPrefix").asString(null),
+                request.path("registryId").asString(null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ecrRepositoryPrefix", rule.getEcrRepositoryPrefix());
@@ -241,10 +241,10 @@ public class EcrJsonHandler {
 
     private Response handleDescribeRepositories(JsonNode request, String region) {
         List<String> names = parseStringList(request.path("repositoryNames"));
-        String registryId = request.path("registryId").asText(null);
+        String registryId = request.path("registryId").asString(null);
 
         PaginatedResult<Repository> page = service.describeRepositories(names, registryId, region,
-                parseMaxResults(request.path("maxResults")), request.path("nextToken").asText(null));
+                parseMaxResults(request.path("maxResults")), request.path("nextToken").asString(null));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -294,8 +294,8 @@ public class EcrJsonHandler {
                     "imageScanningConfiguration is required", 400);
         }
 
-        String repositoryName = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repositoryName = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         JsonNode scanOnPushNode = scanningConfiguration.path("scanOnPush");
         if (!scanOnPushNode.isMissingNode()
                 && !scanOnPushNode.isNull()
@@ -317,8 +317,8 @@ public class EcrJsonHandler {
     }
 
     private Response handleDeleteRepository(JsonNode request, String region) {
-        String repositoryName = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repositoryName = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         boolean force = request.path("force").asBoolean(false);
 
         Repository repo = service.deleteRepository(repositoryName, registryId, force, region);
@@ -346,19 +346,19 @@ public class EcrJsonHandler {
     // ============================================================
 
     private Response handleListImages(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         JsonNode limit = request.get("maxResults");
         if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !limit.canConvertToInt())) {
             throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
         }
         JsonNode token = request.get("nextToken");
-        if (token != null && !token.isNull() && !token.isTextual()) {
+        if (token != null && !token.isNull() && !token.isString()) {
             throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
         }
         Integer maxResults = request.hasNonNull("maxResults") ? limit.asInt() : null;
         PaginatedResult<ImageIdentifier> page = service.listImages(repo, registryId, region,
-                maxResults, request.path("nextToken").asText(null), tagStatus(request));
+                maxResults, request.path("nextToken").asString(null), tagStatus(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -373,12 +373,12 @@ public class EcrJsonHandler {
     }
 
     private static String tagStatus(JsonNode request) {
-        return request.path("filter").path("tagStatus").asText(null);
+        return request.path("filter").path("tagStatus").asString(null);
     }
 
     private Response handleDescribeImages(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         List<ImageIdentifier> requested = parseImageIds(request.path("imageIds"));
 
         EcrService.DescribeImagesResult result = service.describeImages(repo, requested, registryId, region,
@@ -399,8 +399,8 @@ public class EcrJsonHandler {
     }
 
     private Response handleBatchGetImage(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         List<ImageIdentifier> ids = parseImageIds(request.path("imageIds"));
         List<String> accepted = parseStringList(request.path("acceptedMediaTypes"));
 
@@ -431,8 +431,8 @@ public class EcrJsonHandler {
     }
 
     private Response handleBatchDeleteImage(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         List<ImageIdentifier> ids = parseImageIds(request.path("imageIds"));
 
         EcrService.BatchDeleteImageResult result = service.batchDeleteImage(repo, ids, registryId, region);
@@ -457,12 +457,12 @@ public class EcrJsonHandler {
 
     private Response handlePutImage(JsonNode request, String region) {
         Image img = service.putImage(
-                request.path("repositoryName").asText(null),
-                request.path("imageManifest").asText(null),
-                request.path("imageManifestMediaType").asText(null),
-                request.path("imageTag").asText(null),
-                request.path("imageDigest").asText(null),
-                request.path("registryId").asText(null),
+                request.path("repositoryName").asString(null),
+                request.path("imageManifest").asString(null),
+                request.path("imageManifestMediaType").asString(null),
+                request.path("imageTag").asString(null),
+                request.path("imageDigest").asString(null),
+                request.path("registryId").asString(null),
                 region);
         ObjectNode n = objectMapper.createObjectNode();
         n.put("registryId", img.getRegistryId());
@@ -477,9 +477,9 @@ public class EcrJsonHandler {
 
     private Response handleBatchCheckLayerAvailability(JsonNode request, String region) {
         EcrService.BatchCheckLayerAvailabilityResult result = service.batchCheckLayerAvailability(
-                request.path("repositoryName").asText(null),
+                request.path("repositoryName").asString(null),
                 parseStringList(request.path("layerDigests")),
-                request.path("registryId").asText(null),
+                request.path("registryId").asString(null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode layers = response.putArray("layers");
@@ -502,11 +502,11 @@ public class EcrJsonHandler {
     }
 
     private Response handleGetDownloadUrlForLayer(JsonNode request, String region) {
-        String digest = request.path("layerDigest").asText(null);
+        String digest = request.path("layerDigest").asString(null);
         String url = service.getDownloadUrlForLayer(
-                request.path("repositoryName").asText(null),
+                request.path("repositoryName").asString(null),
                 digest,
-                request.path("registryId").asText(null),
+                request.path("registryId").asString(null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("downloadUrl", url);
@@ -516,8 +516,8 @@ public class EcrJsonHandler {
 
     private Response handleInitiateLayerUpload(JsonNode request, String region) {
         EcrService.LayerUpload upload = service.initiateLayerUpload(
-                request.path("repositoryName").asText(null),
-                request.path("registryId").asText(null),
+                request.path("repositoryName").asString(null),
+                request.path("registryId").asString(null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("uploadId", upload.uploadId());
@@ -526,9 +526,9 @@ public class EcrJsonHandler {
     }
 
     private Response handleUploadLayerPart(JsonNode request, String region) {
-        String repositoryName = request.path("repositoryName").asText(null);
-        String uploadId = request.path("uploadId").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repositoryName = request.path("repositoryName").asString(null);
+        String uploadId = request.path("uploadId").asString(null);
+        String registryId = request.path("registryId").asString(null);
         long lastByte = service.uploadLayerPart(repositoryName, uploadId,
                 parseLong(request.path("partFirstByte"), "partFirstByte"),
                 parseLong(request.path("partLastByte"), "partLastByte"),
@@ -543,9 +543,9 @@ public class EcrJsonHandler {
     }
 
     private Response handleCompleteLayerUpload(JsonNode request, String region) {
-        String repositoryName = request.path("repositoryName").asText(null);
-        String uploadId = request.path("uploadId").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repositoryName = request.path("repositoryName").asString(null);
+        String uploadId = request.path("uploadId").asString(null);
+        String registryId = request.path("registryId").asString(null);
         String digest = service.completeLayerUpload(repositoryName, uploadId,
                 parseStringList(request.path("layerDigests")), registryId, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -557,9 +557,9 @@ public class EcrJsonHandler {
     }
 
     private Response handlePutImageTagMutability(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
-        String mutability = request.path("imageTagMutability").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
+        String mutability = request.path("imageTagMutability").asString(null);
 
         Repository updated = service.putImageTagMutability(repo, registryId, mutability, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -570,7 +570,7 @@ public class EcrJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String resourceArn = request.path("resourceArn").asText(null);
+        String resourceArn = request.path("resourceArn").asString(null);
         String repoName = repoNameFromArn(resourceArn);
         Map<String, String> tags = parseTags(request.path("tags"));
         service.tagResource(repoName, accountFromArn(resourceArn), tags, region);
@@ -578,7 +578,7 @@ public class EcrJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String resourceArn = request.path("resourceArn").asText(null);
+        String resourceArn = request.path("resourceArn").asString(null);
         String repoName = repoNameFromArn(resourceArn);
         List<String> keys = parseStringList(request.path("tagKeys"));
         service.untagResource(repoName, accountFromArn(resourceArn), keys, region);
@@ -586,7 +586,7 @@ public class EcrJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        String resourceArn = request.path("resourceArn").asText(null);
+        String resourceArn = request.path("resourceArn").asString(null);
         String repoName = repoNameFromArn(resourceArn);
         Map<String, String> tags = service.listTagsForResource(repoName, accountFromArn(resourceArn), region);
 
@@ -607,16 +607,16 @@ public class EcrJsonHandler {
     // ============================================================
 
     private Response handlePutLifecyclePolicy(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
-        String text = request.path("lifecyclePolicyText").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
+        String text = request.path("lifecyclePolicyText").asString(null);
         Repository updated = service.putLifecyclePolicy(repo, registryId, text, region);
         return lifecycleResponse(updated);
     }
 
     private Response handleGetLifecyclePolicy(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         Repository r = service.getLifecyclePolicy(repo, registryId, region);
         ObjectNode response = lifecycleBody(r.getRegistryId(), r.getRepositoryName(), r.getLifecyclePolicyText());
         putLastEvaluatedAt(response, service.lifecyclePolicyEvaluatedAt(r, region));
@@ -624,8 +624,8 @@ public class EcrJsonHandler {
     }
 
     private Response handleDeleteLifecyclePolicy(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         EcrService.DeletedLifecyclePolicy deleted = service.deleteLifecyclePolicy(repo, registryId, region);
         ObjectNode response = lifecycleBody(deleted.registryId(), deleted.repositoryName(),
                 deleted.lifecyclePolicyText());
@@ -654,23 +654,23 @@ public class EcrJsonHandler {
     }
 
     private Response handleSetRepositoryPolicy(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
-        String text = request.path("policyText").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
+        String text = request.path("policyText").asString(null);
         Repository updated = service.setRepositoryPolicy(repo, registryId, text, region);
         return repoPolicyResponse(updated);
     }
 
     private Response handleGetRepositoryPolicy(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         Repository r = service.getRepositoryPolicy(repo, registryId, region);
         return repoPolicyResponse(r);
     }
 
     private Response handleDeleteRepositoryPolicy(JsonNode request, String region) {
-        String repo = request.path("repositoryName").asText(null);
-        String registryId = request.path("registryId").asText(null);
+        String repo = request.path("repositoryName").asString(null);
+        String registryId = request.path("registryId").asString(null);
         Repository r = service.deleteRepositoryPolicy(repo, registryId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", r.getRegistryId());
@@ -708,7 +708,7 @@ public class EcrJsonHandler {
                 destinations = new ArrayList<>();
                 for (JsonNode d : rule.path("destinations")) {
                     destinations.add(new RegistrySettings.ReplicationDestination(
-                            d.path("region").asText(null), d.path("registryId").asText(null)));
+                            d.path("region").asString(null), d.path("registryId").asString(null)));
                 }
             }
             RegistrySettings.DeleteReplication deletion = rule.has("deleteReplication")
@@ -734,11 +734,11 @@ public class EcrJsonHandler {
     private Response handlePutRegistryScanningConfiguration(JsonNode request, String region) {
         List<RegistrySettings.ScanningRule> rules = new ArrayList<>();
         for (JsonNode rule : request.path("rules")) {
-            rules.add(new RegistrySettings.ScanningRule(rule.path("scanFrequency").asText(null),
+            rules.add(new RegistrySettings.ScanningRule(rule.path("scanFrequency").asString(null),
                     rule.has("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null));
         }
         RegistrySettings saved = service.putRegistryScanningConfiguration(
-                request.path("scanType").asText(null), rules, region);
+                request.path("scanType").asString(null), rules, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("registryScanningConfiguration", buildScanningConfiguration(saved));
         return Response.ok(response).build();
@@ -753,7 +753,7 @@ public class EcrJsonHandler {
 
     private Response handleRegisterPullTimeUpdateExclusion(JsonNode request, String region) {
         RegistrySettings.PullTimeUpdateExclusion exclusion = service.registerPullTimeUpdateExclusion(
-                request.path("principalArn").asText(null), region);
+                request.path("principalArn").asString(null), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("principalArn", exclusion.principalArn());
         response.put("createdAt", EpochSeconds.fromInstant(exclusion.createdAt()));
@@ -762,7 +762,7 @@ public class EcrJsonHandler {
 
     private Response handleListPullTimeUpdateExclusions(JsonNode request, String region) {
         PaginatedResult<String> page = service.listPullTimeUpdateExclusions(parseMaxResults(request.path("maxResults")),
-                request.path("nextToken").asText(null), region);
+                request.path("nextToken").asString(null), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("pullTimeUpdateExclusions", objectMapper.valueToTree(page.items()));
         if (page.nextToken() != null) {
@@ -775,7 +775,7 @@ public class EcrJsonHandler {
         List<RegistrySettings.RepositoryFilter> filters = new ArrayList<>();
         for (JsonNode f : node) {
             filters.add(new RegistrySettings.RepositoryFilter(
-                    f.path("filter").asText(null), f.path("filterType").asText(null)));
+                    f.path("filter").asString(null), f.path("filterType").asString(null)));
         }
         return filters;
     }
@@ -887,8 +887,8 @@ public class EcrJsonHandler {
             return out;
         }
         node.forEach(e -> out.add(new ImageIdentifier(
-                e.path("imageTag").asText(null),
-                e.path("imageDigest").asText(null))));
+                e.path("imageTag").asString(null),
+                e.path("imageDigest").asString(null))));
         return out;
     }
 
@@ -938,7 +938,7 @@ public class EcrJsonHandler {
 
     private Response handleDeleteRepositoryCreationTemplate(JsonNode request, String region) {
         return templateResponse(service.deleteRepositoryCreationTemplate(
-                request.path("prefix").asText(null), region));
+                request.path("prefix").asString(null), region));
     }
 
     private Response handleDescribeRepositoryCreationTemplates(JsonNode request, String region) {
@@ -947,7 +947,7 @@ public class EcrJsonHandler {
                 ? null
                 : parseStringList(prefixesNode);
         PaginatedResult<RepositoryCreationTemplate> result = service.describeRepositoryCreationTemplates(
-                prefixes, parseMaxResults(request.path("maxResults")), request.path("nextToken").asText(null), region);
+                prefixes, parseMaxResults(request.path("maxResults")), request.path("nextToken").asString(null), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", service.templateRegistryId());
         ArrayNode templates = response.putArray("repositoryCreationTemplates");
@@ -968,33 +968,33 @@ public class EcrJsonHandler {
     /** The template fields a request sets; each one it leaves out stays null. */
     private static RepositoryCreationTemplate parseTemplate(JsonNode request) {
         RepositoryCreationTemplate t = new RepositoryCreationTemplate();
-        t.setPrefix(request.path("prefix").asText(null));
-        t.setDescription(request.path("description").asText(null));
+        t.setPrefix(request.path("prefix").asString(null));
+        t.setDescription(request.path("description").asString(null));
         JsonNode encryption = request.path("encryptionConfiguration");
         if (encryption.isObject()) {
             t.setEncryptionConfiguration(new RepositoryCreationTemplate.EncryptionConfiguration(
-                    encryption.path("encryptionType").asText(null), encryption.path("kmsKey").asText(null)));
+                    encryption.path("encryptionType").asString(null), encryption.path("kmsKey").asString(null)));
         }
         if (request.path("resourceTags").isArray()) {
             List<RepositoryCreationTemplate.ResourceTag> tags = new ArrayList<>();
             request.path("resourceTags").forEach(tag -> tags.add(new RepositoryCreationTemplate.ResourceTag(
-                    tag.path("Key").asText(null), tag.path("Value").asText(null))));
+                    tag.path("Key").asString(null), tag.path("Value").asString(null))));
             t.setResourceTags(tags);
         }
-        t.setImageTagMutability(request.path("imageTagMutability").asText(null));
+        t.setImageTagMutability(request.path("imageTagMutability").asString(null));
         if (request.path("imageTagMutabilityExclusionFilters").isArray()) {
             List<RepositoryCreationTemplate.ExclusionFilter> filters = new ArrayList<>();
             request.path("imageTagMutabilityExclusionFilters").forEach(f -> filters.add(
                     new RepositoryCreationTemplate.ExclusionFilter(
-                            f.path("filterType").asText(null), f.path("filter").asText(null))));
+                            f.path("filterType").asString(null), f.path("filter").asString(null))));
             t.setImageTagMutabilityExclusionFilters(filters);
         }
-        t.setRepositoryPolicy(request.path("repositoryPolicy").asText(null));
-        t.setLifecyclePolicy(request.path("lifecyclePolicy").asText(null));
+        t.setRepositoryPolicy(request.path("repositoryPolicy").asString(null));
+        t.setLifecyclePolicy(request.path("lifecyclePolicy").asString(null));
         if (request.path("appliedFor").isArray()) {
             t.setAppliedFor(parseStringList(request.path("appliedFor")));
         }
-        t.setCustomRoleArn(request.path("customRoleArn").asText(null));
+        t.setCustomRoleArn(request.path("customRoleArn").asString(null));
         return t;
     }
 
@@ -1046,7 +1046,7 @@ public class EcrJsonHandler {
             return new ArrayList<>();
         }
         List<String> out = new ArrayList<>();
-        node.forEach(n -> out.add(n.asText()));
+        node.forEach(n -> out.add(n.asString()));
         return out;
     }
 
@@ -1065,7 +1065,7 @@ public class EcrJsonHandler {
             return null;
         }
         try {
-            return Base64.getDecoder().decode(node.asText());
+            return Base64.getDecoder().decode(node.asString());
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", "layerPartBlob must be base64-encoded.", 400);
         }
@@ -1086,11 +1086,11 @@ public class EcrJsonHandler {
             return new HashMap<>();
         }
         Map<String, String> tags = new HashMap<>();
-        Iterator<JsonNode> it = node.elements();
+        Iterator<JsonNode> it = node.values().iterator();
         while (it.hasNext()) {
             JsonNode entry = it.next();
-            String key = entry.path("Key").asText(null);
-            String value = entry.path("Value").asText("");
+            String key = entry.path("Key").asString(null);
+            String value = entry.path("Value").asString("");
             if (key != null) {
                 tags.put(key, value);
             }

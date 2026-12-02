@@ -1,7 +1,5 @@
 package io.floci.aws.services.quicksight;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -10,6 +8,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Clock;
@@ -24,7 +25,7 @@ import static org.mockito.Mockito.when;
 class QuickSightServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final Clock clock = mock(Clock.class);
     private QuickSightService service;
     private String principal;
@@ -37,7 +38,7 @@ class QuickSightServiceTest {
                 "https://localhost:3443", clock);
         principal = service.registerUser(ACCOUNT, "default", mapper.readTree("""
                 {"UserName":"reader","Email":"reader@example.com","UserRole":"READER","IdentityType":"QUICKSIGHT"}
-                """)).path("User").path("Arn").asText();
+                """)).path("User").path("Arn").asString();
         ObjectNode dashboard = mapper.createObjectNode().put("Name", "One");
         dashboard.putObject("Definition");
         dashboard.putArray("Permissions").addObject().put("Principal", principal)
@@ -47,7 +48,7 @@ class QuickSightServiceTest {
 
     @Test
     void embedUrlExpiresAtTheFiveMinuteRedemptionDeadline() {
-        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asText());
+        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asString());
         when(clock.instant()).thenReturn(START.plusSeconds(300));
         AwsException error = assertThrows(AwsException.class,
                 () -> service.redeem(token, token, "one", "https://localhost:3443", null));
@@ -56,7 +57,7 @@ class QuickSightServiceTest {
 
     @Test
     void redemptionRejectsADashboardThatWasReplacedWithoutSharing() throws Exception {
-        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asText());
+        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asString());
         service.delete(ACCOUNT, "dashboard", "one");
         service.create(ACCOUNT, "dashboard", "one", mapper.readTree("{\"Name\":\"Private replacement\",\"Definition\":{}}"));
         AwsException error = assertThrows(AwsException.class,
@@ -75,15 +76,15 @@ class QuickSightServiceTest {
 
     @Test
     void redeemedSessionsRequireTheirCookieAndExpireAtTheSessionDeadline() {
-        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asText());
+        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asString());
         assertThrows(AwsException.class, () -> service.redeem(token, token, "one", "https://other.example", null));
         assertThrows(AwsException.class, () -> service.redeem(token, "wrong", "one", "https://localhost:3443", null));
         assertThrows(AwsException.class, () -> service.redeem(token, token, "other", "https://localhost:3443", null));
-        String cookie = service.redeem(token, token, "one", "https://localhost:3443", null).path("_SessionCookie").asText();
+        String cookie = service.redeem(token, token, "one", "https://localhost:3443", null).path("_SessionCookie").asString();
         assertThrows(AwsException.class, () -> service.redeem(token, token, "one", "https://localhost:3443", null));
         assertThrows(AwsException.class, () -> service.redeem(token, token, "one", "https://localhost:3443", token));
         when(clock.instant()).thenReturn(START.plusSeconds(899));
-        assertEquals("One", service.redeem(token, null, "one", "https://localhost:3443", cookie).path("Name").asText());
+        assertEquals("One", service.redeem(token, null, "one", "https://localhost:3443", cookie).path("Name").asString());
         when(clock.instant()).thenReturn(START.plusSeconds(900));
         assertThrows(AwsException.class, () -> service.redeem(token, null, "one", "https://localhost:3443", cookie));
     }
@@ -115,7 +116,7 @@ class QuickSightServiceTest {
 
     @Test
     void resetRemovesBothResourcesAndEmbeddingSessions() {
-        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asText());
+        String token = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asString());
         service.clear();
         assertEquals(404, assertThrows(AwsException.class, () -> service.describe(ACCOUNT, "dashboard", "one")).getHttpStatus());
         assertEquals(403, assertThrows(AwsException.class,
@@ -124,44 +125,44 @@ class QuickSightServiceTest {
 
     @Test
     void cleanupRemovesExpiredSessionsAcrossAccountsAndPreservesLiveSessions() throws Exception {
-        String abandoned = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asText());
+        String abandoned = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asString());
         String foreignAccount = "111122223333";
         String foreignUser = service.registerUser(foreignAccount, "default", mapper.readTree("""
                 {"UserName":"reader","Email":"reader@example.com","UserRole":"READER","IdentityType":"QUICKSIGHT"}
-                """)).path("User").path("Arn").asText();
+                """)).path("User").path("Arn").asString();
         ObjectNode foreignDashboard = mapper.createObjectNode().put("Name", "Foreign");
         foreignDashboard.putObject("Definition");
         foreignDashboard.putArray("Permissions").addObject().put("Principal", foreignUser)
                 .putArray("Actions").add("quicksight:DescribeDashboard");
         service.create(foreignAccount, "dashboard", "one", foreignDashboard);
         String foreign = token(service.generateEmbedUrl(foreignAccount, embedRequest().put("UserArn", foreignUser))
-                .path("EmbedUrl").asText());
+                .path("EmbedUrl").asString());
         String foreignCookie = service.redeem(foreign, foreign, "one", "https://localhost:3443", null)
-                .path("_SessionCookie").asText();
+                .path("_SessionCookie").asString();
 
         when(clock.instant()).thenReturn(START.plusSeconds(299));
         assertEquals(0, service.cleanupExpiredSessions(clock.instant()));
-        String fresh = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asText());
+        String fresh = token(service.generateEmbedUrl(ACCOUNT, embedRequest()).path("EmbedUrl").asString());
         when(clock.instant()).thenReturn(START.plusSeconds(300));
         assertEquals(1, service.cleanupExpiredSessions(clock.instant()));
         assertEquals(0, service.cleanupExpiredSessions(clock.instant()));
         assertThrows(AwsException.class, () -> service.redeem(abandoned, abandoned, "one", "https://localhost:3443", null));
         String freshCookie = service.redeem(fresh, fresh, "one", "https://localhost:3443", null)
-                .path("_SessionCookie").asText();
+                .path("_SessionCookie").asString();
 
         when(clock.instant()).thenReturn(START.plusSeconds(600));
         assertEquals(0, service.cleanupExpiredSessions(clock.instant()));
-        assertEquals("Foreign", service.redeem(foreign, null, "one", "https://localhost:3443", foreignCookie).path("Name").asText());
+        assertEquals("Foreign", service.redeem(foreign, null, "one", "https://localhost:3443", foreignCookie).path("Name").asString());
         when(clock.instant()).thenReturn(START.plusSeconds(900));
         assertEquals(1, service.cleanupExpiredSessions(clock.instant()));
         assertEquals(0, service.cleanupExpiredSessions(clock.instant()));
         assertThrows(AwsException.class, () -> service.redeem(foreign, null, "one", "https://localhost:3443", foreignCookie));
-        assertEquals("One", service.redeem(fresh, null, "one", "https://localhost:3443", freshCookie).path("Name").asText());
+        assertEquals("One", service.redeem(fresh, null, "one", "https://localhost:3443", freshCookie).path("Name").asString());
         when(clock.instant()).thenReturn(START.plusSeconds(1200));
         assertEquals(1, service.cleanupExpiredSessions(clock.instant()));
         assertEquals(0, service.cleanupExpiredSessions(clock.instant()));
         assertThrows(AwsException.class, () -> service.redeem(fresh, null, "one", "https://localhost:3443", freshCookie));
-        assertEquals("One", service.describe(ACCOUNT, "dashboard", "one").path("Dashboard").path("Name").asText());
+        assertEquals("One", service.describe(ACCOUNT, "dashboard", "one").path("Dashboard").path("Name").asString());
     }
 
     private ObjectNode embedRequest() {

@@ -1,13 +1,14 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -177,7 +178,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
         List<String> versions = versionsOf(index);
         List<ExternalIndexFile> additional = new ArrayList<>();
         for (JsonNode file : index.path("files")) {
-            String filename = file.path("filename").asText(null);
+            String filename = file.path("filename").asString(null);
             if (filename == null || alreadyKnownFilenames.contains(filename)) {
                 continue;
             }
@@ -192,7 +193,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
                 continue;
             }
             additional.add(new ExternalIndexFile(filename, file.path("yanked").asBoolean(false),
-                    file.path("requires-python").asText(null)));
+                    file.path("requires-python").asString(null)));
         }
         return additional;
     }
@@ -320,8 +321,8 @@ public class CodeArtifactPypiExternalConnectionImporter {
             JsonNode requestedCandidate = null;
             List<JsonNode> remainingSiblings = new ArrayList<>();
             for (JsonNode file : index.path("files")) {
-                String candidateFilename = file.path("filename").asText(null);
-                String url = file.path("url").asText(null);
+                String candidateFilename = file.path("filename").asString(null);
+                String url = file.path("url").asString(null);
                 if (candidateFilename == null || url == null || alreadyPresent.contains(candidateFilename)) {
                     continue;
                 }
@@ -412,7 +413,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
         boolean importedAny = false;
         try {
             for (JsonNode file : siblings) {
-                String candidateFilename = file.path("filename").asText(null);
+                String candidateFilename = file.path("filename").asString(null);
                 FileImportStatus status = importOneCandidateFile(region, domain, owner, repository, repoId,
                         packageName, version, externalConnectionName, versionFenceSnapshot, packageFenceSnapshot,
                         episodeId, importLockKey, file, candidateFilename);
@@ -448,7 +449,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
             String repoId, String packageName, String version, String externalConnectionName,
             long versionFenceSnapshot, long packageFenceSnapshot, long episodeId, String importLockKey,
             JsonNode file, String candidateFilename) {
-        String url = file.path("url").asText(null);
+        String url = file.path("url").asString(null);
         Path staged;
         try {
             staged = Files.createTempFile("codeartifact-pypi-import-", ".bin");
@@ -505,7 +506,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
             // (PEP 691 makes the field optional, though pypi.org's own real responses always
             // include it): its absence is not itself proof of tampering, so this does not refuse a
             // file over a missing hash alone, only a mismatched one.
-            String expectedSha256 = file.path("hashes").path("sha256").asText(null);
+            String expectedSha256 = file.path("hashes").path("sha256").asString(null);
             if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(actualSha256)) {
                 LOG.warnv("Skipping {0}: its real bytes do not match the sha256 the registry''s own index "
                         + "names for it.", candidateFilename);
@@ -565,7 +566,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
         }
         try {
             return Optional.of(mapper.readTree(fetched.get().content()));
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.warnv(e, "Could not parse {0}''s simple index fetched from {1}; leaving it unresolved.", packageName,
                     externalConnectionName);
             return Optional.empty();
@@ -575,7 +576,7 @@ public class CodeArtifactPypiExternalConnectionImporter {
     private static List<String> versionsOf(JsonNode index) {
         List<String> versions = new ArrayList<>();
         for (JsonNode version : index.path("versions")) {
-            String text = version.asText(null);
+            String text = version.asString(null);
             if (text != null) {
                 versions.add(text);
             }

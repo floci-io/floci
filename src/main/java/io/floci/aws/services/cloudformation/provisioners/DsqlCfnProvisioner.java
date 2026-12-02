@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -60,13 +60,13 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
         JsonNode policyDocument = types.readProperty(TYPE, props, "PolicyDocument");
         types.finish();
         Boolean deletionProtection = protection == null ? null : protection.booleanValue();
-        String kms = kmsKey == null ? null : kmsKey.asText();
+        String kms = kmsKey == null ? null : kmsKey.asString();
         String witnessRegion = multiRegion != null && multiRegion.hasNonNull("WitnessRegion")
-                ? multiRegion.get("WitnessRegion").asText() : null;
+                ? multiRegion.get("WitnessRegion").asString() : null;
         List<String> linkedClusters = multiRegion != null && multiRegion.path("Clusters").isArray()
                 ? strings(multiRegion.get("Clusters")) : null;
         Map<String, String> tags = tags(tagList);
-        String policy = policyDocument == null ? null : policyDocument.asText();
+        String policy = policyDocument == null ? null : policyDocument.asString();
 
         DsqlCluster cluster;
         if (ctx.priorPhysicalId() != null) {
@@ -144,7 +144,7 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagList != null && tagList.isArray()) {
             for (JsonNode tag : tagList) {
-                tags.put(tag.path("Key").asText(), tag.path("Value").asText(""));
+                tags.put(tag.path("Key").asString(), tag.path("Value").asString(""));
             }
         }
         return tags;
@@ -152,7 +152,7 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> strings(JsonNode array) {
         List<String> values = new ArrayList<>();
-        array.forEach(item -> values.add(item.asText()));
+        array.forEach(item -> values.add(item.asString()));
         return values;
     }
 }

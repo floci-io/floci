@@ -1,8 +1,5 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Pem;
@@ -15,6 +12,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -137,7 +137,7 @@ public class SnsMessageSigner implements Resettable {
     }
 
     static String canonicalString(JsonNode node) {
-        String type = node.path("Type").asText("");
+        String type = node.path("Type").asString("");
         List<String> fields = "Notification".equals(type) ? NOTIFICATION_FIELDS : CONFIRMATION_FIELDS;
         StringBuilder canonical = new StringBuilder();
         for (String field : fields) {
@@ -145,7 +145,7 @@ public class SnsMessageSigner implements Resettable {
             if (value == null || value.isNull()) {
                 continue;
             }
-            canonical.append(field).append('\n').append(value.asText()).append('\n');
+            canonical.append(field).append('\n').append(value.asString()).append('\n');
         }
         return canonical.toString();
     }

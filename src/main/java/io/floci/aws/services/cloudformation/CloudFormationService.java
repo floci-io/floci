@@ -1,13 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -43,10 +35,18 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -364,7 +364,7 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode root;
         try {
             root = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return false;
         }
         if (root == null || !root.isObject()) {
@@ -389,7 +389,7 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private static boolean isPolicyStatement(JsonNode statement) {
-        String effect = statement.path("Effect").asText();
+        String effect = statement.path("Effect").asString();
         return ("Allow".equalsIgnoreCase(effect) || "Deny".equalsIgnoreCase(effect))
                 && !(statement.has("Action") && statement.has("NotAction"));
     }
@@ -869,7 +869,7 @@ public class CloudFormationService implements ResourceProvider {
             // A nested stack is always updated, whether or not its template changed: AWS reads the
             // child template again and reports the nested stack as a change on every update.
             for (JsonNode resource : template.path("Resources")) {
-                if (STACK_TYPE.equals(resource.path("Type").asText())) {
+                if (STACK_TYPE.equals(resource.path("Type").asString())) {
                     return false;
                 }
             }
@@ -1019,7 +1019,7 @@ public class CloudFormationService implements ResourceProvider {
         String accountId = ownerAccount(stack);
         Map<String, Boolean> conditions = resolveConditions(template, params, stack, region, accountId);
         Map<String, JsonNode> mappings = new HashMap<>();
-        template.path("Mappings").fields().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
+        template.path("Mappings").properties().iterator().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
         // No dynamic reference resolver: ComparedTemplate hands each reference to dynamicReferenceValue.
         CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(accountId, region,
                 stack.getStackName(), stack.getStackId(), params, Map.of(), Map.of(), conditions, mappings,
@@ -1226,12 +1226,12 @@ public class CloudFormationService implements ResourceProvider {
                     changedConditions, currentReferenceForms, noEvidenceForms);
             Set<String> replacedResourceIds = new HashSet<>();
             List<ResourceChange> changes = new ArrayList<>();
-            newResources.fields().forEachRemaining(e -> {
+            newResources.properties().iterator().forEachRemaining(e -> {
                 String logicalId = e.getKey();
                 JsonNode newDef = e.getValue();
-                String resourceType = newDef.path("Type").asText();
+                String resourceType = newDef.path("Type").asString();
                 JsonNode oldDef = oldResources.get(logicalId);
-                String newConditionName = newDef.path("Condition").asText(null);
+                String newConditionName = newDef.path("Condition").asString(null);
                 boolean newActive = newConditionName == null
                         || newConditions.getOrDefault(newConditionName, false);
                 if (oldDef == null) {
@@ -1245,7 +1245,7 @@ public class CloudFormationService implements ResourceProvider {
                     // Condition flipped true -> false: the definition text is unchanged, but
                     // ExecuteChangeSet deletes the resource (see deleteRemovedOrConditionFalseResources).
                     changes.add(new ResourceChange("Remove", logicalId,
-                            resourcePhysicalId(stack, logicalId), oldDef.path("Type").asText(), null));
+                            resourcePhysicalId(stack, logicalId), oldDef.path("Type").asString(), null));
                 } else if (!wasDeployed && newActive) {
                     // Condition flipped false -> true: never created before, ExecuteChangeSet creates
                     // it now.
@@ -1257,7 +1257,7 @@ public class CloudFormationService implements ResourceProvider {
                                         || referencesAnyParameter(newDef, changedParams)
                                         || referencesAnyCondition(newDef, changedConditions))
                         || STACK_TYPE.equals(resourceType))) {
-                    boolean typeChanged = !oldDef.path("Type").asText().equals(resourceType);
+                    boolean typeChanged = !oldDef.path("Type").asString().equals(resourceType);
                     boolean replacement = typeChanged
                             || replacementDecider.decide(resourceType, logicalId, oldDef, newDef);
                     if (replacement) {
@@ -1281,11 +1281,11 @@ public class CloudFormationService implements ResourceProvider {
                             changeScope(details), details));
                 }
             });
-            oldResources.fields().forEachRemaining(e -> {
+            oldResources.properties().iterator().forEachRemaining(e -> {
                 if (!newResources.has(e.getKey())) {
                     changes.add(new ResourceChange("Remove", e.getKey(),
                             resourcePhysicalId(stack, e.getKey()),
-                            e.getValue().path("Type").asText(), null));
+                            e.getValue().path("Type").asString(), null));
                 }
             });
 
@@ -1298,7 +1298,7 @@ public class CloudFormationService implements ResourceProvider {
                     String logicalId = change.logicalResourceId();
                     JsonNode oldDef = oldResources.get(logicalId);
                     JsonNode newDef = newResources.get(logicalId);
-                    String resourceType = newDef != null ? newDef.path("Type").asText() : "";
+                    String resourceType = newDef != null ? newDef.path("Type").asString() : "";
                     Set<String> attrs = expectedChangedAttributes(resourceType, oldDef, newDef);
                     if (!attrs.isEmpty()) {
                         inPlaceChangedAttributes.put(logicalId, attrs);
@@ -1308,7 +1308,7 @@ public class CloudFormationService implements ResourceProvider {
 
             if (!replacedResourceIds.isEmpty() || !inPlaceChangedAttributes.isEmpty()) {
                 Set<String> allResourceIds = new LinkedHashSet<>();
-                newResources.fieldNames().forEachRemaining(allResourceIds::add);
+                newResources.propertyNames().iterator().forEachRemaining(allResourceIds::add);
                 Map<String, String> physicalIds = new HashMap<>();
                 for (StackResource resource : stack.resourcesSnapshot().values()) {
                     if (resource.getPhysicalId() != null) {
@@ -1326,7 +1326,7 @@ public class CloudFormationService implements ResourceProvider {
                     anyNewChange = false;
                     for (String logicalId : sortedLogicalIds) {
                         JsonNode newDef = newResources.get(logicalId);
-                        String newConditionName = newDef.path("Condition").asText(null);
+                        String newConditionName = newDef.path("Condition").asString(null);
                         boolean newActive = newConditionName == null
                                 || newConditions.getOrDefault(newConditionName, false);
                         if (!newActive || !deployedIds.contains(logicalId)) {
@@ -1348,9 +1348,9 @@ public class CloudFormationService implements ResourceProvider {
                         }
 
                         if (dependsOnReplaced || referencesChangedAttr) {
-                            String resourceType = newDef.path("Type").asText();
+                            String resourceType = newDef.path("Type").asString();
                             JsonNode oldDef = oldResources.get(logicalId);
-                            boolean typeChanged = oldDef != null && !oldDef.path("Type").asText().equals(resourceType);
+                            boolean typeChanged = oldDef != null && !oldDef.path("Type").asString().equals(resourceType);
 
                             JsonNode props = newDef.path("Properties");
                             boolean createOnlyReferencesReplaced = anyCreateOnlyValue(resourceType, props, subtree -> {
@@ -1462,7 +1462,7 @@ public class CloudFormationService implements ResourceProvider {
             return CfnCreateOnlyProperties.createOnlySubtrees(resourceType, props, property).stream()
                     .anyMatch(test);
         }
-        for (Iterator<String> it = props.fieldNames(); it.hasNext(); ) {
+        for (Iterator<String> it = props.propertyNames().iterator(); it.hasNext(); ) {
             String field = it.next();
             if ((property == null || property.equals(field))
                     && CfnCreateOnlyProperties.isCreateOnly(resourceType, field) && test.test(props.get(field))) {
@@ -1618,7 +1618,7 @@ public class CloudFormationService implements ResourceProvider {
                                                     JsonNode newDef, Function<JsonNode, Set<ResourceRead>> reads) {
             Set<ChangeDetail> details = new LinkedHashSet<>();
             JsonNode props = newDef.path("Properties");
-            props.fields().forEachRemaining(field -> {
+            props.properties().iterator().forEachRemaining(field -> {
                 String property = field.getKey();
                 Set<ResourceRead> causes = reads.apply(field.getValue());
                 if (causes.isEmpty()) {
@@ -1715,8 +1715,8 @@ public class CloudFormationService implements ResourceProvider {
         }
 
         private static boolean holdsText(JsonNode node, Predicate<String> test) {
-            if (node.isTextual()) {
-                return test.test(node.textValue());
+            if (node.isString()) {
+                return test.test(node.stringValue());
             }
             for (JsonNode child : node) {
                 if (holdsText(child, test)) {
@@ -1728,13 +1728,13 @@ public class CloudFormationService implements ResourceProvider {
 
         /** The node with every plain text value replaced by the digest the stack would keep for it. */
         private JsonNode digested(JsonNode node) {
-            if (node.isTextual()) {
-                return referenceForms.contains(node.textValue()) ? node
-                        : TextNode.valueOf(dynamicReferenceDigest(stack, node.textValue()));
+            if (node.isString()) {
+                return referenceForms.contains(node.stringValue()) ? node
+                        : StringNode.valueOf(dynamicReferenceDigest(stack, node.stringValue()));
             }
             if (node.isObject()) {
                 ObjectNode out = objectMapper.createObjectNode();
-                node.fields().forEachRemaining(e -> out.set(e.getKey(), digested(e.getValue())));
+                node.properties().iterator().forEachRemaining(e -> out.set(e.getKey(), digested(e.getValue())));
                 return out;
             }
             if (node.isArray()) {
@@ -1837,7 +1837,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             return false;
         }
-        for (Iterator<String> it = newProps.fieldNames(); it.hasNext(); ) {
+        for (Iterator<String> it = newProps.propertyNames().iterator(); it.hasNext(); ) {
             String field = it.next();
             if ((property == null || property.equals(field))
                     && CfnCreateOnlyProperties.isCreateOnly(resourceType, field)) {
@@ -1851,7 +1851,7 @@ public class CloudFormationService implements ResourceProvider {
                 }
             }
         }
-        for (Iterator<String> it = oldProps.fieldNames(); it.hasNext(); ) {
+        for (Iterator<String> it = oldProps.propertyNames().iterator(); it.hasNext(); ) {
             String field = it.next();
             if ((property == null || property.equals(field))
                     && CfnCreateOnlyProperties.isCreateOnly(resourceType, field) && !newProps.has(field)) {
@@ -2629,31 +2629,31 @@ public class CloudFormationService implements ResourceProvider {
 
     /** A parameter declaration's {@code Type}, {@code String} when the template leaves it out. */
     private static String parameterType(JsonNode declaration) {
-        return declaration.hasNonNull("Type") ? declaration.get("Type").asText() : "String";
+        return declaration.hasNonNull("Type") ? declaration.get("Type").asString() : "String";
     }
 
     private TemplateSummary buildTemplateSummary(JsonNode template) {
-        String description = template.hasNonNull("Description") ? template.get("Description").asText() : null;
+        String description = template.hasNonNull("Description") ? template.get("Description").asString() : null;
         String version = template.hasNonNull("AWSTemplateFormatVersion")
-                ? template.get("AWSTemplateFormatVersion").asText()
+                ? template.get("AWSTemplateFormatVersion").asString()
                 : "2010-09-09";
 
         List<TemplateSummary.ParameterDeclaration> parameters = new ArrayList<>();
         JsonNode paramsNode = template.path("Parameters");
         if (paramsNode.isObject()) {
-            paramsNode.fields().forEachRemaining(entry -> {
+            paramsNode.properties().iterator().forEachRemaining(entry -> {
                 JsonNode p = entry.getValue();
                 List<String> allowedValues = new ArrayList<>();
                 if (p.path("AllowedValues").isArray()) {
                     for (JsonNode allowedValue : p.path("AllowedValues")) {
-                        allowedValues.add(allowedValue.asText());
+                        allowedValues.add(allowedValue.asString());
                     }
                 }
                 parameters.add(new TemplateSummary.ParameterDeclaration(
                         entry.getKey(),
-                        p.hasNonNull("Default") ? p.get("Default").asText() : null,
+                        p.hasNonNull("Default") ? p.get("Default").asString() : null,
                         p.path("NoEcho").asBoolean(false),
-                        p.hasNonNull("Description") ? p.get("Description").asText() : null,
+                        p.hasNonNull("Description") ? p.get("Description").asString() : null,
                         parameterType(p),
                         allowedValues));
             });
@@ -2663,14 +2663,14 @@ public class CloudFormationService implements ResourceProvider {
         boolean hasNamedIamResource = false;
         JsonNode resourcesNode = template.path("Resources");
         if (resourcesNode.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> resourceEntries = resourcesNode.fields();
+            Iterator<Map.Entry<String, JsonNode>> resourceEntries = resourcesNode.properties().iterator();
             while (resourceEntries.hasNext()) {
                 JsonNode resource = resourceEntries.next().getValue();
                 JsonNode typeNode = resource.path("Type");
-                if (!typeNode.isTextual()) {
+                if (!typeNode.isString()) {
                     continue;
                 }
-                String type = typeNode.asText();
+                String type = typeNode.asString();
                 resourceTypes.add(type);
                 String nameProperty = IAM_RESOURCE_NAME_PROPERTY.get(type);
                 // Presence alone counts as named, even when the value is an intrinsic function
@@ -2684,12 +2684,12 @@ public class CloudFormationService implements ResourceProvider {
 
         List<String> declaredTransforms = new ArrayList<>();
         JsonNode transformNode = template.path("Transform");
-        if (transformNode.isTextual()) {
-            declaredTransforms.add(transformNode.asText());
+        if (transformNode.isString()) {
+            declaredTransforms.add(transformNode.asString());
         } else if (transformNode.isArray()) {
             transformNode.forEach(t -> {
-                if (t.isTextual()) {
-                    declaredTransforms.add(t.asText());
+                if (t.isString()) {
+                    declaredTransforms.add(t.asString());
                 }
             });
         }
@@ -2915,11 +2915,11 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> resolved = new HashMap<>(callerParams != null ? callerParams : Map.of());
         JsonNode paramDefs = template.path("Parameters");
         if (paramDefs.isObject()) {
-            paramDefs.fields().forEachRemaining(e -> {
+            paramDefs.properties().iterator().forEachRemaining(e -> {
                 String paramName = e.getKey();
                 JsonNode paramDef = e.getValue();
                 if (!resolved.containsKey(paramName) && paramDef.has("Default")) {
-                    resolved.put(paramName, paramDef.path("Default").asText());
+                    resolved.put(paramName, paramDef.path("Default").asString());
                 }
             });
         }
@@ -2948,8 +2948,8 @@ public class CloudFormationService implements ResourceProvider {
         if (!paramDefs.isObject()) {
             return resolved;
         }
-        paramDefs.fields().forEachRemaining(e -> {
-            if (!"AWS::SSM::Parameter::Value<String>".equals(e.getValue().path("Type").asText())) {
+        paramDefs.properties().iterator().forEachRemaining(e -> {
+            if (!"AWS::SSM::Parameter::Value<String>".equals(e.getValue().path("Type").asString())) {
                 return;
             }
             String parameterName = resolved.get(e.getKey());
@@ -2999,8 +2999,8 @@ public class CloudFormationService implements ResourceProvider {
         }
         Map<String, String> resolved = new HashMap<>(params);
         List<String> missing = new ArrayList<>();
-        paramDefs.fields().forEachRemaining(e -> {
-            if (!"AWS::SSM::Parameter::Value<String>".equals(e.getValue().path("Type").asText())) {
+        paramDefs.properties().iterator().forEachRemaining(e -> {
+            if (!"AWS::SSM::Parameter::Value<String>".equals(e.getValue().path("Type").asString())) {
                 return;
             }
             String parameterName = resolved.get(e.getKey());
@@ -3098,8 +3098,8 @@ public class CloudFormationService implements ResourceProvider {
             // Process resources in order
             JsonNode resources = template.path("Resources");
             if (!isCreate && stackTagsChanged && resources.isObject()) {
-                resources.fields().forEachRemaining(entry -> {
-                    if (STACK_TYPE.equals(entry.getValue().path("Type").asText())) {
+                resources.properties().iterator().forEachRemaining(entry -> {
+                    if (STACK_TYPE.equals(entry.getValue().path("Type").asString())) {
                         changedResourceIds.add(entry.getKey());
                     }
                 });
@@ -3135,7 +3135,7 @@ public class CloudFormationService implements ResourceProvider {
             if (resources.isObject()) {
                 List<String> sortedLogicalIds = topologicalSort(resources, conditions);
                 Set<String> templateIds = new LinkedHashSet<>();
-                resources.fieldNames().forEachRemaining(templateIds::add);
+                resources.propertyNames().iterator().forEachRemaining(templateIds::add);
 
                 if (!isCreate) {
                     for (String logicalId : sortedLogicalIds) {
@@ -3156,8 +3156,8 @@ public class CloudFormationService implements ResourceProvider {
                         continue;
                     }
                     JsonNode resDef = resources.get(logicalId);
-                    String type = resDef.path("Type").asText();
-                    String deletionPolicy = resDef.path("DeletionPolicy").asText(null);
+                    String type = resDef.path("Type").asString();
+                    String deletionPolicy = resDef.path("DeletionPolicy").asString(null);
 
                     CloudFormationTemplateEngine engine = engineFor.apply(physicalIds, resourceAttrs);
                     // AWS::NoValue removes the property, wherever the template puts it, so no
@@ -3202,7 +3202,7 @@ public class CloudFormationService implements ResourceProvider {
                                 engine, operationTags, region, accountId, isCreate, previousResource);
                     } else {
                         JsonNode previousDefinition = previousResources.path(logicalId);
-                        JsonNode priorProps = type.equals(previousDefinition.path("Type").asText())
+                        JsonNode priorProps = type.equals(previousDefinition.path("Type").asString())
                                 && previousDefinition.path("Properties").isObject()
                                 ? previousDefinition.path("Properties") : null;
                         JsonNode provisionProps = props.isMissingNode() ? null : props;
@@ -3228,7 +3228,7 @@ public class CloudFormationService implements ResourceProvider {
                                 priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine);
                     }
                     resource.setUpdateReplacePolicy(
-                            resDef.path("UpdateReplacePolicy").asText(null));
+                            resDef.path("UpdateReplacePolicy").asString(null));
                     if (!creating) {
                         if ("CREATE_COMPLETE".equals(resource.getStatus())) {
                             resource.setStatus("UPDATE_COMPLETE");
@@ -3350,7 +3350,7 @@ public class CloudFormationService implements ResourceProvider {
                             resolveStackOutput(accountId, name, output, outputRegion, roleArn),
                     parameterTypes,
                     (id, attribute, value) -> dispatcher.attributeValue(
-                            resources.path(id).path("Type").asText(), attribute, value));
+                            resources.path(id).path("Type").asString(), attribute, value));
 
             // Resolve outputs before mutating stack/global export state, so failed updates do not
             // leave stale or partially registered exports behind.
@@ -3362,7 +3362,7 @@ public class CloudFormationService implements ResourceProvider {
             // does not list it, and what it reads is never read (measured, eu-west-1, 2026-10-16).
             Map<String, JsonNode> outputs = new LinkedHashMap<>();
             for (Map.Entry<String, JsonNode> output : template.path("Outputs").properties()) {
-                String condition = output.getValue().path("Condition").asText(null);
+                String condition = output.getValue().path("Condition").asString(null);
                 if (condition == null || conditions.getOrDefault(condition, false)) {
                     outputs.put(output.getKey(), output.getValue());
                 }
@@ -3747,7 +3747,7 @@ public class CloudFormationService implements ResourceProvider {
             if (resDef == null) {
                 return true;
             }
-            String condition = resDef.path("Condition").asText(null);
+            String condition = resDef.path("Condition").asString(null);
             if (condition != null && !conditions.getOrDefault(condition, false)) {
                 return true;
             }
@@ -4098,7 +4098,7 @@ public class CloudFormationService implements ResourceProvider {
      * throws, which the caller settles as an unrestorable record.
      */
     private boolean savedChildDeploymentMatches(Stack childStack, JsonNode saved) {
-        if (!saved.path("templateBody").asText("").equals(childStack.getTemplateBody())) {
+        if (!saved.path("templateBody").asString("").equals(childStack.getTemplateBody())) {
             return false;
         }
         Map<String, String> savedParameters = objectMapper.convertValue(
@@ -4232,7 +4232,7 @@ public class CloudFormationService implements ResourceProvider {
     static Map<String, JsonNode> templateMappings(JsonNode template) {
         Map<String, JsonNode> mappings = new HashMap<>();
         if (template != null) {
-            template.path("Mappings").fields().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
+            template.path("Mappings").properties().iterator().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
         }
         return mappings;
     }
@@ -4257,7 +4257,7 @@ public class CloudFormationService implements ResourceProvider {
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn),
                 parameterTypes,
                 (id, attribute, value) -> dispatcher.attributeValue(
-                        resources.path(id).path("Type").asText(), attribute, value));
+                        resources.path(id).path("Type").asString(), attribute, value));
     }
 
     /**
@@ -4269,7 +4269,7 @@ public class CloudFormationService implements ResourceProvider {
         ObjectNode applied = objectMapper.createObjectNode();
         for (Map.Entry<String, JsonNode> property : properties.properties()) {
             JsonNode value = decideIf(property.getValue(), conditions);
-            boolean noValue = value.isObject() && value.size() == 1 && "AWS::NoValue".equals(value.path("Ref").asText());
+            boolean noValue = value.isObject() && value.size() == 1 && "AWS::NoValue".equals(value.path("Ref").asString());
             if (!noValue) {
                 applied.set(property.getKey(), property.getValue());
             }
@@ -4282,7 +4282,7 @@ public class CloudFormationService implements ResourceProvider {
         while (value.isObject() && value.size() == 1 && value.path("Fn::If").isArray()
                 && value.path("Fn::If").size() >= 3) {
             JsonNode branches = value.path("Fn::If");
-            value = conditions.getOrDefault(branches.get(0).asText(), false) ? branches.get(1) : branches.get(2);
+            value = conditions.getOrDefault(branches.get(0).asString(), false) ? branches.get(1) : branches.get(2);
         }
         return value;
     }
@@ -4394,7 +4394,7 @@ public class CloudFormationService implements ResourceProvider {
         for (StackResource resource : ordered) {
             JsonNode resDef = resources.get(resource.getLogicalId());
             if (resDef != null) {
-                String condition = resDef.path("Condition").asText(null);
+                String condition = resDef.path("Condition").asString(null);
                 if (condition == null || conditions.getOrDefault(condition, false)) {
                     continue;
                 }
@@ -4485,7 +4485,7 @@ public class CloudFormationService implements ResourceProvider {
             // ContinueUpdateRollback retry reads the failed update's template with the parameters
             // the first pass already restored, and a held resource may depend on a condition-false
             // one an earlier cleanup deleted, which would otherwise fail the whole ordering.
-            ObjectNode unconditional = resources.deepCopy();
+            ObjectNode unconditional = (ObjectNode) resources.deepCopy();
             for (Map.Entry<String, JsonNode> entry : unconditional.properties()) {
                 if (entry.getValue() instanceof ObjectNode definition) {
                     definition.remove("Condition");
@@ -4556,7 +4556,7 @@ public class CloudFormationService implements ResourceProvider {
                     resolvedParameters.isEmpty() ? stack.parametersSnapshot() : resolvedParameters,
                     stack, region, regionResolver.getAccountId());
             Set<String> ids = new LinkedHashSet<>();
-            unconditional.fieldNames().forEachRemaining(ids::add);
+            unconditional.propertyNames().iterator().forEachRemaining(ids::add);
             Map<String, Set<String>> dependencies = new HashMap<>();
             for (String id : ids) {
                 Set<String> chosen = collectResourceDependencies(unconditional.get(id), ids, conditions);
@@ -4605,8 +4605,8 @@ public class CloudFormationService implements ResourceProvider {
         }
         JsonNode existing = object.path("DependsOn");
         ArrayNode dependsOn = JsonNodeFactory.instance.arrayNode();
-        if (existing.isTextual()) {
-            dependsOn.add(existing.asText());
+        if (existing.isString()) {
+            dependsOn.add(existing.asString());
         } else if (existing.isArray()) {
             dependsOn.addAll((ArrayNode) existing);
         }
@@ -5050,20 +5050,20 @@ public class CloudFormationService implements ResourceProvider {
             return conditions;
         }
         Map<String, JsonNode> mappings = new HashMap<>();
-        template.path("Mappings").fields().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
+        template.path("Mappings").properties().iterator().forEachRemaining(e -> mappings.put(e.getKey(), e.getValue()));
         // Every declared parameter has a value or a Default once a template is deployed, but a stack
         // stored by an older Floci may lack one. It compares as "", as it did when that stack was
         // deployed, rather than as its own name, which is how the engine answers a Ref it cannot resolve.
         Map<String, String> conditionParams = new HashMap<>(params);
-        template.path("Parameters").fieldNames().forEachRemaining(name -> conditionParams.putIfAbsent(name, ""));
+        template.path("Parameters").propertyNames().iterator().forEachRemaining(name -> conditionParams.putIfAbsent(name, ""));
         // A template being deployed with an import in a condition is refused up front
         // (requireStringConditionReferences); one here is a stored template's, which reads it as "".
         CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(
                 accountId, region, stackName, stackId, conditionParams, Map.of(), Map.of(),
                 conditions, mappings, objectMapper, name -> "");
         // Two-pass: collect all names first, then evaluate (handles forward references)
-        condNode.fields().forEachRemaining(e -> conditions.put(e.getKey(), false));
-        condNode.fields().forEachRemaining(e ->
+        condNode.properties().iterator().forEachRemaining(e -> conditions.put(e.getKey(), false));
+        condNode.properties().iterator().forEachRemaining(e ->
                 conditions.put(e.getKey(), evaluateCondition(e.getValue(), conditions, engine)));
         return conditions;
     }
@@ -5095,7 +5095,7 @@ public class CloudFormationService implements ResourceProvider {
         if (!expression.isObject()) {
             return;
         }
-        if (expression.has("Condition") && !expression.get("Condition").isTextual()) {
+        if (expression.has("Condition") && !expression.get("Condition").isString()) {
             throw new AwsException("ValidationError", NON_STRING_CONDITION_REFERENCE, 400);
         }
         if (expression.has("Fn::ImportValue")) {
@@ -5123,7 +5123,7 @@ public class CloudFormationService implements ResourceProvider {
             return;
         }
         JsonNode declared = template.path("Parameters");
-        if (AwsIncludeProcessor.AWS_INCLUDE.equals(declared.path("Fn::Transform").path("Name").asText(""))) {
+        if (AwsIncludeProcessor.AWS_INCLUDE.equals(declared.path("Fn::Transform").path("Name").asString(""))) {
             return;
         }
         Map<String, String> given = resolveDefaultParameters(template, params);
@@ -5206,7 +5206,7 @@ public class CloudFormationService implements ResourceProvider {
         }
         if (expr.isObject()) {
             if (expr.has("Condition")) {
-                return conditions.getOrDefault(expr.get("Condition").asText(), false);
+                return conditions.getOrDefault(expr.get("Condition").asString(), false);
             }
             if (expr.has("Fn::Equals")) {
                 JsonNode args = expr.get("Fn::Equals");
@@ -5492,14 +5492,14 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> childParams = new LinkedHashMap<>();
         JsonNode parameters = props == null ? null : engine.resolveNodeOmittingNoValue(props.get("Parameters"));
         if (parameters != null && parameters.isObject()) {
-            parameters.fields().forEachRemaining(e -> {
+            parameters.properties().iterator().forEachRemaining(e -> {
                 JsonNode value = e.getValue();
                 if (value.isArray()) {
                     List<String> items = new ArrayList<>();
-                    value.forEach(item -> items.add(item.asText()));
+                    value.forEach(item -> items.add(item.asString()));
                     childParams.put(e.getKey(), String.join(",", items));
                 } else {
-                    childParams.put(e.getKey(), value.isNull() ? "" : value.asText());
+                    childParams.put(e.getKey(), value.isNull() ? "" : value.asString());
                 }
             });
         }
@@ -5660,11 +5660,11 @@ public class CloudFormationService implements ResourceProvider {
         }
         try {
             Set<String> templateIds = new LinkedHashSet<>();
-            resources.fieldNames().forEachRemaining(templateIds::add);
+            resources.propertyNames().iterator().forEachRemaining(templateIds::add);
             for (String logicalId : templateIds) {
                 JsonNode definition = resources.get(logicalId);
-                String type = definition.path("Type").asText();
-                String condition = definition.path("Condition").asText(null);
+                String type = definition.path("Type").asString();
+                String condition = definition.path("Condition").asString(null);
                 StackResource resource = stack.getResources().get(logicalId);
                 if (resource != null && (condition == null || conditions.getOrDefault(condition, false))
                         && (STACK_TYPE.equals(type) || dispatcher.isCustomResourceType(type))) {
@@ -6132,13 +6132,13 @@ public class CloudFormationService implements ResourceProvider {
 
     private CreationOrder creationOrder(JsonNode resources, Map<String, Boolean> conditions) {
         Set<String> allIds = new LinkedHashSet<>();
-        resources.fieldNames().forEachRemaining(allIds::add);
+        resources.propertyNames().iterator().forEachRemaining(allIds::add);
 
         Map<String, Set<String>> dependencies = new HashMap<>();
         Set<String> activeIds = new LinkedHashSet<>();
         for (String logicalId : allIds) {
             JsonNode resDef = resources.get(logicalId);
-            String condition = resDef.path("Condition").asText(null);
+            String condition = resDef.path("Condition").asString(null);
             if (condition == null || conditions.getOrDefault(condition, false)) {
                 activeIds.add(logicalId);
             }
@@ -6279,11 +6279,11 @@ public class CloudFormationService implements ResourceProvider {
         collectDependencies(resDef.path("Properties"), allIds, deps, conditions);
 
         JsonNode dependsOn = resDef.path("DependsOn");
-        if (dependsOn.isTextual()) {
-            deps.add(dependsOn.asText());
+        if (dependsOn.isString()) {
+            deps.add(dependsOn.asString());
         } else if (dependsOn.isArray()) {
             for (JsonNode d : dependsOn) {
-                deps.add(d.asText());
+                deps.add(d.asString());
             }
         }
         return deps;
@@ -6340,22 +6340,22 @@ public class CloudFormationService implements ResourceProvider {
         }
         if (node.isObject()) {
             if (node.has("Ref")) {
-                read.read(node.get("Ref").asText(), null, null);
+                read.read(node.get("Ref").asString(), null, null);
                 return;
             }
             if (node.has("Fn::GetAtt")) {
                 JsonNode getAtt = node.get("Fn::GetAtt");
                 if (getAtt.isArray() && !getAtt.isEmpty()) {
-                    read.read(getAtt.get(0).asText(), getAtt, null);
+                    read.read(getAtt.get(0).asString(), getAtt, null);
                 } else {
-                    read.read(getAtt.asText().split("\\.", 2)[0], getAtt, null);
+                    read.read(getAtt.asString().split("\\.", 2)[0], getAtt, null);
                 }
                 return;
             }
             if (node.has("Fn::If")) {
                 JsonNode fnIf = node.get("Fn::If");
                 if (fnIf.isArray() && fnIf.size() == 3) {
-                    String name = fnIf.get(0).asText();
+                    String name = fnIf.get(0).asString();
                     if (bothIfUnknown && (conditions == null || !conditions.containsKey(name))) {
                         visitResourceReads(fnIf.get(1), conditions, true, read);
                     }
@@ -6377,12 +6377,12 @@ public class CloudFormationService implements ResourceProvider {
         String template;
         Set<String> explicitVars = new HashSet<>();
 
-        if (sub.isTextual()) {
-            template = sub.textValue();
+        if (sub.isString()) {
+            template = sub.stringValue();
         } else if (sub.isArray() && sub.size() >= 1) {
-            template = sub.get(0).asText();
+            template = sub.get(0).asString();
             if (sub.size() >= 2 && sub.get(1).isObject()) {
-                sub.get(1).fields().forEachRemaining(entry -> {
+                sub.get(1).properties().iterator().forEachRemaining(entry -> {
                     explicitVars.add(entry.getKey());
                     visitResourceReads(entry.getValue(), conditions, bothIfUnknown, read);
                 });
@@ -6455,7 +6455,7 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode oldProps = oldDef != null ? oldDef.path("Properties") : null;
         JsonNode newProps = newDef != null ? newDef.path("Properties") : null;
         if (oldProps != null && newProps != null && oldProps.isObject() && newProps.isObject()) {
-            newProps.fieldNames().forEachRemaining(field -> {
+            newProps.propertyNames().iterator().forEachRemaining(field -> {
                 if (!Objects.equals(newProps.get(field), oldProps.get(field))) {
                     changedAttrs.add(field);
                 }

@@ -1,7 +1,5 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -9,6 +7,8 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.RegistrySettings;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -28,7 +28,7 @@ class EcrPullTimeExclusionsPersistenceTest {
 
     @Test
     void oldRegistryRecordsAndSerializedExclusionsKeepOtherSettings() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper mapper = new JsonMapper();
         InMemoryStorage<String, RegistrySettings> store = new InMemoryStorage<>();
         store.put(KEY, mapper.readValue("{\"scanType\":\"ENHANCED\",\"policyText\":\"{}\"}", RegistrySettings.class));
         EcrService service = service(store);

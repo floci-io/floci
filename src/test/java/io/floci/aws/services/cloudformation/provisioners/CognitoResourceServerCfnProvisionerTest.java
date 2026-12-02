@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -13,6 +10,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -46,13 +47,13 @@ class CognitoResourceServerCfnProvisionerTest {
 
     private final CognitoService cognito = mock(CognitoService.class);
     private final CognitoResourceServerCfnProvisioner provisioner = new CognitoResourceServerCfnProvisioner(cognito);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
 
     private ProvisionContext ctx(String priorId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null || node.isNull() ? null : node.asText();
+            return node == null || node.isNull() ? null : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -659,9 +660,9 @@ class CognitoResourceServerCfnProvisionerTest {
         provisioner.provision(resource, properties(NEW_POOL, IDENTIFIER, "Third API"), ctx(IDENTIFIER));
 
         JsonNode snapshot = mapper.readTree(resource.getAttributes().get("__FlociResourceServerUpdate"));
-        assertEquals(NEW_POOL, snapshot.path("poolId").asText());
-        assertEquals("New API", snapshot.path("name").asText());
-        assertEquals("read", snapshot.path("scopes").get(0).path("scopeName").asText());
+        assertEquals(NEW_POOL, snapshot.path("poolId").asString());
+        assertEquals("New API", snapshot.path("name").asString());
+        assertEquals("read", snapshot.path("scopes").get(0).path("scopeName").asString());
         assertFalse(snapshot.has("replacement"));
         assertFalse(resource.getAttributes().containsKey(CfnRollback.REPLACEMENT_CLEANUP_ATTR));
         assertEquals(NEW_POOL, resource.getAttributes().get("__FlociResourceServerPoolId"));
@@ -748,7 +749,7 @@ class CognitoResourceServerCfnProvisionerTest {
                 .path("displaced").get(0);
         assertEquals(attempts, carried.path("cleanupAttempts").asInt());
         assertEquals(mapper.createArrayNode().add(NEW_POOL).add(IDENTIFIER),
-                mapper.readTree(carried.path("physicalId").asText()));
+                mapper.readTree(carried.path("physicalId").asString()));
         verify(cognito, never()).deleteResourceServer(any(), any());
     }
 
@@ -849,7 +850,7 @@ class CognitoResourceServerCfnProvisionerTest {
                 .path("displaced").get(0);
         assertEquals(2, carried.path("cleanupAttempts").asInt());
         assertEquals(mapper.createArrayNode().add(NEW_POOL).add(IDENTIFIER),
-                mapper.readTree(carried.path("physicalId").asText()));
+                mapper.readTree(carried.path("physicalId").asString()));
         verifyNoInteractions(cognito);
     }
 
@@ -880,9 +881,9 @@ class CognitoResourceServerCfnProvisionerTest {
         verify(cognito).updateResourceServer(POOL, IDENTIFIER, "Template API", List.of());
         verify(cognito, never()).createResourceServer(any(), any(), any(), any());
         JsonNode snapshot = mapper.readTree(resource.getAttributes().get("__FlociResourceServerUpdate"));
-        assertEquals(POOL, snapshot.path("poolId").asText());
-        assertEquals(IDENTIFIER, snapshot.path("identifier").asText());
-        assertEquals("Out of band API", snapshot.path("name").asText());
+        assertEquals(POOL, snapshot.path("poolId").asString());
+        assertEquals(IDENTIFIER, snapshot.path("identifier").asString());
+        assertEquals("Out of band API", snapshot.path("name").asString());
         assertFalse(snapshot.has("incarnationId"));
     }
 

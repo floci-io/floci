@@ -1,9 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -31,6 +27,11 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -73,9 +74,11 @@ public class IamConditionContextResolver {
 
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads a resource EC2 holds as its fields, java.time ones included. */
-    private static final ObjectMapper RESOURCE_MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper RESOURCE_MAPPER = JsonMapper.builder()
+            .findAndAddModules()
+            .build();
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
-    private static final ObjectMapper DOCUMENT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper DOCUMENT_MAPPER = new JsonMapper();
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
 
@@ -381,11 +384,11 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         List<String> keys = new ArrayList<>();
         if ("logs:UntagResource".equals(action)) {
-            body.path("tagKeys").forEach(key -> keys.add(key.asText()));
+            body.path("tagKeys").forEach(key -> keys.add(key.asString()));
         } else if (body.path("tags").isObject()) {
             body.path("tags").properties().forEach(entry -> {
                 keys.add(entry.getKey());
-                conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(entry.getValue().asText()));
+                conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(entry.getValue().asString()));
             });
         }
         if (!keys.isEmpty()) {
@@ -713,7 +716,7 @@ public class IamConditionContextResolver {
         for (String text : jsonValues(body, member.substring(0, document).split("\\."), 0, new ArrayList<>())) {
             try {
                 jsonValues(DOCUMENT_MAPPER.readTree(text), member.substring(document + 1).split("\\."), 0, found);
-            } catch (JsonProcessingException ignored) {
+            } catch (JacksonException ignored) {
                 // A document that is not JSON names nothing; the handler refuses the request.
             }
         }
@@ -730,7 +733,7 @@ public class IamConditionContextResolver {
         }
         if (step == path.length) {
             if (node.isValueNode()) {
-                found.add(node.asText());
+                found.add(node.asString());
             }
             return found;
         }
@@ -1404,7 +1407,7 @@ public class IamConditionContextResolver {
         for (Map.Entry<String, JsonNode> field : resource.properties()) {
             if (field.getKey().equalsIgnoreCase(member) && field.getValue().isValueNode()
                     && !field.getValue().isNull()) {
-                return field.getValue().asText();
+                return field.getValue().asString();
             }
         }
         return null;
@@ -1665,7 +1668,7 @@ public class IamConditionContextResolver {
     /** The table targeted by a non-batch request. */
     private String targetTableName(JsonNode body) {
         if (body.hasNonNull("TableName")) {
-            String tableName = body.get("TableName").asText().trim();
+            String tableName = body.get("TableName").asString().trim();
             if (!tableName.isEmpty()) {
                 return tableName;
             }

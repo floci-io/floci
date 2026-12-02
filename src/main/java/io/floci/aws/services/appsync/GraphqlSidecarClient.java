@@ -1,12 +1,12 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -72,7 +72,7 @@ public class GraphqlSidecarClient {
         SidecarResponse response = call("/v1/schema/validate", body, "schema validation");
         if (response.status() == 400) {
             throw new SchemaValidationException(
-                    response.body().path("error").asText("Schema validation failed."),
+                    response.body().path("error").asString("Schema validation failed."),
                     issuesFrom(response.body().path("issues")));
         }
         requireSuccess(response, "schema validation");
@@ -82,7 +82,7 @@ public class GraphqlSidecarClient {
         List<SchemaIssue> issues = new ArrayList<>();
         if (array.isArray()) {
             for (JsonNode node : array) {
-                issues.add(new SchemaIssue(node.path("category").asText("VALIDATION_ERROR"), node.path("message").asText(),
+                issues.add(new SchemaIssue(node.path("category").asString("VALIDATION_ERROR"), node.path("message").asString(),
                         node.path("line").asInt(0), node.path("column").asInt(0)));
             }
         }
@@ -137,13 +137,13 @@ public class GraphqlSidecarClient {
             body.put("operationName", operationName);
         }
         JsonNode response = requireSuccess(call("/v1/plan", body, "query planning"), "query planning");
-        String operationType = response.path("operationType").isTextual()
-                ? response.path("operationType").asText() : null;
+        String operationType = response.path("operationType").isString()
+                ? response.path("operationType").asString() : null;
         List<PlannedField> fields = new ArrayList<>();
         for (JsonNode node : response.path("fields")) {
             fields.add(new PlannedField(
-                    node.path("typeName").asText(),
-                    node.path("fieldName").asText(),
+                    node.path("typeName").asString(),
+                    node.path("fieldName").asString(),
                     directivesFrom(node.path("directives")),
                     directivesFrom(node.path("typeDirectives"))));
         }
@@ -155,7 +155,7 @@ public class GraphqlSidecarClient {
         List<PlannedDirective> directives = new ArrayList<>();
         if (array.isArray()) {
             for (JsonNode node : array) {
-                directives.add(new PlannedDirective(node.path("name").asText(),
+                directives.add(new PlannedDirective(node.path("name").asString(),
                         mapper.convertValue(node.path("args"), Map.class)));
             }
         }
@@ -238,7 +238,7 @@ public class GraphqlSidecarClient {
     private JsonNode requireSuccess(SidecarResponse response, String operation) {
         if (response.status() == 400) {
             throw new AppSyncTransportException(400, "BadRequestException",
-                    response.body().path("error").asText("GraphQL " + operation + " failed."));
+                    response.body().path("error").asString("GraphQL " + operation + " failed."));
         }
         if (response.status() != 200) {
             throw new AppSyncTransportException(500, "InternalFailureException",

@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -78,12 +78,12 @@ final class CloudTrailEventHistory {
         }
         JsonNode identity = record.path("userIdentity");
         String actual = switch (attribute.key()) {
-            case "EventId" -> record.path("eventID").asText(null);
-            case "EventName" -> record.path("eventName").asText(null);
-            case "EventSource" -> record.path("eventSource").asText(null);
-            case "ReadOnly" -> record.path("readOnly").asText(null);
-            case "Username" -> identity.path("userName").asText(null);
-            case "AccessKeyId" -> identity.path("accessKeyId").asText(null);
+            case "EventId" -> record.path("eventID").asString(null);
+            case "EventName" -> record.path("eventName").asString(null);
+            case "EventSource" -> record.path("eventSource").asString(null);
+            case "ReadOnly" -> record.path("readOnly").asString(null);
+            case "Username" -> identity.path("userName").asString(null);
+            case "AccessKeyId" -> identity.path("accessKeyId").asString(null);
             // The recorded events name no resources, so a resource attribute matches none of them.
             case "ResourceType", "ResourceName" -> null;
             default -> throw new IllegalArgumentException("Not a lookup attribute key: " + attribute.key());

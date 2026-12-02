@@ -1,6 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -16,6 +15,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -139,6 +139,6 @@ class EventBridgeLegacyKeysAtLoadTest {
                 new AccountAwareStorageBackend<>(replays, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
                 new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
-                regions, new ObjectMapper(), null, null, null, null, null, null);
+                regions, new JsonMapper(), null, null, null, null, null, null);
     }
 }

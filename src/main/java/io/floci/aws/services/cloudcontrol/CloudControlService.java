@@ -1,11 +1,5 @@
 package io.floci.aws.services.cloudcontrol;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -32,6 +26,12 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -166,7 +166,7 @@ public class CloudControlService {
                 JsonNode props;
                 try {
                     props = mapper.readTree(persisted.desiredStateJson());
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     record(normalized.failed("Persisted DesiredState is not valid JSON."));
                     continue;
                 }
@@ -469,12 +469,12 @@ public class CloudControlService {
      */
     private static String identifierOf(String typeName, String physicalId, JsonNode desiredState) {
         if ("AWS::ApiGatewayV2::ApiMapping".equals(typeName) && desiredState != null
-                && desiredState.path("DomainName").isTextual()) {
-            return physicalId + "|" + desiredState.path("DomainName").asText();
+                && desiredState.path("DomainName").isString()) {
+            return physicalId + "|" + desiredState.path("DomainName").asString();
         }
         if ("AWS::VerifiedPermissions::Policy".equals(typeName) && desiredState != null
-                && desiredState.path("PolicyStoreId").isTextual()) {
-            return physicalId + "|" + desiredState.path("PolicyStoreId").asText();
+                && desiredState.path("PolicyStoreId").isString()) {
+            return physicalId + "|" + desiredState.path("PolicyStoreId").asString();
         }
         return physicalId;
     }
@@ -810,7 +810,7 @@ public class CloudControlService {
     private String propertiesString(ObjectNode properties) {
         try {
             return mapper.writeValueAsString(properties);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure",
                     "Failed to serialize CloudControl resource properties.", 500);
         }

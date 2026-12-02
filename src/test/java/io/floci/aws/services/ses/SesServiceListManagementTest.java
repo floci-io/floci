@@ -1,6 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ses.model.Contact;
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -281,7 +281,7 @@ class SesServiceListManagementTest {
     @Test
     void applyTemplateData_leavesUnsubscribePlaceholderIntact() {
         String rendered = SesTemplateService.applyTemplateData("<p>{{amazonSESUnsubscribeUrl}} {{name}}</p>",
-                new ObjectMapper().createObjectNode().put("name", "Bob"));
+                new JsonMapper().createObjectNode().put("name", "Bob"));
         assertEquals("<p>{{amazonSESUnsubscribeUrl}} Bob</p>", rendered);
     }
 }

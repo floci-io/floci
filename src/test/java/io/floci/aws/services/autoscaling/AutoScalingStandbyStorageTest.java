@@ -1,7 +1,5 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -22,6 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -172,7 +172,7 @@ class AutoScalingStandbyStorageTest {
                 + "\"healthStatus\":\"Healthy\"}]}";
         AccountAwareStorageBackend<AutoScalingGroup> store = service.storageFactory.create("autoscaling",
                 "autoscaling-groups.json", new TypeReference<Map<String, AutoScalingGroup>>() {});
-        store.put(REGION + "::" + GROUP, new ObjectMapper().readValue(json, AutoScalingGroup.class));
+        store.put(REGION + "::" + GROUP, new JsonMapper().readValue(json, AutoScalingGroup.class));
     }
 
     private static List<String> memberIds(AutoScalingService service) {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +13,8 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -173,7 +174,7 @@ class CognitoOptionalTotpMfaTest {
         assertEquals("SOFTWARE_TOKEN_MFA", challenged.get("ChallengeName"));
         assertEquals(Map.of("USER_ID_FOR_SRP", USERNAME, "FRIENDLY_DEVICE_NAME", "work-phone"),
                 challenged.get("ChallengeParameters"));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         CognitoUser restored = mapper.readValue(
                 mapper.writeValueAsBytes(service.adminGetUser(pool.getId(), USERNAME)), CognitoUser.class);
         assertEquals("work-phone", restored.getSoftwareTokenMfaDeviceName());
@@ -301,7 +302,7 @@ class CognitoOptionalTotpMfaTest {
         registerAuthenticator();
         service.adminSetUserMFAPreference(pool.getId(), USERNAME, MfaSettingsUpdate.NONE, TOTP_PREFERRED);
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         CognitoUser restored = mapper.readValue(
                 mapper.writeValueAsBytes(service.adminGetUser(pool.getId(), USERNAME)), CognitoUser.class);
         assertEquals(List.of("SOFTWARE_TOKEN_MFA"), mfaSettingList(restored));

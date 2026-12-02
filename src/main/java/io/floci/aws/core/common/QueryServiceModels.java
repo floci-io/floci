@@ -1,7 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +33,7 @@ final class QueryServiceModels {
     record ServiceModel(Set<String> apiVersions, Set<String> operations) {
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private static final Map<String, ServiceModel> SERVICES = VendoredResources.read(RESOURCE_NAME,
             "Query service models", QueryServiceModels::parse);
@@ -68,7 +69,7 @@ final class QueryServiceModels {
             throw new IllegalStateException(RESOURCE_NAME + " has no " + field + " for " + service);
         }
         Set<String> names = new LinkedHashSet<>();
-        array.forEach(name -> names.add(name.asText()));
+        array.forEach(name -> names.add(name.asString()));
         return Set.copyOf(names);
     }
 }

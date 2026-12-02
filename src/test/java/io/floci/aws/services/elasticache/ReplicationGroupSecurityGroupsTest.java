@@ -1,14 +1,15 @@
 package io.floci.aws.services.elasticache;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ReplicationGroupSecurityGroupsTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
 
     @Test
     void securityGroupsSurviveThePersistedJsonRoundTrip() throws Exception {

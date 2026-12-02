@@ -1,8 +1,5 @@
 package io.floci.aws.services.resourcegroups;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -16,6 +13,9 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -85,7 +85,7 @@ public class ResourceGroupsController {
     private JsonNode parse(String body) {
         try {
             return mapper.readTree(body == null ? "{}" : body);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new AwsException("BadRequestException", "The request must contain a JSON object.", 400);
         }
     }

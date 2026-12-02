@@ -1,14 +1,14 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -52,7 +52,7 @@ public class CedarSidecarClient {
         body.put("statement", statement);
         body.put("template", template);
         JsonNode response = post("/v1/policy/parse", body, "policy parsing");
-        return new ParsedPolicy(response.path("effect").asText(), response.path("ast").deepCopy());
+        return new ParsedPolicy(response.path("effect").asString(), response.path("ast").deepCopy());
     }
 
     public void validatePolicy(String schema, String statement, boolean template) {
@@ -73,7 +73,7 @@ public class CedarSidecarClient {
         templates.forEach((id, template) -> templateObject.set(id, mapper.valueToTree(template)));
         JsonNode response = post("/v1/authorize", body, "authorization");
         return new EvaluationResult(
-                response.path("decision").asText(),
+                response.path("decision").asString(),
                 stringList(response.path("determiningPolicyIds")),
                 stringList(response.path("errors")));
     }
@@ -83,7 +83,7 @@ public class CedarSidecarClient {
             return List.of();
         }
         return StreamSupport.stream(node.spliterator(), false)
-                .map(JsonNode::asText)
+                .map(JsonNode::asString)
                 .toList();
     }
 
@@ -100,7 +100,7 @@ public class CedarSidecarClient {
             JsonNode responseBody = response.body() == null || response.body().isBlank()
                     ? mapper.createObjectNode() : mapper.readTree(response.body());
             if (response.statusCode() == 400) {
-                throw VerifiedPermissionsService.validation(responseBody.path("error").asText("Cedar " + operation + " failed."));
+                throw VerifiedPermissionsService.validation(responseBody.path("error").asString("Cedar " + operation + " failed."));
             }
             if (response.statusCode() != 200) {
                 throw new AwsException("InternalServerException",

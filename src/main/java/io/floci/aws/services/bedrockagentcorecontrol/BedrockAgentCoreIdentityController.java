@@ -1,9 +1,5 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -18,6 +14,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -171,8 +171,8 @@ public class BedrockAgentCoreIdentityController {
             ArrayNode providers = out.putArray("credentialProviders");
             for (ObjectNode item : result.items()) {
                 ObjectNode summary = providers.addObject();
-                summary.put("name", item.path("name").asText());
-                summary.put("credentialProviderArn", item.path("credentialProviderArn").asText());
+                summary.put("name", item.path("name").asString());
+                summary.put("credentialProviderArn", item.path("credentialProviderArn").asString());
                 summary.put("createdTime", item.path("createdTime").asLong());
                 summary.put("lastUpdatedTime", item.path("lastUpdatedTime").asLong());
             }
@@ -252,9 +252,9 @@ public class BedrockAgentCoreIdentityController {
             ArrayNode providers = out.putArray("credentialProviders");
             for (ObjectNode item : result.items()) {
                 ObjectNode summary = providers.addObject();
-                summary.put("name", item.path("name").asText());
-                summary.put("credentialProviderArn", item.path("credentialProviderArn").asText());
-                summary.put("credentialProviderVendor", item.path("credentialProviderVendor").asText());
+                summary.put("name", item.path("name").asString());
+                summary.put("credentialProviderArn", item.path("credentialProviderArn").asString());
+                summary.put("credentialProviderVendor", item.path("credentialProviderVendor").asString());
                 summary.put("createdTime", item.path("createdTime").asLong());
                 summary.put("lastUpdatedTime", item.path("lastUpdatedTime").asLong());
             }
@@ -333,7 +333,7 @@ public class BedrockAgentCoreIdentityController {
             return null;
         }
         List<String> list = new ArrayList<>();
-        node.forEach(n -> list.add(n.asText()));
+        node.forEach(n -> list.add(n.asString()));
         return list;
     }
 

@@ -1,9 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -24,6 +20,10 @@ import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -166,7 +166,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleListStateMachineVersions(JsonNode request) {
-        List<StateMachineVersion> versions = service.listStateMachineVersions(request.path("stateMachineArn").asText());
+        List<StateMachineVersion> versions = service.listStateMachineVersions(request.path("stateMachineArn").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("stateMachineVersions");
         for (StateMachineVersion v : versions) {
@@ -178,7 +178,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDeleteStateMachineVersion(JsonNode request) {
-        service.deleteStateMachineVersion(request.path("stateMachineVersionArn").asText());
+        service.deleteStateMachineVersion(request.path("stateMachineVersionArn").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -334,14 +334,14 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDeleteStateMachine(JsonNode request) {
-        service.deleteStateMachine(request.path("stateMachineArn").asText());
+        service.deleteStateMachine(request.path("stateMachineArn").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleValidateStateMachineDefinition(JsonNode request) {
-        String definition = request.path("definition").asText(null);
-        String type = request.path("type").asText(null);
-        String severity = request.path("severity").asText(null);
+        String definition = request.path("definition").asString(null);
+        String type = request.path("type").asString(null);
+        String severity = request.path("severity").asString(null);
         Integer maxResults = parseOptionalInt(request, "maxResults");
 
         StepFunctionsService.ValidationResult result =
@@ -366,9 +366,9 @@ public class StepFunctionsJsonHandler {
 
     private Response handleStartExecution(JsonNode request, String region) {
         Execution exec = service.startExecution(
-                request.path("stateMachineArn").asText(),
-                request.path("name").asText(null),
-                request.path("input").asText(null),
+                request.path("stateMachineArn").asString(),
+                request.path("name").asString(null),
+                request.path("input").asString(null),
                 region
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -379,9 +379,9 @@ public class StepFunctionsJsonHandler {
 
     private Response handleStartSyncExecution(JsonNode request, String region) {
         Execution exec = service.startSyncExecution(
-                request.path("stateMachineArn").asText(),
-                request.path("name").asText(null),
-                request.path("input").asText(null),
+                request.path("stateMachineArn").asString(),
+                request.path("name").asString(null),
+                request.path("input").asString(null),
                 region
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -405,7 +405,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDescribeExecution(JsonNode request) {
-        Execution exec = service.describeExecution(request.path("executionArn").asText());
+        Execution exec = service.describeExecution(request.path("executionArn").asString());
         ObjectNode response = objectMapper.createObjectNode();
         response.put("executionArn", exec.getExecutionArn());
         response.put("stateMachineArn", exec.getStateMachineArn());
@@ -483,7 +483,7 @@ public class StepFunctionsJsonHandler {
             throw new AwsException("ValidationException",
                     "PENDING_REDRIVE execution listing is not supported.", 400);
         }
-        String stateMachineArn = request.path("stateMachineArn").asText();
+        String stateMachineArn = request.path("stateMachineArn").asString();
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = service.listExecutions(
@@ -514,9 +514,9 @@ public class StepFunctionsJsonHandler {
 
     private Response handleStopExecution(JsonNode request) {
         service.stopExecution(
-                request.path("executionArn").asText(),
-                request.path("cause").asText(null),
-                request.path("error").asText(null)
+                request.path("executionArn").asString(),
+                request.path("cause").asString(null),
+                request.path("error").asString(null)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.put("stopDate", EpochSeconds.fromMillis(System.currentTimeMillis()));
@@ -524,7 +524,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleGetExecutionHistory(JsonNode request) {
-        String arn = request.path("executionArn").asText();
+        String arn = request.path("executionArn").asString();
         boolean includeExecutionData = request.path("includeExecutionData").asBoolean(true);
         boolean reverseOrder = parseOptionalBoolean(request, "reverseOrder", false);
         Integer maxResults = parseOptionalInt(request, "maxResults");
@@ -594,28 +594,28 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleSendTaskSuccess(JsonNode request) {
-        service.sendTaskSuccess(request.path("taskToken").asText(), request.path("output").asText());
+        service.sendTaskSuccess(request.path("taskToken").asString(), request.path("output").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSendTaskFailure(JsonNode request) {
         service.sendTaskFailure(
-                request.path("taskToken").asText(),
+                request.path("taskToken").asString(),
                 // A SendTaskFailure that names no cause fails the task with an empty one, not with
                 // a missing key.
-                request.path("cause").asText(""),
-                request.path("error").asText(null)
+                request.path("cause").asString(""),
+                request.path("error").asString(null)
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSendTaskHeartbeat(JsonNode request) {
-        service.sendTaskHeartbeat(request.path("taskToken").asText());
+        service.sendTaskHeartbeat(request.path("taskToken").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleCreateActivity(JsonNode request, String region) {
-        Activity activity = service.createActivity(request.path("name").asText(), region, parseTagsArray(request.path("tags")));
+        Activity activity = service.createActivity(request.path("name").asString(), region, parseTagsArray(request.path("tags")));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("activityArn", activity.getActivityArn());
         response.put("creationDate", activity.getCreationDate());
@@ -623,12 +623,12 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDeleteActivity(JsonNode request) {
-        service.deleteActivity(request.path("activityArn").asText());
+        service.deleteActivity(request.path("activityArn").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeActivity(JsonNode request) {
-        Activity activity = service.describeActivity(request.path("activityArn").asText());
+        Activity activity = service.describeActivity(request.path("activityArn").asString());
         ObjectNode response = objectMapper.createObjectNode();
         response.put("activityArn", activity.getActivityArn());
         response.put("name", activity.getName());
@@ -654,8 +654,8 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleGetActivityTask(JsonNode request) {
-        String activityArn = request.path("activityArn").asText();
-        String workerName = request.path("workerName").asText(null);
+        String activityArn = request.path("activityArn").asString();
+        String workerName = request.path("workerName").asString(null);
         ActivityTask task = service.getActivityTask(activityArn, workerName);
         ObjectNode response = objectMapper.createObjectNode();
         if (task != null) {
@@ -666,7 +666,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request) {
-        java.util.Map<String, String> tags = service.listTags(request.path("resourceArn").asText());
+        java.util.Map<String, String> tags = service.listTags(request.path("resourceArn").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("tags");
         tags.forEach((k, v) -> {
@@ -678,7 +678,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request) {
-        String arn = request.path("resourceArn").asText();
+        String arn = request.path("resourceArn").asString();
         JsonNode tagsNode = request.path("tags");
         if (!tagsNode.isArray()) {
             return Response.status(400)
@@ -690,7 +690,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request) {
-        String arn = request.path("resourceArn").asText();
+        String arn = request.path("resourceArn").asString();
         JsonNode keysNode = request.path("tagKeys");
         if (!keysNode.isArray()) {
             return Response.status(400)
@@ -699,7 +699,7 @@ public class StepFunctionsJsonHandler {
         }
         java.util.List<String> tagKeys = new java.util.ArrayList<>();
         for (JsonNode key : keysNode) {
-            tagKeys.add(key.asText());
+            tagKeys.add(key.asString());
         }
         service.untagResource(arn, tagKeys);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -709,7 +709,7 @@ public class StepFunctionsJsonHandler {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode entry : tagsNode) {
-                tags.put(entry.path("key").asText(), entry.path("value").asText());
+                tags.put(entry.path("key").asString(), entry.path("value").asString());
             }
         }
         return tags;
@@ -754,10 +754,10 @@ public class StepFunctionsJsonHandler {
         if (node == null || node.isNull()) {
             throw new AwsException("MissingRequiredParameter", fieldName + " is required.", 400);
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw new AwsException("ValidationException", fieldName + " must be a string.", 400);
         }
-        return node.asText();
+        return node.asString();
     }
 
     private static String optionalText(JsonNode request, String fieldName) {
@@ -765,10 +765,10 @@ public class StepFunctionsJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw new AwsException("ValidationException", fieldName + " must be a string.", 400);
         }
-        return node.asText();
+        return node.asString();
     }
 
     private static boolean parseOptionalBoolean(

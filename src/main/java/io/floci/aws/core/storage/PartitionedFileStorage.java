@@ -1,14 +1,16 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JavaType;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.ObjectWriter;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonExceptions;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -184,8 +186,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         this.legacy = legacy;
         this.shardCount = shardCount;
         this.mode = mode;
-        this.mapper = new ObjectMapper();
-        this.mapper.registerModule(new JavaTimeModule());
+        this.mapper = new JsonMapper();
         JavaType entriesType = mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType);
         this.entriesReader = mapper.readerFor(entriesType);
         this.entriesWriter = mapper.writerFor(entriesType);
@@ -689,10 +690,10 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private void writeShardContent(Path file, String key, Map<String, E> part) throws IOException {
         try (OutputStream out = Files.newOutputStream(file);
-             JsonGenerator generator = mapper.getFactory().createGenerator(out)) {
+             JsonGenerator generator = mapper.createGenerator(out)) {
             generator.writeStartObject();
-            generator.writeStringField(KEY_FIELD, key);
-            generator.writeFieldName(ENTRIES_FIELD);
+            generator.writeStringProperty(KEY_FIELD, key);
+            generator.writeName(ENTRIES_FIELD);
             entriesWriter.writeValue(generator, part);
             generator.writeEndObject();
         }
@@ -750,11 +751,11 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private String readFile(Path file) {
         String key = null;
         Map<String, E> entries = null;
-        try (JsonParser parser = mapper.getFactory().createParser(file.toFile())) {
+        try (JsonParser parser = mapper.createParser(file.toFile())) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw new IOException("not a JSON object");
             }
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String field = parser.currentName();
                 parser.nextToken();
                 switch (field) {
@@ -766,8 +767,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             if (key == null || entries == null) {
                 throw new IOException("missing \"" + KEY_FIELD + "\" or \"" + ENTRIES_FIELD + "\"");
             }
-        } catch (IOException e) {
-            StorageQuarantine.quarantine(file, e, LOG);
+        } catch (JacksonException | IOException e) {
+            StorageQuarantine.quarantine(file, JacksonExceptions.asIOException(e), LOG);
             return null;
         }
         Shards<E> shards = store.computeIfAbsent(key, ignored -> new Shards<>(shardCount));
@@ -885,8 +886,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
         /** The plain JSON file of a {@code persistent} or {@code hybrid} store. */
         static <E> LegacyStore<E> jsonFile(Path file, Class<E> entryType) {
-            ObjectMapper mapper = new ObjectMapper();
-            mapper.registerModule(new JavaTimeModule());
+            ObjectMapper mapper = new JsonMapper();
             JavaType type = mapper.getTypeFactory().constructMapType(Map.class,
                     mapper.getTypeFactory().constructType(String.class),
                     mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType));

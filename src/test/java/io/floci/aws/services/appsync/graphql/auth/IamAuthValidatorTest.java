@@ -1,6 +1,4 @@
 package io.floci.aws.services.appsync.graphql.auth;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -14,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -63,7 +62,7 @@ class IamAuthValidatorTest {
     void setUp() {
         validator = new IamAuthValidator(
                 iamService,
-                new IamPolicyEvaluator(new ObjectMapper()),
+                new IamPolicyEvaluator(new JsonMapper()),
                 Clock.fixed(NOW, ZoneOffset.UTC));
         lenient().when(iamService.findSecretKey("AKIAGOOD")).thenReturn(Optional.of("good-secret"));
         lenient().when(iamService.findSecretKey("AKIDDENY")).thenReturn(Optional.of("deny-secret"));

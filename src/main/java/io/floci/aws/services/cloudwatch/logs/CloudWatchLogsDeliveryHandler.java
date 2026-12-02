@@ -1,14 +1,14 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudwatch.logs.model.Delivery;
 import io.floci.aws.services.cloudwatch.logs.model.DeliveryDestination;
 import io.floci.aws.services.cloudwatch.logs.model.DeliverySource;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -196,7 +196,7 @@ class CloudWatchLogsDeliveryHandler {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private static Boolean bool(JsonNode node, String field) {
@@ -209,7 +209,7 @@ class CloudWatchLogsDeliveryHandler {
             return null;
         }
         Map<String, String> map = new LinkedHashMap<>();
-        node.properties().forEach(entry -> map.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().forEach(entry -> map.put(entry.getKey(), entry.getValue().asString()));
         return map;
     }
 
@@ -218,7 +218,7 @@ class CloudWatchLogsDeliveryHandler {
             return null;
         }
         List<String> list = new ArrayList<>();
-        node.forEach(value -> list.add(value.asText()));
+        node.forEach(value -> list.add(value.asString()));
         return list;
     }
 }

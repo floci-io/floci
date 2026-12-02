@@ -1,9 +1,5 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -17,6 +13,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
@@ -125,8 +125,8 @@ public class ControlTowerControlController {
 
     private static String requireText(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || !value.isTextual()) throw validation(field + " must be a string.");
-        return value.asText();
+        if (value == null || !value.isString()) throw validation(field + " must be a string.");
+        return value.asString();
     }
 
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }

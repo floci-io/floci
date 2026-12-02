@@ -1,7 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Iterator;
 import java.util.Map;
@@ -31,7 +31,7 @@ final class PaymentCryptographyAttributes {
             return "";
         }
         JsonNode declared = request.get(member);
-        return declared == null || declared.isNull() ? "" : declared.asText("");
+        return declared == null || declared.isNull() ? "" : declared.asString("");
     }
 
     /**
@@ -106,7 +106,7 @@ final class PaymentCryptographyAttributes {
             return null;
         }
         String found = null;
-        Iterator<Map.Entry<String, JsonNode>> fields = attributes.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = attributes.properties().iterator();
         while (fields.hasNext()) {
             if (found != null) {
                 return null;

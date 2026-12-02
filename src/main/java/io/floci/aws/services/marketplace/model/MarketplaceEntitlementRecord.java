@@ -1,6 +1,6 @@
 package io.floci.aws.services.marketplace.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Read-only entitlement record returned by the AWS Marketplace Entitlement Service. */
 public record MarketplaceEntitlementRecord(
@@ -28,6 +28,6 @@ public record MarketplaceEntitlementRecord(
     }
 
     private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node.hasNonNull(field) ? node.path(field).asString() : null;
     }
 }

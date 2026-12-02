@@ -1,6 +1,5 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -319,9 +319,9 @@ class RdsIamAuthLambdaSessionDockerNightlyIntegrationTest {
             String value = given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT_ID
                             + "/20260215/us-east-1/secretsmanager/aws4_request, SignedHeaders=host, Signature=abc")
                     .header("X-Amz-Target", "secretsmanager.GetSecretValue").contentType("application/x-amz-json-1.1")
-                    .body(new ObjectMapper().writeValueAsBytes(Map.of("SecretId", secretArn)))
+                    .body(new JsonMapper().writeValueAsBytes(Map.of("SecretId", secretArn)))
                     .post("/").then().statusCode(200).extract().path("SecretString");
-            String password = new ObjectMapper().readTree(value).get("password").asText();
+            String password = new JsonMapper().readTree(value).get("password").asString();
             Response member = rds("CreateDBInstance").formParam("DBInstanceIdentifier", memberId)
                     .formParam("DBClusterIdentifier", clusterId).formParam("DBInstanceClass", "db.serverless")
                     .formParam("Engine", "aurora-postgresql").formParam("DBName", DATABASE)

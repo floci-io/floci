@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.appsync.AppSyncService;
@@ -20,6 +16,11 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -75,7 +76,7 @@ import java.util.function.Supplier;
 public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(AppSyncCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final TypeReference<Map<String, Object>> OBJECT_MAP = new TypeReference<>() { };
 
     private static final String GRAPHQL_API = "AWS::AppSync::GraphQLApi";
@@ -535,7 +536,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             r.getAttributes().put(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not record the AppSync update snapshot for "
                     + r.getLogicalId(), e);
         }
@@ -741,7 +742,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (resolved == null || !resolved.isObject()) {
             return req;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = resolved.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = resolved.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             // The property name is always translated; whether the names *inside* it are depends on
@@ -763,7 +764,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
         if (node.isObject()) {
             Map<String, Object> map = new LinkedHashMap<>();
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String key = cameliseKeys ? apiMemberName(field.getKey()) : field.getKey();
@@ -785,7 +786,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (node.isNumber()) {
             return node.doubleValue();
         }
-        return node.asText();
+        return node.asString();
     }
 
     /**

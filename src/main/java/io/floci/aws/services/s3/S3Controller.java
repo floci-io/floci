@@ -1,7 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -63,11 +61,13 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -141,7 +141,7 @@ public class S3Controller {
     private static final String[] DAY_NAMES = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
     private static final String[] MONTH_NAMES = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
 
     private final S3Service s3Service;
     private final S3SelectService s3SelectService;
@@ -4530,7 +4530,7 @@ public class S3Controller {
                 throw new AwsException("AccessDenied",
                         "Invalid according to Policy: Policy is missing required field expiration.", 403);
             }
-            Instant expiration = Instant.parse(expirationNode.asText());
+            Instant expiration = Instant.parse(expirationNode.asString());
             if (Instant.now().isAfter(expiration)) {
                 throw new AwsException("AccessDenied",
                         "Invalid according to Policy: Policy expired.", 403);
@@ -4567,11 +4567,11 @@ public class S3Controller {
     }
 
     private void validateExactMatchCondition(JsonNode condition, String bucket, Map<String, String> fields) {
-        Iterator<Map.Entry<String, JsonNode>> fieldIter = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> fieldIter = condition.properties().iterator();
         while (fieldIter.hasNext()) {
             Map.Entry<String, JsonNode> entry = fieldIter.next();
             String fieldName = entry.getKey();
-            String expectedValue = entry.getValue().asText();
+            String expectedValue = entry.getValue().asString();
             String actualValue;
             String lookupKey = fieldName.toLowerCase(Locale.ROOT);
             if ("bucket".equals(lookupKey)) {
@@ -4590,7 +4590,7 @@ public class S3Controller {
         if (condition.size() < 3) {
             return;
         }
-        String operator = condition.get(0).asText().toLowerCase(Locale.ROOT);
+        String operator = condition.get(0).asString().toLowerCase(Locale.ROOT);
         if ("content-length-range".equals(operator)) {
             long min = contentLengthBound(condition, 1);
             long max = contentLengthBound(condition, 2);
@@ -4601,16 +4601,16 @@ public class S3Controller {
                 throw S3Service.entityTooLarge(contentLength, max);
             }
         } else if ("eq".equals(operator)) {
-            String fieldRef = condition.get(1).asText();
-            String expectedValue = condition.get(2).asText();
+            String fieldRef = condition.get(1).asString();
+            String expectedValue = condition.get(2).asString();
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
             String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
             if (actualValue == null || !actualValue.equals(expectedValue)) {
                 throw policyConditionFailed("[\"eq\", \"$" + fieldName + "\", \"" + expectedValue + "\"]");
             }
         } else if ("starts-with".equals(operator)) {
-            String fieldRef = condition.get(1).asText();
-            String prefix = condition.get(2).asText();
+            String fieldRef = condition.get(1).asString();
+            String prefix = condition.get(2).asString();
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
             String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
             if (actualValue == null || !actualValue.startsWith(prefix)) {
@@ -4629,9 +4629,9 @@ public class S3Controller {
         if (bound.isNumber() && bound.canConvertToLong()) {
             return bound.longValue();
         }
-        if (bound.isTextual()) {
+        if (bound.isString()) {
             try {
-                return Long.parseLong(bound.textValue());
+                return Long.parseLong(bound.stringValue());
             } catch (NumberFormatException e) {
                 throw policyConditionFailed(policyConditionText(condition));
             }

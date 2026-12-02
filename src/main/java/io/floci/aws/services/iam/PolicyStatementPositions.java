@@ -1,9 +1,9 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonLocation;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.core.json.JsonFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -30,7 +30,8 @@ import java.util.List;
  */
 final class PolicyStatementPositions {
 
-    private static final JsonFactory FACTORY = new JsonFactory();
+    private static final JsonFactory FACTORY = JsonFactory.builder()
+            .build();
 
     /**
      * One statement's place in its document, as the two published positions: the row and column
@@ -51,7 +52,7 @@ final class PolicyStatementPositions {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 return List.of();
             }
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String element = parser.currentName();
                 JsonToken value = parser.nextToken();
                 if (!"Statement".equals(element)) {
@@ -86,9 +87,9 @@ final class PolicyStatementPositions {
      * skipped, and past the statement's last token after.
      */
     private static Span span(JsonParser parser) throws IOException {
-        JsonLocation start = parser.currentLocation();
+        TokenStreamLocation start = parser.currentLocation();
         parser.skipChildren();
-        JsonLocation end = parser.currentLocation();
+        TokenStreamLocation end = parser.currentLocation();
         return new Span(start.getLineNr(), start.getColumnNr(), end.getLineNr(), end.getColumnNr());
     }
 }

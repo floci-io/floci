@@ -1,9 +1,5 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -14,6 +10,10 @@ import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTea
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -41,8 +41,7 @@ public class PaymentCryptographyJsonHandler {
      * <p>The whole string is what the key keeps, so a string that carries anything after
      * the document is not one policy and is refused.
      */
-    private static final ObjectMapper POLICY_READER = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper POLICY_READER = new JsonMapper();
 
     private final PaymentCryptographyService service;
 
@@ -116,18 +115,18 @@ public class PaymentCryptographyJsonHandler {
         // there and they carry a usage and the modes of use, as the reference requires.
         JsonNode attributes = request.get("KeyAttributes");
         Map<String, Object> declared = new LinkedHashMap<>();
-        attributes.fields().forEachRemaining(entry -> {
+        attributes.properties().iterator().forEachRemaining(entry -> {
             // KeyModesOfUse is a nested structure, not a name: it is read below
             // as its own map, and stringifying it here would lose the modes.
             if (!"KeyModesOfUse".equals(entry.getKey())) {
-                declared.put(entry.getKey(), entry.getValue().asText());
+                declared.put(entry.getKey(), entry.getValue().asString());
             }
         });
         // The check value follows the key's algorithm: an AES key's is a CMAC and a
         // TDES key's is the ANSI X9.24 one. A request that names another is refused
         // rather than answered with a value of another kind.
         if (request.hasNonNull("KeyCheckValueAlgorithm")) {
-            String wanted = request.get("KeyCheckValueAlgorithm").asText();
+            String wanted = request.get("KeyCheckValueAlgorithm").asString();
             String algorithmName = declared.get("KeyAlgorithm") == null ? ""
                     : String.valueOf(declared.get("KeyAlgorithm"));
             // The kind the service will answer with, so a request is never refused for a
@@ -145,7 +144,7 @@ public class PaymentCryptographyJsonHandler {
         boolean enabled = request.has("Enabled") ? request.path("Enabled").asBoolean(true) : true;
         if (request.hasNonNull("DeriveKeyUsage")) {
             // The usage a derivation key derives for sits beside the attributes, not in them.
-            declared.put("DeriveKeyUsage", request.path("DeriveKeyUsage").asText());
+            declared.put("DeriveKeyUsage", request.path("DeriveKeyUsage").asString());
         }
         PaymentCryptographyKey key = service.createKey(region, declared, modesOfUse(attributes),
                 request.path("Exportable").asBoolean(false), enabled, tagsOf(request),
@@ -172,7 +171,7 @@ public class PaymentCryptographyJsonHandler {
     }
 
     private Map<String, Object> listKeys(JsonNode request, String region) {
-        String state = request.hasNonNull("KeyState") ? request.get("KeyState").asText() : null;
+        String state = request.hasNonNull("KeyState") ? request.get("KeyState").asString() : null;
         PaginatedResult<PaymentCryptographyKey> page = service.listKeys(region, state,
                 Pagination.parseMaxResults(request, "MaxResults", PAGINATION_ERROR),
                 Pagination.parseNextToken(request, "NextToken", PAGINATION_ERROR));
@@ -250,7 +249,7 @@ public class PaymentCryptographyJsonHandler {
     }
 
     private Map<String, Object> listAliases(JsonNode request, String region) {
-        String keyArn = request.hasNonNull("KeyArn") ? request.get("KeyArn").asText() : null;
+        String keyArn = request.hasNonNull("KeyArn") ? request.get("KeyArn").asString() : null;
         PaginatedResult<PaymentCryptographyAlias> page = service.listAliases(region,
                 keyArn, Pagination.parseMaxResults(request, "MaxResults", PAGINATION_ERROR),
                 Pagination.parseNextToken(request, "NextToken", PAGINATION_ERROR));
@@ -299,7 +298,7 @@ public class PaymentCryptographyJsonHandler {
         JsonNode declared = request.get("TagKeys");
         if (declared != null && declared.isArray()) {
             for (JsonNode tagKey : declared) {
-                tagKeys.add(tagKey.asText());
+                tagKeys.add(tagKey.asString());
             }
         }
         service.untag(key, tagKeys);
@@ -335,7 +334,7 @@ public class PaymentCryptographyJsonHandler {
      */
     private Map<String, Object> putResourcePolicy(JsonNode request, String region) {
         PaymentCryptographyKey key = requiredKey(request, region, RESOURCE_ARN);
-        String policy = request.path("Policy").asText();
+        String policy = request.path("Policy").asString();
         JsonNode document = readPolicy(policy);
         List<JsonNode> statements = PolicyDocument.statementsOf(document);
         if (grantsPublicAccess(statements)) {
@@ -363,7 +362,7 @@ public class PaymentCryptographyJsonHandler {
         JsonNode document;
         try {
             document = POLICY_READER.readTree(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException",
                     "Policy is not a valid JSON policy document: " + e.getOriginalMessage(), 400);
         }
@@ -438,7 +437,7 @@ public class PaymentCryptographyJsonHandler {
 
     /** Whether a statement names the elements a grant is made of. */
     private static boolean carriesTheElementsOfAGrant(JsonNode statement) {
-        String effect = statement.path("Effect").asText();
+        String effect = statement.path("Effect").asString();
         return ("Allow".equalsIgnoreCase(effect) || "Deny".equalsIgnoreCase(effect))
                 && (statement.hasNonNull("Principal") || statement.hasNonNull("NotPrincipal"))
                 && (statement.hasNonNull("Action") || statement.hasNonNull("NotAction"))
@@ -448,12 +447,12 @@ public class PaymentCryptographyJsonHandler {
     /** Whether a statement names the key, either alone or in a list of resources. */
     private static boolean statementNamesTheKey(JsonNode statement, String arn) {
         JsonNode resource = statement.path("Resource");
-        if (resource.isTextual()) {
-            return "*".equals(resource.asText()) || arn.equals(resource.asText());
+        if (resource.isString()) {
+            return "*".equals(resource.asString()) || arn.equals(resource.asString());
         }
         if (resource.isArray()) {
             for (JsonNode entry : resource) {
-                if (!"*".equals(entry.asText()) && !arn.equals(entry.asText())) {
+                if (!"*".equals(entry.asString()) && !arn.equals(entry.asString())) {
                     return false;
                 }
             }
@@ -481,7 +480,7 @@ public class PaymentCryptographyJsonHandler {
     }
 
     private static boolean statementGrantsPublicAccess(JsonNode statement) {
-        if (!"Allow".equalsIgnoreCase(statement.path("Effect").asText())) {
+        if (!"Allow".equalsIgnoreCase(statement.path("Effect").asString())) {
             return false;
         }
         if (!PolicyDocument.grantsToEveryone(statement) || statement.has("Condition")) {
@@ -500,14 +499,14 @@ public class PaymentCryptographyJsonHandler {
      */
     private Map<String, Object> associateMpaTeam(JsonNode request, String region) {
         PaymentCryptographyMpaTeamAssociation association = service.associateMpaTeam(region,
-                request.path("Action").asText(), request.path("MpaTeamArn").asText());
+                request.path("Action").asString(), request.path("MpaTeamArn").asString());
         return Map.of("MpaTeamAssociation", mpaAssociation(association));
     }
 
     /** The Multi-Party Approval team associated with a protected operation. */
     private Map<String, Object> getMpaTeamAssociation(JsonNode request, String region) {
         PaymentCryptographyMpaTeamAssociation association =
-                service.mpaTeamAssociation(region, request.path("Action").asText());
+                service.mpaTeamAssociation(region, request.path("Action").asString());
         return Map.of("MpaTeamAssociation", mpaAssociation(association));
     }
 
@@ -518,7 +517,7 @@ public class PaymentCryptographyJsonHandler {
      */
     private Map<String, Object> disassociateMpaTeam(JsonNode request, String region) {
         PaymentCryptographyMpaTeamAssociation association =
-                service.disassociateMpaTeam(region, request.path("Action").asText());
+                service.disassociateMpaTeam(region, request.path("Action").asString());
         return Map.of("MpaTeamAssociation", mpaAssociation(association));
     }
 
@@ -537,11 +536,11 @@ public class PaymentCryptographyJsonHandler {
         JsonNode declared = request.get("Tags");
         if (declared != null && declared.isArray()) {
             for (JsonNode tag : declared) {
-                String tagKey = tag.path("Key").asText();
+                String tagKey = tag.path("Key").asString();
                 if (tagKey.isEmpty()) {
                     throw new AwsException("ValidationException", "each Tag requires Key", 400);
                 }
-                tags.put(tagKey, tag.path("Value").asText());
+                tags.put(tagKey, tag.path("Value").asString());
             }
         }
         return tags;
@@ -559,7 +558,7 @@ public class PaymentCryptographyJsonHandler {
     private Map<String, Object> getCertificateSigningRequest(JsonNode request, String region) {
         PaymentCryptographyKey key = requiredKey(request, region, KEY_IDENTIFIER);
         String signingRequest = service.certificateSigningRequest(key,
-                request.path("SigningAlgorithm").asText(),
+                request.path("SigningAlgorithm").asString(),
                 subjectOf(request.path("CertificateSubject")));
         return Map.of("CertificateSigningRequest", signingRequest);
     }
@@ -570,7 +569,7 @@ public class PaymentCryptographyJsonHandler {
         for (String member : PaymentCryptographyCertificateRequest.subjectMembers()) {
             JsonNode value = subject.get(member);
             if (value != null && !value.isNull()) {
-                fields.put(member, value.asText());
+                fields.put(member, value.asString());
             }
         }
         return fields;
@@ -590,7 +589,7 @@ public class PaymentCryptographyJsonHandler {
         Map<String, Boolean> modes = new LinkedHashMap<>();
         JsonNode declared = attributes.get("KeyModesOfUse");
         if (declared != null && declared.isObject()) {
-            declared.fields().forEachRemaining(entry -> {
+            declared.properties().iterator().forEachRemaining(entry -> {
                 if (MODES_OF_USE.contains(entry.getKey())) {
                     modes.put(entry.getKey(), entry.getValue().asBoolean());
                 }
@@ -622,7 +621,7 @@ public class PaymentCryptographyJsonHandler {
      * the same member this reads.
      */
     private PaymentCryptographyKey requiredKey(JsonNode request, String region, String member) {
-        String identifier = request.path(member).asText();
+        String identifier = request.path(member).asString();
         if (identifier.isEmpty()) {
             throw new AwsException("ValidationException", member + " is required", 400);
         }
@@ -635,7 +634,7 @@ public class PaymentCryptographyJsonHandler {
     }
 
     private static String aliasName(JsonNode request) {
-        return request.path("AliasName").asText();
+        return request.path("AliasName").asString();
     }
 
     /**
@@ -735,14 +734,14 @@ public class PaymentCryptographyJsonHandler {
     private Map<String, Object> exportKey(JsonNode request, String region) {
         // The required members are settled by the shape check before the handler runs, so
         // the identifier is read and not checked again.
-        String keyIdentifier = request.path("ExportKeyIdentifier").asText();
+        String keyIdentifier = request.path("ExportKeyIdentifier").asString();
         JsonNode material = request.path("KeyMaterial");
         String form = soleForm(material, EXPORT_UNION, PaymentCryptographyKeyExchange.EXPORT_FORMS,
                 "exports");
         JsonNode attributes = request.path("ExportAttributes");
         return service.exportKey(region, keyIdentifier, form, members(material.path(form)),
                 initialKeySerialNumber(attributes),
-                attributes.path("KeyCheckValueAlgorithm").asText());
+                attributes.path("KeyCheckValueAlgorithm").asString());
     }
 
     /** The certificate of an asymmetric key. */
@@ -756,8 +755,8 @@ public class PaymentCryptographyJsonHandler {
      * import quotes back and the certificate the wrapping key is under.
      */
     private Map<String, Object> getParametersForImport(JsonNode request, String region) {
-        return service.parametersForImport(request.path("KeyMaterialType").asText(),
-                request.path("WrappingKeyAlgorithm").asText(),
+        return service.parametersForImport(request.path("KeyMaterialType").asString(),
+                request.path("WrappingKeyAlgorithm").asString(),
                 request.path("ReuseLastGeneratedToken").asBoolean(false));
     }
 
@@ -766,8 +765,8 @@ public class PaymentCryptographyJsonHandler {
      * the export quotes back and the certificate the signing key is under.
      */
     private Map<String, Object> getParametersForExport(JsonNode request, String region) {
-        return service.parametersForExport(request.path("KeyMaterialType").asText(),
-                request.path("SigningKeyAlgorithm").asText(),
+        return service.parametersForExport(request.path("KeyMaterialType").asString(),
+                request.path("SigningKeyAlgorithm").asString(),
                 request.path("ReuseLastGeneratedToken").asBoolean(false));
     }
 
@@ -779,7 +778,7 @@ public class PaymentCryptographyJsonHandler {
         String form = soleForm(material, IMPORT_UNION, PaymentCryptographyKeyExchange.IMPORT_FORMS,
                 "imports");
         PaymentCryptographyKey key = service.importKey(region, form, members(material.path(form)),
-                request.path("KeyCheckValueAlgorithm").asText(),
+                request.path("KeyCheckValueAlgorithm").asString(),
                 request.path("Enabled").asBoolean(true), tagsOf(request),
                 stringsOf(request, "ReplicationRegions"));
         return Map.of("Key", keyObject(key));
@@ -801,7 +800,7 @@ public class PaymentCryptographyJsonHandler {
             return "";
         }
         // The serial number is required by the model, so the shape check has settled it.
-        return initial.path("KeySerialNumber").asText();
+        return initial.path("KeySerialNumber").asString();
     }
 
     /**
@@ -838,7 +837,7 @@ public class PaymentCryptographyJsonHandler {
      */
     private Map<String, Object> addKeyReplicationRegions(JsonNode request, String region) {
         PaymentCryptographyKey key = service.addKeyReplicationRegions(region,
-                request.path("KeyIdentifier").asText(), stringsOf(request, "ReplicationRegions"));
+                request.path("KeyIdentifier").asString(), stringsOf(request, "ReplicationRegions"));
         return Map.of("Key", keyObject(key));
     }
 
@@ -847,7 +846,7 @@ public class PaymentCryptographyJsonHandler {
      */
     private Map<String, Object> removeKeyReplicationRegions(JsonNode request, String region) {
         PaymentCryptographyKey key = service.removeKeyReplicationRegions(region,
-                request.path("KeyIdentifier").asText(), stringsOf(request, "ReplicationRegions"));
+                request.path("KeyIdentifier").asString(), stringsOf(request, "ReplicationRegions"));
         return Map.of("Key", keyObject(key));
     }
 
@@ -891,7 +890,7 @@ public class PaymentCryptographyJsonHandler {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode value : declared) {
-            values.add(value.asText());
+            values.add(value.asString());
         }
         return values;
     }

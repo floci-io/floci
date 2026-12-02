@@ -1,8 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PostgresWire;
@@ -14,6 +11,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.postgresql.PGConnection;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -220,7 +220,7 @@ public class RedshiftZeroEtlWriter {
                     }
                 }
                 connection.commit();
-            } catch (SQLException | JsonProcessingException | RuntimeException e) {
+            } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;
             }
@@ -228,7 +228,7 @@ public class RedshiftZeroEtlWriter {
             LOG.warnv(e, "Could not apply Redshift zero-ETL changes to {0}", state.qualifiedName());
             throw new AwsException("InternalFailure", "Could not apply Redshift zero-ETL changes to "
                     + state.qualifiedName() + ": " + e.getMessage(), 500);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure", "Could not serialize a DynamoDB item.", 500);
         }
     }
@@ -272,7 +272,7 @@ public class RedshiftZeroEtlWriter {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private void setNullableString(PreparedStatement statement, int index, String value) throws SQLException {
@@ -290,7 +290,7 @@ public class RedshiftZeroEtlWriter {
         }
         try {
             statement.setString(index, objectMapper.writeValueAsString(value));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure", "Could not serialize a DynamoDB stream record.", 500);
         }
     }

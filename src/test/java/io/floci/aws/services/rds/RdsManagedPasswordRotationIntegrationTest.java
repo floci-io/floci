@@ -1,7 +1,5 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,6 +17,8 @@ import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.util.UUID;
@@ -60,13 +60,13 @@ class RdsManagedPasswordRotationIntegrationTest {
                     assertEquals("active", rotated.masterUserSecret().secretStatus());
                     GetSecretValueResponse after = secrets.getSecretValue(request -> request.secretId(arn));
                     assertNotEquals(before.versionId(), after.versionId());
-                    JsonNode oldValue = new ObjectMapper().readTree(before.secretString());
-                    JsonNode newValue = new ObjectMapper().readTree(after.secretString());
+                    JsonNode oldValue = new JsonMapper().readTree(before.secretString());
+                    JsonNode newValue = new JsonMapper().readTree(after.secretString());
                     assertTrue(!oldValue.path("password").equals(newValue.path("password")), "password must change");
-                    assertEquals("clusteradmin", newValue.path("username").asText());
+                    assertEquals("clusteradmin", newValue.path("username").asString());
                     assertEquals(before.versionId(), secrets.getSecretValue(request -> request.secretId(arn)
                             .versionStage("AWSPREVIOUS")).versionId());
-                    String password = newValue.path("password").asText();
+                    String password = newValue.path("password").asString();
                     RequestScopes.runAs(account, region, () -> {
                         assertTrue(password.equals(service.getDbCluster(id, region).getMasterPassword()));
                         assertTrue(password.equals(service.getDbInstance(id + "-member", region).getMasterPassword()));

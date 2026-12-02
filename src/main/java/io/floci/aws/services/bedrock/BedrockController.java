@@ -1,9 +1,5 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -28,6 +24,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -329,7 +329,7 @@ public class BedrockController {
         List<String> tagKeys = new ArrayList<>();
         JsonNode keys = request.get("tagKeys");
         if (keys != null && keys.isArray()) {
-            keys.forEach(key -> tagKeys.add(key.asText()));
+            keys.forEach(key -> tagKeys.add(key.asString()));
         }
         bedrockService.untagResource(textOrNull(request, "resourceARN"), tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -483,7 +483,7 @@ public class BedrockController {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static Map<String, String> applicationProfileTags(JsonNode tags) {

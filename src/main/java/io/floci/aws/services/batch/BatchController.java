@@ -1,8 +1,5 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -16,6 +13,9 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @Path("/")
 @Produces(MediaType.APPLICATION_JSON)
@@ -155,7 +155,7 @@ public class BatchController {
             return handler.handle(request, regionResolver.resolveRegion(headers));
         } catch (AwsException e) {
             return error(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return error(400, "ClientException", "Malformed JSON request body.");
         } catch (Exception e) {
             LOG.error("Error processing AWS Batch request", e);

@@ -1,7 +1,5 @@
 package io.floci.aws.services.inspector2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -10,6 +8,8 @@ import io.floci.aws.services.inspector2.model.InspectorState;
 import io.floci.aws.services.organizations.OrganizationsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -252,11 +252,11 @@ public class Inspector2Service implements Resettable {
         }
         List<String> result = new ArrayList<>(resourceTypes.size());
         for (JsonNode resourceType : resourceTypes) {
-            if (!resourceType.isTextual() || !RESOURCE_TYPES.contains(resourceType.textValue())) {
+            if (!resourceType.isString() || !RESOURCE_TYPES.contains(resourceType.stringValue())) {
                 throw new AwsException("ValidationException", "resourceTypes contains an invalid resource type.", 400);
             }
-            if (!result.contains(resourceType.textValue())) {
-                result.add(resourceType.textValue());
+            if (!result.contains(resourceType.stringValue())) {
+                result.add(resourceType.stringValue());
             }
         }
         return result;
@@ -281,8 +281,8 @@ public class Inspector2Service implements Resettable {
         }
         List<String> result = new ArrayList<>(accountIds.size());
         for (JsonNode accountId : accountIds) {
-            requireAccountId(accountId.asText(null));
-            result.add(accountId.asText());
+            requireAccountId(accountId.asString(null));
+            result.add(accountId.asString());
         }
         return result;
     }

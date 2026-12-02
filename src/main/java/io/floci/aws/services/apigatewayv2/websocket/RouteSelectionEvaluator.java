@@ -1,10 +1,10 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Evaluates the API's routeSelectionExpression against a message payload
@@ -46,12 +46,12 @@ public class RouteSelectionEvaluator {
                 return null;
             }
 
-            if (fieldNode.isTextual()) {
-                return fieldNode.asText();
+            if (fieldNode.isString()) {
+                return fieldNode.asString();
             }
 
             // For non-string values (number, boolean, object, array), convert to string
-            return fieldNode.asText();
+            return fieldNode.asString();
         } catch (Exception e) {
             LOG.debugv("Failed to parse message body as JSON: {0}", e.getMessage());
             return null;

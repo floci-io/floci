@@ -95,7 +95,7 @@ class LambdaAuthorizerPolicyIntegrationTest {
 
     private void stubAuthorizer(String statements) {
         LambdaAuthorizerApiFixtures.stubAuthorizer(lambdaService, event -> {
-            String arn = event.has("routeArn") ? event.path("routeArn").asText() : event.path("methodArn").asText();
+            String arn = event.has("routeArn") ? event.path("routeArn").asString() : event.path("methodArn").asString();
             String suffix = event.has("routeArn") ? "/GET/items" : "/$connect";
             assertEquals("arn:aws:execute-api:us-east-1:000000000000:" + apiId + "/test" + suffix, arn);
             return result("{\"principalId\":\"user\",\"policyDocument\":{\"Version\":\"2012-10-17\",\"Statement\":"

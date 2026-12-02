@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.secretsmanager.RandomPasswordGenerator;
@@ -11,6 +8,10 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -288,16 +289,16 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         JsonNode keyNode = genNode.get("GenerateStringKey");
 
         if (templateNode != null && !templateNode.isNull()) {
-            template = templateNode.asText();
+            template = templateNode.asString();
         }
         if (keyNode != null && !keyNode.isNull()) {
-            key = keyNode.asText();
+            key = keyNode.asString();
         }
 
         if (template != null && key != null) {
             // Insert the generated password into the template JSON
             try {
-                ObjectMapper mapper = new ObjectMapper();
+                ObjectMapper mapper = new JsonMapper();
                 ObjectNode tree = (ObjectNode) mapper.readTree(template);
                 tree.put(key, password);
                 return mapper.writeValueAsString(tree);

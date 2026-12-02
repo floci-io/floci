@@ -1,8 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +9,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.UUID;
 
@@ -96,8 +97,8 @@ class DynamoDbFgacEnforcementIntegrationTest {
                     "ComparisonOperator":"EQ","AttributeValueList":[{"S":"USER_alice"}]}}}
                   """.formatted(tableName);
         if ("cbor".equals(protocol)) {
-            ObjectMapper cbor = new ObjectMapper(new CBORFactory());
-            JsonNode request = new ObjectMapper().readTree(body);
+            ObjectMapper cbor = new CBORMapper();
+            JsonNode request = new JsonMapper().readTree(body);
             byte[] result = given().header("Authorization", auth(accessKey, "dynamodb"))
                     .contentType("application/cbor").accept("application/cbor")
                     .body(cbor.writeValueAsBytes(request)).post("/service/DynamoDB_20120810/operation/Query")

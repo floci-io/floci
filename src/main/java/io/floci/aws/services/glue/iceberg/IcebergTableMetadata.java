@@ -1,9 +1,9 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -94,7 +94,7 @@ final class IcebergTableMetadata {
      */
     static void check(JsonNode metadata, JsonNode requirements) {
         for (JsonNode requirement : requirements) {
-            String type = requirement.path("type").asText();
+            String type = requirement.path("type").asString();
             if ("assert-create".equals(type)) {
                 if (metadata != null) {
                     throw commitFailed("Requirement failed: table already exists");
@@ -105,18 +105,18 @@ final class IcebergTableMetadata {
                 throw commitFailed("Requirement failed: table does not exist (" + type + ")");
             }
             switch (type) {
-                case "assert-table-uuid" -> requireEqual(type, metadata.path("table-uuid").asText(),
-                        requirement.path("uuid").asText());
+                case "assert-table-uuid" -> requireEqual(type, metadata.path("table-uuid").asString(),
+                        requirement.path("uuid").asString());
                 case "assert-ref-snapshot-id" -> {
-                    JsonNode ref = metadata.path("refs").path(requirement.path("ref").asText());
+                    JsonNode ref = metadata.path("refs").path(requirement.path("ref").asString());
                     JsonNode expected = requirement.path("snapshot-id");
                     if (expected.isNull() || expected.isMissingNode()) {
                         if (!ref.isMissingNode()) {
-                            throw commitFailed("Requirement failed: ref " + requirement.path("ref").asText()
+                            throw commitFailed("Requirement failed: ref " + requirement.path("ref").asString()
                                     + " was created concurrently");
                         }
                     } else if (ref.isMissingNode() || ref.path("snapshot-id").asLong() != expected.asLong()) {
-                        throw commitFailed("Requirement failed: ref " + requirement.path("ref").asText()
+                        throw commitFailed("Requirement failed: ref " + requirement.path("ref").asString()
                                 + " has changed: expected id " + expected.asLong() + " != "
                                 + (ref.isMissingNode() ? "null" : ref.path("snapshot-id").asLong()));
                     }
@@ -150,9 +150,9 @@ final class IcebergTableMetadata {
         int lastAddedSpec = -1;
         int lastAddedOrder = -1;
         for (JsonNode update : updates) {
-            String action = update.path("action").asText();
+            String action = update.path("action").asString();
             switch (action) {
-                case "assign-uuid" -> metadata.put("table-uuid", update.path("uuid").asText());
+                case "assign-uuid" -> metadata.put("table-uuid", update.path("uuid").asString());
                 case "upgrade-format-version" -> {
                     int version = update.path("format-version").asInt();
                     if (version < metadata.path("format-version").asInt(DEFAULT_FORMAT_VERSION)
@@ -196,21 +196,21 @@ final class IcebergTableMetadata {
                                 lastAddedOrder, "sort order"));
                 case "add-snapshot" -> addSnapshot(metadata, (ObjectNode) update.path("snapshot"));
                 case "set-snapshot-ref" -> setRef(metadata, update, nowMillis);
-                case "remove-snapshot-ref" -> removeRef(metadata, update.path("ref-name").asText());
+                case "remove-snapshot-ref" -> removeRef(metadata, update.path("ref-name").asString());
                 case "remove-snapshots" -> removeSnapshots(metadata, update.path("snapshot-ids"));
-                case "set-location" -> metadata.put("location", update.path("location").asText());
+                case "set-location" -> metadata.put("location", update.path("location").asString());
                 case "set-properties" -> {
                     ObjectNode properties = metadata.withObject("properties");
-                    Iterator<Map.Entry<String, JsonNode>> fields = update.path("updates").fields();
+                    Iterator<Map.Entry<String, JsonNode>> fields = update.path("updates").properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> entry = fields.next();
-                        properties.put(entry.getKey(), entry.getValue().asText());
+                        properties.put(entry.getKey(), entry.getValue().asString());
                     }
                 }
                 case "remove-properties" -> {
                     ObjectNode properties = metadata.withObject("properties");
                     for (JsonNode key : update.path("removals")) {
-                        properties.remove(key.asText());
+                        properties.remove(key.asString());
                     }
                 }
                 case "set-statistics" -> replaceById(metadata.withArray("statistics"), "snapshot-id",
@@ -268,7 +268,7 @@ final class IcebergTableMetadata {
     }
 
     private static void setRef(ObjectNode metadata, JsonNode update, long nowMillis) {
-        String name = update.path("ref-name").asText();
+        String name = update.path("ref-name").asString();
         long snapshotId = update.path("snapshot-id").asLong();
         JsonNode snapshot = null;
         for (JsonNode existing : metadata.path("snapshots")) {
@@ -281,7 +281,7 @@ final class IcebergTableMetadata {
         }
         ObjectNode ref = JSON.objectNode();
         ref.put("snapshot-id", snapshotId);
-        ref.put("type", update.path("type").asText("branch"));
+        ref.put("type", update.path("type").asString("branch"));
         for (String retention : new String[] {"max-ref-age-ms", "max-snapshot-age-ms", "min-snapshots-to-keep"}) {
             if (update.hasNonNull(retention)) {
                 ref.set(retention, update.get(retention));
@@ -309,7 +309,7 @@ final class IcebergTableMetadata {
         }
         metadata.set("snapshots", kept);
         // A ref to a removed snapshot goes with it, as Iceberg removes it, and main's takes the current snapshot.
-        Iterator<Map.Entry<String, JsonNode>> refs = metadata.withObject("refs").fields();
+        Iterator<Map.Entry<String, JsonNode>> refs = metadata.withObject("refs").properties().iterator();
         List<String> dangling = new ArrayList<>();
         while (refs.hasNext()) {
             Map.Entry<String, JsonNode> ref = refs.next();

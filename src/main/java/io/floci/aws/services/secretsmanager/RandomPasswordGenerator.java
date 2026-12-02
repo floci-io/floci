@@ -1,6 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -125,6 +125,6 @@ public final class RandomPasswordGenerator {
     private static String stringField(JsonNode node, String name) {
         if (node == null) return null;
         JsonNode f = node.get(name);
-        return (f != null && !f.isNull()) ? f.asText() : null;
+        return (f != null && !f.isNull()) ? f.asString() : null;
     }
 }

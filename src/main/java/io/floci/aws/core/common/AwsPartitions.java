@@ -1,7 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,7 +38,7 @@ public final class AwsPartitions {
     static final String RESOURCE_NAME = "aws/partitions.json";
     static final String COMMERCIAL_ID = "aws";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     record Catalog(List<AwsPartition> partitions,
                    Map<String, AwsPartition> byId,
@@ -251,10 +252,10 @@ public final class AwsPartitions {
         suffixesLongestFirst.sort(Comparator.comparingInt(String::length).reversed().thenComparing(Comparator.naturalOrder()));
         Map<String, Set<String>> endpointPrefixesBySigningName = new LinkedHashMap<>();
         JsonNode signingNames = root.path("signingNames");
-        signingNames.fieldNames().forEachRemaining(signingName -> {
+        signingNames.propertyNames().iterator().forEachRemaining(signingName -> {
             Set<String> prefixes = new LinkedHashSet<>();
             for (JsonNode prefix : signingNames.get(signingName)) {
-                prefixes.add(prefix.asText());
+                prefixes.add(prefix.asString());
             }
             endpointPrefixesBySigningName.put(signingName, Set.copyOf(prefixes));
         });
@@ -278,21 +279,21 @@ public final class AwsPartitions {
         for (JsonNode regionNode : node.path("regions")) {
             regions.add(new AwsPartition.Region(
                     required(regionNode, "id"),
-                    regionNode.path("description").asText(""),
+                    regionNode.path("description").asString(""),
                     regionNode.path("optIn").asBoolean(false),
                     regionNode.path("s3WebsiteDashForm").asBoolean(false)));
         }
         Set<String> services = new LinkedHashSet<>();
         for (JsonNode service : node.path("services")) {
-            services.add(service.asText());
+            services.add(service.asString());
         }
         Set<String> s3DualStackRegions = new LinkedHashSet<>();
         for (JsonNode region : node.path("s3DualStackRegions")) {
-            s3DualStackRegions.add(region.asText());
+            s3DualStackRegions.add(region.asString());
         }
         Map<String, AwsPartition.GlobalEndpoint> globalServices = new LinkedHashMap<>();
         JsonNode globalNode = node.path("globalServices");
-        globalNode.fieldNames().forEachRemaining(service -> {
+        globalNode.propertyNames().iterator().forEachRemaining(service -> {
             JsonNode endpoint = globalNode.get(service);
             globalServices.put(service, new AwsPartition.GlobalEndpoint(
                     required(endpoint, "hostname"),
@@ -307,21 +308,21 @@ public final class AwsPartitions {
                 required(node, "dualStackDnsSuffix"),
                 required(node, "implicitGlobalRegion"),
                 Pattern.compile(required(node, "regionRegex")),
-                pseudo == null || pseudo.isNull() ? null : pseudo.asText(),
+                pseudo == null || pseudo.isNull() ? null : pseudo.asString(),
                 regions,
                 services,
                 globalServices,
                 node.path("supportsDualStack").asBoolean(false),
                 node.path("supportsFips").asBoolean(false),
                 s3DualStackRegions,
-                node.path("signinHost").asText(null));
+                node.path("signinHost").asString(null));
     }
 
     private static String required(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        if (value == null || value.isNull() || value.asText().isBlank()) {
+        if (value == null || value.isNull() || value.asString().isBlank()) {
             throw new IllegalStateException(RESOURCE_NAME + ": missing " + field + " in " + node);
         }
-        return value.asText();
+        return value.asString();
     }
 }

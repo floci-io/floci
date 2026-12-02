@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -23,6 +21,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -74,7 +75,7 @@ class CloudFrontCfnProvisionerTest {
 
     private final CloudFrontService cloudFront = mock(CloudFrontService.class);
     private final CloudFrontCfnProvisioner provisioner = new CloudFrontCfnProvisioner(cloudFront);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -139,7 +140,7 @@ class CloudFrontCfnProvisionerTest {
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? "" : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? "" : node.asString();
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }
@@ -1232,7 +1233,7 @@ class CloudFrontCfnProvisionerTest {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return "";
             }
-            return node.isValueNode() ? node.asText() : "resolved-name";
+            return node.isValueNode() ? node.asString() : "resolved-name";
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }

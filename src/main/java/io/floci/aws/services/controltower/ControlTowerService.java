@@ -1,9 +1,5 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -16,6 +12,10 @@ import io.floci.aws.services.controltower.model.LandingZone;
 import io.floci.aws.services.organizations.OrganizationsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -662,14 +662,14 @@ public class ControlTowerService {
         }
         Set<String> result = new HashSet<>();
         for (JsonNode item : value) {
-            if (!item.isTextual() || item.textValue().isBlank()) {
+            if (!item.isString() || item.stringValue().isBlank()) {
                 throw validation(field + " must contain strings.");
             }
             if ((field.endsWith("Identifiers") || "baselineIdentifiers".equals(field))
-                    && !isArn(item.textValue())) {
+                    && !isArn(item.stringValue())) {
                 throw validation(field + " must contain ARN values.");
             }
-            result.add(item.textValue());
+            result.add(item.stringValue());
         }
         return result;
     }
@@ -719,11 +719,11 @@ public class ControlTowerService {
         if (value == null || value.isNull()) {
             return Set.of();
         }
-        if (!value.isArray() || value.size() != 1 || !value.get(0).isTextual()
-                || !allowed.contains(value.get(0).textValue())) {
+        if (!value.isArray() || value.size() != 1 || !value.get(0).isString()
+                || !allowed.contains(value.get(0).stringValue())) {
             throw validation(field + " must contain exactly one valid value.");
         }
-        return Set.of(value.get(0).textValue());
+        return Set.of(value.get(0).stringValue());
     }
 
     private void recordOperation(
@@ -787,11 +787,11 @@ public class ControlTowerService {
         if (value == null || value.isNull()) {
             return 0;
         }
-        if (!value.isTextual() || value.textValue().isBlank()) {
+        if (!value.isString() || value.stringValue().isBlank()) {
             throw validation("nextToken must be a non-empty string.");
         }
         try {
-            int offset = Integer.parseInt(value.textValue());
+            int offset = Integer.parseInt(value.stringValue());
             if (offset < 0) {
                 throw validation("nextToken is invalid.");
             }
@@ -829,12 +829,12 @@ public class ControlTowerService {
         }
         // The model pins the list to exactly one element (min 1 / max 1) whose only
         // valid value is INHERITANCE_DRIFT.
-        if (array.size() != 1 || !"INHERITANCE_DRIFT".equals(array.get(0).asText())) {
+        if (array.size() != 1 || !"INHERITANCE_DRIFT".equals(array.get(0).asString())) {
             throw validation("remediationTypes must contain exactly one value: INHERITANCE_DRIFT.");
         }
         List<String> values = new ArrayList<>(array.size());
         for (JsonNode value : array) {
-            values.add(value.asText());
+            values.add(value.asString());
         }
         return values;
     }
@@ -863,10 +863,10 @@ public class ControlTowerService {
 
     private static String requireText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
-        if (value == null || !value.isTextual()) {
+        if (value == null || !value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static AwsException validation(String message) {

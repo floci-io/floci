@@ -1,8 +1,5 @@
 package io.floci.aws.services.ecs.container;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.StatsCmd;
@@ -21,6 +18,8 @@ import io.floci.aws.services.ssm.SsmService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.util.List;
@@ -150,7 +149,7 @@ class EcsContainerManagerStatsSamplingTest {
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     throw new IllegalStateException("the fixed stats sample must parse", e);
                 }
             });
@@ -168,7 +167,7 @@ class EcsContainerManagerStatsSamplingTest {
         return command;
     }
 
-    private static Statistics sample(String read, long rxBytes) throws JsonProcessingException {
+    private static Statistics sample(String read, long rxBytes) {
         String json = """
                 {
                   "read": "%s",
@@ -178,7 +177,6 @@ class EcsContainerManagerStatsSamplingTest {
                 }
                 """.formatted(read, rxBytes, rxBytes * 2);
         return JsonMapper.builder()
-                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .build()
                 .readValue(json, Statistics.class);
     }

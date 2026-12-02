@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
@@ -19,6 +16,10 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,7 +50,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final String LAUNCH_CONFIGURATION = "AWS::AutoScaling::LaunchConfiguration";
 
     private static final Logger LOG = Logger.getLogger(AutoScalingGroupCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     /** The shape AWS::AutoScaling::LaunchConfiguration's resource schema declares for MetadataOptions. */
     private static final String METADATA_OPTIONS =
             CfnPropertyTypes.propertyShape(LAUNCH_CONFIGURATION, "MetadataOptions");
@@ -270,8 +271,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
-        options.setHttpTokens(blankToNull(node.path("HttpTokens").asText(null)));
-        options.setHttpEndpoint(blankToNull(node.path("HttpEndpoint").asText(null)));
+        options.setHttpTokens(blankToNull(node.path("HttpTokens").asString(null)));
+        options.setHttpEndpoint(blankToNull(node.path("HttpEndpoint").asString(null)));
         JsonNode hopLimit = node.path("HttpPutResponseHopLimit");
         if (hopLimit.isInt()) {
             options.setHttpPutResponseHopLimit(hopLimit.intValue());
@@ -290,16 +291,16 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode mapping : mappings) {
             LaunchConfigurationBlockDeviceMapping value = new LaunchConfigurationBlockDeviceMapping();
-            value.setDeviceName(mapping.path("DeviceName").asText(null));
-            value.setVirtualName(mapping.path("VirtualName").asText(null));
+            value.setDeviceName(mapping.path("DeviceName").asString(null));
+            value.setVirtualName(mapping.path("VirtualName").asString(null));
             if (mapping.hasNonNull("NoDevice")) {
                 value.setNoDevice(mapping.get("NoDevice").booleanValue());
             }
             JsonNode ebs = mapping.get("Ebs");
             if (ebs != null && !ebs.isNull()) {
                 LaunchConfigurationBlockDeviceMapping.Ebs disk = new LaunchConfigurationBlockDeviceMapping.Ebs();
-                disk.setSnapshotId(ebs.path("SnapshotId").asText(null));
-                disk.setVolumeType(ebs.path("VolumeType").asText(null));
+                disk.setSnapshotId(ebs.path("SnapshotId").asString(null));
+                disk.setVolumeType(ebs.path("VolumeType").asString(null));
                 if (ebs.hasNonNull("VolumeSize")) {
                     disk.setVolumeSize(ebs.get("VolumeSize").intValue());
                 }
@@ -396,7 +397,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Could not serialize Auto Scaling group update snapshot for {0}: {1}",
                         r.getLogicalId(), e.getMessage());
             }

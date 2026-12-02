@@ -1,6 +1,5 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -32,7 +33,7 @@ class LambdaAuthorizerValidatorTest {
     @Mock
     LambdaService lambdaService;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private LambdaAuthorizerValidator validator;
     private AuthRequestInfo info;
     private Map<String, Object> config;

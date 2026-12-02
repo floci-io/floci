@@ -1,9 +1,5 @@
 package io.floci.aws.services.timestreaminfluxdb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +22,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -633,7 +633,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
                 TimestreamInfluxDbValidation.RESOURCE_NAME);
         DbBackup backup = requireBackup(region, backupIdentifier(request, "dbBackupId"));
         JsonNode restoreToTime = request.get("restoreToTime");
-        if (restoreToTime != null && !restoreToTime.isNull() && !restoreToTime.isNumber() && !restoreToTime.isTextual()) {
+        if (restoreToTime != null && !restoreToTime.isNull() && !restoreToTime.isNumber() && !restoreToTime.isString()) {
             throw validation("restoreToTime must be a timestamp.");
         }
         if (restoreToTime != null && !restoreToTime.isNull()) {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
@@ -14,6 +13,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -94,7 +94,7 @@ public class PipesKafkaConsumerManager {
             JsonNode additionalServers = kafkaParameters(pipe).path("AdditionalBootstrapServers");
             if (additionalServers.isArray()) {
                 additionalServers.forEach(node -> {
-                    String server = node.asText(null);
+                    String server = node.asString(null);
                     if (server != null && !server.isBlank()) {
                         servers.add(server);
                     }
@@ -110,7 +110,7 @@ public class PipesKafkaConsumerManager {
 
     String resolveTopicName(Pipe pipe) {
         JsonNode params = kafkaParameters(pipe);
-        String topic = params.path("TopicName").asText(null);
+        String topic = params.path("TopicName").asString(null);
         if (topic == null || topic.isBlank()) {
             throw new AwsException("ValidationException",
                     "SourceParameters." + parameterBlockName(pipe) + ".TopicName is required", 400);
@@ -163,12 +163,12 @@ public class PipesKafkaConsumerManager {
     }
 
     private String resolveOffsetReset(JsonNode params) {
-        String startingPosition = params.path("StartingPosition").asText(DEFAULT_STARTING_POSITION);
+        String startingPosition = params.path("StartingPosition").asString(DEFAULT_STARTING_POSITION);
         return "TRIM_HORIZON".equalsIgnoreCase(startingPosition) ? "earliest" : "latest";
     }
 
     private String resolveConsumerGroupId(Pipe pipe, JsonNode params) {
-        String configured = params.path("ConsumerGroupID").asText(null);
+        String configured = params.path("ConsumerGroupID").asString(null);
         if (configured != null && !configured.isBlank()) {
             return configured;
         }

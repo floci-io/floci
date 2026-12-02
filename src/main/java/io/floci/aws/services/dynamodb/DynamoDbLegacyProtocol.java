@@ -1,15 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Iterator;
@@ -109,7 +109,7 @@ final class DynamoDbLegacyProtocol {
         for (JsonNode capacity : reply.body().path("ConsumedCapacity")) {
             ObjectNode units = object();
             units.set("ConsumedCapacityUnits", capacity.get("CapacityUnits"));
-            capacities.set(capacity.path("TableName").asText(), units);
+            capacities.set(capacity.path("TableName").asString(), units);
         }
         result.set("Responses", capacities);
         JsonNode unprocessed = reply.body().get("UnprocessedItems");
@@ -121,7 +121,7 @@ final class DynamoDbLegacyProtocol {
 
     private ObjectNode writes(JsonNode requestItems, boolean legacy) throws Exception {
         ObjectNode result = object();
-        Iterator<Map.Entry<String, JsonNode>> entries = requestItems.fields();
+        Iterator<Map.Entry<String, JsonNode>> entries = requestItems.properties().iterator();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             if (!entry.getValue().isArray()) {
@@ -189,10 +189,10 @@ final class DynamoDbLegacyProtocol {
     private static ObjectNode legacySchema(JsonNode table) {
         ObjectNode result = object();
         for (JsonNode key : table.path("KeySchema")) {
-            String name = key.path("AttributeName").asText();
+            String name = key.path("AttributeName").asString();
             for (JsonNode definition : table.path("AttributeDefinitions")) {
-                if (name.equals(definition.path("AttributeName").asText())) {
-                    result.set("HASH".equals(key.path("KeyType").asText()) ? "HashKeyElement" : "RangeKeyElement",
+                if (name.equals(definition.path("AttributeName").asString())) {
+                    result.set("HASH".equals(key.path("KeyType").asString()) ? "HashKeyElement" : "RangeKeyElement",
                             fields(definition, "AttributeName", "AttributeType"));
                 }
             }
@@ -202,8 +202,8 @@ final class DynamoDbLegacyProtocol {
 
     private static String keyName(JsonNode table, String type) {
         for (JsonNode key : table.path("KeySchema")) {
-            if (type.equals(key.path("KeyType").asText())) {
-                return key.path("AttributeName").asText();
+            if (type.equals(key.path("KeyType").asString())) {
+                return key.path("AttributeName").asString();
             }
         }
         return null;
@@ -211,10 +211,10 @@ final class DynamoDbLegacyProtocol {
 
     private static String tableName(JsonNode request) {
         JsonNode value = request.get("TableName");
-        if (value == null || !value.isTextual() || value.asText().isBlank()) {
+        if (value == null || !value.isString() || value.asString().isBlank()) {
             throw invalid("TableName is required");
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static JsonNode requiredObject(JsonNode parent, String name) {

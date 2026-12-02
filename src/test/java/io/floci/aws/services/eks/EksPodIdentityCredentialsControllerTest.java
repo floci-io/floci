@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.services.eks.model.Cluster;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -62,7 +62,7 @@ class EksPodIdentityCredentialsControllerTest {
         oidcService = Mockito.mock(EksOidcService.class);
         associationService = Mockito.mock(EksPodIdentityAssociationService.class);
         iamService = Mockito.mock(IamService.class);
-        tokenVerifier = new WebIdentityTokenVerifier(new ObjectMapper());
+        tokenVerifier = new WebIdentityTokenVerifier(new JsonMapper());
 
         controller = new EksPodIdentityCredentialsController(
                 eksService, oidcService, associationService, iamService, tokenVerifier

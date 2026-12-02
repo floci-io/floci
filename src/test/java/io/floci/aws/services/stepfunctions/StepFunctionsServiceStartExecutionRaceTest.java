@@ -1,6 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -9,6 +8,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -136,7 +136,7 @@ class StepFunctionsServiceStartExecutionRaceTest {
 
         AslExecutor executor = mock(AslExecutor.class);
         StepFunctionsService service =
-                new StepFunctionsService(factory, region, executor, new ObjectMapper(), mock(SfnMockLoader.class),
+                new StepFunctionsService(factory, region, executor, new JsonMapper(), mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class));
 
         StateMachine sm = new StateMachine();

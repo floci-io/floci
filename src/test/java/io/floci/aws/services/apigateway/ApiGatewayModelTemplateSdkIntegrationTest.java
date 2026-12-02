@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -18,6 +16,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -135,23 +135,23 @@ class ApiGatewayModelTemplateSdkIntegrationTest {
             assertTrue(template.contains("##TODO: Update this foreach loop to reference array from input json"));
             assertTrue(template.contains("#foreach($elem in $inputRoot.TODO)"));
             JsonNode output = render(template, "{\"TODO\":[{},{}]}");
-            assertEquals("foo", output.get("name").textValue());
+            assertEquals("foo", output.get("name").stringValue());
             assertEquals(1, output.get("count").intValue());
             assertEquals(3.1415, output.get("ratio").doubleValue());
             assertTrue(output.get("enabled").booleanValue());
             assertTrue(output.get("nothing").isNull());
-            assertEquals("foo", output.at("/nested/with space").textValue());
+            assertEquals("foo", output.at("/nested/with space").stringValue());
             assertTrue(output.at("/nested/a.b").booleanValue());
             assertEquals(2, output.get("words").size());
-            assertEquals("foo", output.at("/words/0").textValue());
+            assertEquals("foo", output.at("/words/0").stringValue());
             assertEquals(1, output.at("/rows/0/values/0").intValue());
             String reference = fixture.createModel("ReferenceModel", REFERENCE_SCHEMA);
             JsonNode referenceInput = json.readTree("""
                     {"first":{"hyphen-key":"left"},"second":{"hyphen-key":"right"}}
                     """);
             JsonNode referenceOutput = render(fixture.template(reference), referenceInput.toString());
-            assertEquals("foo", referenceOutput.at("/first/hyphen-key").textValue());
-            assertEquals("foo", referenceOutput.at("/second/hyphen-key").textValue());
+            assertEquals("foo", referenceOutput.at("/first/hyphen-key").stringValue());
+            assertEquals("foo", referenceOutput.at("/second/hyphen-key").stringValue());
         }
     }
 
@@ -237,7 +237,7 @@ class ApiGatewayModelTemplateSdkIntegrationTest {
     void modelUpdatesDeletionAndOwnedApiBoundariesAreObserved(boolean websocket) throws Exception {
         try (Fixture fixture = new Fixture(websocket)) {
             String model = fixture.createModel("LifecycleModel", valueSchema("string"));
-            assertTrue(render(fixture.template(model), "{}").get("value").isTextual());
+            assertTrue(render(fixture.template(model), "{}").get("value").isString());
             fixture.update(model, valueSchema("integer"));
             assertTrue(render(fixture.template(model), "{}").get("value").isIntegralNumber());
             assertStatus(404, () -> fixture.templateAs(model, "test", Region.US_WEST_2));

@@ -1,9 +1,9 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +25,7 @@ class RdsEventPublisherTest {
     @Test
     void reentrantDeliveryPreservesSnapshotsAndDrainsWithoutRecursing() {
         EventBridgeService eventBridge = mock(EventBridgeService.class);
-        RdsEventPublisher publisher = new RdsEventPublisher(eventBridge, new ObjectMapper());
+        RdsEventPublisher publisher = new RdsEventPublisher(eventBridge, new JsonMapper());
         String arn = "arn:aws-cn:rds:cn-north-1:111122223333:db:one";
         List<String> details = new ArrayList<>();
         AtomicBoolean delivering = new AtomicBoolean();
@@ -55,7 +55,7 @@ class RdsEventPublisherTest {
     @Test
     void aDeliveryFailureDoesNotLoseLaterEventsOrEscapeToTheRdsCaller() {
         EventBridgeService eventBridge = mock(EventBridgeService.class);
-        RdsEventPublisher publisher = new RdsEventPublisher(eventBridge, new ObjectMapper());
+        RdsEventPublisher publisher = new RdsEventPublisher(eventBridge, new JsonMapper());
         List<String> details = new ArrayList<>();
         IllegalStateException failure = new IllegalStateException("target unavailable");
         doAnswer(invocation -> {

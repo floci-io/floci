@@ -1,16 +1,17 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.eks.model.Cluster;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /** The Kubernetes objects EKS Auto Mode's load balancing reads and writes, through {@code kubectl} in the node. */
 final class EksAutoModeKubectl {
 
     private static final Logger LOG = Logger.getLogger(EksAutoModeKubectl.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final EksClusterManager clusterManager;
 

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -10,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -75,11 +75,11 @@ class CognitoCustomDomainRoutingIntegrationTest {
         poolB = createPool("RoutingPoolB");
 
         JsonNode a = cognitoJson("CreateUserPoolClient", confidentialClient(poolA)).path("UserPoolClient");
-        clientA = a.path("ClientId").asText();
-        secretA = a.path("ClientSecret").asText();
+        clientA = a.path("ClientId").asString();
+        secretA = a.path("ClientSecret").asString();
         JsonNode b = cognitoJson("CreateUserPoolClient", confidentialClient(poolB)).path("UserPoolClient");
-        clientB = b.path("ClientId").asText();
-        secretB = b.path("ClientSecret").asText();
+        clientB = b.path("ClientId").asString();
+        secretB = b.path("ClientSecret").asString();
 
         userTokenA = signInNewUser(poolA);
         userTokenB = signInNewUser(poolB);
@@ -128,7 +128,7 @@ class CognitoCustomDomainRoutingIntegrationTest {
                  "AllowedOAuthFlowsUserPoolClient":true,"AllowedOAuthFlows":["code"],
                  "AllowedOAuthScopes":["openid"],"CallbackURLs":["https://app.example.test/callback"],
                  "SupportedIdentityProviders":["COGNITO"]}
-                """.formatted(poolA)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolA)).path("UserPoolClient").path("ClientId").asString();
 
         given().urlEncodingEnabled(false).header("Host", DOMAIN)
         .when()
@@ -264,7 +264,7 @@ class CognitoCustomDomainRoutingIntegrationTest {
     @Order(14)
     void anotherAccountCannotReuseTheDomainName() throws Exception {
         String poolInB = awsJsonAs(ACCOUNT_B, COGNITO, "CreateUserPool", "{\"PoolName\": \"RoutingPoolB2\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
 
         awsActionAs(ACCOUNT_B, COGNITO, "CreateUserPoolDomain",
                 customDomain(DOMAIN, poolInB, requestCertificateAs(ACCOUNT_B, DOMAIN)))
@@ -278,11 +278,11 @@ class CognitoCustomDomainRoutingIntegrationTest {
     @Order(15)
     void tokenOnAnotherAccountsDomainRunsInThatAccount() throws Exception {
         String poolInB = awsJsonAs(ACCOUNT_B, COGNITO, "CreateUserPool", "{\"PoolName\": \"RoutingPoolB3\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         JsonNode client = awsJsonAs(ACCOUNT_B, COGNITO, "CreateUserPoolClient", confidentialClient(poolInB))
                 .path("UserPoolClient");
-        String clientInB = client.path("ClientId").asText();
-        String secretInB = client.path("ClientSecret").asText();
+        String clientInB = client.path("ClientId").asString();
+        String secretInB = client.path("ClientSecret").asString();
         awsJsonAs(ACCOUNT_B, COGNITO, "CreateUserPoolDomain",
                 customDomain(DOMAIN_B, poolInB, requestCertificateAs(ACCOUNT_B, DOMAIN_B)));
 
@@ -356,7 +356,7 @@ class CognitoCustomDomainRoutingIntegrationTest {
         String defaultAccount = "000000000000";
         String poolInA = createPool("RacePoolA");
         String poolInB = awsJsonAs(ACCOUNT_B, COGNITO, "CreateUserPool", "{\"PoolName\": \"RacePoolB\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         String certificateA = requestCertificate(contested);
         String certificateB = requestCertificateAs(ACCOUNT_B, contested);
 

@@ -1,8 +1,8 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNumberCoercion;
+import tools.jackson.databind.JsonNode;
 
 final class SsmJsonDeserialization {
     private SsmJsonDeserialization() {

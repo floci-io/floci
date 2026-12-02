@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs.filter;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.regex.Pattern;
@@ -117,14 +117,14 @@ final class Literal {
     }
 
     boolean test(Operator op, JsonNode node) {
-        if (!node.isTextual() && !node.isNumber()) {
+        if (!node.isString() && !node.isNumber()) {
             return false;
         }
         if (number != null) {
-            if (node.isTextual()) {
+            if (node.isString()) {
                 return switch (op) {
-                    case EQ -> text.equals(node.textValue());
-                    case NE -> !text.equals(node.textValue());
+                    case EQ -> text.equals(node.stringValue());
+                    case NE -> !text.equals(node.stringValue());
                     default -> false;
                 };
             }
@@ -133,7 +133,7 @@ final class Literal {
             }
             return compare(op, node.decimalValue().compareTo(number));
         }
-        return test(op, node.asText());
+        return test(op, node.asString());
     }
 
     /** Whether the value from the event satisfies {@code op} against this literal. */

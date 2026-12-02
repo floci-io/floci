@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CloudFormationYamlParser;
 import io.floci.aws.services.s3.S3Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 
@@ -58,8 +58,8 @@ public final class OpenApiDocuments {
     }
 
     private static S3Location parseLocation(JsonNode location) {
-        if (location != null && location.isTextual()) {
-            String uri = location.asText();
+        if (location != null && location.isString()) {
+            String uri = location.asString();
             if (uri.startsWith("s3://")) {
                 String withoutScheme = uri.substring("s3://".length());
                 int slash = withoutScheme.indexOf('/');
@@ -80,7 +80,7 @@ public final class OpenApiDocuments {
     }
 
     private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node != null && node.hasNonNull(field) ? node.path(field).asString() : null;
     }
 
     private record S3Location(String bucket, String key, String version) {

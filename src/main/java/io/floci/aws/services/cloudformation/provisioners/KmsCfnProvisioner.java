@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,7 +28,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private static final String KEY = "AWS::KMS::Key";
     private static final String ALIAS = "AWS::KMS::Alias";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the template that provisioned the key set, resolved then: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociKmsTagKeys";
@@ -264,8 +265,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
-        String keyId = snapshot.path("keyId").asText();
-        String region = snapshot.path("region").asText();
+        String keyId = snapshot.path("keyId").asString();
+        String region = snapshot.path("region").asString();
         String description = CfnRollback.snapshotText(snapshot, "description");
         converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
                 CfnRollback.snapshotText(snapshot, "policy"), snapshot.path("enabled").asBoolean(),
@@ -275,7 +276,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
 
     private static List<String> touchedKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> keys.add(key.asText()));
+        snapshot.path("touched").forEach(key -> keys.add(key.asString()));
         return keys;
     }
 
@@ -344,8 +345,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = resolved.path("Key").asString(null);
+            String value = resolved.path("Value").asString("");
             if (key != null) {
                 out.put(key, value);
             }

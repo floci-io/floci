@@ -1,6 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,6 +12,7 @@ import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.util.List;
@@ -44,7 +44,7 @@ class StepFunctionsStoredTagsTest {
                 .doReturn(AccountAwareStorageBackend.<MapRun>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
-        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), null, new ObjectMapper(),
+        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), null, new JsonMapper(),
                 mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), Clock.systemUTC());
     }
 

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.testing.AwsTestClients;
@@ -17,6 +16,7 @@ import software.amazon.awssdk.services.bedrock.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.bedrock.model.Tag;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -114,7 +114,7 @@ class CloudFormationBedrockApplicationInferenceProfileIntegrationTest {
                 JsonNode models = dispatcher.attributeValue(resource.getResourceType(), "Models",
                         resource.getAttributes().get("Models"));
                 assertTrue(models.isArray(), "Models GetAtt must be an array, not a JSON string");
-                assertEquals(SOURCE_ARN, models.get(0).path("ModelArn").asText());
+                assertEquals(SOURCE_ARN, models.get(0).path("ModelArn").asString());
                 assertEquals(List.of(Tag.builder().key("team").value("infra").build()),
                         bedrock.listTagsForResource(request -> request.resourceARN(arn)).tags());
 

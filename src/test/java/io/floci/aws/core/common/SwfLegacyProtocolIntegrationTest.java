@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.UUID;
 
@@ -102,7 +101,7 @@ class SwfLegacyProtocolIntegrationTest {
                 .extract().asByteArray();
 
         assertEquals("UnknownOperationException",
-                new ObjectMapper(new CBORFactory()).readTree(response).path("__type").asText());
+                new CBORMapper().readTree(response).path("__type").asString());
     }
 
     @Test

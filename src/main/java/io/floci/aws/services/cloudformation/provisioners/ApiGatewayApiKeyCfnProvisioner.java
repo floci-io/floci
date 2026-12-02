@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -34,7 +35,7 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::ApiGateway::ApiKey";
     private static final String NOT_FOUND = "NotFoundException";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     /** Well under AWS's 1024-character name limit, and in line with the other generated names. */
     private static final int GENERATED_NAME_MAX = 128;
 
@@ -239,11 +240,11 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
                 "APIKeyId", (createdId, region) -> delete(TYPE, createdId, region))) {
             return true;
         }
-        String region = snapshot.path("region").asText();
-        String id = snapshot.path("id").asText();
+        String region = snapshot.path("region").asString();
+        String id = snapshot.path("id").asString();
         ApiKey live = apiGatewayService.getApiKey(region, id);
         Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").fields().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
         if (!tags.equals(live.getTags())) {
             apiGatewayService.restoreApiKeyTags(region, id, tags);
         }

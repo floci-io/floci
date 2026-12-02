@@ -1,10 +1,12 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.PostgresWire;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -32,7 +34,7 @@ public class LambdaUdfEvaluator {
     static final int MAX_ROUNDS = 16;
     private static final int CACHE_INSERT_BATCH_SIZE = 200;
     private static final String DEFAULT_USER = "admin";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
 
     private static final Set<String> DISALLOWED_LEADING_KEYWORDS = Set.of(
             "begin", "start", "commit", "end", "rollback", "abort", "savepoint", "release", "prepare", "do", "call");
@@ -461,10 +463,10 @@ public class LambdaUdfEvaluator {
             }
             List<String> values = new ArrayList<>(node.size());
             for (JsonNode element : node) {
-                values.add(element == null || element.isNull() ? null : element.asText());
+                values.add(element == null || element.isNull() ? null : element.asString());
             }
             return values;
-        } catch (IOException exception) {
+        } catch (JacksonException exception) {
             throw new SpectrumSqlException("XX000", "Unable to decode collected UDF arguments: "
                     + exception.getMessage());
         }
@@ -482,11 +484,11 @@ public class LambdaUdfEvaluator {
             List<List<String>> rows = new ArrayList<>(root.size());
             for (JsonNode entry : root) {
                 if (entry != null && entry.isArray() && entry.size() >= 2) {
-                    rows.add(List.of(entry.get(0).asText(), entry.get(1).asText()));
+                    rows.add(List.of(entry.get(0).asString(), entry.get(1).asString()));
                 }
             }
             return rows;
-        } catch (IOException exception) {
+        } catch (JacksonException exception) {
             throw new SpectrumSqlException("XX000", "Unable to decode collected UDF rows: "
                     + exception.getMessage());
         }

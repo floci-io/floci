@@ -1,6 +1,5 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
@@ -8,6 +7,7 @@ import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.util.LinkedHashMap;

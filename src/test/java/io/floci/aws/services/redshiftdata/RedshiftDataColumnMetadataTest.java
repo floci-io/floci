@@ -1,10 +1,11 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -21,7 +22,7 @@ class RedshiftDataColumnMetadataTest {
         Driver.load();
     }
 
-    private final ObjectMapper om = new ObjectMapper();
+    private final ObjectMapper om = new JsonMapper();
 
     @Test
     void emitsEveryColumnMetadataFieldForEachColumn() throws Exception {
@@ -33,7 +34,7 @@ class RedshiftDataColumnMetadataTest {
                 ArrayNode columns = RedshiftDataColumnMetadata.toColumnMetadata(om, rs.getMetaData());
                 assertEquals(2, columns.size());
                 JsonNode id = columns.get(0);
-                assertEquals("ID", id.get("name").asText().toUpperCase());
+                assertEquals("ID", id.get("name").asString().toUpperCase());
                 assertTrue(id.has("label"));
                 assertTrue(id.has("typeName"));
                 assertTrue(id.has("nullable"));

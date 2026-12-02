@@ -1,9 +1,5 @@
 package io.floci.aws.services.pricing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -12,6 +8,10 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -82,13 +82,13 @@ public class PricingService {
                 return;
             }
             for (JsonNode entry : servicesNode) {
-                String code = entry.path("ServiceCode").asText(null);
+                String code = entry.path("ServiceCode").asString(null);
                 if (code == null || code.isEmpty()) {
                     continue;
                 }
                 List<String> attrs = new ArrayList<>();
                 for (JsonNode a : entry.path("AttributeNames")) {
-                    attrs.add(a.asText());
+                    attrs.add(a.asString());
                 }
                 ServiceEntry se = new ServiceEntry(code, attrs);
                 servicesByCode.put(code, se);
@@ -158,7 +158,7 @@ public class PricingService {
             for (JsonNode v : node) {
                 JsonNode value = v.path("Value");
                 if (!value.isMissingNode() && !value.isNull()) {
-                    values.add(value.asText());
+                    values.add(value.asString());
                 }
             }
         }
@@ -249,8 +249,8 @@ public class PricingService {
         Map<String, Instant> winningEffective = new HashMap<>();
         if (node != null && node.isArray()) {
             for (JsonNode entry : node) {
-                String entryRegion = entry.path("RegionCode").asText("");
-                String entryCurrency = entry.path("CurrencyCode").asText("");
+                String entryRegion = entry.path("RegionCode").asString("");
+                String entryCurrency = entry.path("CurrencyCode").asString("");
                 if (regionCode != null && !regionCode.isEmpty() && !regionCode.equals(entryRegion)) {
                     continue;
                 }
@@ -278,12 +278,12 @@ public class PricingService {
         ArrayNode arr = response.putArray("PriceLists");
         for (JsonNode entry : page.items()) {
             ObjectNode out = arr.addObject();
-            out.put("PriceListArn", entry.path("PriceListArn").asText());
-            out.put("RegionCode", entry.path("RegionCode").asText());
-            out.put("CurrencyCode", entry.path("CurrencyCode").asText());
+            out.put("PriceListArn", entry.path("PriceListArn").asString());
+            out.put("RegionCode", entry.path("RegionCode").asString());
+            out.put("CurrencyCode", entry.path("CurrencyCode").asString());
             ArrayNode formats = out.putArray("FileFormats");
             for (JsonNode f : entry.path("FileFormats")) {
-                formats.add(f.asText());
+                formats.add(f.asString());
             }
         }
         if (page.nextToken() != null) {
@@ -337,7 +337,7 @@ public class PricingService {
             boolean match = true;
             for (FilterSpec filter : filters) {
                 JsonNode attrValue = attrs.path(filter.field());
-                String actual = attrValue.isMissingNode() || attrValue.isNull() ? null : attrValue.asText();
+                String actual = attrValue.isMissingNode() || attrValue.isNull() ? null : attrValue.asString();
                 if (!filter.matches(actual)) {
                     match = false;
                     break;
@@ -425,18 +425,18 @@ public class PricingService {
      */
     private static Instant resolvePriceListEffective(JsonNode entry) {
         JsonNode effective = entry.path("EffectiveDate");
-        if (!effective.isMissingNode() && !effective.isNull() && !effective.asText().isEmpty()) {
+        if (!effective.isMissingNode() && !effective.isNull() && !effective.asString().isEmpty()) {
             try {
-                return OffsetDateTime.parse(effective.asText()).toInstant();
+                return OffsetDateTime.parse(effective.asString()).toInstant();
             } catch (DateTimeParseException ignored) {
                 try {
-                    return Instant.parse(effective.asText());
+                    return Instant.parse(effective.asString());
                 } catch (DateTimeParseException ignored2) {
                     // fall through to ARN parsing
                 }
             }
         }
-        String arn = entry.path("PriceListArn").asText("");
+        String arn = entry.path("PriceListArn").asString("");
         Matcher m = ARN_TIMESTAMP.matcher(arn);
         if (m.find()) {
             String ts = m.group(1);

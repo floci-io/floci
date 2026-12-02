@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -16,6 +12,10 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -102,7 +102,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             JsonNode snapshot = objectMapper.readTree(rawSnapshot);
-            String previousArn = snapshot.path("physicalId").asText(null);
+            String previousArn = snapshot.path("physicalId").asString(null);
             if (!snapshot.path("replacement").asBoolean(false)
                     || previousArn == null
                     || Objects.equals(previousArn, resource.getPhysicalId())) {
@@ -113,7 +113,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             }
 
             int attempts = snapshot.path("cleanupAttempts").asInt(0);
-            String failureReason = snapshot.path("cleanupFailureReason").asText(null);
+            String failureReason = snapshot.path("cleanupFailureReason").asString(null);
             if (attempts >= 3) {
                 return new UpdateCleanupResult(
                         true, false, previousArn, attempts, failureReason);
@@ -122,7 +122,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             try {
                 String previousRevisionId = snapshot.path("stateMachine")
                         .path("revisionId")
-                        .asText(null);
+                        .asString(null);
                 StateMachine cleanupTarget = findStateMachine(previousArn);
                 if (cleanupTarget != null
                         && !stepFunctionsService.deleteStateMachineIfRevisionMatches(
@@ -162,7 +162,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             if (!snapshot.path("replacement").asBoolean(false)) {
                 return null;
             }
-            return snapshot.path("physicalId").asText(null);
+            return snapshot.path("physicalId").asString(null);
         } catch (Exception e) {
             throw new IllegalStateException(
                     "Could not read Step Functions cleanup metadata for "
@@ -198,11 +198,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             JsonNode snapshot = objectMapper.readTree(rawSnapshot);
-            String previousArn = snapshot.path("physicalId").asText(null);
-            String replacementArn = snapshot.path("replacementArn").asText(
+            String previousArn = snapshot.path("physicalId").asString(null);
+            String replacementArn = snapshot.path("replacementArn").asString(
                     resource.getPhysicalId());
             String replacementRevisionId = snapshot.path("replacementRevisionId")
-                    .asText(null);
+                    .asString(null);
             if (snapshot.path("replacement").asBoolean(false)
                     && replacementArn != null
                     && !Objects.equals(previousArn, replacementArn)) {
@@ -248,8 +248,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             resource.setPhysicalId(previousArn);
             resource.getAttributes().clear();
             JsonNode previousAttributes = snapshot.path("attributes");
-            previousAttributes.fields().forEachRemaining(entry ->
-                    resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
+            previousAttributes.properties().iterator().forEachRemaining(entry ->
+                    resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
             if (restoredRevisionId != null) {
                 resource.getAttributes().put(
                         "StateMachineRevisionId", restoredRevisionId);
@@ -505,9 +505,9 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             definition = engine.resolveJsonAttribute(props.get("Definition"));
         } else {
             JsonNode location = engine.resolveNode(props.get("DefinitionS3Location"));
-            String bucket = location.path("Bucket").asText(null);
-            String key = location.path("Key").asText(null);
-            String version = location.path("Version").asText(null);
+            String bucket = location.path("Bucket").asString(null);
+            String key = location.path("Key").asString(null);
+            String version = location.path("Version").asString(null);
             if (bucket == null || bucket.isBlank() || key == null || key.isBlank()) {
                 throw new AwsException(
                         "ValidationError",
@@ -522,12 +522,12 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode subsNode = props.get("DefinitionSubstitutions");
         if (subsNode != null && !subsNode.isNull()) {
             JsonNode resolvedSubs = engine.resolveNode(subsNode);
-            Iterator<Map.Entry<String, JsonNode>> entries = resolvedSubs.fields();
+            Iterator<Map.Entry<String, JsonNode>> entries = resolvedSubs.properties().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
                 String placeholder = "${" + entry.getKey() + "}";
-                String value = entry.getValue().isTextual()
-                        ? entry.getValue().asText()
+                String value = entry.getValue().isString()
+                        ? entry.getValue().asString()
                         : entry.getValue().toString();
                 definition = definition.replace(placeholder, value);
             }
@@ -563,11 +563,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
 
         ObjectNode result = objectMapper.createObjectNode();
         JsonNode level = source.get("Level");
-        if (level != null && !level.isTextual()) {
+        if (level != null && !level.isString()) {
             throw new AwsException("ValidationError",
                     "LoggingConfiguration.Level must be a string", 400);
         }
-        result.put("level", level != null ? level.asText() : "OFF");
+        result.put("level", level != null ? level.asString() : "OFF");
 
         JsonNode includeExecutionData = source.get("IncludeExecutionData");
         if (includeExecutionData != null && !includeExecutionData.isBoolean()) {
@@ -586,13 +586,13 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             }
             for (JsonNode destination : sourceDestinations) {
                 JsonNode logGroupArn = destination.path("CloudWatchLogsLogGroup").get("LogGroupArn");
-                if (logGroupArn == null || !logGroupArn.isTextual()) {
+                if (logGroupArn == null || !logGroupArn.isString()) {
                     throw new AwsException("ValidationError",
                             "LoggingConfiguration destination LogGroupArn must be a string", 400);
                 }
                 destinations.addObject()
                         .putObject("cloudWatchLogsLogGroup")
-                        .put("logGroupArn", logGroupArn.asText());
+                        .put("logGroupArn", logGroupArn.asString());
             }
         }
         return result;
@@ -639,19 +639,19 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         JsonNode type = source.get("Type");
-        if (type == null || !type.isTextual() || type.asText().isBlank()) {
+        if (type == null || !type.isString() || type.asString().isBlank()) {
             throw new AwsException("ValidationError",
                     "EncryptionConfiguration.Type is required and must be a string", 400);
         }
-        ObjectNode result = objectMapper.createObjectNode().put("type", type.asText());
+        ObjectNode result = objectMapper.createObjectNode().put("type", type.asString());
 
         JsonNode keyId = source.get("KmsKeyId");
         if (keyId != null) {
-            if (!keyId.isTextual()) {
+            if (!keyId.isString()) {
                 throw new AwsException("ValidationError",
                         "EncryptionConfiguration.KmsKeyId must be a string", 400);
             }
-            result.put("kmsKeyId", keyId.asText());
+            result.put("kmsKeyId", keyId.asString());
         }
 
         JsonNode reusePeriod = source.get("KmsDataKeyReusePeriodSeconds");
@@ -721,8 +721,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = engine.resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = resolved.path("Key").asString(null);
+            String value = resolved.path("Value").asString("");
             if (key != null) {
                 out.put(key, value);
             }

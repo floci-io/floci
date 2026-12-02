@@ -1,9 +1,5 @@
 package io.floci.aws.services.datasync;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,6 +15,10 @@ import io.floci.aws.services.datasync.model.DataSyncTask;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -98,7 +98,7 @@ public class DataSyncService implements StoredResourceArns {
         String activationKey = requiredText(request, "ActivationKey", "CreateAgent");
         DataSyncAgent agent = new DataSyncAgent();
         agent.setAgentArn(regionResolver.buildArn("datasync", region, "agent/agent-" + randomResourceId()));
-        agent.setName(request.path("AgentName").asText(""));
+        agent.setName(request.path("AgentName").asString(""));
         agent.setStatus(AGENT_STATUS_ONLINE);
         agent.setActivationKey(activationKey);
         agent.setVpcEndpointId(optionalText(request, "VpcEndpointId"));
@@ -197,7 +197,7 @@ public class DataSyncService implements StoredResourceArns {
         String locationArn = requiredText(request, "LocationArn", "UpdateLocation" + type.operationSuffix());
         DataSyncLocation location = getLocation(locationArn, type);
 
-        ObjectNode configuration = location.getConfiguration().deepCopy();
+        ObjectNode configuration = (ObjectNode) location.getConfiguration().deepCopy();
         request.properties().forEach(member -> {
             if (!"LocationArn".equals(member.getKey())) {
                 configuration.set(member.getKey(), member.getValue().deepCopy());
@@ -240,7 +240,7 @@ public class DataSyncService implements StoredResourceArns {
 
         DataSyncTask task = new DataSyncTask();
         task.setTaskArn(regionResolver.buildArn("datasync", region, "task/task-" + randomResourceId()));
-        task.setName(request.path("Name").asText(""));
+        task.setName(request.path("Name").asString(""));
         task.setStatus(TASK_STATUS_AVAILABLE);
         String taskMode = requestedTaskMode(request);
         task.setTaskMode(taskMode);
@@ -273,10 +273,10 @@ public class DataSyncService implements StoredResourceArns {
         DataSyncTask task = getTask(taskArn);
 
         if (request.hasNonNull("Name")) {
-            task.setName(request.get("Name").asText());
+            task.setName(request.get("Name").asString());
         }
         if (request.hasNonNull("CloudWatchLogGroupArn")) {
-            task.setCloudWatchLogGroupArn(request.get("CloudWatchLogGroupArn").asText());
+            task.setCloudWatchLogGroupArn(request.get("CloudWatchLogGroupArn").asString());
         }
         if (request.hasNonNull("Options")) {
             task.setOptions(mergedOptions(request.get("Options"), taskModeOf(task)));
@@ -410,7 +410,7 @@ public class DataSyncService implements StoredResourceArns {
             }
             case EFS -> defaultText(configuration, "InTransitEncryption", "NONE");
             case FSX_ONTAP -> {
-                String svmArn = configuration.path("StorageVirtualMachineArn").asText("");
+                String svmArn = configuration.path("StorageVirtualMachineArn").asString("");
                 String fileSystemId = fsxFileSystemId(svmArn);
                 if (!fileSystemId.isEmpty()) {
                     configuration.put("FsxFilesystemArn", AwsArnUtils.Arn.of("fsx", AwsArnUtils.regionOrDefault(svmArn, region),
@@ -433,7 +433,7 @@ public class DataSyncService implements StoredResourceArns {
                 defaultText(configuration, "ServerProtocol", "HTTPS");
                 if (!configuration.hasNonNull("ServerPort")) {
                     configuration.put("ServerPort",
-                            "HTTP".equals(configuration.path("ServerProtocol").asText()) ? 80 : 443);
+                            "HTTP".equals(configuration.path("ServerProtocol").asString()) ? 80 : 443);
                 }
             }
             case S3 -> defaultText(configuration, "S3StorageClass", "STANDARD");
@@ -456,7 +456,7 @@ public class DataSyncService implements StoredResourceArns {
     }
 
     private static void defaultText(ObjectNode node, String member, String value) {
-        if (!node.hasNonNull(member) || node.get(member).asText().isEmpty()) {
+        if (!node.hasNonNull(member) || node.get(member).asString().isEmpty()) {
             node.put(member, value);
         }
     }
@@ -472,31 +472,31 @@ public class DataSyncService implements StoredResourceArns {
     String buildLocationUri(DataSyncLocationType type, JsonNode configuration, String region) {
         return switch (type) {
             case AZURE_BLOB -> {
-                String authority = configuration.path("ContainerUrl").asText("")
+                String authority = configuration.path("ContainerUrl").asString("")
                         .replaceFirst("^https?://", "");
                 yield "azure-blob://" + trimTrailingSlashes(authority) + subdirectory(configuration);
             }
-            case EFS -> fileSystemUri(type, configuration.path("EfsFilesystemArn").asText(""), region, configuration);
+            case EFS -> fileSystemUri(type, configuration.path("EfsFilesystemArn").asString(""), region, configuration);
             case FSX_LUSTRE, FSX_OPEN_ZFS, FSX_WINDOWS ->
-                    fileSystemUri(type, configuration.path("FsxFilesystemArn").asText(""), region, configuration);
+                    fileSystemUri(type, configuration.path("FsxFilesystemArn").asString(""), region, configuration);
             case FSX_ONTAP -> {
-                String svmArn = configuration.path("StorageVirtualMachineArn").asText("");
+                String svmArn = configuration.path("StorageVirtualMachineArn").asString("");
                 yield "fsxn://" + AwsArnUtils.regionOrDefault(svmArn, region) + "." + fsxFileSystemId(svmArn) + "."
                         + fsxStorageVirtualMachineId(svmArn) + subdirectory(configuration);
             }
             case HDFS -> {
                 JsonNode nameNode = configuration.path("NameNodes").path(0);
                 int port = nameNode.path("Port").asInt(0);
-                yield "hdfs://" + nameNode.path("Hostname").asText("")
+                yield "hdfs://" + nameNode.path("Hostname").asString("")
                         + (port > 0 ? ":" + port : "") + subdirectory(configuration);
             }
-            case NFS -> "nfs://" + configuration.path("ServerHostname").asText("") + subdirectory(configuration);
-            case SMB -> "smb://" + configuration.path("ServerHostname").asText("") + subdirectory(configuration);
-            case OBJECT_STORAGE -> "object-storage://" + configuration.path("ServerHostname").asText("")
-                    + "/" + configuration.path("BucketName").asText("") + subdirectory(configuration);
+            case NFS -> "nfs://" + configuration.path("ServerHostname").asString("") + subdirectory(configuration);
+            case SMB -> "smb://" + configuration.path("ServerHostname").asString("") + subdirectory(configuration);
+            case OBJECT_STORAGE -> "object-storage://" + configuration.path("ServerHostname").asString("")
+                    + "/" + configuration.path("BucketName").asString("") + subdirectory(configuration);
             case S3 -> {
                 String subdirectory = subdirectory(configuration);
-                yield "s3://" + s3BucketName(configuration.path("S3BucketArn").asText(""))
+                yield "s3://" + s3BucketName(configuration.path("S3BucketArn").asString(""))
                         + ("/".equals(subdirectory) ? "" : subdirectory);
             }
         };
@@ -514,7 +514,7 @@ public class DataSyncService implements StoredResourceArns {
     }
 
     private static String subdirectory(JsonNode configuration) {
-        String subdirectory = configuration.path("Subdirectory").asText("").trim();
+        String subdirectory = configuration.path("Subdirectory").asString("").trim();
         while (subdirectory.endsWith("/")) {
             subdirectory = subdirectory.substring(0, subdirectory.length() - 1);
         }
@@ -558,9 +558,9 @@ public class DataSyncService implements StoredResourceArns {
             return true;
         }
         for (JsonNode filter : filters) {
-            String name = filter.path("Name").asText("");
+            String name = filter.path("Name").asString("");
             List<String> values = stringList(filter.path("Values"));
-            String operator = filter.path("Operator").asText("Equals");
+            String operator = filter.path("Operator").asString("Equals");
             boolean matched = switch (name) {
                 case "LocationUri" -> matchesString(location.getLocationUri(), values, operator);
                 case "LocationType" -> matchesString(location.getLocationType().operationSuffix(), values, operator)
@@ -581,9 +581,9 @@ public class DataSyncService implements StoredResourceArns {
             return true;
         }
         for (JsonNode filter : filters) {
-            String name = filter.path("Name").asText("");
+            String name = filter.path("Name").asString("");
             List<String> values = stringList(filter.path("Values"));
-            String operator = filter.path("Operator").asText("Equals");
+            String operator = filter.path("Operator").asString("Equals");
             boolean matched = switch (name) {
                 case "LocationId" -> matchesString(task.getSourceLocationArn(), values, operator)
                         || matchesString(task.getDestinationLocationArn(), values, operator);
@@ -664,12 +664,12 @@ public class DataSyncService implements StoredResourceArns {
         if (requested != null && requested.isObject()) {
             requested.properties().forEach(member -> options.set(member.getKey(), member.getValue().deepCopy()));
         }
-        requireSupportedVerifyMode(options.path("VerifyMode").asText(), taskMode);
+        requireSupportedVerifyMode(options.path("VerifyMode").asString(), taskMode);
         return options;
     }
 
     private static String requestedTaskMode(JsonNode request) {
-        String taskMode = request.path("TaskMode").asText(DEFAULT_TASK_MODE);
+        String taskMode = request.path("TaskMode").asString(DEFAULT_TASK_MODE);
         if (!TASK_MODES.contains(taskMode)) {
             throw new AwsException("InvalidRequestException",
                     "TaskMode " + taskMode + " is not a supported task mode. Supported modes are "
@@ -730,9 +730,9 @@ public class DataSyncService implements StoredResourceArns {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagList != null && tagList.isArray()) {
             for (JsonNode tag : tagList) {
-                String key = tag.path("Key").asText("");
+                String key = tag.path("Key").asString("");
                 if (!key.isEmpty()) {
-                    tags.put(key, tag.path("Value").asText(""));
+                    tags.put(key, tag.path("Value").asString(""));
                 }
             }
         }
@@ -742,25 +742,25 @@ public class DataSyncService implements StoredResourceArns {
     public static List<String> stringList(JsonNode arrayNode) {
         List<String> values = new ArrayList<>();
         if (arrayNode != null && arrayNode.isArray()) {
-            arrayNode.forEach(element -> values.add(element.asText("")));
+            arrayNode.forEach(element -> values.add(element.asString("")));
         }
         return values;
     }
 
     private static boolean hasValue(JsonNode request, String member) {
         JsonNode value = request.get(member);
-        return value != null && !value.isNull() && !(value.isTextual() && value.asText().isEmpty());
+        return value != null && !value.isNull() && !(value.isString() && value.asString().isEmpty());
     }
 
     private static String requiredText(JsonNode request, String member, String operation) {
         if (!hasValue(request, member)) {
             throw new AwsException("InvalidRequestException", member + " is required for " + operation + ".", 400);
         }
-        return request.get(member).asText();
+        return request.get(member).asString();
     }
 
     private static String optionalText(JsonNode request, String member) {
-        return request.hasNonNull(member) ? request.get(member).asText() : null;
+        return request.hasNonNull(member) ? request.get(member).asString() : null;
     }
 
     private static void requireArn(String arn, String member) {

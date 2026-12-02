@@ -1,6 +1,5 @@
 package io.floci.aws.services.ssoadmin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.iam.IamService;
@@ -11,6 +10,8 @@ import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -133,7 +134,7 @@ class SsoPermissionSetRoleProvisionerTest {
 
     @Test
     void provisioningJsonPreservesRoleIdentityAndAcceptsLegacyRecords() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
                 ARN, "original-role-id");
 

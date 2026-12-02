@@ -1,12 +1,13 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.appsync.graphql.util.AppSyncUtil;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.*;
 import java.util.function.Consumer;
@@ -19,7 +20,7 @@ class AppSyncVtlEngineTest {
     @Inject
     AppSyncVtlEngine engine;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
 
     private AppSyncVtlContext defaultCtx() {
         return new AppSyncVtlContext(

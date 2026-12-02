@@ -1,7 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -13,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -95,16 +95,16 @@ class SsmServicePublicAmiParameterTest {
     void resolvesEcsOptimizedAl2023ImageIdAndRecommendedMetadata() throws Exception {
         Parameter imageId = ssmService.getParameter(ECS_AL2023_RECOMMENDED + "/image_id", REGION);
         Parameter metadata = ssmService.getParameter(ECS_AL2023_RECOMMENDED, REGION);
-        JsonNode value = new ObjectMapper().readTree(metadata.getValue());
+        JsonNode value = new JsonMapper().readTree(metadata.getValue());
 
         assertEquals("ami-0abcdef1234567891", imageId.getValue());
         assertEquals("String", metadata.getType());
         assertEquals(1, value.path("schema_version").asInt());
-        assertEquals(imageId.getValue(), value.path("image_id").asText());
-        assertEquals("Amazon Linux 2023", value.path("os").asText());
-        assertEquals("al2023-ami-2023.0.20230315.0-kernel-6.1-x86_64", value.path("image_name").asText());
-        assertEquals("unknown", value.path("ecs_agent_version").asText());
-        assertEquals("unknown", value.path("ecs_runtime_version").asText());
+        assertEquals(imageId.getValue(), value.path("image_id").asString());
+        assertEquals("Amazon Linux 2023", value.path("os").asString());
+        assertEquals("al2023-ami-2023.0.20230315.0-kernel-6.1-x86_64", value.path("image_name").asString());
+        assertEquals("unknown", value.path("ecs_agent_version").asString());
+        assertEquals("unknown", value.path("ecs_runtime_version").asString());
         assertEquals("arn:aws:ssm:eu-west-1::parameter" + ECS_AL2023_RECOMMENDED, metadata.getArn());
         List<String> names = ssmService.getParametersByPath(
                 "/aws/service/ecs/optimized-ami/amazon-linux-2023", true, REGION)
@@ -121,11 +121,11 @@ class SsmServicePublicAmiParameterTest {
         String arm64Recommended =
                 "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended";
         for (String recommended : List.of(ECS_AL2023_RECOMMENDED, arm64Recommended)) {
-            JsonNode metadata = new ObjectMapper().readTree(ssmService.getParameter(recommended, REGION).getValue());
+            JsonNode metadata = new JsonMapper().readTree(ssmService.getParameter(recommended, REGION).getValue());
             for (String field : List.of("schema_version", "image_name", "image_id", "os",
                     "ecs_agent_version", "ecs_runtime_version")) {
                 Parameter subparameter = ssmService.getParameter(recommended + "/" + field, REGION);
-                assertEquals(metadata.path(field).asText(), subparameter.getValue(), subparameter.getName());
+                assertEquals(metadata.path(field).asString(), subparameter.getValue(), subparameter.getName());
             }
             assertEquals(6, ssmService.getParametersByPath(recommended, false, REGION).size());
         }

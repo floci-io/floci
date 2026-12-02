@@ -1,6 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ParallelLocks;
@@ -10,6 +9,8 @@ import jakarta.ws.rs.core.StreamingOutput;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -67,7 +68,7 @@ class CodeArtifactCargoControllerLeaseTest {
         externalConnectionImporter = mock(CodeArtifactCargoExternalConnectionImporter.class);
         upstreamRepositoryImporter = mock(CodeArtifactCargoUpstreamRepositoryImporter.class);
         controller = new CodeArtifactCargoController(service, kellnr, externalConnectionImporter,
-                upstreamRepositoryImporter, new ObjectMapper());
+                upstreamRepositoryImporter, new JsonMapper());
         // Default: no external connection configured, so the merge is a pure pass-through of
         // whatever Kellnr's own local lookup returned, exactly what the real importer itself does
         // when cargoExternalConnectionName resolves to null. Individual tests override this to
@@ -377,7 +378,7 @@ class CodeArtifactCargoControllerLeaseTest {
     }
 
     private static byte[] publishBody(String name, String version, String crateContent) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         byte[] metadata = mapper.writeValueAsBytes(Map.of("name", name, "vers", version));
         byte[] crate = crateContent.getBytes(StandardCharsets.UTF_8);
         ByteBuffer buffer = ByteBuffer.allocate(4 + metadata.length + 4 + crate.length).order(ByteOrder.LITTLE_ENDIAN);

@@ -1,9 +1,5 @@
 package io.floci.aws.services.swf;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.swf.SwfService.Decision;
 import io.floci.aws.services.swf.SwfService.ExecutionFilter;
@@ -18,6 +14,10 @@ import io.floci.aws.services.swf.model.SwfWorkflowType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -417,28 +417,28 @@ public class SwfJsonHandler {
 
         JsonNode executionFilter = request.path("executionFilter");
         if (executionFilter.hasNonNull("workflowId")) {
-            String workflowId = executionFilter.path("workflowId").asText();
+            String workflowId = executionFilter.path("workflowId").asString();
             filter = filter.and(execution -> workflowId.equals(execution.getWorkflowId()));
         }
 
         JsonNode typeFilter = request.path("typeFilter");
         if (typeFilter.hasNonNull("name")) {
-            String name = typeFilter.path("name").asText();
-            String version = typeFilter.path("version").asText(null);
+            String name = typeFilter.path("name").asString();
+            String version = typeFilter.path("version").asString(null);
             filter = filter.and(execution -> name.equals(execution.getWorkflowTypeName())
                     && (version == null || version.isEmpty() || version.equals(execution.getWorkflowTypeVersion())));
         }
 
         JsonNode tagFilter = request.path("tagFilter");
         if (tagFilter.hasNonNull("tag")) {
-            String tag = tagFilter.path("tag").asText();
+            String tag = tagFilter.path("tag").asString();
             filter = filter.and(execution -> execution.getTagList().contains(tag));
         }
 
         if (closed) {
             JsonNode closeStatusFilter = request.path("closeStatusFilter");
             if (closeStatusFilter.hasNonNull("status")) {
-                String status = closeStatusFilter.path("status").asText();
+                String status = closeStatusFilter.path("status").asString();
                 filter = filter.and(execution -> status.equals(execution.getCloseStatus()));
             }
             filter = filter.and(timeFilter(request.path("closeTimeFilter"),
@@ -591,7 +591,7 @@ public class SwfJsonHandler {
             return decisions;
         }
         for (JsonNode node : decisionsNode) {
-            String type = node.path("decisionType").asText(null);
+            String type = node.path("decisionType").asString(null);
             if (type == null || type.isEmpty()) {
                 throw SwfFaults.missingRequired("decisions.1.member.decisionType");
             }
@@ -670,7 +670,7 @@ public class SwfJsonHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request.get(field);
-        return node != null && !node.isNull() ? node.asText() : null;
+        return node != null && !node.isNull() ? node.asString() : null;
     }
 
     private static String nested(JsonNode request, String field, String key) {
@@ -679,7 +679,7 @@ public class SwfJsonHandler {
             return null;
         }
         JsonNode node = parent.get(key);
-        return node != null && !node.isNull() ? node.asText() : null;
+        return node != null && !node.isNull() ? node.asString() : null;
     }
 
     /**
@@ -701,9 +701,9 @@ public class SwfJsonHandler {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode entry : tagsNode) {
-                String key = entry.path("key").asText(null);
+                String key = entry.path("key").asString(null);
                 if (key != null) {
-                    tags.put(key, entry.path("value").asText(""));
+                    tags.put(key, entry.path("value").asString(""));
                 }
             }
         }
@@ -716,7 +716,7 @@ public class SwfJsonHandler {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode node : arrayNode) {
-            values.add(node.asText());
+            values.add(node.asString());
         }
         return values;
     }

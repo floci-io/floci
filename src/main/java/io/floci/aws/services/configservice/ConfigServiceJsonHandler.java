@@ -1,8 +1,5 @@
 package io.floci.aws.services.configservice;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.AggregationAuthorization;
@@ -23,6 +20,9 @@ import io.floci.aws.services.configservice.model.RetentionConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -100,7 +100,7 @@ public class ConfigServiceJsonHandler {
     }
 
     private Response deleteConfigRule(JsonNode req, String region) {
-        String ruleName = req.path("ConfigRuleName").asText(null);
+        String ruleName = req.path("ConfigRuleName").asString(null);
         service.deleteConfigRule(region, ruleName);
         return Response.ok(mapper.createObjectNode()).build();
     }
@@ -121,8 +121,8 @@ public class ConfigServiceJsonHandler {
 
     private Response describeComplianceByResource(JsonNode req, String region) {
         AwsConfigService.Paged<ComplianceByResource> page = service.describeComplianceByResource(region,
-                req.path("ResourceType").asText(null),
-                req.path("ResourceId").asText(null),
+                req.path("ResourceType").asString(null),
+                req.path("ResourceId").asString(null),
                 extractStringList(req, "ComplianceTypes"),
                 extractLimit(req, "Limit"), extractNextToken(req));
         return Response.ok(pagedResponse("ComplianceByResources", page)).build();
@@ -149,7 +149,7 @@ public class ConfigServiceJsonHandler {
                 ? Arrays.asList(mapper.treeToValue(evaluationsNode, ConfigEvaluation[].class))
                 : List.of();
         service.putEvaluations(region,
-                req.path("ResultToken").asText(null),
+                req.path("ResultToken").asString(null),
                 evaluations,
                 req.path("TestMode").asBoolean(false));
         ObjectNode resp = mapper.createObjectNode();
@@ -162,18 +162,18 @@ public class ConfigServiceJsonHandler {
         ConfigEvaluation evaluation = evaluationNode.isObject()
                 ? mapper.treeToValue(evaluationNode, ConfigEvaluation.class)
                 : null;
-        service.putExternalEvaluation(region, req.path("ConfigRuleName").asText(null), evaluation);
+        service.putExternalEvaluation(region, req.path("ConfigRuleName").asString(null), evaluation);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response deleteEvaluationResults(JsonNode req, String region) {
-        service.deleteEvaluationResults(region, req.path("ConfigRuleName").asText(null));
+        service.deleteEvaluationResults(region, req.path("ConfigRuleName").asString(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response getComplianceDetailsByConfigRule(JsonNode req, String region) {
         AwsConfigService.Paged<EvaluationResult> page = service.getComplianceDetailsByConfigRule(region,
-                req.path("ConfigRuleName").asText(null),
+                req.path("ConfigRuleName").asString(null),
                 extractStringList(req, "ComplianceTypes"),
                 extractLimit(req, "Limit"), extractNextToken(req));
         return Response.ok(pagedResponse("EvaluationResults", page)).build();
@@ -181,8 +181,8 @@ public class ConfigServiceJsonHandler {
 
     private Response getComplianceDetailsByResource(JsonNode req, String region) {
         AwsConfigService.Paged<EvaluationResult> page = service.getComplianceDetailsByResource(region,
-                req.path("ResourceType").asText(null),
-                req.path("ResourceId").asText(null),
+                req.path("ResourceType").asString(null),
+                req.path("ResourceId").asString(null),
                 extractStringList(req, "ComplianceTypes"),
                 extractNextToken(req));
         return Response.ok(pagedResponse("EvaluationResults", page)).build();
@@ -211,7 +211,7 @@ public class ConfigServiceJsonHandler {
 
     private Response describeConfigurationRecorders(JsonNode req, String region) {
         List<String> names = extractStringList(req, "ConfigurationRecorderNames");
-        String arn = req.path("Arn").asText(null);
+        String arn = req.path("Arn").asString(null);
         List<ConfigurationRecorder> recorders = service.describeConfigurationRecorders(region, names, arn);
         ObjectNode resp = mapper.createObjectNode();
         resp.set("ConfigurationRecorders", mapper.valueToTree(recorders));
@@ -219,25 +219,25 @@ public class ConfigServiceJsonHandler {
     }
 
     private Response deleteConfigurationRecorder(JsonNode req, String region) {
-        service.deleteConfigurationRecorder(region, req.path("ConfigurationRecorderName").asText(null));
+        service.deleteConfigurationRecorder(region, req.path("ConfigurationRecorderName").asString(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response startConfigurationRecorder(JsonNode req, String region) {
-        String name = req.path("ConfigurationRecorderName").asText(null);
+        String name = req.path("ConfigurationRecorderName").asString(null);
         service.startConfigurationRecorder(region, name);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response stopConfigurationRecorder(JsonNode req, String region) {
-        String name = req.path("ConfigurationRecorderName").asText(null);
+        String name = req.path("ConfigurationRecorderName").asString(null);
         service.stopConfigurationRecorder(region, name);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response describeConfigurationRecorderStatus(JsonNode req, String region) {
         List<String> names = extractStringList(req, "ConfigurationRecorderNames");
-        String arn = req.path("Arn").asText(null);
+        String arn = req.path("Arn").asString(null);
         List<ConfigurationRecorderStatus> statuses = service.describeConfigurationRecorderStatus(region, names, arn);
         ObjectNode resp = mapper.createObjectNode();
         resp.set("ConfigurationRecordersStatus", mapper.valueToTree(statuses));
@@ -261,7 +261,7 @@ public class ConfigServiceJsonHandler {
     }
 
     private Response deleteDeliveryChannel(JsonNode req, String region) {
-        service.deleteDeliveryChannel(region, req.path("DeliveryChannelName").asText(null));
+        service.deleteDeliveryChannel(region, req.path("DeliveryChannelName").asString(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
@@ -284,16 +284,16 @@ public class ConfigServiceJsonHandler {
     }
 
     private Response deleteRetentionConfiguration(JsonNode req, String region) {
-        service.deleteRetentionConfiguration(region, req.path("RetentionConfigurationName").asText(null));
+        service.deleteRetentionConfiguration(region, req.path("RetentionConfigurationName").asString(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     // --- Conformance Packs ---
 
     private Response putConformancePack(JsonNode req, String region) {
-        String packName = req.path("ConformancePackName").asText(null);
-        String templateS3Uri = req.has("TemplateS3Uri") ? req.path("TemplateS3Uri").asText(null) : null;
-        String templateBody = req.has("TemplateBody") ? req.path("TemplateBody").asText(null) : null;
+        String packName = req.path("ConformancePackName").asString(null);
+        String templateS3Uri = req.has("TemplateS3Uri") ? req.path("TemplateS3Uri").asString(null) : null;
+        String templateBody = req.has("TemplateBody") ? req.path("TemplateBody").asString(null) : null;
         ConformancePack pack = service.putConformancePack(region, packName, templateS3Uri, templateBody);
         ObjectNode resp = mapper.createObjectNode();
         resp.put("ConformancePackArn", pack.conformancePackArn());
@@ -301,7 +301,7 @@ public class ConfigServiceJsonHandler {
     }
 
     private Response deleteConformancePack(JsonNode req, String region) {
-        String packName = req.path("ConformancePackName").asText(null);
+        String packName = req.path("ConformancePackName").asString(null);
         service.deleteConformancePack(region, packName);
         return Response.ok(mapper.createObjectNode()).build();
     }
@@ -324,8 +324,8 @@ public class ConfigServiceJsonHandler {
 
     private Response putAggregationAuthorization(JsonNode req, String region) {
         AggregationAuthorization authorization = service.putAggregationAuthorization(region,
-                req.path("AuthorizedAccountId").asText(null),
-                req.path("AuthorizedAwsRegion").asText(null),
+                req.path("AuthorizedAccountId").asString(null),
+                req.path("AuthorizedAwsRegion").asString(null),
                 extractCreationTags(req, "InvalidParameterValueException"));
         ObjectNode resp = mapper.createObjectNode();
         resp.set("AggregationAuthorization", mapper.valueToTree(authorization));
@@ -340,8 +340,8 @@ public class ConfigServiceJsonHandler {
 
     private Response deleteAggregationAuthorization(JsonNode req, String region) {
         service.deleteAggregationAuthorization(region,
-                req.path("AuthorizedAccountId").asText(null),
-                req.path("AuthorizedAwsRegion").asText(null));
+                req.path("AuthorizedAccountId").asString(null),
+                req.path("AuthorizedAwsRegion").asString(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
@@ -351,7 +351,7 @@ public class ConfigServiceJsonHandler {
         JsonNode accounts = req.path("AccountAggregationSources");
         JsonNode org = req.path("OrganizationAggregationSource");
         ConfigurationAggregator aggregator = service.putConfigurationAggregator(region,
-                req.path("ConfigurationAggregatorName").asText(null),
+                req.path("ConfigurationAggregatorName").asString(null),
                 accounts.isArray() ? Arrays.asList(mapper.treeToValue(accounts, AccountAggregationSource[].class)) : null,
                 org.isObject() ? mapper.treeToValue(org, OrganizationAggregationSource.class) : null,
                 extractCreationTags(req, "InvalidParameterValueException"),
@@ -368,28 +368,28 @@ public class ConfigServiceJsonHandler {
     }
 
     private Response deleteConfigurationAggregator(JsonNode req, String region) {
-        service.deleteConfigurationAggregator(region, req.path("ConfigurationAggregatorName").asText(null));
+        service.deleteConfigurationAggregator(region, req.path("ConfigurationAggregatorName").asString(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     // --- Tagging ---
 
     private Response tagResource(JsonNode req, String region) {
-        String arn = req.path("ResourceArn").asText(null);
+        String arn = req.path("ResourceArn").asString(null);
         service.tagResource(region, arn, extractTags(req));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response untagResource(JsonNode req, String region) {
-        String arn = req.path("ResourceArn").asText(null);
+        String arn = req.path("ResourceArn").asString(null);
         List<String> tagKeys = new ArrayList<>();
-        req.path("TagKeys").forEach(k -> tagKeys.add(k.asText()));
+        req.path("TagKeys").forEach(k -> tagKeys.add(k.asString()));
         service.untagResource(region, arn, tagKeys);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response listTagsForResource(JsonNode req, String region) {
-        String arn = req.path("ResourceArn").asText(null);
+        String arn = req.path("ResourceArn").asString(null);
         List<Map<String, String>> tagList = service.listTagsForResource(region, arn);
         ObjectNode resp = mapper.createObjectNode();
         resp.set("Tags", mapper.valueToTree(tagList));
@@ -401,8 +401,8 @@ public class ConfigServiceJsonHandler {
     private List<Map<String, String>> extractTags(JsonNode req) {
         List<Map<String, String>> tagList = new ArrayList<>();
         req.path("Tags").forEach(t -> tagList.add(Map.of(
-                "Key", t.path("Key").asText(),
-                "Value", t.path("Value").asText())));
+                "Key", t.path("Key").asString(),
+                "Value", t.path("Value").asString())));
         return tagList;
     }
 
@@ -413,7 +413,7 @@ public class ConfigServiceJsonHandler {
      *  is optional in the model and is stored as the empty string. */
     private List<Map<String, String>> extractCreationTags(JsonNode req, String errorCode) {
         for (JsonNode tag : req.path("Tags")) {
-            if (!tag.path("Key").isTextual()) {
+            if (!tag.path("Key").isString()) {
                 throw new AwsException(errorCode,
                         "Each tag needs a Key of 1-128 characters and a Value of at most 256 characters.", 400);
             }
@@ -424,7 +424,7 @@ public class ConfigServiceJsonHandler {
     private List<String> extractStringList(JsonNode req, String fieldName) {
         List<String> result = new ArrayList<>();
         if (req.has(fieldName)) {
-            req.path(fieldName).forEach(n -> result.add(n.asText()));
+            req.path(fieldName).forEach(n -> result.add(n.asString()));
         }
         return result;
     }
@@ -438,7 +438,7 @@ public class ConfigServiceJsonHandler {
     }
 
     private String extractNextToken(JsonNode req) {
-        return req.hasNonNull("NextToken") ? req.path("NextToken").asText() : null;
+        return req.hasNonNull("NextToken") ? req.path("NextToken").asString() : null;
     }
 
     private ObjectNode pagedResponse(String fieldName, AwsConfigService.Paged<?> page) {

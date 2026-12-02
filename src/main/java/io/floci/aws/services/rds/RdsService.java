@@ -1,10 +1,5 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -80,6 +75,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.UncheckedIOException;
 import java.security.SecureRandom;
@@ -119,13 +118,11 @@ import java.util.stream.Collectors;
 public class RdsService implements ContainerTeardown, Resettable, ResourceProvider {
 
     private static final Logger LOG = Logger.getLogger(RdsService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
     // Copies a record for a response that must report a transitional status ("stopping",
     // "starting") while the stored record settles to the final one in the same call. The
     // records already round-trip through Jackson for persistence.
-    private static final ObjectMapper RESPONSE_COPIER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper RESPONSE_COPIER = new JsonMapper();
     private static final Duration EVENT_RETENTION = Duration.ofDays(14);
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
@@ -4169,7 +4166,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "port", connectablePort(instance),
                     "dbname", instance.getDbName() == null ? "" : instance.getDbName(),
                     "dbInstanceIdentifier", instance.getDbInstanceIdentifier()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unable to serialize RDS master user secret", e);
         }
     }
@@ -4319,7 +4316,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "port", connectablePort(cluster),
                     "dbname", cluster.getDatabaseName() == null ? "" : cluster.getDatabaseName(),
                     "dbClusterIdentifier", cluster.getDbClusterIdentifier()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unable to serialize RDS master user secret", e);
         }
     }
@@ -11163,7 +11160,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 fields.put("port", port);
                 secretsManagerService.putSecretValue(secretArn, JSON.writeValueAsString(fields),
                         null, null, region, null);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Unable to update managed RDS secret endpoint");
             }
         });

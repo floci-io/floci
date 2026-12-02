@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -23,6 +20,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -517,10 +518,10 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         assertFalse(firstCreation.equals(scheduler.getSchedule(replacementName, "default", "us-east-1").getCreationDate()));
         StackResource resource = scheduleResource(stack);
         assertEquals(originalName, resource.getPhysicalId());
-        JsonNode displaced = new ObjectMapper().readTree(resource.getAttributes().get("__FlociReplacementCleanup"))
+        JsonNode displaced = new JsonMapper().readTree(resource.getAttributes().get("__FlociReplacementCleanup"))
                 .path("displaced");
         assertEquals(1, displaced.size());
-        assertEquals(replacementAddress, displaced.get(0).path("physicalId").asText());
+        assertEquals(replacementAddress, displaced.get(0).path("physicalId").asString());
         assertEquals(0, displaced.get(0).path("cleanupAttempts").asInt());
         assertFalse(displaced.get(0).path("retainable").asBoolean());
         getSchedule(originalName, "default").then().statusCode(200).body("Target.Input", equalTo("payload:first"));
@@ -718,11 +719,11 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             Map<String, String> output = outputs(stack, "CREATE_COMPLETE");
             String generated = output.get("ScheduleRef");
             assertFalse(generated.equals("unused-" + suffix));
-            JsonNode schedule = new ObjectMapper().readTree(getSchedule(generated, "default")
+            JsonNode schedule = new JsonMapper().readTree(getSchedule(generated, "default")
                     .then().statusCode(200).extract().asString());
-            assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asText());
-            assertEquals("default", schedule.path("GroupName").asText());
-            assertEquals("ENABLED", schedule.path("State").asText());
+            assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asString());
+            assertEquals("default", schedule.path("GroupName").asString());
+            assertEquals("ENABLED", schedule.path("State").asString());
             assertOptionalScalarsAbsent(schedule);
         } finally {
             deleteStack(stack);
@@ -740,18 +741,18 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             cloudFormation(stack, "CreateStack", conditionalScheduleTemplate(queue, false, false, true),
                     Map.of("Name", name, "UseOptions", "false"));
             Map<String, String> output = outputs(stack, "CREATE_COMPLETE");
-            JsonNode schedule = new ObjectMapper().readTree(getSchedule(name, "default")
+            JsonNode schedule = new JsonMapper().readTree(getSchedule(name, "default")
                     .then().statusCode(200).extract().asString());
             assertEquals(name, output.get("ScheduleRef"));
-            assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asText());
-            assertEquals("OFF", schedule.path("FlexibleTimeWindow").path("Mode").asText());
+            assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asString());
+            assertEquals("OFF", schedule.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(schedule.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
             assertFalse(schedule.path("Target").has("RetryPolicy"));
             assertFalse(schedule.path("Target").has("DeadLetterConfig"));
             assertFalse(schedule.path("Target").has("Input"));
             assertEquals(sqs.getQueueAttributes(queue.getQueueUrl(), List.of("QueueArn"), "us-east-1")
-                    .get("QueueArn"), schedule.path("Target").path("Arn").asText());
-            assertTrue(schedule.path("Target").path("RoleArn").asText().endsWith(":role/scheduler"));
+                    .get("QueueArn"), schedule.path("Target").path("Arn").asString());
+            assertTrue(schedule.path("Target").path("RoleArn").asString().endsWith(":role/scheduler"));
         } finally {
             deleteStack(stack);
             sqs.deleteQueue(queue.getQueueUrl(), "us-east-1");
@@ -768,27 +769,27 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         try {
             cloudFormation(stack, "CreateStack", conditional, Map.of("Name", name, "UseOptions", "true"));
             Map<String, String> created = outputs(stack, "CREATE_COMPLETE");
-            JsonNode before = new ObjectMapper().readTree(getSchedule(name, "default")
+            JsonNode before = new JsonMapper().readTree(getSchedule(name, "default")
                     .then().statusCode(200).extract().asString());
-            assertEquals("conditional", before.path("Description").asText());
+            assertEquals("conditional", before.path("Description").asString());
             assertEquals(15, before.path("FlexibleTimeWindow").path("MaximumWindowInMinutes").asInt());
             assertEquals(2, before.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
 
             cloudFormation(stack, "UpdateStack", conditional, Map.of("Name", name, "UseOptions", "false"));
             assertEquals(created, outputs(stack, "UPDATE_COMPLETE"));
-            JsonNode omitted = new ObjectMapper().readTree(getSchedule(name, "default")
+            JsonNode omitted = new JsonMapper().readTree(getSchedule(name, "default")
                     .then().statusCode(200).extract().asString());
-            assertEquals("ENABLED", omitted.path("State").asText());
+            assertEquals("ENABLED", omitted.path("State").asString());
             assertOptionalScalarsAbsent(omitted);
             assertFalse(omitted.path("Target").has("Input"));
             assertFalse(omitted.path("Target").has("RetryPolicy"));
             assertFalse(omitted.path("Target").has("DeadLetterConfig"));
-            assertEquals("OFF", omitted.path("FlexibleTimeWindow").path("Mode").asText());
+            assertEquals("OFF", omitted.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(omitted.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
 
             cloudFormation(stack, "UpdateStack", conditional, Map.of("Name", name, "UseOptions", "true"));
             assertEquals(created, outputs(stack, "UPDATE_COMPLETE"));
-            JsonNode restored = new ObjectMapper().readTree(getSchedule(name, "default")
+            JsonNode restored = new JsonMapper().readTree(getSchedule(name, "default")
                     .then().statusCode(200).extract().asString());
             assertEquals(before.path("Target"), restored.path("Target"));
             assertEquals(before.path("FlexibleTimeWindow"), restored.path("FlexibleTimeWindow"));
@@ -852,7 +853,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         String stack = "cfn-schedule-required-no-value-" + suffix;
         String name = "required-" + suffix;
         Queue queue = sqs.createQueue("conditional-" + suffix, Map.of(), "us-east-1");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         ObjectNode root = (ObjectNode) mapper.readTree(conditionalScheduleTemplate(queue, false, false, false));
         ObjectNode props = (ObjectNode) root.path("Resources").path("Schedule").path("Properties");
         String[] path = property.split("\\.");
@@ -879,7 +880,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         String stack = "cfn-schedule-empty-control-" + suffix;
         String name = "empty-control-" + suffix;
         Queue queue = sqs.createQueue("conditional-" + suffix, Map.of(), "us-east-1");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         ObjectNode root = (ObjectNode) mapper.readTree(externalQueueTemplate("", queue));
         ((ObjectNode) root.path("Resources").path("Schedule").path("Properties")).put(property, "");
         try {
@@ -898,7 +899,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"Name", "GroupName", "Description", "Target.Input"})
     void conditionalObjectAndArrayScalarsAreRejected(String property) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         for (JsonNode invalid : List.of(mapper.createObjectNode(), mapper.createArrayNode())) {
             String suffix = Long.toString(System.nanoTime(), 36);
             String stack = "cfn-schedule-shape-control-" + suffix;
@@ -926,7 +927,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         String stack = "cfn-schedule-empty-allowed-" + suffix;
         String name = "empty-allowed-" + suffix;
         Queue queue = sqs.createQueue("conditional-" + suffix, Map.of(), "us-east-1");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         ObjectNode root = (ObjectNode) mapper.readTree(externalQueueTemplate("", queue));
         ObjectNode props = (ObjectNode) root.path("Resources").path("Schedule").path("Properties");
         props.put("Description", "");
@@ -936,9 +937,9 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             outputs(stack, "CREATE_COMPLETE");
             JsonNode schedule = mapper.readTree(getSchedule(name, "default").then().statusCode(200).extract().asString());
             assertTrue(schedule.has("Description"));
-            assertEquals("", schedule.path("Description").asText());
+            assertEquals("", schedule.path("Description").asString());
             assertTrue(schedule.path("Target").has("Input"));
-            assertEquals("", schedule.path("Target").path("Input").asText());
+            assertEquals("", schedule.path("Target").path("Input").asString());
         } finally {
             deleteStack(stack);
             sqs.deleteQueue(queue.getQueueUrl(), "us-east-1");
@@ -953,7 +954,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
 
     private String conditionalScheduleTemplate(Queue queue, boolean conditionalAddress,
                                                 boolean scalarOptions, boolean nestedOptions) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         ObjectNode root = (ObjectNode) mapper.readTree(externalQueueTemplate("", queue));
         ((ObjectNode) root.path("Parameters")).putObject("UseOptions").put("Type", "String").put("Default", "true");
         root.putObject("Conditions").set("UseOptions", mapper.readTree("""
@@ -988,7 +989,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private static JsonNode conditionalOption(JsonNode value) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         ObjectNode noValue = mapper.createObjectNode().put("Ref", "AWS::NoValue");
         return mapper.createObjectNode().set("Fn::If", mapper.createArrayNode().add("UseOptions").add(value).add(noValue));
     }
@@ -1024,7 +1025,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         // An externally managed target keeps these failure-path tests focused on the schedule's
         // own rollback contract rather than a sibling queue's update lifecycle.
         try {
-            ObjectNode template = (ObjectNode) new ObjectMapper().readTree(template("Delete", NAME, failure));
+            ObjectNode template = (ObjectNode) new JsonMapper().readTree(template("Delete", NAME, failure));
             ObjectNode resources = (ObjectNode) template.get("Resources");
             resources.remove("Queue");
             ObjectNode target = (ObjectNode) resources.path("Schedule").path("Properties").path("Target");
@@ -1080,9 +1081,9 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private static void recreateScheduleViaApi(String name, String group, String state) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         JsonNode original = mapper.readTree(getSchedule(name, group).then().statusCode(200).extract().asString());
-        ObjectNode target = original.path("Target").deepCopy();
+        ObjectNode target = (ObjectNode) original.path("Target").deepCopy();
         target.put("Input", "out-of-band");
         ObjectNode request = mapper.createObjectNode().put("GroupName", group)
                 .put("ScheduleExpression", "rate(30 minutes)").put("State", state);

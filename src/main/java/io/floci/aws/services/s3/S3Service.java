@@ -1,10 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -51,6 +46,12 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -411,7 +412,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                null, "http://localhost:4566", new JsonMapper(), false, false, null, false);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -419,7 +420,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory, Clock clock, long restoreCompletionDelaySeconds) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, false,
+                null, "http://localhost:4566", new JsonMapper(), false, false, null, false,
                 clock, restoreCompletionDelaySeconds);
     }
 
@@ -429,7 +430,7 @@ public class S3Service implements Resettable, ResourceProvider {
               boolean enforceAuth, IamService iamService) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), enforceAuth, false, iamService, false);
+                null, "http://localhost:4566", new JsonMapper(), enforceAuth, false, iamService, false);
     }
 
     /** Package-private constructor for testing account-level Block Public Access persistence. */
@@ -439,7 +440,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory) {
         this(bucketStore, objectStore, defaultAnnotationStore(), accountPublicAccessBlockStore,
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                null, "http://localhost:4566", new JsonMapper(), false, false, null, false);
     }
 
     /** Package-private constructor for testing the global-bucket-namespace resolution flag. */
@@ -448,7 +449,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory, boolean globalBucketNamespace) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, globalBucketNamespace);
+                null, "http://localhost:4566", new JsonMapper(), false, false, null, globalBucketNamespace);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -458,7 +459,7 @@ public class S3Service implements Resettable, ResourceProvider {
               RegionResolver regionResolver) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, lambdaService, null, null, null, null,
-                regionResolver, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                regionResolver, "http://localhost:4566", new JsonMapper(), false, false, null, false);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -468,7 +469,7 @@ public class S3Service implements Resettable, ResourceProvider {
               RegionResolver regionResolver) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, lambdaInvoker, null, null,
-                regionResolver, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                regionResolver, "http://localhost:4566", new JsonMapper(), false, false, null, false);
     }
 
     /** In-memory account-level Block Public Access store for the package-private test constructors. */
@@ -3275,7 +3276,7 @@ public class S3Service implements Resettable, ResourceProvider {
         Map<String, String> tags;
         try {
             snapshot = objectMapper.readTree(rawSnapshot);
-            if (snapshot == null || !snapshot.isObject() || !bucketName.equals(snapshot.path("bucketName").asText())
+            if (snapshot == null || !snapshot.isObject() || !bucketName.equals(snapshot.path("bucketName").asString())
                     || !snapshot.has("notificationConfiguration") || !snapshot.path("tags").isObject()) {
                 throw new IllegalArgumentException("Invalid bucket configuration snapshot for " + bucketName);
             }
@@ -3283,7 +3284,7 @@ public class S3Service implements Resettable, ResourceProvider {
             notifications = notificationNode.isNull() ? null
                     : objectMapper.treeToValue(notificationNode, NotificationConfiguration.class);
             tags = objectMapper.convertValue(snapshot.get("tags"), new TypeReference<Map<String, String>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read bucket configuration snapshot for " + bucketName, e);
         }
         String versioning = snapshotText(snapshot, "versioningStatus");
@@ -3325,8 +3326,8 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setObjectLockEnabled(enabled.asBoolean());
         JsonNode retention = snapshot.get("objectLockDefaultRetention");
         if (retention != null && !retention.isNull()) {
-            String mode = retention.path("mode").asText(null);
-            String unit = retention.path("unit").asText(null);
+            String mode = retention.path("mode").asString(null);
+            String unit = retention.path("unit").asString(null);
             int value = retention.path("value").asInt(0);
             if (mode != null && unit != null && value > 0) {
                 bucket.setDefaultRetention(new ObjectLockRetention(mode, unit, value));
@@ -3341,7 +3342,7 @@ public class S3Service implements Resettable, ResourceProvider {
         if (value == null) {
             throw new IllegalArgumentException("Missing bucket configuration snapshot field: " + field);
         }
-        return value.isNull() ? null : value.asText();
+        return value.isNull() ? null : value.asString();
     }
 
     public record ListVersionsResult(List<S3Object> versions, List<String> commonPrefixes, boolean isTruncated,
@@ -8067,7 +8068,7 @@ public class S3Service implements Resettable, ResourceProvider {
         }
     }
 
-    private String notificationEventJson(ObjectNode event, String configurationId) throws JsonProcessingException {
+    private String notificationEventJson(ObjectNode event, String configurationId) {
         ObjectNode copy = event.deepCopy();
         if (copy.path("Records").path(0).path("s3") instanceof ObjectNode s3) {
             s3.put("configurationId",

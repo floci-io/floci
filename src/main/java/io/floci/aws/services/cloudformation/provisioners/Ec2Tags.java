@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -27,7 +28,7 @@ import java.util.Set;
  */
 final class Ec2Tags {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private Ec2Tags() {
     }
@@ -94,8 +95,8 @@ final class Ec2Tags {
         }
         Set<String> keys = new LinkedHashSet<>();
         try {
-            MAPPER.readTree(recorded).forEach(key -> keys.add(key.asText()));
-        } catch (JsonProcessingException e) {
+            MAPPER.readTree(recorded).forEach(key -> keys.add(key.asString()));
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable tag keys on " + r.getLogicalId(), e);
         }
         return keys;
@@ -150,11 +151,11 @@ final class Ec2Tags {
     static void restoreOwned(Ec2Service ec2Service, String region, String resourceId, StackResource r,
                              String recordAttr, JsonNode snapshot) {
         Set<String> touched = new LinkedHashSet<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asText()));
+        snapshot.path("touched").forEach(key -> touched.add(key.asString()));
         Map<String, String> priorTags = new LinkedHashMap<>();
         // EC2 accepts a tag with no value; asText() would turn the saved null into the text "null".
         snapshot.path("tags").properties().forEach(f -> priorTags.put(f.getKey(),
-                f.getValue().isNull() ? null : f.getValue().asText()));
+                f.getValue().isNull() ? null : f.getValue().asString()));
         reconcileOwned(ec2Service, region, resourceId, touched, priorTags);
         restoreRecord(r, recordAttr, snapshot);
     }

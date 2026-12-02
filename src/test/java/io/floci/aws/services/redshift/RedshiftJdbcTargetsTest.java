@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
@@ -12,6 +11,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -39,7 +39,7 @@ class RedshiftJdbcTargetsTest {
         redshift = mock(RedshiftService.class);
         serverless = mock(RedshiftServerlessService.class);
         secrets = mock(SecretsManagerService.class);
-        targets = new RedshiftJdbcTargets(redshift, serverless, secrets, new ObjectMapper());
+        targets = new RedshiftJdbcTargets(redshift, serverless, secrets, new JsonMapper());
     }
 
     private static RedshiftJdbcUrl clusterUrl() {

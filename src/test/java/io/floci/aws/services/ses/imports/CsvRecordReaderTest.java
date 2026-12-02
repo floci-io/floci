@@ -1,10 +1,10 @@
 package io.floci.aws.services.ses.imports;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ses.model.ImportJob;
 import io.floci.aws.services.ses.model.TopicPreference;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -44,7 +44,7 @@ class CsvRecordReaderTest {
     }
 
     private static RecordReader reader(ImportJob job, String content) {
-        return new RecordReaderFactory(new ObjectMapper())
+        return new RecordReaderFactory(new JsonMapper())
                 .forJob(job, new BufferedReader(new StringReader(content)));
     }
 

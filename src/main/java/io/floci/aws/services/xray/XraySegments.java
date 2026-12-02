@@ -1,6 +1,6 @@
 package io.floci.aws.services.xray;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,8 +55,8 @@ final class XraySegments {
         if (!node.isObject()) {
             return;
         }
-        String resolvedTraceId = node.path("trace_id").asText(traceId == null ? "" : traceId);
-        String id = node.path("id").asText("");
+        String resolvedTraceId = node.path("trace_id").asString(traceId == null ? "" : traceId);
+        String id = node.path("id").asString("");
         double start = node.path("start_time").asDouble(Double.NaN);
         double end = node.path("end_time").asDouble(Double.NaN);
         if (!id.isEmpty() && !Double.isNaN(start) && !Double.isNaN(end) && end >= start) {
@@ -64,12 +64,12 @@ final class XraySegments {
             JsonNode response = http.path("response");
             JsonNode request = http.path("request");
             out.add(new Node(resolvedTraceId, id,
-                    node.path("parent_id").asText(parentId == null ? "" : parentId),
-                    node.path("name").asText(""), start, end,
+                    node.path("parent_id").asString(parentId == null ? "" : parentId),
+                    node.path("name").asString(""), start, end,
                     node.path("fault").asBoolean(false), node.path("error").asBoolean(false),
                     node.path("throttle").asBoolean(false),
                     response.has("status") ? Integer.valueOf(response.path("status").asInt()) : null,
-                    request.path("method").asText(null), request.path("url").asText(null),
+                    request.path("method").asString(null), request.path("url").asString(null),
                     node.has("aws"), annotations(node.path("annotations"))));
         }
         for (JsonNode child : node.path("subsegments")) {
@@ -85,10 +85,10 @@ final class XraySegments {
     private static Map<String, Object> annotations(JsonNode node) {
         Map<String, Object> annotations = new LinkedHashMap<>();
         if (node.isObject()) {
-            node.fields().forEachRemaining(entry -> {
+            node.properties().iterator().forEachRemaining(entry -> {
                 JsonNode value = entry.getValue();
-                if (value.isTextual()) {
-                    annotations.put(entry.getKey(), value.asText());
+                if (value.isString()) {
+                    annotations.put(entry.getKey(), value.asString());
                 } else if (value.isNumber()) {
                     annotations.put(entry.getKey(), value.numberValue());
                 } else if (value.isBoolean()) {

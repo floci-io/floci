@@ -1,6 +1,5 @@
 package io.floci.aws.services.s3vectors;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,6 +10,8 @@ import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -241,7 +242,9 @@ class S3VectorsWriteLockTest {
     }
 
     private static final class ParkingStorage extends InMemoryStorage<String, VectorBucket> {
-        private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        private final ObjectMapper mapper = JsonMapper.builder()
+                .findAndAddModules()
+                .build();
         private final boolean copyOnAccess;
         private final AtomicReference<Gate> nextWrite = new AtomicReference<>();
 

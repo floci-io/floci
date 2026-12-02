@@ -1,12 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -50,7 +50,7 @@ class RoleResourceAccessAuthorizerTest {
         when(iamService.findRole(ACCOUNT, "exec")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(anyString()))
                 .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING)));
-        authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(new ObjectMapper()),
+        authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(new JsonMapper()),
                 providers, scps);
     }
 

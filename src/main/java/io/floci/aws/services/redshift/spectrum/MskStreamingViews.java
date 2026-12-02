@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PostgresWire;
@@ -25,6 +23,9 @@ import io.floci.aws.services.msk.model.MskCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -77,7 +78,7 @@ public class MskStreamingViews {
     private static final String EARLIEST = "earliest";
     private static final String TIMESTAMP_CREATE_TIME = "C";
     private static final String TIMESTAMP_UNKNOWN = "U";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSS");
 
     private final MskViewRegistry registry;

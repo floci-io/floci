@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
@@ -18,6 +16,8 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -152,7 +152,7 @@ class Ec2TerminatedInstanceRetentionTest {
         service.pruneTerminatedInstances(NOW);
 
         JsonNode volume = persistedRecord(dir, "ec2-volumes.json", "vol-left-attached");
-        assertEquals("available", volume.path("state").asText());
+        assertEquals("available", volume.path("state").asString());
         assertEquals(0, volume.path("attachments").size(), "no attachment may point at a removed instance");
     }
 

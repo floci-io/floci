@@ -1,10 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.glue.model.Column;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -63,7 +63,7 @@ public final class IcebergSchemas {
         for (PartitionField partition : partitioning) {
             JsonNode source = null;
             for (JsonNode field : fields) {
-                if (field.path("name").asText().equalsIgnoreCase(partition.sourceColumn())) {
+                if (field.path("name").asString().equalsIgnoreCase(partition.sourceColumn())) {
                     source = field;
                 }
             }
@@ -71,7 +71,7 @@ public final class IcebergSchemas {
                 throw new IllegalArgumentException("PARTITIONED BY names no column: " + partition.sourceColumn());
             }
             String transform = partition.transform().toLowerCase(Locale.ROOT);
-            String sourceName = source.path("name").asText();
+            String sourceName = source.path("name").asString();
             ObjectNode specField = specFields.addObject();
             specField.put("name", switch (transform) {
                 case "identity" -> sourceName;
@@ -108,7 +108,7 @@ public final class IcebergSchemas {
             throw new IllegalArgumentException("Partition transform " + transform + " takes no width: " + transform
                     + "(" + column + ")");
         }
-        String typeName = type.isTextual() ? type.asText().replaceFirst("\\(.*", "") : type.path("type").asText();
+        String typeName = type.isString() ? type.asString().replaceFirst("\\(.*", "") : type.path("type").asString();
         Set<String> accepted = switch (transform) {
             case "year", "month", "day" -> Set.of("date", "timestamp");
             case "hour" -> Set.of("timestamp");

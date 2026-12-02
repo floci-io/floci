@@ -1,9 +1,9 @@
 package io.floci.aws.services.apigateway.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -34,7 +34,7 @@ class ApiGatewayMethodMapConcurrencyTest {
                 configured.setResourceMethods(new HashMap<>());
                 yield configured;
             }
-            case JACKSON -> new ObjectMapper().readValue(
+            case JACKSON -> new JsonMapper().readValue(
                     "{\"resourceMethods\":{\"GET\":{\"httpMethod\":\"GET\"}}}", ApiGatewayResource.class);
             case NULL_RESET -> {
                 ApiGatewayResource configured = new ApiGatewayResource();
@@ -57,7 +57,7 @@ class ApiGatewayMethodMapConcurrencyTest {
                 configured.setMethodResponses(new HashMap<>());
                 yield configured;
             }
-            case JACKSON -> new ObjectMapper().readValue(
+            case JACKSON -> new JsonMapper().readValue(
                     "{\"methodResponses\":{\"200\":{\"statusCode\":\"200\"}}}", MethodConfig.class);
             case NULL_RESET -> {
                 MethodConfig configured = new MethodConfig();

@@ -1,10 +1,10 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -76,7 +76,7 @@ class ModelTemplateGeneratorTest {
 
     @Test
     void boundsGeneratedOutputIndependentlyOfSchemaTraversal() {
-        ObjectNode schema = new ObjectMapper().createObjectNode().put("type", "object");
+        ObjectNode schema = new JsonMapper().createObjectNode().put("type", "object");
         ObjectNode properties = schema.putObject("properties");
         String name = "a".repeat(8_000);
         for (int i = 0; i < 40; i++) {

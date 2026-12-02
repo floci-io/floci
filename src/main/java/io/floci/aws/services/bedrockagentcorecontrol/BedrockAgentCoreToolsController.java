@@ -1,9 +1,5 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -23,6 +19,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @Path("/")
 @Produces(MediaType.APPLICATION_JSON)
@@ -52,10 +52,10 @@ public class BedrockAgentCoreToolsController {
             ObjectNode request = object(body);
             ObjectNode browser = service.createBrowser(request, region);
             ObjectNode response = objectMapper.createObjectNode();
-            response.put("browserArn", browser.path("browserArn").asText());
-            response.put("browserId", browser.path("browserId").asText());
-            response.put("createdAt", browser.path("createdAt").asText());
-            response.put("status", browser.path("status").asText());
+            response.put("browserArn", browser.path("browserArn").asString());
+            response.put("browserId", browser.path("browserId").asString());
+            response.put("createdAt", browser.path("createdAt").asString());
+            response.put("status", browser.path("status").asString());
             return Response.status(202).entity(response).build();
         } catch (Exception e) {
             return error(e, "creating browser");
@@ -150,10 +150,10 @@ public class BedrockAgentCoreToolsController {
         try {
             ObjectNode profile = service.createBrowserProfile(object(body), region);
             ObjectNode response = objectMapper.createObjectNode();
-            response.put("createdAt", profile.path("createdAt").asText());
-            response.put("profileArn", profile.path("profileArn").asText());
-            response.put("profileId", profile.path("profileId").asText());
-            response.put("status", profile.path("status").asText());
+            response.put("createdAt", profile.path("createdAt").asString());
+            response.put("profileArn", profile.path("profileArn").asString());
+            response.put("profileId", profile.path("profileId").asString());
+            response.put("status", profile.path("status").asString());
             return Response.ok(response).build();
         } catch (Exception e) {
             return error(e, "creating browser profile");
@@ -170,7 +170,7 @@ public class BedrockAgentCoreToolsController {
         try {
             Integer maxResults = Pagination.parseMaxResults(maxResultsParam, "ValidationException");
             ObjectNode request = object(body);
-            String name = request.hasNonNull("name") ? request.get("name").asText() : null;
+            String name = request.hasNonNull("name") ? request.get("name").asString() : null;
             PaginatedResult<ObjectNode> result = service.listBrowserProfiles(maxResults, nextToken, name, region);
             ObjectNode response = objectMapper.createObjectNode();
             ArrayNode summaries = response.putArray("profileSummaries");
@@ -254,9 +254,9 @@ public class BedrockAgentCoreToolsController {
         try {
             ObjectNode browser = service.deleteBrowser(browserId, clientToken, region);
             ObjectNode response = objectMapper.createObjectNode();
-            response.put("browserId", browser.path("browserId").asText());
-            response.put("lastUpdatedAt", browser.path("lastUpdatedAt").asText());
-            response.put("status", browser.path("status").asText());
+            response.put("browserId", browser.path("browserId").asString());
+            response.put("lastUpdatedAt", browser.path("lastUpdatedAt").asString());
+            response.put("status", browser.path("status").asString());
             return Response.status(202).entity(response).build();
         } catch (Exception e) {
             return error(e, "deleting browser");

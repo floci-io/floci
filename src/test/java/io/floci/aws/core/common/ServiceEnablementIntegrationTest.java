@@ -1,14 +1,14 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ServicesOffSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.util.Map;
 
@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @TestProfile(ServicesOffSettingsProfile.class)
 class ServiceEnablementIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -147,8 +147,8 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test
@@ -168,8 +168,8 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test
@@ -188,8 +188,8 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test
@@ -209,8 +209,8 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test

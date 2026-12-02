@@ -1,8 +1,9 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.elbv2.model.Listener;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ElbV2ListenerCertificateModelTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     @Test
     void aListenerSavedWithOneCertificateListReadsItsHeadAsTheDefault() throws Exception {

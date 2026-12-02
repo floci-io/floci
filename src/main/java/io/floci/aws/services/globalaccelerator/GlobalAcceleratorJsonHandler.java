@@ -1,10 +1,5 @@
 package io.floci.aws.services.globalaccelerator;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
@@ -14,6 +9,11 @@ import io.floci.aws.services.globalaccelerator.model.PortRange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -66,7 +66,7 @@ public class GlobalAcceleratorJsonHandler {
                     throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
                 }
                 JsonNode nextToken = request.get("NextToken");
-                if (nextToken != null && !nextToken.isNull() && !nextToken.isTextual()) {
+                if (nextToken != null && !nextToken.isNull() && !nextToken.isString()) {
                     throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
                 }
                 PaginatedResult<Accelerator> page = service.listAccelerators(
@@ -167,7 +167,7 @@ public class GlobalAcceleratorJsonHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText();
+        return node.isMissingNode() || node.isNull() ? null : node.asString();
     }
 
     private static Boolean bool(JsonNode request, String field) {
@@ -195,7 +195,7 @@ public class GlobalAcceleratorJsonHandler {
             return null;
         }
         List<String> values = new ArrayList<>();
-        node.forEach(element -> values.add(element.asText()));
+        node.forEach(element -> values.add(element.asString()));
         return values;
     }
 
@@ -204,7 +204,7 @@ public class GlobalAcceleratorJsonHandler {
             return null;
         }
         List<String> endpointIds = new ArrayList<>();
-        node.forEach(element -> endpointIds.add(element.path("EndpointId").asText()));
+        node.forEach(element -> endpointIds.add(element.path("EndpointId").asString()));
         return endpointIds;
     }
 
@@ -228,11 +228,11 @@ public class GlobalAcceleratorJsonHandler {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : node) {
-            String key = tag.path("Key").asText(null);
+            String key = tag.path("Key").asString(null);
             if (key == null) {
                 throw new AwsException("InvalidArgumentException", "Every tag must carry a Key.", 400);
             }
-            tags.put(key, tag.path("Value").asText(""));
+            tags.put(key, tag.path("Value").asString(""));
         }
         return tags;
     }

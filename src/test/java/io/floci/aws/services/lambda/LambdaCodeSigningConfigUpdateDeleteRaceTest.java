@@ -1,7 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +10,9 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -56,8 +57,8 @@ class LambdaCodeSigningConfigUpdateDeleteRaceTest {
         LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
                 new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
                 new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
-                null, null, null, null, new ObjectMapper(), configs);
-        ObjectMapper mapper = new ObjectMapper();
+                null, null, null, null, new JsonMapper(), configs);
+        ObjectMapper mapper = new JsonMapper();
         LambdaCodeSigningConfigFunctionsController controller =
                 new LambdaCodeSigningConfigFunctionsController(configs, lambda, regions, mapper);
 

@@ -1,9 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -17,6 +13,10 @@ import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -96,7 +96,7 @@ public class EventBridgeV2Delivery {
      * neither the publisher nor the bus. A delivery that fails is logged and its events dropped.
      */
     List<LambdaBatch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        if (AwsArnUtils.isArnFor(subscriber.getInvokeConfiguration().path("TargetArn").asText(), "lambda")) {
+        if (AwsArnUtils.isArnFor(subscriber.getInvokeConfiguration().path("TargetArn").asString(), "lambda")) {
             return batches(subscriber, events);
         }
         for (PublishedEvent event : events) {
@@ -120,7 +120,7 @@ public class EventBridgeV2Delivery {
                 durableExecutionName = parameter(parameters, "LambdaParameters", "DurableExecutionName", event);
             } catch (IllegalArgumentException e) {
                 LOG.warnv("EventBridge V2 subscriber {0} failed to deliver an event to {1}: {2}", subscriber.getArn(),
-                        subscriber.getInvokeConfiguration().path("TargetArn").asText(), e.getMessage());
+                        subscriber.getInvokeConfiguration().path("TargetArn").asString(), e.getMessage());
                 continue;
             }
             if (current == null || current.events().size() >= maxBatchSize
@@ -156,8 +156,8 @@ public class EventBridgeV2Delivery {
     private Failure attempt(LambdaBatch batch) {
         SubscriberV2 subscriber = batch.subscriber();
         JsonNode configuration = subscriber.getInvokeConfiguration();
-        String functionArn = configuration.path("TargetArn").asText();
-        InvocationType type = "EVENT".equals(configuration.path("LambdaParameters").path("InvocationType").asText())
+        String functionArn = configuration.path("TargetArn").asString();
+        InvocationType type = "EVENT".equals(configuration.path("LambdaParameters").path("InvocationType").asString())
                 ? InvocationType.Event : InvocationType.RequestResponse;
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
@@ -262,7 +262,7 @@ public class EventBridgeV2Delivery {
     }
 
     private static Instant ingestionTime(PublishedEvent event) {
-        String ingested = event.systemMetadata().path("aws:IngestionTime").asText(null);
+        String ingested = event.systemMetadata().path("aws:IngestionTime").asString(null);
         return ingested == null ? null : Instant.parse(ingested);
     }
 
@@ -277,7 +277,7 @@ public class EventBridgeV2Delivery {
         LOG.warnv("EventBridge V2 subscriber {0} gave up on a batch: error {1}, condition {2}", subscriber.getArn(),
                 failure.errorCode(), condition);
         String queueArn = subscriber.getOnFailureConfiguration() == null ? null
-                : subscriber.getOnFailureConfiguration().path("Arn").asText(null);
+                : subscriber.getOnFailureConfiguration().path("Arn").asString(null);
         if (queueArn == null) {
             return;
         }
@@ -293,7 +293,7 @@ public class EventBridgeV2Delivery {
                     + "so nothing was sent", subscriber.getArn(), queueArn);
             return;
         }
-        String targetArn = subscriber.getInvokeConfiguration().path("TargetArn").asText();
+        String targetArn = subscriber.getInvokeConfiguration().path("TargetArn").asString();
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
         attributes.put("BUS_ARN", new MessageAttributeValue(subscriber.getEventBusArn(), "String"));
         attributes.put("SUBSCRIBER_ARN", new MessageAttributeValue(subscriber.getArn(), "String"));
@@ -306,8 +306,8 @@ public class EventBridgeV2Delivery {
             String body = deadLetterBody(batch, failure, condition, retries, targetArn);
             boolean fifo = queue.resource().endsWith(".fifo");
             JsonNode first = batch.published().get(0).systemMetadata();
-            String groupId = fifo ? first.path("EventGroupId").asText(UUID.randomUUID().toString()) : null;
-            String deduplicationId = fifo ? first.path("aws:EventId").asText(null) : null;
+            String groupId = fifo ? first.path("EventGroupId").asString(UUID.randomUUID().toString()) : null;
+            String deduplicationId = fifo ? first.path("aws:EventId").asString(null) : null;
             RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
                     AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, 0, groupId, deduplicationId, attributes,
                     queue.region()));
@@ -348,12 +348,12 @@ public class EventBridgeV2Delivery {
 
     private static void copyText(JsonNode from, String name, ObjectNode to, String target) {
         if (from.hasNonNull(name)) {
-            to.put(target, from.get(name).asText());
+            to.put(target, from.get(name).asString());
         }
     }
 
     private void deliverToQueue(SubscriberV2 subscriber, PublishedEvent event) {
-        String queueArn = subscriber.getInvokeConfiguration().path("TargetArn").asText();
+        String queueArn = subscriber.getInvokeConfiguration().path("TargetArn").asString();
         try {
             JsonNode parameters = subscriber.getInvokeConfiguration().path("SqsParameters");
             String groupId = parameter(parameters, "SqsParameters", "MessageGroupId", event);
@@ -379,12 +379,12 @@ public class EventBridgeV2Delivery {
             return event.rawData();
         }
         JsonNode data = event.data();
-        return data.isTextual() ? data.textValue() : data.toString();
+        return data.isString() ? data.stringValue() : data.toString();
     }
 
     private static boolean withMetadata(SubscriberV2 subscriber) {
         JsonNode transformer = subscriber.getTransformer();
-        return transformer != null && "WITH_METADATA".equals(transformer.path("Type").asText("RAW"));
+        return transformer != null && "WITH_METADATA".equals(transformer.path("Type").asString("RAW"));
     }
 
     private static String parameter(JsonNode parameters, String block, String name, PublishedEvent event) {
@@ -392,21 +392,21 @@ public class EventBridgeV2Delivery {
         if (value == null || value.isNull()) {
             return null;
         }
-        return resolve(value.asText(), block + "." + name, event);
+        return resolve(value.asString(), block + "." + name, event);
     }
 
     private static Map<String, MessageAttributeValue> messageAttributes(JsonNode attributes, PublishedEvent event) {
         Map<String, MessageAttributeValue> resolved = new LinkedHashMap<>();
         attributes.properties().forEach(attribute -> {
             JsonNode value = attribute.getValue();
-            String dataType = value.path("DataType").asText("String");
+            String dataType = value.path("DataType").asString("String");
             String name = resolve(attribute.getKey(), "SqsParameters.MessageAttributes", event);
             if (value.hasNonNull("BinaryValue")) {
-                resolved.put(name, new MessageAttributeValue(Base64.getDecoder().decode(value.get("BinaryValue").asText()),
+                resolved.put(name, new MessageAttributeValue(Base64.getDecoder().decode(value.get("BinaryValue").asString()),
                         dataType));
             } else {
                 resolved.put(name, new MessageAttributeValue(
-                        resolve(value.path("StringValue").asText(""), "SqsParameters.MessageAttributes." + name, event), dataType));
+                        resolve(value.path("StringValue").asString(""), "SqsParameters.MessageAttributes." + name, event), dataType));
             }
         });
         return resolved;

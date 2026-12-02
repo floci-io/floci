@@ -1,7 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
@@ -26,6 +24,9 @@ import software.amazon.awssdk.services.eventbridgev2.model.UpdateSubscriberRespo
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -44,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2SubscriberIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 
     @Test
@@ -73,10 +74,10 @@ class EventBridgeV2SubscriberIntegrationTest {
             List<Message> messages = receive(sqs, queueUrl);
             assertEquals(1, messages.size(), messages.toString());
             JsonNode body = MAPPER.readTree(messages.getFirst().body());
-            assertEquals("o-1", body.path("detail").path("id").asText());
-            assertEquals("com.shop", body.path("source").asText());
-            assertEquals("Order Placed", body.path("detail-type").asText());
-            assertEquals(published.entries().getFirst().eventId(), body.path("id").asText());
+            assertEquals("o-1", body.path("detail").path("id").asString());
+            assertEquals("com.shop", body.path("source").asString());
+            assertEquals("Order Placed", body.path("detail-type").asString());
+            assertEquals(published.entries().getFirst().eventId(), body.path("id").asString());
 
             ResourceInUseException inUse = assertThrows(ResourceInUseException.class,
                     () -> events.deleteEventBus(request -> request.eventBusArn(bus)));
@@ -110,13 +111,13 @@ class EventBridgeV2SubscriberIntegrationTest {
                             .messageAttributeNames("All")).messages(), found -> !found.isEmpty());
             assertEquals(1, messages.size(), messages.toString());
             JsonNode body = MAPPER.readTree(messages.getFirst().body());
-            assertEquals("RESOURCE_NOT_FOUND", body.path("errorCode").asText(), body.toString());
-            assertEquals("MaximumRetryAttempts", body.path("exhaustedRetryCondition").asText(), body.toString());
+            assertEquals("RESOURCE_NOT_FOUND", body.path("errorCode").asString(), body.toString());
+            assertEquals("MaximumRetryAttempts", body.path("exhaustedRetryCondition").asString(), body.toString());
             assertTrue(body.path("retryAttempts").isNumber(), body.toString());
             assertEquals(0, body.path("retryAttempts").asInt(), body.toString());
-            assertEquals(subscriber, body.path("subscriberArn").asText(), body.toString());
-            assertEquals(function, body.path("targetArn").asText(), body.toString());
-            assertFalse(body.at("/failedMessages/0/targetRequestId").asText().isEmpty(), body.toString());
+            assertEquals(subscriber, body.path("subscriberArn").asString(), body.toString());
+            assertEquals(function, body.path("targetArn").asString(), body.toString());
+            assertFalse(body.at("/failedMessages/0/targetRequestId").asString().isEmpty(), body.toString());
             assertEquals("RESOURCE_NOT_FOUND",
                     messages.getFirst().messageAttributes().get("ERROR_CODE").stringValue());
 
@@ -144,11 +145,11 @@ class EventBridgeV2SubscriberIntegrationTest {
             List<Message> messages = receive(sqs, queueUrl);
             assertEquals(1, messages.size());
             JsonNode body = MAPPER.readTree(messages.getFirst().body());
-            assertEquals("o-9", body.path("Data").path("detail").path("id").asText());
+            assertEquals("o-9", body.path("Data").path("detail").path("id").asString());
             assertTrue(body.path("Metadata").isObject() && body.path("Metadata").isEmpty(), body.toString());
-            assertEquals("application/eventbridge+json", body.path("SystemMetadata").path("ContentType").asText());
-            assertEquals("customer-1", body.path("SystemMetadata").path("EventGroupId").asText());
-            assertEquals("LIVE", body.path("SystemMetadata").path("aws:DeliveryType").asText());
+            assertEquals("application/eventbridge+json", body.path("SystemMetadata").path("ContentType").asString());
+            assertEquals("customer-1", body.path("SystemMetadata").path("EventGroupId").asString());
+            assertEquals("LIVE", body.path("SystemMetadata").path("aws:DeliveryType").asString());
 
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
             events.deleteEventBus(request -> request.eventBusArn(bus));
@@ -222,7 +223,7 @@ class EventBridgeV2SubscriberIntegrationTest {
                     entry -> entry.source("com.other").detailType("t").detail("{\"id\":\"new\"}")));
             List<Message> messages = receive(sqs, queueUrl);
             assertEquals(1, messages.size(), messages.toString());
-            assertEquals("new", MAPPER.readTree(messages.getFirst().body()).path("detail").path("id").asText());
+            assertEquals("new", MAPPER.readTree(messages.getFirst().body()).path("detail").path("id").asString());
 
             events.updateSubscriber(request -> request.subscriberArn(subscriber).state(SubscriberState.STOPPED));
             sqs.deleteMessage(request -> request.queueUrl(queueUrl).receiptHandle(messages.getFirst().receiptHandle()));

@@ -1,17 +1,18 @@
 package io.floci.aws.services.redshift.proxy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 final class ManifestReader {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String SQLSTATE_INTERNAL = "XX000";
 
     private ManifestReader() {
@@ -26,7 +27,7 @@ final class ManifestReader {
         JsonNode root;
         try {
             root = MAPPER.readTree(new String(object.getData(), StandardCharsets.UTF_8));
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INTERNAL,
                     "Invalid manifest file format in s3://" + bucket + "/" + manifestKey, e);
         }
@@ -39,10 +40,10 @@ final class ManifestReader {
         List<String> keys = new ArrayList<>();
         for (JsonNode entry : entries) {
             JsonNode urlNode = entry.get("url");
-            if (urlNode == null || !urlNode.isTextual()) {
+            if (urlNode == null || !urlNode.isString()) {
                 continue;
             }
-            String url = urlNode.asText();
+            String url = urlNode.asString();
             boolean mandatory = entry.has("mandatory") && entry.get("mandatory").asBoolean(false);
             if (!url.startsWith("s3://")) {
                 throw new S3CopySimulator.S3TransferException(SQLSTATE_INTERNAL,

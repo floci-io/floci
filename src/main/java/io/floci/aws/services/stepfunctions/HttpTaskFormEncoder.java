@@ -1,7 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,13 +23,13 @@ final class HttpTaskFormEncoder {
         JsonNode configuredFormat = options.path("ArrayFormat");
         ArrayFormat format = ArrayFormat.INDICES;
         if (!configuredFormat.isMissingNode()) {
-            if (!configuredFormat.isTextual()) {
+            if (!configuredFormat.isString()) {
                 throw new IllegalArgumentException("ArrayFormat must be a supported string value");
             }
             try {
-                format = ArrayFormat.valueOf(configuredFormat.textValue());
+                format = ArrayFormat.valueOf(configuredFormat.stringValue());
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("Unsupported ArrayFormat: " + configuredFormat.textValue());
+                throw new IllegalArgumentException("Unsupported ArrayFormat: " + configuredFormat.stringValue());
             }
         }
         if (body.isMissingNode() || body.isNull()) {
@@ -40,13 +40,13 @@ final class HttpTaskFormEncoder {
         }
         List<String> pairs = new ArrayList<>();
         ArrayFormat selected = format;
-        body.fields().forEachRemaining(entry -> append(pairs, entry.getKey(), entry.getValue(), selected));
+        body.properties().iterator().forEachRemaining(entry -> append(pairs, entry.getKey(), entry.getValue(), selected));
         return String.join("&", pairs);
     }
 
     private static void append(List<String> pairs, String key, JsonNode value, ArrayFormat format) {
         if (value.isObject()) {
-            value.fields().forEachRemaining(entry ->
+            value.properties().iterator().forEachRemaining(entry ->
                     append(pairs, key + "[" + entry.getKey() + "]", entry.getValue(), format));
         } else if (value.isArray()) {
             if (value.isEmpty()) {
@@ -55,10 +55,10 @@ final class HttpTaskFormEncoder {
             if (format == ArrayFormat.COMMAS) {
                 StringJoiner values = new StringJoiner(",");
                 for (JsonNode element : value) {
-                    if (element.isContainerNode()) {
+                    if (element.isContainer()) {
                         throw new IllegalArgumentException("Floci COMMAS arrays currently require scalar values");
                     }
-                    values.add(SigV4Canonicalization.uriEncode(element.isNull() ? "" : element.asText()));
+                    values.add(SigV4Canonicalization.uriEncode(element.isNull() ? "" : element.asString()));
                 }
                 pairs.add(SigV4Canonicalization.uriEncode(key) + "=" + values);
                 return;
@@ -73,7 +73,7 @@ final class HttpTaskFormEncoder {
             }
         } else {
             pairs.add(SigV4Canonicalization.uriEncode(key) + "="
-                    + SigV4Canonicalization.uriEncode(value.isNull() ? "" : value.asText()));
+                    + SigV4Canonicalization.uriEncode(value.isNull() ? "" : value.asString()));
         }
     }
 }

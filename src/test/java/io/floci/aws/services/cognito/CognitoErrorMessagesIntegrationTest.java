@@ -33,11 +33,11 @@ class CognitoErrorMessagesIntegrationTest {
     void createPoolClientAndUser() throws Exception {
         poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"error-messages"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"c","ExplicitAuthFlows":
                  ["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         createConfirmedUser("alice");
     }
 
@@ -132,11 +132,11 @@ class CognitoErrorMessagesIntegrationTest {
     void missingClientIsWordedPerOperation() throws Exception {
         String otherPool = cognitoJson("CreateUserPool", """
                 {"PoolName":"other-pool"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         try {
             String doomed = cognitoJson("CreateUserPoolClient", """
                     {"UserPoolId":"%s","ClientName":"doomed"}
-                    """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                    """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
             cognitoAction("DeleteUserPoolClient", """
                     {"UserPoolId":"%s","ClientId":"%s"}
                     """.formatted(poolId, doomed)).then().statusCode(200);

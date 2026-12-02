@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestLogFilter.Body;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -9,6 +8,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @ResourceLock(ParallelLocks.PORTS)
 class RequestLogFilterTest {
 
-    private final RequestLogFilter filter = new RequestLogFilter(new ObjectMapper(), () -> null);
+    private final RequestLogFilter filter = new RequestLogFilter(new JsonMapper(), () -> null);
 
     // ---- bodies ----
 

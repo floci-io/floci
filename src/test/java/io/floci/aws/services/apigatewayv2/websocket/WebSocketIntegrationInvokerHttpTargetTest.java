@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -44,7 +44,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         invoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                new JsonMapper(),
                 mock(VtlTemplateEngine.class));
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/", exchange -> {
@@ -112,7 +112,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         WebSocketIntegrationInvoker pinnedInvoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                new JsonMapper(),
                 mock(VtlTemplateEngine.class),
                 host -> {
                     if (lookups.incrementAndGet() == 1) {

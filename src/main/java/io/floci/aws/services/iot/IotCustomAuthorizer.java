@@ -1,12 +1,5 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotAuthorizer;
@@ -16,8 +9,15 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -81,9 +81,9 @@ public class IotCustomAuthorizer {
 
     /** TestInvokeAuthorizer: the request checks AWS makes before invoking, then the function's checked answer. */
     public ObjectNode testInvoke(String name, JsonNode request, String region) {
-        String token = request.path("token").asText(null);
-        String signature = request.path("tokenSignature").asText(null);
-        String queryString = request.path("httpContext").path("queryString").asText(null);
+        String token = request.path("token").asString(null);
+        String signature = request.path("tokenSignature").asString(null);
+        String queryString = request.path("httpContext").path("queryString").asString(null);
         if ("".equals(token)) {
             throw IotAuthorizerService.constraint("token", "Member must have length greater than or equal to 1");
         }
@@ -128,8 +128,8 @@ public class IotCustomAuthorizer {
             throw IotAuthorizerService.invalid("Invalid arguments in the call");
         }
         Map<String, String> headers = new LinkedHashMap<>();
-        protocolData.path("http").path("headers").properties().forEach(header -> headers.put(header.getKey(), header.getValue().asText()));
-        Map<String, String> params = params(protocolData.path("mqtt").path("username").asText(null), headers, queryString);
+        protocolData.path("http").path("headers").properties().forEach(header -> headers.put(header.getKey(), header.getValue().asString()));
+        Map<String, String> params = params(protocolData.path("mqtt").path("username").asString(null), headers, queryString);
         return invoke(authorizer, event(protocolData, signedToken(authorizer, params)));
     }
 
@@ -178,7 +178,7 @@ public class IotCustomAuthorizer {
             return List.of();
         }
         List<String> policies = new ArrayList<>();
-        answer.path("policyDocuments").forEach(policy -> policies.add(policy.asText()));
+        answer.path("policyDocuments").forEach(policy -> policies.add(policy.asString()));
         return policies;
     }
 
@@ -207,13 +207,13 @@ public class IotCustomAuthorizer {
                 event.toString().getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
         JsonNode answer = readJson(result.getPayload());
         if (result.getFunctionError() != null) {
-            throw invalidResponse("Lambda function encountered error in execution: " + answer.path("errorMessage").asText()
-                    + ": " + answer.path("errorType").asText());
+            throw invalidResponse("Lambda function encountered error in execution: " + answer.path("errorMessage").asString()
+                    + ": " + answer.path("errorType").asString());
         }
         if (!answer.path("isAuthenticated").isBoolean()) {
             throw invalidResponse("Lambda invocation result is in invalid format");
         }
-        String principalId = answer.path("principalId").asText(null);
+        String principalId = answer.path("principalId").asString(null);
         if (principalId == null || !PRINCIPAL_ID.matcher(principalId).matches()) {
             throw invalidResponse(principalId + " at principalId failed to satisfy constraint: Member must satisfy " + PRINCIPAL_ID);
         }
@@ -226,7 +226,7 @@ public class IotCustomAuthorizer {
         }
         ArrayNode documents = objectMapper.createArrayNode();
         for (JsonNode policy : policies) {
-            String document = policy.isTextual() ? policy.asText() : policy.toString();
+            String document = policy.isString() ? policy.asString() : policy.toString();
             // ponytail: size counts characters and syntax means a JSON object; AWS's exact rules are unmeasured.
             if (document.length() > 2048) {
                 throw invalidResponse(POLICIES + "Size of a policy document cannot exceeds hard limit of 2048");
@@ -254,7 +254,7 @@ public class IotCustomAuthorizer {
             return fallback;
         }
         if (!value.canConvertToInt() || value.asInt() < 300 || value.asInt() > 86400) {
-            throw invalidResponse(value.asText() + " at " + field + TTL_RANGE);
+            throw invalidResponse(value.asString() + " at " + field + TTL_RANGE);
         }
         return value.asInt();
     }
@@ -263,7 +263,7 @@ public class IotCustomAuthorizer {
         try {
             JsonNode node = strictReader.readTree(json);
             return node == null ? MissingNode.getInstance() : node;
-        } catch (IOException | IllegalArgumentException ignored) {
+        } catch (JacksonException | IllegalArgumentException ignored) {
             // Not JSON: the checks that follow report the answer the way AWS does.
             return MissingNode.getInstance();
         }

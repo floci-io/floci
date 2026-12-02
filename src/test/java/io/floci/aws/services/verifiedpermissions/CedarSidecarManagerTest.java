@@ -1,6 +1,5 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -10,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -125,7 +125,7 @@ class CedarSidecarManagerTest {
     }
 
     private CedarSidecarManager manager() {
-        return new CedarSidecarManager(containerBuilder, lifecycleManager, config, new ObjectMapper());
+        return new CedarSidecarManager(containerBuilder, lifecycleManager, config, new JsonMapper());
     }
 
     private static EmulatorConfig config(EmulatorConfig.VerifiedPermissionsServiceConfig verifiedPermissions) {

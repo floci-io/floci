@@ -1,11 +1,11 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.floci.aws.testing.ParallelLocks;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -67,7 +67,7 @@ class ApplicationDefaultsTest {
     void productionConfigListensOnLoopbackWithoutNetworkExposureConsent() throws IOException, NoSuchMethodException {
         JsonNode config = productionConfig();
 
-        assertEquals("127.0.0.1", config.path("quarkus").path("http").path("host").asText(),
+        assertEquals("127.0.0.1", config.path("quarkus").path("http").path("host").asString(),
                 "production application.yml should listen on loopback by default");
         assertFalse(config.path("floci").path("security").path("allow-unsafe-network-exposure").asBoolean(true),
                 "production application.yml should not allow a non-loopback listener by default");

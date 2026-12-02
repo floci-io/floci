@@ -1,8 +1,5 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -18,6 +15,9 @@ import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateS
 import io.floci.aws.services.iot.model.IotDomainConfiguration.TlsConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -400,10 +400,10 @@ public class IotDomainConfigurationService {
             return null;
         }
         JsonNode value = node.get(field);
-        if (value.isContainerNode()) {
+        if (value.isContainer()) {
             throw invalid(field + " must be a string");
         }
-        return value.asText();
+        return value.asString();
     }
 
     /** A boolean, or the strings "true" and "false" a CloudFormation template may carry instead. */
@@ -415,8 +415,8 @@ public class IotDomainConfigurationService {
         if (value.isBoolean()) {
             return value.booleanValue();
         }
-        if (value.isTextual() && ("true".equalsIgnoreCase(value.asText()) || "false".equalsIgnoreCase(value.asText()))) {
-            return Boolean.parseBoolean(value.asText());
+        if (value.isString() && ("true".equalsIgnoreCase(value.asString()) || "false".equalsIgnoreCase(value.asString()))) {
+            return Boolean.parseBoolean(value.asString());
         }
         throw invalid(field + " must be a boolean");
     }
@@ -431,11 +431,11 @@ public class IotDomainConfigurationService {
             throw invalid(field + " must be a list");
         }
         for (JsonNode item : list) {
-            if (item.isContainerNode()) {
+            if (item.isContainer()) {
                 throw invalid(field + " must be a list of strings");
             }
-            if (!item.isNull() && !item.asText().isBlank()) {
-                values.add(item.asText());
+            if (!item.isNull() && !item.asString().isBlank()) {
+                values.add(item.asString());
             }
         }
         return values;

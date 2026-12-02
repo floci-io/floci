@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -8,6 +7,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -48,13 +48,13 @@ class ServiceRoleAuthorizerTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iamService = mock(IamService.class);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
         Instance<ScpProvider> scpProvider = mock(Instance.class);
         scps = mock(ScpProvider.class);
         when(scpProvider.isResolvable()).thenReturn(true);
         when(scpProvider.get()).thenReturn(scps);
         authorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(new ObjectMapper(), evaluator), scpProvider);
+                new AssumeRolePolicyEvaluator(new JsonMapper(), evaluator), scpProvider);
     }
 
     private IamRole role(String trust, String... policies) {

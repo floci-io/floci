@@ -1,12 +1,12 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.sqs.model.Message;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;

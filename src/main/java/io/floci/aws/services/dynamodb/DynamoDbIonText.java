@@ -1,6 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.HexFormat;
@@ -99,7 +99,7 @@ final class DynamoDbIonText {
 
     private static void appendString(StringBuilder out, JsonNode text) {
         out.append('"');
-        appendEscaped(out, text.asText(), '"');
+        appendEscaped(out, text.asString(), '"');
         out.append('"');
     }
 
@@ -130,7 +130,7 @@ final class DynamoDbIonText {
     }
 
     private static void appendDecimal(StringBuilder out, JsonNode number) {
-        BigDecimal value = new BigDecimal(number.asText()).stripTrailingZeros();
+        BigDecimal value = new BigDecimal(number.asString()).stripTrailingZeros();
         if (value.signum() < 0) {
             out.append('-');
         }
@@ -151,6 +151,6 @@ final class DynamoDbIonText {
     }
 
     private static void appendBlob(StringBuilder out, JsonNode base64) {
-        out.append("{{").append(base64.asText()).append("}}");
+        out.append("{{").append(base64.asString()).append("}}");
     }
 }

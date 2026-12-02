@@ -1,7 +1,5 @@
 package io.floci.aws.services.signer;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -17,6 +15,8 @@ import io.floci.aws.services.signer.model.SigningProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -951,11 +951,11 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         }
         requireObject(node, member);
         Map<String, String> values = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> {
+        node.properties().iterator().forEachRemaining(entry -> {
             if (!entry.getValue().isValueNode()) {
                 throw validation(member + "." + entry.getKey() + " must be a string.");
             }
-            values.put(entry.getKey(), entry.getValue().asText());
+            values.put(entry.getKey(), entry.getValue().asString());
         });
         return values;
     }
@@ -1006,10 +1006,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw validation(member + " must be a string.");
         }
-        String value = node.asText();
+        String value = node.asString();
         if (value.isEmpty()) {
             throw validation(member + " must not be empty.");
         }
@@ -1024,13 +1024,13 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         if (node.isNumber()) {
             return node.longValue();
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw validation(member + " must be an ISO 8601 timestamp or epoch seconds.");
         }
         try {
-            return Instant.parse(node.asText()).getEpochSecond();
+            return Instant.parse(node.asString()).getEpochSecond();
         } catch (RuntimeException e) {
-            throw validation(member + " must be an ISO 8601 timestamp, got " + node.asText() + ".");
+            throw validation(member + " must be an ISO 8601 timestamp, got " + node.asString() + ".");
         }
     }
 

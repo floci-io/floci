@@ -1,9 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -29,6 +25,10 @@ import io.floci.aws.services.redshiftdata.RedshiftDataStatementStore.StoredParam
 import io.floci.aws.services.redshiftdata.RedshiftDataStatementStore.StoredStatement;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -250,7 +250,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 throw new AwsException("ResourceNotFoundException", "Session was not found", 400);
             }
         }
-        String id = receipt.response.path("Id").asText();
+        String id = receipt.response.path("Id").asString();
         RedshiftDataStatementStore.StoredStatement current = store.getForAccount(scope.accountId(), id);
         return new Admission(scope.accountId(), id, current == null ? receipt.response : executeResponse(current),
                 executor.execution(scope.accountId(), id));
@@ -432,7 +432,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.workgroupName = workgroupNameOrNull(resolved.parameters());
         stored.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         stored.database = target.database();
-        stored.resultFormat = request.path("ResultFormat").asText("JSON");
+        stored.resultFormat = request.path("ResultFormat").asString("JSON");
         stored.queryParameters = storedParameters(parameters);
         capture(stored, target, region, request);
 
@@ -449,7 +449,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private ResolvedTarget resolveTarget(JsonNode request, String region, RedshiftDataSessions.Scope owner) {
         if (request.has("SessionId")) {
-            RedshiftDataSessions.Session session = sessions.find(owner, request.get("SessionId").asText());
+            RedshiftDataSessions.Session session = sessions.find(owner, request.get("SessionId").asString());
             return new ResolvedTarget(session.target(request), session.parameters());
         }
         return new ResolvedTarget(resolver.resolve(request, region), request);
@@ -940,7 +940,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private static String fieldText(JsonNode field) {
         if (field.has("stringValue")) {
-            return field.get("stringValue").asText();
+            return field.get("stringValue").asString();
         }
         if (field.has("longValue")) {
             return Long.toString(field.get("longValue").asLong());
@@ -952,7 +952,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             return Boolean.toString(field.get("booleanValue").asBoolean());
         }
         if (field.has("blobValue")) {
-            return field.get("blobValue").asText();
+            return field.get("blobValue").asString();
         }
         return "";
     }
@@ -983,7 +983,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         List<String> sqls = new ArrayList<>();
         for (JsonNode n : sqlsNode) {
-            sqls.add(n.asText());
+            sqls.add(n.asString());
         }
         Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
 
@@ -998,7 +998,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         parent.workgroupName = workgroupNameOrNull(resolved.parameters());
         parent.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         parent.database = target.database();
-        parent.resultFormat = request.path("ResultFormat").asText("JSON");
+        parent.resultFormat = request.path("ResultFormat").asString("JSON");
         parent.subStatements = new ArrayList<>();
         parent.queryParameters = storedParameters(parameters);
         capture(parent, target, region, request);
@@ -1500,6 +1500,6 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private static String textOrNull(JsonNode request, String name) {
         JsonNode node = request.get(name);
-        return node == null || node.isNull() ? null : node.asText();
+        return node == null || node.isNull() ? null : node.asString();
     }
 }

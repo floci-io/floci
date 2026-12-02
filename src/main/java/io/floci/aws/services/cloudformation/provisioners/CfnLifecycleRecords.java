@@ -1,16 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.function.Consumer;
 
 /** Cleanup records shared by resources whose physical name is only part of their deletion address. */
 final class CfnLifecycleRecords {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private CfnLifecycleRecords() {
     }
@@ -25,7 +26,7 @@ final class CfnLifecycleRecords {
                 return object;
             }
             throw new IllegalStateException(wrongShape);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalStateException(invalid, failure);
         }
     }
@@ -51,7 +52,7 @@ final class CfnLifecycleRecords {
     }
 
     static String cleanupPhysicalId(StackResource resource, ObjectNode pending) {
-        return pending == null || retained(resource, pending) ? null : pending.path("name").asText();
+        return pending == null || retained(resource, pending) ? null : pending.path("name").asString();
     }
 
     static UpdateCleanupResult completePending(StackResource resource, String cleanupAttribute,
@@ -62,7 +63,7 @@ final class CfnLifecycleRecords {
                     ? new UpdateCleanupResult(true, true, null, 0, null)
                     : UpdateCleanupResult.notApplicable();
         }
-        String name = pending.path("name").asText();
+        String name = pending.path("name").asString();
         try {
             deletePending(resource, cleanupAttribute, pending, honorRetain, delete);
             return new UpdateCleanupResult(true, true, name, 0, null);

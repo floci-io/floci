@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
@@ -38,6 +36,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -1651,7 +1651,7 @@ class IamEnforcementFilterTest {
         Instance<ScpProvider> scpProvider = mock(Instance.class);
         when(scpProvider.isResolvable()).thenReturn(false);
         return new IamEnforcementFilter(
-                config, accountResolver, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+                config, accountResolver, iamService, new IamPolicyEvaluator(new JsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
@@ -1842,7 +1842,7 @@ class IamEnforcementFilterTest {
         when(scpProvider.isResolvable()).thenReturn(true);
         when(scpProvider.get()).thenReturn(scp);
         return new IamEnforcementFilter(
-                config, accountResolver, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+                config, accountResolver, iamService, new IamPolicyEvaluator(new JsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
@@ -2491,8 +2491,8 @@ class IamEnforcementFilterTest {
         if (entity instanceof AwsErrorResponse error) {
             // Serialized as the response writer serializes it.
             try {
-                return new ObjectMapper().writeValueAsString(error);
-            } catch (JsonProcessingException e) {
+                return new JsonMapper().writeValueAsString(error);
+            } catch (JacksonException e) {
                 throw new AssertionError(e);
             }
         }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -13,6 +12,7 @@ import io.floci.aws.services.redshift.model.Parameter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -185,7 +185,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } else if (manageMasterPassword) {
-            String kmsKeyId = props.path("MasterPasswordSecretKmsKeyId").asText(null);
+            String kmsKeyId = props.path("MasterPasswordSecretKmsKeyId").asString(null);
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
                     subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region());
         } else {
@@ -331,11 +331,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
         List<Parameter> parsed = new ArrayList<>();
         for (JsonNode p : params) {
-            String name = p.path("ParameterName").asText(null);
+            String name = p.path("ParameterName").asString(null);
             if (name == null || name.isBlank()) {
                 continue;
             }
-            parsed.add(new Parameter(name, p.path("ParameterValue").asText(null)));
+            parsed.add(new Parameter(name, p.path("ParameterValue").asString(null)));
         }
         return parsed;
     }

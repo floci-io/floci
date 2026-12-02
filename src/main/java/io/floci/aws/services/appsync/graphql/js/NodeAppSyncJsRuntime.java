@@ -1,7 +1,5 @@
 package io.floci.aws.services.appsync.graphql.js;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
@@ -20,6 +18,8 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -363,8 +363,8 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
             return null;
         }
         return new JsEvaluation.JsError(
-                node.path("message").asText(null),
-                node.path("type").isNull() ? null : node.path("type").asText(null),
+                node.path("message").asString(null),
+                node.path("type").isNull() ? null : node.path("type").asString(null),
                 unwrap(node.get("data")),
                 unwrap(node.get("errorInfo")));
     }

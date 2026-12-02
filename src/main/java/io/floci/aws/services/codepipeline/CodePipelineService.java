@@ -1,10 +1,5 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -37,6 +32,11 @@ import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.apache.commons.compress.utils.SeekableInMemoryByteChannel;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -324,7 +324,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void ensureSourcePollingBaselines(CodePipelinePipeline pipeline) {
         forEachPolledS3Source(pipeline, (stageName, action) -> {
-            String cursorId = sourcePollCursorId(pipeline.getName(), stageName, action.path("name").asText());
+            String cursorId = sourcePollCursorId(pipeline.getName(), stageName, action.path("name").asString());
             String key = itemKey(pipeline.getRegion(), SOURCE_POLL_TYPE, cursorId);
             if (itemStore.getForAccount(pipeline.getAccountId(), key).isPresent()) {
                 return;
@@ -368,7 +368,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void pollS3SourcesLocked(CodePipelinePipeline pipeline) {
         forEachPolledS3Source(pipeline, (stageName, action) -> {
-            String actionName = action.path("name").asText();
+            String actionName = action.path("name").asString();
             String cursorId = sourcePollCursorId(pipeline.getName(), stageName, actionName);
             String key = itemKey(pipeline.getRegion(), SOURCE_POLL_TYPE, cursorId);
             Optional<CodePipelineStoredItem> existing = itemStore.getForAccount(pipeline.getAccountId(), key);
@@ -377,7 +377,7 @@ public class CodePipelineService implements StoredResourceArns {
                 return;
             }
 
-            String previous = existing.get().getData().path("revision").asText(MISSING_SOURCE_REVISION);
+            String previous = existing.get().getData().path("revision").asString(MISSING_SOURCE_REVISION);
             String current;
             try {
                 current = observeS3SourceRevision(action);
@@ -394,8 +394,8 @@ public class CodePipelineService implements StoredResourceArns {
                 return;
             }
             JsonNode config = action.path("configuration");
-            String bucket = config.path("S3Bucket").asText(config.path("BucketName").asText(null));
-            String objectKey = config.path("S3ObjectKey").asText(config.path("ObjectKey").asText(null));
+            String bucket = config.path("S3Bucket").asString(config.path("BucketName").asString(null));
+            String objectKey = config.path("S3ObjectKey").asString(config.path("ObjectKey").asString(null));
             ObjectNode request = mapper.createObjectNode().put("name", pipeline.getName());
             startPipelineExecution(request, pipeline.getRegion(), pipeline.getAccountId(),
                     "PollForSourceChanges", "s3://" + bucket + "/" + objectKey);
@@ -405,21 +405,21 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void forEachPolledS3Source(CodePipelinePipeline pipeline, S3SourceConsumer consumer) {
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
-            String stageName = stage.path("name").asText();
+            String stageName = stage.path("name").asString();
             for (JsonNode action : stage.path("actions")) {
                 JsonNode type = action.path("actionTypeId");
-                if (!"Source".equals(type.path("category").asText())
-                        || !"AWS".equals(type.path("owner").asText())
-                        || !"S3".equals(type.path("provider").asText())) {
+                if (!"Source".equals(type.path("category").asString())
+                        || !"AWS".equals(type.path("owner").asString())
+                        || !"S3".equals(type.path("provider").asString())) {
                     continue;
                 }
                 JsonNode config = action.path("configuration");
-                String bucket = config.path("S3Bucket").asText(config.path("BucketName").asText(null));
-                String objectKey = config.path("S3ObjectKey").asText(config.path("ObjectKey").asText(null));
+                String bucket = config.path("S3Bucket").asString(config.path("BucketName").asString(null));
+                String objectKey = config.path("S3ObjectKey").asString(config.path("ObjectKey").asString(null));
                 if (bucket == null || bucket.isBlank() || objectKey == null || objectKey.isBlank()) {
                     continue;
                 }
-                if (!Boolean.parseBoolean(config.path("PollForSourceChanges").asText("true"))) {
+                if (!Boolean.parseBoolean(config.path("PollForSourceChanges").asString("true"))) {
                     continue;
                 }
                 consumer.accept(stageName, action);
@@ -429,8 +429,8 @@ public class CodePipelineService implements StoredResourceArns {
 
     private String observeS3SourceRevision(JsonNode action) {
         JsonNode config = action.path("configuration");
-        String bucket = config.path("S3Bucket").asText(config.path("BucketName").asText(null));
-        String key = config.path("S3ObjectKey").asText(config.path("ObjectKey").asText(null));
+        String bucket = config.path("S3Bucket").asString(config.path("BucketName").asString(null));
+        String key = config.path("S3ObjectKey").asString(config.path("ObjectKey").asString(null));
         try {
             S3Object object = s3Service.headObject(bucket, key);
             return object.getVersionId() != null
@@ -565,8 +565,8 @@ public class CodePipelineService implements StoredResourceArns {
             summary.put("version", pipeline.getVersion());
             summary.put("created", pipeline.getCreated());
             summary.put("updated", pipeline.getUpdated());
-            summary.put("executionMode", pipeline.getDeclaration().path("executionMode").asText(DEFAULT_EXECUTION_MODE));
-            summary.put("pipelineType", pipeline.getDeclaration().path("pipelineType").asText(DEFAULT_PIPELINE_TYPE));
+            summary.put("executionMode", pipeline.getDeclaration().path("executionMode").asString(DEFAULT_EXECUTION_MODE));
+            summary.put("pipelineType", pipeline.getDeclaration().path("pipelineType").asString(DEFAULT_PIPELINE_TYPE));
         }
         addNextToken(response, page, pipelines.size());
         return response;
@@ -579,7 +579,7 @@ public class CodePipelineService implements StoredResourceArns {
     private ObjectNode startPipelineExecution(JsonNode request, String region, String account,
                                               String triggerType, String triggerDetail) {
         CodePipelinePipeline pipeline = requirePipeline(account, region, text(request, "name"));
-        String clientToken = request.path("clientRequestToken").asText(null);
+        String clientToken = request.path("clientRequestToken").asString(null);
         if (clientToken != null) {
             Optional<CodePipelineExecution> existing = executions(account, region, pipeline.getName()).stream()
                     .filter(e -> clientToken.equals(e.getTrigger().get("clientRequestToken")))
@@ -595,7 +595,7 @@ public class CodePipelineService implements StoredResourceArns {
         execution.setPipelineExecutionId(UUID.randomUUID().toString());
         execution.setPipelineName(pipeline.getName());
         execution.setPipelineVersion(pipeline.getVersion());
-        execution.setExecutionMode(pipeline.getDeclaration().path("executionMode").asText(DEFAULT_EXECUTION_MODE));
+        execution.setExecutionMode(pipeline.getDeclaration().path("executionMode").asString(DEFAULT_EXECUTION_MODE));
         execution.setExecutionType("STANDARD");
         execution.setStatus("InProgress");
         execution.setStatusSummary("Pipeline execution started.");
@@ -661,7 +661,7 @@ public class CodePipelineService implements StoredResourceArns {
             }
             execution.setAbandon(request.path("abandon").asBoolean(false));
             execution.setStatus("Stopping");
-            execution.setStatusSummary(request.path("reason").asText("Stop requested."));
+            execution.setStatusSummary(request.path("reason").asString("Stop requested."));
             execution.setLastUpdateTime(now());
             if (execution.getCurrentStage() != null) {
                 execution.getStageExecutionStatuses().put(execution.getCurrentStage(), "Stopping");
@@ -708,12 +708,12 @@ public class CodePipelineService implements StoredResourceArns {
             }
             requireOnlyMembers(succeededInStage, "succeededInStage", Set.of("stageName"));
             JsonNode stageNameNode = succeededInStage.get("stageName");
-            if (stageNameNode == null || stageNameNode.isNull() || !stageNameNode.isTextual()
-                    || stageNameNode.asText().isBlank()) {
+            if (stageNameNode == null || stageNameNode.isNull() || !stageNameNode.isString()
+                    || stageNameNode.asString().isBlank()) {
                 throw new AwsException("ValidationException",
                         "succeededInStage requires stageName", 400);
             }
-            String stage = stageNameNode.asText();
+            String stage = stageNameNode.asString();
             executions = executions.stream()
                     .filter(e -> "Succeeded".equals(stageExecutionStatus(e, stage)))
                     .toList();
@@ -739,7 +739,7 @@ public class CodePipelineService implements StoredResourceArns {
     private ObjectNode listActionExecutions(JsonNode request, String region, String account) {
         String pipelineName = text(request, "pipelineName");
         requirePipeline(account, region, pipelineName);
-        String executionId = request.path("filter").path("pipelineExecutionId").asText(null);
+        String executionId = request.path("filter").path("pipelineExecutionId").asString(null);
         List<ActionExecution> actions = executions(account, region, pipelineName).stream()
                 .filter(e -> executionId == null || executionId.equals(e.getPipelineExecutionId()))
                 .flatMap(e -> actionExecutionsSnapshot(e).stream())
@@ -765,7 +765,7 @@ public class CodePipelineService implements StoredResourceArns {
         response.put("updated", pipeline.getUpdated());
         ArrayNode stageStates = response.putArray("stageStates");
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
-            String stageName = stage.path("name").asText();
+            String stageName = stage.path("name").asString();
             ObjectNode state = stageStates.addObject();
             state.put("stageName", stageName);
             TransitionState transition = pipeline.getTransitions().getOrDefault(stageName, enabledTransition());
@@ -777,7 +777,7 @@ public class CodePipelineService implements StoredResourceArns {
             ArrayNode actionStates = state.putArray("actionStates");
             for (JsonNode action : stage.path("actions")) {
                 ObjectNode actionState = actionStates.addObject();
-                String actionName = action.path("name").asText();
+                String actionName = action.path("name").asString();
                 actionState.put("actionName", actionName);
                 if (latest != null) {
                     ActionExecution latestAction = latestActionExecution(latest, stageName, actionName);
@@ -806,7 +806,7 @@ public class CodePipelineService implements StoredResourceArns {
         requireStage(pipeline, stageName);
         TransitionState transition = pipeline.getTransitions().computeIfAbsent(stageName, ignored -> enabledTransition());
         transition.setEnabled(enabled);
-        transition.setReason(enabled ? null : request.path("reason").asText("Disabled"));
+        transition.setReason(enabled ? null : request.path("reason").asString("Disabled"));
         transition.setLastChangedAt(now());
         transition.setLastChangedBy(account);
         pipeline.setUpdated(now());
@@ -834,10 +834,10 @@ public class CodePipelineService implements StoredResourceArns {
         JsonNode summaryNode = resultNode.get("summary");
         String summary = "";
         if (summaryNode != null && !summaryNode.isNull()) {
-            if (!summaryNode.isTextual()) {
+            if (!summaryNode.isString()) {
                 throw new AwsException("ValidationException", "result.summary must be a string", 400);
             }
-            summary = summaryNode.asText();
+            summary = summaryNode.asString();
         }
         if (summary.length() > 512) {
             throw new AwsException("ValidationException",
@@ -977,7 +977,7 @@ public class CodePipelineService implements StoredResourceArns {
         String stageName = text(request, "stageName");
         CodePipelinePipeline pipeline = requirePipeline(account, region, pipelineName);
         // CodePipeline User Guide, execution modes: stage rollback is not available on PARALLEL pipelines.
-        if ("PARALLEL".equals(pipeline.getDeclaration().path("executionMode").asText(DEFAULT_EXECUTION_MODE))) {
+        if ("PARALLEL".equals(pipeline.getDeclaration().path("executionMode").asString(DEFAULT_EXECUTION_MODE))) {
             throw new AwsException("ValidationException",
                     "Stage rollback is not supported on PARALLEL pipelines.", 400);
         }
@@ -1028,7 +1028,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private static boolean isSourceAction(JsonNode action) {
-        return "Source".equals(action.path("actionTypeId").path("category").asText());
+        return "Source".equals(action.path("actionTypeId").path("category").asString());
     }
 
     /**
@@ -1045,7 +1045,7 @@ public class CodePipelineService implements StoredResourceArns {
         rollback.setPipelineExecutionId(UUID.randomUUID().toString());
         rollback.setPipelineName(pipeline.getName());
         rollback.setPipelineVersion(pipeline.getVersion());
-        rollback.setExecutionMode(pipeline.getDeclaration().path("executionMode").asText(DEFAULT_EXECUTION_MODE));
+        rollback.setExecutionMode(pipeline.getDeclaration().path("executionMode").asString(DEFAULT_EXECUTION_MODE));
         rollback.setStatus("InProgress");
         rollback.setStatusSummary("Rolling back stage " + stageName + " to execution "
                 + target.getPipelineExecutionId() + ".");
@@ -1093,9 +1093,9 @@ public class CodePipelineService implements StoredResourceArns {
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
             for (JsonNode action : stage.path("actions")) {
                 JsonNode type = action.path("actionTypeId");
-                if ("Source".equals(type.path("category").asText())
-                        && "GitHub".equals(type.path("provider").asText())) {
-                    githubActions.add(action.path("name").asText());
+                if ("Source".equals(type.path("category").asString())
+                        && "GitHub".equals(type.path("provider").asString())) {
+                    githubActions.add(action.path("name").asString());
                 }
             }
         }
@@ -1211,7 +1211,7 @@ public class CodePipelineService implements StoredResourceArns {
     private ObjectNode listRuleExecutions(JsonNode request, String region, String account) {
         String pipelineName = text(request, "pipelineName");
         requirePipeline(account, region, pipelineName);
-        String executionFilter = request.path("filter").path("pipelineExecutionId").asText(null);
+        String executionFilter = request.path("filter").path("pipelineExecutionId").asString(null);
         List<ObjectNode> details = new ArrayList<>();
         for (CodePipelineExecution execution : executions(account, region, pipelineName)) {
             if (executionFilter != null
@@ -1308,8 +1308,8 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private ObjectNode createCustomActionType(JsonNode request, String region, String account) {
-        String id = actionTypeId(request.path("category").asText(), "Custom",
-                request.path("provider").asText(), request.path("version").asText());
+        String id = actionTypeId(request.path("category").asString(), "Custom",
+                request.path("provider").asString(), request.path("version").asString());
         String key = itemKey(region, "action", id);
         return actionTypeLocks.withLock(account + ":" + key, () -> {
             if (itemStore.getForAccount(account, key).isPresent()) {
@@ -1319,10 +1319,10 @@ public class CodePipelineService implements StoredResourceArns {
             actionType.setAll((ObjectNode) request.deepCopy());
             actionType.remove("tags");
             actionType.putObject("id")
-                    .put("category", request.path("category").asText())
+                    .put("category", request.path("category").asString())
                     .put("owner", "Custom")
-                    .put("provider", request.path("provider").asText())
-                    .put("version", request.path("version").asText());
+                    .put("provider", request.path("provider").asString())
+                    .put("version", request.path("version").asString());
             CodePipelineStoredItem item = newItem(account, region, "action", id, "Active", actionType);
             item.setTags(parseTags(request.path("tags")));
             putItem(item);
@@ -1337,8 +1337,8 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode updateActionType(JsonNode request, String region, String account) {
         JsonNode identifier = request.path("actionType");
-        String id = actionTypeId(identifier.path("category").asText(), identifier.path("owner").asText(),
-                identifier.path("provider").asText(), identifier.path("version").asText());
+        String id = actionTypeId(identifier.path("category").asString(), identifier.path("owner").asString(),
+                identifier.path("provider").asString(), identifier.path("version").asString());
         CodePipelineStoredItem existing = requireItem(account, region, "action", id, "ActionTypeNotFoundException");
         existing.setData(request.deepCopy());
         existing.setUpdated(now());
@@ -1348,15 +1348,15 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode getActionType(JsonNode request, String region, String account) {
         JsonNode identifier = request.has("actionType") ? request.path("actionType") : request;
-        String id = actionTypeId(identifier.path("category").asText(), identifier.path("owner").asText(),
-                identifier.path("provider").asText(), identifier.path("version").asText());
+        String id = actionTypeId(identifier.path("category").asString(), identifier.path("owner").asString(),
+                identifier.path("provider").asString(), identifier.path("version").asString());
         CodePipelineStoredItem item = requireItem(account, region, "action", id, "ActionTypeNotFoundException");
         return mapper.createObjectNode().set("actionType", item.getData());
     }
 
     private ObjectNode deleteCustomActionType(JsonNode request, String region, String account) {
-        String id = actionTypeId(request.path("category").asText(), "Custom",
-                request.path("provider").asText(), request.path("version").asText());
+        String id = actionTypeId(request.path("category").asString(), "Custom",
+                request.path("provider").asString(), request.path("version").asString());
         String key = itemKey(region, "action", id);
         actionTypeLocks.withLock(account + ":" + key, () -> itemStore.deleteForAccount(account, key));
         return mapper.createObjectNode();
@@ -1364,10 +1364,10 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode listActionTypes(JsonNode request, String region, String account) {
         List<CodePipelineStoredItem> items = items(account, region, "action");
-        String ownerFilter = request.path("actionOwnerFilter").asText(null);
+        String ownerFilter = request.path("actionOwnerFilter").asString(null);
         if (ownerFilter != null) {
             items = items.stream()
-                    .filter(i -> ownerFilter.equals(i.getData().path("id").path("owner").asText("Custom")))
+                    .filter(i -> ownerFilter.equals(i.getData().path("id").path("owner").asString("Custom")))
                     .toList();
         }
         Page page = page(request, items.size(), 100);
@@ -1380,15 +1380,15 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode pollForJobs(JsonNode request, String region, String account, boolean thirdParty) {
         JsonNode actionTypeId = request.path("actionTypeId");
-        String owner = actionTypeId.path("owner").asText();
+        String owner = actionTypeId.path("owner").asString();
         if ((!thirdParty && !"Custom".equals(owner)) || (thirdParty && !"ThirdParty".equals(owner))) {
             throw new AwsException("ValidationException",
                     thirdParty ? "PollForThirdPartyJobs requires owner ThirdParty"
                             : "PollForJobs requires owner Custom", 400);
         }
-        String requested = actionTypeId(actionTypeId.path("category").asText(),
-                owner, actionTypeId.path("provider").asText(),
-                actionTypeId.path("version").asText());
+        String requested = actionTypeId(actionTypeId.path("category").asString(),
+                owner, actionTypeId.path("provider").asString(),
+                actionTypeId.path("version").asString());
         ArrayNode jobs = mapper.createArrayNode();
         int maximum = Math.max(1, request.path("maxBatchSize").asInt(1));
         for (CodePipelineStoredItem item : items(account, region, "job")) {
@@ -1399,7 +1399,7 @@ public class CodePipelineService implements StoredResourceArns {
                 continue;
             }
             JsonNode data = item.getData();
-            if (requested.equals(data.path("actionTypeKey").asText())
+            if (requested.equals(data.path("actionTypeKey").asString())
                     && thirdParty == data.path("thirdParty").asBoolean(false)) {
                 jobs.add(data.path("job"));
             }
@@ -1413,7 +1413,7 @@ public class CodePipelineService implements StoredResourceArns {
         CodePipelineStoredItem job = requireItem(
                 account, region, "job", text(request, "jobId"), "JobNotFoundException");
         String nonce = text(request, "nonce");
-        if (!nonce.equals(job.getData().path("nonce").asText())) {
+        if (!nonce.equals(job.getData().path("nonce").asString())) {
             throw new AwsException("InvalidNonceException", "Invalid job nonce", 400);
         }
         if (!"Created".equals(job.getStatus())) {
@@ -1454,7 +1454,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode putWebhook(JsonNode request, String region, String account) {
         JsonNode webhook = request.path("webhook");
-        String name = webhook.path("name").asText(null);
+        String name = webhook.path("name").asString(null);
         if (name == null || name.isBlank()) {
             throw new AwsException("ValidationException", "webhook.name is required", 400);
         }
@@ -1504,7 +1504,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode untagResource(JsonNode request, String region, String account) {
         updateTags(account, region, text(request, "resourceArn"), tags -> {
-            request.path("tagKeys").forEach(k -> tags.remove(k.asText()));
+            request.path("tagKeys").forEach(k -> tags.remove(k.asString()));
             return tags;
         });
         return mapper.createObjectNode();
@@ -1586,7 +1586,7 @@ public class CodePipelineService implements StoredResourceArns {
             tags = AccountAwareStorageBackend.readInAccount(itemStore, account,
                             itemKey(parsed.region(), "webhook", resource.substring(WEBHOOK_RESOURCE.length())))
                     .map(CodePipelineStoredItem::getData)
-                    .filter(data -> arn.equals(data.path("arn").asText(null)))
+                    .filter(data -> arn.equals(data.path("arn").asString(null)))
                     .map(data -> webhookTags(data.path("tags")))
                     .orElse(Map.of());
         } else if (resource.indexOf('/') < 0) {
@@ -1606,7 +1606,7 @@ public class CodePipelineService implements StoredResourceArns {
     /** The {@code key}/{@code value} pairs of the tags PutWebhook stored with a webhook. */
     private static Map<String, String> webhookTags(JsonNode tags) {
         Map<String, String> read = new LinkedHashMap<>();
-        tags.forEach(tag -> read.put(tag.path("key").asText(), tag.path("value").asText("")));
+        tags.forEach(tag -> read.put(tag.path("key").asString(), tag.path("value").asString("")));
         return read;
     }
 
@@ -1633,7 +1633,7 @@ public class CodePipelineService implements StoredResourceArns {
         Set<String> include = new LinkedHashSet<>();
         boolean targetFound = false;
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
-            String name = stage.path("name").asText();
+            String name = stage.path("name").asString();
             if (name.equals(stageName)) {
                 include.add(name);
                 targetFound = true;
@@ -1689,7 +1689,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void runRetriedStageNow(CodePipelinePipeline pipeline, CodePipelineExecution execution, JsonNode stage,
                                     String retryMode, Map<String, String> previousStatuses) {
-        String stageName = stage.path("name").asText();
+        String stageName = stage.path("name").asString();
         try {
             int stageIndex = stageIndex(pipeline, stageName);
             if (!runStageInRun(pipeline, execution, stage, retryMode, previousStatuses)) {
@@ -1723,7 +1723,7 @@ public class CodePipelineService implements StoredResourceArns {
         JsonNode stages = pipeline.getDeclaration().path("stages");
         for (int i = startIndex; i < stages.size(); i++) {
             JsonNode stage = stages.get(i);
-            String stageName = stage.path("name").asText();
+            String stageName = stage.path("name").asString();
             if (includeStages != null && !includeStages.contains(stageName)) {
                 continue;
             }
@@ -1751,7 +1751,7 @@ public class CodePipelineService implements StoredResourceArns {
      */
     private boolean runStageInRun(CodePipelinePipeline pipeline, CodePipelineExecution execution, JsonNode stage,
                                   String retryMode, Map<String, String> previousStatuses) {
-        String stageName = stage.path("name").asText();
+        String stageName = stage.path("name").asString();
         synchronized (execution) {
             // Wait clearing and stage entry share the supersession monitor: a newer arrival
             // either supersedes this waiter first, or sees an active stage and leaves it alone.
@@ -1827,18 +1827,18 @@ public class CodePipelineService implements StoredResourceArns {
             return ConditionOutcome.PASS;
         }
         if (Boolean.TRUE.equals(execution.getConditionOverrides()
-                .get(stage.path("name").asText() + "/" + conditionType))) {
+                .get(stage.path("name").asString() + "/" + conditionType))) {
             return ConditionOutcome.PASS;
         }
         for (JsonNode condition : block.path("conditions")) {
             boolean passed = true;
             for (JsonNode rule : condition.path("rules")) {
-                if (!evaluateRule(execution, stage.path("name").asText(), conditionType, rule)) {
+                if (!evaluateRule(execution, stage.path("name").asString(), conditionType, rule)) {
                     passed = false;
                 }
             }
             if (!passed) {
-                return "SKIP".equals(condition.path("result").asText("FAIL")) && "BEFORE_ENTRY".equals(conditionType)
+                return "SKIP".equals(condition.path("result").asString("FAIL")) && "BEFORE_ENTRY".equals(conditionType)
                         ? ConditionOutcome.SKIP_STAGE : ConditionOutcome.FAIL;
             }
         }
@@ -1859,10 +1859,10 @@ public class CodePipelineService implements StoredResourceArns {
                                  String conditionType, JsonNode rule) {
         Map<String, Object> record = new LinkedHashMap<>();
         record.put("ruleExecutionId", UUID.randomUUID().toString());
-        record.put("ruleName", rule.path("name").asText());
+        record.put("ruleName", rule.path("name").asString());
         record.put("stageName", stageName);
         record.put("conditionType", conditionType);
-        record.put("ruleProvider", rule.path("ruleTypeId").path("provider").asText());
+        record.put("ruleProvider", rule.path("ruleTypeId").path("provider").asString());
         record.put("startTime", now());
         record.put("status", "InProgress");
         synchronized (execution) {
@@ -1872,7 +1872,7 @@ public class CodePipelineService implements StoredResourceArns {
         boolean passed;
         String summary;
         try {
-            String provider = rule.path("ruleTypeId").path("provider").asText();
+            String provider = rule.path("ruleTypeId").path("provider").asString();
             passed = switch (provider) {
                 case "LambdaInvoke" -> lambdaRulePasses(execution, rule);
                 case "VariableCheck" -> variableCheckPasses(execution, rule);
@@ -1894,13 +1894,13 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private boolean lambdaRulePasses(CodePipelineExecution execution, JsonNode rule) {
-        String functionName = rule.path("configuration").path("FunctionName").asText(null);
+        String functionName = rule.path("configuration").path("FunctionName").asString(null);
         if (functionName == null) {
             throw new AwsException("ValidationException",
                     "LambdaInvoke rules require configuration.FunctionName", 400);
         }
         ObjectNode event = mapper.createObjectNode();
-        event.put("ruleName", rule.path("name").asText());
+        event.put("ruleName", rule.path("name").asString());
         event.put("pipelineName", execution.getPipelineName());
         event.put("pipelineExecutionId", execution.getPipelineExecutionId());
         InvokeResult result = lambdaService.invoke(execution.getRegion(), functionName,
@@ -1916,9 +1916,9 @@ public class CodePipelineService implements StoredResourceArns {
 
     private boolean variableCheckPasses(CodePipelineExecution execution, JsonNode rule) {
         JsonNode config = rule.path("configuration");
-        String variable = resolveVariableReference(execution, config.path("Variable").asText(""));
-        String value = config.path("Value").asText("");
-        return switch (config.path("Operator").asText("EQ")) {
+        String variable = resolveVariableReference(execution, config.path("Variable").asString(""));
+        String value = config.path("Value").asString("");
+        return switch (config.path("Operator").asString("EQ")) {
             case "EQ" -> variable.equals(value);
             case "NE" -> !variable.equals(value);
             case "CONTAINS" -> variable.contains(value);
@@ -2055,7 +2055,7 @@ public class CodePipelineService implements StoredResourceArns {
                     .toList();
             List<CompletableFuture<Void>> futures = actions.stream()
                     .map(action -> CompletableFuture.runAsync(
-                            () -> runAction(pipeline, execution, stage.path("name").asText(), action), executor))
+                            () -> runAction(pipeline, execution, stage.path("name").asString(), action), executor))
                     .toList();
             CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
             if (futures.stream().anyMatch(CompletableFuture::isCompletedExceptionally)) {
@@ -2070,7 +2070,7 @@ public class CodePipelineService implements StoredResourceArns {
         if ("ALL_ACTIONS".equals(retryMode)) {
             return true;
         }
-        return !"Succeeded".equals(previousStatuses.get(action.path("name").asText()));
+        return !"Succeeded".equals(previousStatuses.get(action.path("name").asString()));
     }
 
     void runAction(CodePipelinePipeline pipeline, CodePipelineExecution execution,
@@ -2078,11 +2078,11 @@ public class CodePipelineService implements StoredResourceArns {
         ActionExecution state = new ActionExecution();
         state.setActionExecutionId(UUID.randomUUID().toString());
         state.setStageName(stageName);
-        state.setActionName(action.path("name").asText());
+        state.setActionName(action.path("name").asString());
         JsonNode type = action.path("actionTypeId");
-        state.setCategory(type.path("category").asText());
-        state.setOwner(type.path("owner").asText());
-        state.setProvider(type.path("provider").asText());
+        state.setCategory(type.path("category").asString());
+        state.setOwner(type.path("owner").asString());
+        state.setProvider(type.path("provider").asString());
         state.setRunOrder(action.path("runOrder").asInt(1));
         state.setStatus("InProgress");
         state.setStartTime(now());
@@ -2138,7 +2138,7 @@ public class CodePipelineService implements StoredResourceArns {
             return;
         }
         if ("Source".equals(category) && "GitHub".equals(provider) && "ThirdParty".equals(owner)
-                && "1".equals(action.path("actionTypeId").path("version").asText())) {
+                && "1".equals(action.path("actionTypeId").path("version").asString())) {
             executeGitHubSource(execution, action, state);
             return;
         }
@@ -2160,13 +2160,13 @@ public class CodePipelineService implements StoredResourceArns {
     private void executeS3(CodePipelineExecution execution, JsonNode action, ActionExecution state) {
         JsonNode config = action.path("configuration");
         if ("Source".equals(state.getCategory())) {
-            String bucket = config.path("S3Bucket").asText(config.path("BucketName").asText(null));
+            String bucket = config.path("S3Bucket").asString(config.path("BucketName").asString(null));
             String key = effectiveS3SourceKey(execution, state.getActionName(), config);
             String versionId = sourceRevisionOverride(
                     execution, state.getActionName(), "S3_OBJECT_VERSION_ID");
             S3Object object = s3Service.getObject(bucket, key, versionId);
             for (JsonNode artifact : action.path("outputArtifacts")) {
-                runtimeArtifacts.put(artifactKey(execution, artifact.path("name").asText()), object.getData());
+                runtimeArtifacts.put(artifactKey(execution, artifact.path("name").asString()), object.getData());
             }
             String revisionId = object.getVersionId() != null
                     ? object.getVersionId() : unquoteETag(object.getETag());
@@ -2185,10 +2185,10 @@ public class CodePipelineService implements StoredResourceArns {
             state.setExternalExecutionId(revisionId);
             return;
         }
-        String bucket = config.path("BucketName").asText(config.path("S3Bucket").asText(null));
-        String objectKey = config.path("ObjectKey").asText(state.getActionName() + ".zip");
+        String bucket = config.path("BucketName").asString(config.path("S3Bucket").asString(null));
+        String objectKey = config.path("ObjectKey").asString(state.getActionName() + ".zip");
         JsonNode input = action.path("inputArtifacts").path(0);
-        byte[] data = runtimeArtifacts.get(artifactKey(execution, input.path("name").asText()));
+        byte[] data = runtimeArtifacts.get(artifactKey(execution, input.path("name").asString()));
         if (data == null) {
             throw new AwsException("InvalidJobStateException", "Input artifact is not available", 400);
         }
@@ -2204,9 +2204,9 @@ public class CodePipelineService implements StoredResourceArns {
     private void executeGitHubSource(CodePipelineExecution execution, JsonNode action,
                                      ActionExecution state) {
         JsonNode config = action.path("configuration");
-        String repoOwner = config.path("Owner").asText(null);
-        String repo = config.path("Repo").asText(null);
-        String branch = config.path("Branch").asText("main");
+        String repoOwner = config.path("Owner").asString(null);
+        String repo = config.path("Repo").asString(null);
+        String branch = config.path("Branch").asString("main");
         if (repoOwner == null || repo == null) {
             throw new AwsException("InvalidActionDeclarationException",
                     "GitHub source actions require Owner and Repo", 400);
@@ -2228,7 +2228,7 @@ public class CodePipelineService implements StoredResourceArns {
         String commitSha = archiveCommitSha(archive);
         byte[] artifact = stripTopLevelDirectory(archive);
         for (JsonNode output : action.path("outputArtifacts")) {
-            runtimeArtifacts.put(artifactKey(execution, output.path("name").asText()), artifact);
+            runtimeArtifacts.put(artifactKey(execution, output.path("name").asString()), artifact);
         }
         Map<String, Object> revision = new LinkedHashMap<>();
         revision.put("name", state.getActionName());
@@ -2488,7 +2488,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void executeCodeBuild(CodePipelineExecution execution, JsonNode action,
                                   ActionExecution state) throws InterruptedException {
-        String projectName = action.path("configuration").path("ProjectName").asText(null);
+        String projectName = action.path("configuration").path("ProjectName").asString(null);
         Build build = codeBuildService.startBuild(execution.getRegion(), execution.getAccountId(), projectName,
                 null, null, null, null, null, null, null);
         state.setExternalExecutionId(build.getId());
@@ -2518,11 +2518,11 @@ public class CodePipelineService implements StoredResourceArns {
         JsonNode input = action.path("inputArtifacts").path(0);
         if (!input.isMissingNode()) {
             revision = Map.of("revisionType", "S3",
-                    "s3Location", Map.of("bucket", artifactBucket(action), "key", input.path("name").asText()));
+                    "s3Location", Map.of("bucket", artifactBucket(action), "key", input.path("name").asString()));
         }
         String deploymentId = codeDeployService.createDeployment(
-                execution.getRegion(), config.path("ApplicationName").asText(),
-                config.path("DeploymentGroupName").asText(), null, revision, "CodePipeline execution");
+                execution.getRegion(), config.path("ApplicationName").asString(),
+                config.path("DeploymentGroupName").asString(), null, revision, "CodePipeline execution");
         state.setExternalExecutionId(deploymentId);
         Deployment deployment = codeDeployService.getDeployment(execution.getRegion(), deploymentId);
         while (!List.of("Succeeded", "Failed", "Stopped").contains(deployment.getStatus())) {
@@ -2565,7 +2565,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private void executeLambda(CodePipelineExecution execution, JsonNode action, ActionExecution state) {
-        String functionName = action.path("configuration").path("FunctionName").asText(null);
+        String functionName = action.path("configuration").path("FunctionName").asString(null);
         ObjectNode event = mapper.createObjectNode();
         ObjectNode cpJob = event.putObject("CodePipeline.job");
         cpJob.put("id", state.getActionExecutionId());
@@ -2580,10 +2580,10 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private void executeNestedPipeline(CodePipelineExecution execution, JsonNode action, ActionExecution state) {
-        String pipelineName = action.path("configuration").path("PipelineName").asText(null);
+        String pipelineName = action.path("configuration").path("PipelineName").asString(null);
         ObjectNode request = mapper.createObjectNode().put("name", pipelineName);
         ObjectNode result = startPipelineExecution(request, execution.getRegion(), execution.getAccountId());
-        state.setExternalExecutionId(result.path("pipelineExecutionId").asText());
+        state.setExternalExecutionId(result.path("pipelineExecutionId").asString());
     }
 
     private void waitForApproval(CodePipelineExecution execution, JsonNode action,
@@ -2591,11 +2591,11 @@ public class CodePipelineService implements StoredResourceArns {
         state.setToken(UUID.randomUUID().toString());
         state.setSummary("Waiting for approval.");
         putExecution(execution);
-        String notificationArn = action.path("configuration").path("NotificationArn").asText(null);
+        String notificationArn = action.path("configuration").path("NotificationArn").asString(null);
         if (notificationArn != null && !notificationArn.isBlank()) {
             eventPublisher.approvalNeeded(execution, state, notificationArn,
-                    action.path("configuration").path("CustomData").asText(null),
-                    action.path("configuration").path("ExternalEntityLink").asText(null),
+                    action.path("configuration").path("CustomData").asString(null),
+                    action.path("configuration").path("ExternalEntityLink").asString(null),
                     now() + TimeUnit.DAYS.toSeconds(7));
         }
         while ("InProgress".equals(state.getStatus()) && !execution.isStopRequested()) {
@@ -2626,7 +2626,7 @@ public class CodePipelineService implements StoredResourceArns {
         ObjectNode stored = mapper.createObjectNode();
         stored.put("actionTypeKey", actionTypeId(
                 state.getCategory(), state.getOwner(), state.getProvider(),
-                action.path("actionTypeId").path("version").asText()));
+                action.path("actionTypeId").path("version").asString()));
         stored.put("thirdParty", "ThirdParty".equals(state.getOwner()));
         stored.put("nonce", nonce);
         stored.set("job", job);
@@ -2645,7 +2645,7 @@ public class CodePipelineService implements StoredResourceArns {
             }
             if ("Failed".equals(current.getStatus())) {
                 String message = current.getData().path("result").path("failureDetails").path("message")
-                        .asText("Custom action failed");
+                        .asString("Custom action failed");
                 if (execution.isStopRequested()) {
                     state.setStatus("Failed");
                     state.setSummary(message);
@@ -2746,7 +2746,7 @@ public class CodePipelineService implements StoredResourceArns {
         Map<String, TransitionState> transitions = pipeline.getTransitions() == null
                 ? new LinkedHashMap<>() : pipeline.getTransitions();
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
-            transitions.computeIfAbsent(stage.path("name").asText(), ignored -> enabledTransition());
+            transitions.computeIfAbsent(stage.path("name").asString(), ignored -> enabledTransition());
         }
         pipeline.setTransitions(transitions);
     }
@@ -2837,7 +2837,7 @@ public class CodePipelineService implements StoredResourceArns {
         if (declaration == null || !declaration.isObject()) {
             throw new AwsException("ValidationException", "pipeline must be an object", 400);
         }
-        String name = declaration.path("name").asText(null);
+        String name = declaration.path("name").asString(null);
         validatePipelineName(name);
         if (!declaration.hasNonNull("roleArn")) {
             throw new AwsException("ValidationException", "pipeline.roleArn is required", 400);
@@ -2858,8 +2858,8 @@ public class CodePipelineService implements StoredResourceArns {
                         "Each stage must have a name and at least one action", 400);
             }
         }
-        String mode = declaration.path("executionMode").asText(DEFAULT_EXECUTION_MODE);
-        String type = declaration.path("pipelineType").asText(DEFAULT_PIPELINE_TYPE);
+        String mode = declaration.path("executionMode").asString(DEFAULT_EXECUTION_MODE);
+        String type = declaration.path("pipelineType").asString(DEFAULT_PIPELINE_TYPE);
         if (!List.of("SUPERSEDED", "QUEUED", "PARALLEL").contains(mode)) {
             throw new AwsException("ValidationException", "Invalid executionMode: " + mode, 400);
         }
@@ -2870,7 +2870,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private JsonNode normalizeDeclaration(JsonNode declaration, int version) {
-        ObjectNode copy = declaration.deepCopy();
+        ObjectNode copy = (ObjectNode) declaration.deepCopy();
         if (!copy.hasNonNull("executionMode")) {
             copy.put("executionMode", DEFAULT_EXECUTION_MODE);
         }
@@ -2888,7 +2888,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private static void requireOnlyMembers(JsonNode node, String label, Set<String> allowed) {
-        node.fieldNames().forEachRemaining(field -> {
+        node.propertyNames().iterator().forEachRemaining(field -> {
             if (!allowed.contains(field)) {
                 throw new AwsException("ValidationException", "Unknown " + label + " member: " + field, 400);
             }
@@ -2897,7 +2897,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private JsonNode stageByName(CodePipelinePipeline pipeline, String stageName) {
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
-            if (stageName.equals(stage.path("name").asText())) {
+            if (stageName.equals(stage.path("name").asString())) {
                 return stage;
             }
         }
@@ -2907,7 +2907,7 @@ public class CodePipelineService implements StoredResourceArns {
     private int stageIndex(CodePipelinePipeline pipeline, String stageName) {
         JsonNode stages = pipeline.getDeclaration().path("stages");
         for (int i = 0; i < stages.size(); i++) {
-            if (stageName.equals(stages.get(i).path("name").asText())) {
+            if (stageName.equals(stages.get(i).path("name").asString())) {
                 return i;
             }
         }
@@ -2951,9 +2951,9 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void requireAction(CodePipelinePipeline pipeline, String stageName, String actionName) {
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
-            if (stageName.equals(stage.path("name").asText())) {
+            if (stageName.equals(stage.path("name").asString())) {
                 for (JsonNode action : stage.path("actions")) {
-                    if (actionName.equals(action.path("name").asText())) {
+                    if (actionName.equals(action.path("name").asString())) {
                         return;
                     }
                 }
@@ -3108,7 +3108,7 @@ public class CodePipelineService implements StoredResourceArns {
                         "Duplicate " + revisionType + " override for source action " + actionName, 400);
             }
             JsonNode action = sourceActionByName(pipeline, actionName);
-            String provider = action.path("actionTypeId").path("provider").asText();
+            String provider = action.path("actionTypeId").path("provider").asString();
             if (!"S3".equals(provider)) {
                 throw new AwsException("ValidationException",
                         "Source revision overrides are not supported for provider " + provider, 400);
@@ -3119,7 +3119,7 @@ public class CodePipelineService implements StoredResourceArns {
             }
             if ("S3_OBJECT_KEY".equals(revisionType)
                     && !Boolean.parseBoolean(action.path("configuration")
-                            .path("AllowOverrideForS3ObjectKey").asText("false"))) {
+                            .path("AllowOverrideForS3ObjectKey").asString("false"))) {
                 throw new AwsException("ValidationException",
                         "S3_OBJECT_KEY override requires AllowOverrideForS3ObjectKey=true", 400);
             }
@@ -3135,8 +3135,8 @@ public class CodePipelineService implements StoredResourceArns {
     private JsonNode sourceActionByName(CodePipelinePipeline pipeline, String actionName) {
         for (JsonNode stage : pipeline.getDeclaration().path("stages")) {
             for (JsonNode action : stage.path("actions")) {
-                if ("Source".equals(action.path("actionTypeId").path("category").asText())
-                        && actionName.equals(action.path("name").asText())) {
+                if ("Source".equals(action.path("actionTypeId").path("category").asString())
+                        && actionName.equals(action.path("name").asString())) {
                     return action;
                 }
             }
@@ -3147,7 +3147,7 @@ public class CodePipelineService implements StoredResourceArns {
     private String effectiveS3SourceKey(CodePipelineExecution execution, String actionName, JsonNode config) {
         String override = sourceRevisionOverride(execution, actionName, "S3_OBJECT_KEY");
         return override != null
-                ? override : config.path("S3ObjectKey").asText(config.path("ObjectKey").asText(null));
+                ? override : config.path("S3ObjectKey").asString(config.path("ObjectKey").asString(null));
     }
 
     private String sourceRevisionOverride(CodePipelineExecution execution, String actionName, String revisionType) {
@@ -3193,17 +3193,17 @@ public class CodePipelineService implements StoredResourceArns {
         Set<String> supplied = new HashSet<>();
         if (node != null && node.isArray()) {
             for (JsonNode variable : node) {
-                supplied.add(variable.path("name").asText());
+                supplied.add(variable.path("name").asString());
                 result.add(Map.of(
-                        "name", variable.path("name").asText(),
-                        "resolvedValue", variable.path("value").asText()));
+                        "name", variable.path("name").asString(),
+                        "resolvedValue", variable.path("value").asString()));
             }
         }
         if (declared != null && declared.isArray()) {
             for (JsonNode variable : declared) {
-                String name = variable.path("name").asText();
+                String name = variable.path("name").asString();
                 if (!supplied.contains(name) && variable.hasNonNull("defaultValue")) {
-                    result.add(Map.of("name", name, "resolvedValue", variable.path("defaultValue").asText()));
+                    result.add(Map.of("name", name, "resolvedValue", variable.path("defaultValue").asString()));
                 }
             }
         }
@@ -3214,7 +3214,7 @@ public class CodePipelineService implements StoredResourceArns {
         Map<String, String> tags = new LinkedHashMap<>();
         if (node != null && node.isArray()) {
             for (JsonNode tag : node) {
-                tags.put(tag.path("key").asText(), tag.path("value").asText(""));
+                tags.put(tag.path("key").asString(), tag.path("value").asString(""));
             }
         }
         return requireTagLimit(tags);
@@ -3237,7 +3237,7 @@ public class CodePipelineService implements StoredResourceArns {
         int start = 0;
         if (request.hasNonNull("nextToken")) {
             try {
-                start = Integer.parseInt(request.path("nextToken").asText());
+                start = Integer.parseInt(request.path("nextToken").asString());
             } catch (NumberFormatException e) {
                 throw new AwsException("InvalidNextTokenException", "Invalid nextToken", 400);
             }
@@ -3262,7 +3262,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private static String text(JsonNode request, String field) {
-        String value = request.path(field).asText(null);
+        String value = request.path(field).asString(null);
         if (value == null || value.isBlank()) {
             throw new AwsException("ValidationException", field + " is required", 400);
         }
@@ -3298,7 +3298,7 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private static String artifactBucket(JsonNode action) {
-        return action.path("configuration").path("BucketName").asText("codepipeline-artifacts");
+        return action.path("configuration").path("BucketName").asString("codepipeline-artifacts");
     }
 
     private static String runKey(CodePipelineExecution execution) {

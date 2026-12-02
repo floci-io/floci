@@ -1,10 +1,5 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -16,6 +11,11 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.marketplace.model.MarketplaceMeteringRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -103,7 +103,7 @@ public class MarketplaceMeteringService implements Resettable {
                 if (!prior.path("request").equals(request)) {
                     throw new AwsException("IdempotencyConflictException", "ClientToken is being used for multiple requests.", 400);
                 }
-                return mapper.createObjectNode().put("MeteringRecordId", prior.path("recordId").asText());
+                return mapper.createObjectNode().put("MeteringRecordId", prior.path("recordId").asString());
             }
         }
 
@@ -115,7 +115,7 @@ public class MarketplaceMeteringService implements Resettable {
                 throw new AwsException("DuplicateRequestException",
                         "A metering record already exists for this usage dimension and hour with a different quantity.", 400);
             }
-            return mapper.createObjectNode().put("MeteringRecordId", prior.path("recordId").asText());
+            return mapper.createObjectNode().put("MeteringRecordId", prior.path("recordId").asString());
         }
         String recordId = "mr-" + compactId();
         MarketplaceMeteringRecord meteringRecord = new MarketplaceMeteringRecord(
@@ -164,7 +164,7 @@ public class MarketplaceMeteringService implements Resettable {
             String status = "Success";
             String recordId;
             if (prior != null) {
-                recordId = prior.path("recordId").asText();
+                recordId = prior.path("recordId").asString();
                 if (prior.path("quantity").asInt() != quantity) {
                     status = "DuplicateRecord";
                 }
@@ -213,10 +213,10 @@ public class MarketplaceMeteringService implements Resettable {
 
     private synchronized ObjectNode resolveCustomer(JsonNode request, String region) {
         JsonNode tokenNode = request.get("RegistrationToken");
-        if (tokenNode == null || !tokenNode.isTextual() || tokenNode.asText().isEmpty()) {
+        if (tokenNode == null || !tokenNode.isString() || tokenNode.asString().isEmpty()) {
             throw new AwsException("InvalidTokenException", "RegistrationToken is required.", 400);
         }
-        String token = tokenNode.asText();
+        String token = tokenNode.asString();
         JsonNode existing = customerMappings.get(region + "/" + token).orElse(null);
         if (existing != null) {
             return (ObjectNode) existing.deepCopy();
@@ -240,12 +240,12 @@ public class MarketplaceMeteringService implements Resettable {
 
     private String localProductCode(String region) {
         for (JsonNode entity : entities.scan(key -> true)) {
-            if (entity.path("EntityType").asText().contains("Product")) {
+            if (entity.path("EntityType").asString().contains("Product")) {
                 JsonNode details = entity.path("DetailsDocument");
                 if (details.hasNonNull("ProductCode")) {
-                    return details.path("ProductCode").asText();
+                    return details.path("ProductCode").asString();
                 }
-                return entity.path("EntityId").asText();
+                return entity.path("EntityId").asString();
             }
         }
         return "local-product";
@@ -353,20 +353,20 @@ public class MarketplaceMeteringService implements Resettable {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("InvalidUsageDimensionException", field + " must be a string.", 400);
         }
-        return value.asText();
+        return value.asString();
     }
     private static String optionalValidationText(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static String optionalMeteringText(JsonNode node, String field, String errorCode) {
@@ -374,17 +374,17 @@ public class MarketplaceMeteringService implements Resettable {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual() || value.asText().isBlank()) {
+        if (!value.isString() || value.asString().isBlank()) {
             throw new AwsException(errorCode, field + " must be a non-empty string.", 400);
         }
-        return value.asText();
+        return value.asString();
     }
     private static String tagText(JsonNode node, String field, int min, int max) {
         JsonNode value = node == null ? null : node.get(field);
-        if (value == null || !value.isTextual() || value.asText().length() < min || value.asText().length() > max) {
+        if (value == null || !value.isString() || value.asString().length() < min || value.asString().length() > max) {
             throw new AwsException("InvalidTagException", field + " is invalid.", 400);
         }
-        return value.asText();
+        return value.asString();
     }
     private String accountId() { return context == null || context.getAccountId() == null ? "000000000000" : context.getAccountId(); }
     private static AwsException invalidProduct(String message) { return new AwsException("InvalidProductCodeException", message, 400); }

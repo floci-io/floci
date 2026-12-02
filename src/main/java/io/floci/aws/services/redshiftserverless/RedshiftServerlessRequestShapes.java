@@ -1,8 +1,9 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -28,7 +29,7 @@ final class RedshiftServerlessRequestShapes {
 
     static final String RESOURCE_NAME = "aws/redshift-serverless-request-shapes.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     /**
      * Skipped because only ListUsageLimits answers InvalidPaginationException for out-of-range
@@ -70,7 +71,7 @@ final class RedshiftServerlessRequestShapes {
                 throw ServerlessSupport.validation(path + name + " is required.");
             }
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = value.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = value.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             String memberShape = shape.members().get(field.getKey());
@@ -89,8 +90,8 @@ final class RedshiftServerlessRequestShapes {
             }
             case "list" -> checkList(model, shape, value, path);
             case "string" -> {
-                if (value.isTextual()) {
-                    checkString(shape, value.textValue(), path);
+                if (value.isString()) {
+                    checkString(shape, value.stringValue(), path);
                 }
             }
             case "integer", "long" -> {
@@ -143,22 +144,22 @@ final class RedshiftServerlessRequestShapes {
 
     static Model parse(JsonNode root) {
         Map<String, String> operations = new HashMap<>();
-        root.path("operations").fields().forEachRemaining(op -> operations.put(op.getKey(), op.getValue().asText()));
+        root.path("operations").properties().iterator().forEachRemaining(op -> operations.put(op.getKey(), op.getValue().asString()));
         Map<String, Shape> shapes = new HashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> entries = root.path("shapes").fields();
+        Iterator<Map.Entry<String, JsonNode>> entries = root.path("shapes").properties().iterator();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             JsonNode node = entry.getValue();
             Map<String, String> members = new LinkedHashMap<>();
-            node.path("members").fields().forEachRemaining(m -> members.put(m.getKey(), m.getValue().asText()));
+            node.path("members").properties().iterator().forEachRemaining(m -> members.put(m.getKey(), m.getValue().asString()));
             shapes.put(entry.getKey(), new Shape(
-                    node.path("type").asText(),
+                    node.path("type").asString(),
                     members,
                     strings(node.path("required")),
-                    node.hasNonNull("member") ? node.get("member").asText() : null,
+                    node.hasNonNull("member") ? node.get("member").asString() : null,
                     node.hasNonNull("min") ? node.get("min").asLong() : null,
                     node.hasNonNull("max") ? node.get("max").asLong() : null,
-                    node.hasNonNull("pattern") ? Pattern.compile(node.get("pattern").asText()) : null,
+                    node.hasNonNull("pattern") ? Pattern.compile(node.get("pattern").asString()) : null,
                     node.has("enum") ? strings(node.get("enum")) : null));
         }
         return new Model(operations, shapes);
@@ -166,7 +167,7 @@ final class RedshiftServerlessRequestShapes {
 
     private static List<String> strings(JsonNode array) {
         List<String> values = new ArrayList<>();
-        array.forEach(element -> values.add(element.asText()));
+        array.forEach(element -> values.add(element.asString()));
         return values;
     }
 }

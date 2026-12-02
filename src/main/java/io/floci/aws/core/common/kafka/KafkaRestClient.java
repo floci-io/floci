@@ -1,12 +1,14 @@
 package io.floci.aws.core.common.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonExceptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -70,8 +72,8 @@ public class KafkaRestClient {
         // Karapace returns base_uri as a path relative to the proxy root, not an absolute URL,
         // unlike the Confluent REST Proxy reference spec; resolve() handles both correctly.
         return new KafkaConsumerHandle(
-                response.path("instance_id").asText(),
-                restBaseUri.resolve(response.path("base_uri").asText()));
+                response.path("instance_id").asString(),
+                restBaseUri.resolve(response.path("base_uri").asString()));
     }
 
     public void subscribe(KafkaConsumerHandle consumer, List<String> topics) {
@@ -145,7 +147,7 @@ public class KafkaRestClient {
             }
             JsonNode errorCode = root.path("error_code");
             return errorCode.isIntegralNumber() && errorCode.asInt() == ERROR_CODE_TOPIC_NOT_FOUND;
-        } catch (IOException ignored) {
+        } catch (JacksonException ignored) {
             // Non-JSON 404 body (e.g. wrong base path or reverse proxy page) is not a Karapace topic-not-found error.
             return false;
         }
@@ -240,11 +242,11 @@ public class KafkaRestClient {
         List<KafkaHeaderDto> headers = new ArrayList<>();
         for (JsonNode headerNode : node.path("headers")) {
             headers.add(new KafkaHeaderDto(
-                    headerNode.path("name").asText(),
+                    headerNode.path("name").asString(),
                     base64Decode(headerNode.path("value"))));
         }
         return new KafkaRecordDto(
-                node.path("topic").asText(),
+                node.path("topic").asString(),
                 node.path("partition").asInt(),
                 node.path("offset").asLong(),
                 node.path("timestamp").asLong(0),
@@ -258,7 +260,7 @@ public class KafkaRestClient {
         if (value == null || value.isNull() || value.isMissingNode()) {
             return null;
         }
-        return Base64.getDecoder().decode(value.asText());
+        return Base64.getDecoder().decode(value.asString());
     }
 
     private URI instanceUri(KafkaConsumerHandle consumer, String segment) {
@@ -288,9 +290,9 @@ public class KafkaRestClient {
                         new String(response.body(), StandardCharsets.UTF_8));
             }
             return response.body().length == 0 ? NullNode.getInstance() : objectMapper.readTree(response.body());
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new UncheckedIOException(
-                    "Kafka REST Proxy " + method + " " + uri + " failed: " + e.getMessage(), e);
+                    "Kafka REST Proxy " + method + " " + uri + " failed: " + e.getMessage(), JacksonExceptions.asIOException(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted calling Kafka REST Proxy " + method + " " + uri, e);

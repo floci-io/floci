@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -11,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -172,12 +172,12 @@ class SamTransformIntegrationTest {
         .then()
             .statusCode(200)
             .extract().path("Policy");
-        JsonNode statements = new ObjectMapper().readTree(policyJson).path("Statement");
+        JsonNode statements = new JsonMapper().readTree(policyJson).path("Statement");
         assertEquals(1, statements.size());
         JsonNode statement = statements.get(0);
-        assertEquals("lambda:InvokeFunction", statement.path("Action").asText());
-        assertEquals("events.amazonaws.com", statement.path("Principal").path("Service").asText());
-        assertEquals(functionArn + ":live", statement.path("Resource").asText());
+        assertEquals("lambda:InvokeFunction", statement.path("Action").asString());
+        assertEquals("events.amazonaws.com", statement.path("Principal").path("Service").asString());
+        assertEquals(functionArn + ":live", statement.path("Resource").asString());
     }
 
     @Test

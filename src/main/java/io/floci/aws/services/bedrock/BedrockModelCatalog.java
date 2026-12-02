@@ -1,10 +1,9 @@
 package io.floci.aws.services.bedrock;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.VendoredResources;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -89,7 +88,7 @@ final class BedrockModelCatalog {
 
     private static Catalog load() {
         return VendoredResources.read(CATALOG_RESOURCE_NAME, "Bedrock model catalog",
-                in -> new ObjectMapper(new YAMLFactory()).readValue(in, Catalog.class));
+                in -> new YAMLMapper().readValue(in, Catalog.class));
     }
 
     @RegisterForReflection

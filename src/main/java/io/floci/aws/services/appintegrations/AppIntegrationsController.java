@@ -1,9 +1,5 @@
 package io.floci.aws.services.appintegrations;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appintegrations.model.DataIntegration;
@@ -22,6 +18,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -252,13 +252,13 @@ public class AppIntegrationsController {
         if (value == null || value.isNull()) {
             return Optional.empty();
         }
-        return Optional.of(value.asText());
+        return Optional.of(value.asString());
     }
 
     private Map<String, String> parseTags(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }

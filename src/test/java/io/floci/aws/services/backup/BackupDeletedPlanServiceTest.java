@@ -1,6 +1,5 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -202,7 +202,7 @@ class BackupDeletedPlanServiceTest {
     }
 
     private static BackupService service(StorageFactory storage, EmulatorConfig config) {
-        return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), new ObjectMapper(),
+        return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), new JsonMapper(),
                 mock(SnsService.class));
     }
 }

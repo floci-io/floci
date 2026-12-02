@@ -1,6 +1,5 @@
 package io.floci.aws.services.rds.integration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -98,7 +98,7 @@ class RdsIntegrationLoaderTest {
 
     private RdsIntegrationLoader loader(boolean mock) {
         return new RdsIntegrationLoader(integrations, new RdsIntegrationSource(rdsService, containers,
-                new ObjectMapper()), replicator, writer, mock, Runnable::run, 2, Duration.ZERO);
+                new JsonMapper()), replicator, writer, mock, Runnable::run, 2, Duration.ZERO);
     }
 
     private void walLevel(String level) {

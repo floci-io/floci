@@ -1,7 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -12,6 +10,9 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -64,7 +65,7 @@ class LambdaServicePersistenceTest {
 
         LambdaService reloaded = serviceWithStorage(store, storage);
         LambdaFunction fn = reloaded.getFunction(REGION, "durable-fn");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         LambdaFunction copy = mapper.readValue(mapper.writeValueAsString(fn), LambdaFunction.class);
         for (LambdaFunction function : List.of(fn, copy)) {
             assertTrue(function.isDurable());

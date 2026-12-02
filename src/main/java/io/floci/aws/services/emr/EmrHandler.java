@@ -1,10 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
@@ -30,6 +25,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -341,7 +341,7 @@ public class EmrHandler {
     private static void checkPlacementGroups(JsonNode configs, EmrCluster cluster) {
         List<String> roles = new ArrayList<>();
         for (JsonNode config : configs) {
-            String role = config.path("InstanceRole").asText();
+            String role = config.path("InstanceRole").asString();
             if (roles.contains(role)) {
                 throw new AwsException("ValidationException", "Placement group supports single placement strategy "
                         + "for an instance role. Found multiple strategy for the following instance role: " + role,
@@ -350,12 +350,12 @@ public class EmrHandler {
             roles.add(role);
         }
         for (JsonNode config : configs) {
-            String role = config.path("InstanceRole").asText();
+            String role = config.path("InstanceRole").asString();
             if (!PRIMARY_ROLE.equals(role)) {
                 throw new AwsException("ValidationException",
                         "Placement groups are supported only for the MASTER instance role, not " + role + ".", 400);
             }
-            String strategy = config.path("PlacementStrategy").asText("SPREAD");
+            String strategy = config.path("PlacementStrategy").asString("SPREAD");
             if (!"SPREAD".equals(strategy) && !"NONE".equals(strategy)) {
                 throw new AwsException("ValidationException", "The MASTER instance role supports only the SPREAD "
                         + "or NONE placement strategy, not " + strategy + ".", 400);
@@ -589,10 +589,10 @@ public class EmrHandler {
         if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw malformed(member + " must be a string");
         }
-        return value.asText();
+        return value.asString();
     }
 
     // EC2InstanceIdsToTerminate, a list of strings in the model; another JSON type is refused as string() refuses one.
@@ -603,10 +603,10 @@ public class EmrHandler {
         List<String> ids = new ArrayList<>();
         if (value.isArray()) {
             for (JsonNode id : value) {
-                if (!id.isTextual()) {
+                if (!id.isString()) {
                     throw malformed("EC2InstanceIdsToTerminate must be a list of strings");
                 }
-                ids.add(id.asText());
+                ids.add(id.asString());
             }
             return ids;
         }
@@ -665,7 +665,7 @@ public class EmrHandler {
                     field.forEach(types -> strings(types, path + ".LogTypes"));
                 } else if ("LogTypeUploadPolicy".equals(entry.getKey())) {
                     stringMap(field, path + ".LogTypeUploadPolicy");
-                } else if (!field.isTextual()) {
+                } else if (!field.isString()) {
                     throw malformed(path + "." + entry.getKey() + " must be a string");
                 }
             });
@@ -689,10 +689,10 @@ public class EmrHandler {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode element : value) {
-            if (!element.isTextual()) {
+            if (!element.isString()) {
                 throw malformed(member + " must be a list of strings");
             }
-            values.add(element.asText());
+            values.add(element.asString());
         }
         return values;
     }
@@ -719,7 +719,7 @@ public class EmrHandler {
                 throw malformed(member + " must be a list of configurations");
             }
             JsonNode classification = configuration.path("Classification");
-            if (!classification.isMissingNode() && !classification.isNull() && !classification.isTextual()) {
+            if (!classification.isMissingNode() && !classification.isNull() && !classification.isString()) {
                 throw malformed(member + "'s Classification must be a string");
             }
             JsonNode properties = configuration.path("Properties");
@@ -728,7 +728,7 @@ public class EmrHandler {
                     throw malformed(member + "'s Properties must be a map of strings");
                 }
                 properties.forEach(property -> {
-                    if (!property.isTextual()) {
+                    if (!property.isString()) {
                         throw malformed(member + "'s Properties must be a map of strings");
                     }
                 });
@@ -1059,10 +1059,10 @@ public class EmrHandler {
         requireStructure(value, member);
         Map<String, String> values = new LinkedHashMap<>();
         value.properties().forEach(entry -> {
-            if (!entry.getValue().isTextual()) {
+            if (!entry.getValue().isString()) {
                 throw malformed(member + " must be a map of strings");
             }
-            values.put(entry.getKey(), entry.getValue().asText());
+            values.put(entry.getKey(), entry.getValue().asString());
         });
         return values;
     }
@@ -1415,8 +1415,8 @@ public class EmrHandler {
     private Response handleListReleaseLabels(JsonNode request) {
         JsonNode filters = request.path("Filters");
         PaginatedResult<String> page = service.listReleaseLabels(
-                filters.path("Prefix").asText(null), filters.path("Application").asText(null),
-                request.path("NextToken").asText(null), intOrNull(request.path("MaxResults")));
+                filters.path("Prefix").asString(null), filters.path("Application").asString(null),
+                request.path("NextToken").asString(null), intOrNull(request.path("MaxResults")));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode labels = response.putArray("ReleaseLabels");
         page.items().forEach(labels::add);
@@ -1428,7 +1428,7 @@ public class EmrHandler {
 
     private Response handleDescribeReleaseLabel(JsonNode request) {
         // MaxResults and NextToken are "reserved for future use" and AWS answers every application.
-        EmrReleaseCatalog.Release release = service.describeReleaseLabel(request.path("ReleaseLabel").asText(null));
+        EmrReleaseCatalog.Release release = service.describeReleaseLabel(request.path("ReleaseLabel").asString(null));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ReleaseLabel", release.label());
         ArrayNode apps = response.putArray("Applications");
@@ -1442,7 +1442,7 @@ public class EmrHandler {
 
     private Response handleListSupportedInstanceTypes(JsonNode request) {
         PaginatedResult<EmrReleaseCatalog.InstanceType> page = service.listSupportedInstanceTypes(
-                request.path("ReleaseLabel").asText(null), request.path("Marker").asText(null));
+                request.path("ReleaseLabel").asString(null), request.path("Marker").asString(null));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode types = response.putArray("SupportedInstanceTypes");
         for (EmrReleaseCatalog.InstanceType t : page.items()) {
@@ -1523,10 +1523,10 @@ public class EmrHandler {
                 JsonNode configurations = g.path("Configurations");
                 JsonNode shrink = g.path("ShrinkPolicy");
                 modifications.add(new EmrService.InstanceGroupModification(
-                        g.path("InstanceGroupId").asText(null),
+                        g.path("InstanceGroupId").asString(null),
                         count.isMissingNode() || count.isNull() ? null : count.asInt(),
                         configurations.isArray() ? configurations.toString() : null,
-                        g.path("ReconfigurationType").asText(null), instanceIds(g.path("EC2InstanceIdsToTerminate")),
+                        g.path("ReconfigurationType").asString(null), instanceIds(g.path("EC2InstanceIdsToTerminate")),
                         shrink.isObject() ? shrink : null));
             }
         }
@@ -1536,7 +1536,7 @@ public class EmrHandler {
 
     private Response handleModifyInstanceFleet(JsonNode request) {
         JsonNode fleet = request.path("InstanceFleet");
-        service.modifyInstanceFleet(text(request, "ClusterId"), fleet.path("InstanceFleetId").asText(null),
+        service.modifyInstanceFleet(text(request, "ClusterId"), fleet.path("InstanceFleetId").asString(null),
                 instanceFleetModificationFrom(fleet));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -1581,9 +1581,9 @@ public class EmrHandler {
         try {
             for (JsonNode action : objectMapper.readTree(raw)) {
                 ObjectNode command = arr.addObject();
-                command.put("Name", action.path("Name").asText());
+                command.put("Name", action.path("Name").asString());
                 JsonNode script = action.path("ScriptBootstrapAction");
-                command.put("ScriptPath", script.path("Path").asText());
+                command.put("ScriptPath", script.path("Path").asString());
                 ArrayNode args = command.putArray("Args");
                 script.path("Args").forEach(args::add);
             }
@@ -1930,11 +1930,11 @@ public class EmrHandler {
         }
         for (JsonNode config : configs) {
             ObjectNode specification = specifications.addObject();
-            specification.put("InstanceType", config.path("InstanceType").asText(null));
+            specification.put("InstanceType", config.path("InstanceType").asString(null));
             specification.put("WeightedCapacity", config.path("WeightedCapacity").asInt(1));
             boolean bidPrice = config.hasNonNull("BidPrice");
             if (bidPrice) {
-                specification.put("BidPrice", config.path("BidPrice").asText());
+                specification.put("BidPrice", config.path("BidPrice").asString());
             }
             if (config.hasNonNull("BidPriceAsPercentageOfOnDemandPrice")) {
                 specification.put("BidPriceAsPercentageOfOnDemandPrice",
@@ -1954,7 +1954,7 @@ public class EmrHandler {
                 specification.put("EbsOptimized", ebs.path("EbsOptimized").asBoolean());
             }
             if (config.hasNonNull("CustomAmiId")) {
-                specification.put("CustomAmiId", config.path("CustomAmiId").asText());
+                specification.put("CustomAmiId", config.path("CustomAmiId").asString());
             }
             if (config.hasNonNull("Priority")) {
                 specification.put("Priority", config.path("Priority").asDouble());
@@ -1999,7 +1999,7 @@ public class EmrHandler {
         if (!devices.isEmpty()) {
             ArrayNode volumes = node.putArray("EbsVolumes");
             for (int device = 0; device < devices.size(); device++) {
-                volumes.addObject().put("Device", devices.get(device).path("Device").asText())
+                volumes.addObject().put("Device", devices.get(device).path("Device").asString())
                         .put("VolumeId", EmrService.ebsVolumeId(cluster.getId(), index, device));
             }
         }
@@ -2024,7 +2024,7 @@ public class EmrHandler {
                 if (set.fleetId().equals(fleet.getId())) {
                     JsonNode configs = readRawArray(fleet.getInstanceTypeConfigs());
                     for (JsonNode config : configs == null ? objectMapper.createArrayNode() : configs) {
-                        if (config.path("InstanceType").asText("").equals(set.instanceType())) {
+                        if (config.path("InstanceType").asString("").equals(set.instanceType())) {
                             return config.path("EbsConfiguration");
                         }
                     }
@@ -2054,22 +2054,22 @@ public class EmrHandler {
         }
         for (JsonNode s : stepsNode) {
             EmrStep step = new EmrStep();
-            step.setName(s.path("Name").asText(null));
-            step.setActionOnFailure(s.path("ActionOnFailure").asText(null));
+            step.setName(s.path("Name").asString(null));
+            step.setActionOnFailure(s.path("ActionOnFailure").asString(null));
             step.setExecutionRoleArn(executionRoleArn);
             JsonNode jar = s.path("HadoopJarStep");
-            step.setJar(jar.path("Jar").asText(null));
-            step.setMainClass(jar.path("MainClass").asText(null));
+            step.setJar(jar.path("Jar").asString(null));
+            step.setMainClass(jar.path("MainClass").asString(null));
             step.setArgs(stringList(jar.path("Args")));
             JsonNode props = jar.path("Properties");
             if (props.isArray()) {
                 Map<String, String> map = new LinkedHashMap<>();
-                props.forEach(p -> map.put(p.path("Key").asText(), p.path("Value").asText()));
+                props.forEach(p -> map.put(p.path("Key").asString(), p.path("Value").asString()));
                 step.setProperties(map);
             }
             JsonNode s3Logs = s.path("StepMonitoringConfiguration").path("S3MonitoringConfiguration");
-            step.setLogUri(s3Logs.path("LogUri").asText(null));
-            step.setEncryptionKeyArn(s3Logs.path("EncryptionKeyArn").asText(null));
+            step.setLogUri(s3Logs.path("LogUri").asString(null));
+            step.setEncryptionKeyArn(s3Logs.path("EncryptionKeyArn").asString(null));
             steps.add(step);
         }
         return steps;
@@ -2082,11 +2082,11 @@ public class EmrHandler {
         }
         for (JsonNode g : groupsNode) {
             EmrInstanceGroup group = new EmrInstanceGroup();
-            group.setName(g.path("Name").asText(null));
-            group.setInstanceGroupType(g.path("InstanceRole").asText(null));
-            group.setInstanceType(g.path("InstanceType").asText(null));
-            group.setMarket(g.path("Market").asText(null));
-            group.setBidPrice(g.path("BidPrice").asText(null));
+            group.setName(g.path("Name").asString(null));
+            group.setInstanceGroupType(g.path("InstanceRole").asString(null));
+            group.setInstanceType(g.path("InstanceType").asString(null));
+            group.setMarket(g.path("Market").asString(null));
+            group.setBidPrice(g.path("BidPrice").asString(null));
             group.setRequestedInstanceCount(g.path("InstanceCount").asInt(0));
             // Kept as given, an empty list included, so creation reads back like ModifyInstanceGroups.
             JsonNode configurations = g.path("Configurations");
@@ -2101,7 +2101,7 @@ public class EmrHandler {
                 requireEbsVolumeLimit(ebs);
                 group.setEbsConfiguration(ebs.toString());
             }
-            group.setCustomAmiId(g.path("CustomAmiId").asText(null));
+            group.setCustomAmiId(g.path("CustomAmiId").asString(null));
             groups.add(group);
         }
         return groups;
@@ -2120,14 +2120,14 @@ public class EmrHandler {
      */
     static List<EmrInstanceGroup> uniformInstanceGroups(JsonNode instances) {
         List<EmrInstanceGroup> groups = new ArrayList<>();
-        String masterType = instances.path("MasterInstanceType").asText(null);
+        String masterType = instances.path("MasterInstanceType").asString(null);
         if (masterType == null) {
             return groups;
         }
         groups.add(uniformInstanceGroup(UNIFORM_MASTER_GROUP, "MASTER", masterType, 1));
         int count = instances.path("InstanceCount").asInt(1);
         if (count > 1) {
-            String coreType = instances.path("SlaveInstanceType").asText(null);
+            String coreType = instances.path("SlaveInstanceType").asString(null);
             if (coreType == null || coreType.isBlank()) {
                 throw new AwsException("ValidationException", NO_CORE_INSTANCE_TYPE, 400);
             }
@@ -2192,8 +2192,8 @@ public class EmrHandler {
      */
     private EmrInstanceFleet parseInstanceFleet(JsonNode f, String path, List<String> violations) {
         EmrInstanceFleet fleet = new EmrInstanceFleet();
-        fleet.setName(f.path("Name").asText(null));
-        fleet.setInstanceFleetType(f.path("InstanceFleetType").asText(null));
+        fleet.setName(f.path("Name").asString(null));
+        fleet.setInstanceFleetType(f.path("InstanceFleetType").asString(null));
         if (fleet.getInstanceFleetType() == null) {
             violations.add(SmithyValidationErrors.notNull(path + ".instanceFleetType"));
         }
@@ -2215,7 +2215,7 @@ public class EmrHandler {
         List<String> instanceTypes = new ArrayList<>();
         int position = 1;
         for (JsonNode config : configs) {
-            String instanceType = config.path("InstanceType").asText(null);
+            String instanceType = config.path("InstanceType").asString(null);
             if (instanceType == null) {
                 violations.add(SmithyValidationErrors.notNull(
                         path + ".instanceTypeConfigs." + position + ".member.instanceType"));
@@ -2261,7 +2261,7 @@ public class EmrHandler {
             throw new AwsException("ValidationException",
                     "Ec2SubnetIds and Placement.AvailabilityZones cannot be specified together.", 400);
         }
-        String zone = placement.path("AvailabilityZone").asText("");
+        String zone = placement.path("AvailabilityZone").asString("");
         if (zone.isEmpty() && !zones.isEmpty()) {
             zone = zones.getFirst();
         }
@@ -2288,8 +2288,8 @@ public class EmrHandler {
 
     private void copyText(JsonNode src, String srcField, ObjectNode dst, String dstField) {
         JsonNode v = src.path(srcField);
-        if (!v.isMissingNode() && !v.isNull() && !v.asText().isEmpty()) {
-            dst.put(dstField, v.asText());
+        if (!v.isMissingNode() && !v.isNull() && !v.asString().isEmpty()) {
+            dst.put(dstField, v.asString());
         }
     }
 
@@ -2297,9 +2297,9 @@ public class EmrHandler {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                String key = tag.path("Key").asText(null);
+                String key = tag.path("Key").asString(null);
                 if (key != null) {
-                    tags.put(key, tag.path("Value").asText(null));
+                    tags.put(key, tag.path("Value").asString(null));
                 }
             }
         }
@@ -2309,7 +2309,7 @@ public class EmrHandler {
     private List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> values.add(v.asText()));
+            node.forEach(v -> values.add(v.asString()));
         }
         return values;
     }
@@ -2335,7 +2335,7 @@ public class EmrHandler {
 
     private String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText(null);
+        return node.isMissingNode() || node.isNull() ? null : node.asString(null);
     }
 
     private String rawArray(JsonNode node) {
@@ -2350,7 +2350,7 @@ public class EmrHandler {
         try {
             JsonNode node = objectMapper.readTree(rawJson);
             return node.isArray() ? node : null;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv(e, "Failed to parse stored JSON array; ignored. Value: {0}", rawJson);
             return null;
         }
@@ -2364,7 +2364,7 @@ public class EmrHandler {
         try {
             JsonNode node = objectMapper.readTree(rawJson);
             return node.isObject() ? node : null;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv(e, "Failed to parse stored JSON object; ignored. Value: {0}", rawJson);
             return null;
         }

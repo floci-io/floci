@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -10,6 +9,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -35,7 +35,7 @@ class WebSocketIntegrationInvokerTemplateTest {
 
     @BeforeEach
     void setUp() {
-        invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), new ObjectMapper(),
+        invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), new JsonMapper(),
                 vtlEngine);
         when(vtlEngine.evaluate(any(), any()))
                 .thenReturn(new VtlTemplateEngine.EvaluateResult("rendered", null, Map.of()));

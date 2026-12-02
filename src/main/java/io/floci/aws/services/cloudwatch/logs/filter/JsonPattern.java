@@ -1,10 +1,9 @@
 package io.floci.aws.services.cloudwatch.logs.filter;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -18,8 +17,7 @@ import java.util.Map;
  */
 final class JsonPattern extends FilterPattern {
 
-    private static final ObjectReader JSON = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+    private static final ObjectReader JSON = new JsonMapper()
             .readerFor(JsonNode.class);
 
     /** AWS's quota on wildcard selectors in one filter pattern. */
@@ -110,7 +108,7 @@ final class JsonPattern extends FilterPattern {
         JsonNode root;
         try {
             root = message == null ? null : JSON.readValue(message);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return FilterMatch.NONE;
         }
         if (root == null || !root.isObject() || !condition.test(root)) {

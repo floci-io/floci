@@ -1,7 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -11,6 +9,9 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,7 @@ class AslExecutorNestedQueryLanguageTest {
     private static final String ITEMS_INPUT = "{\"items\":[{\"n\":1},{\"n\":2}]}";
     private static final String DOUBLED_ITEMS = "[{\"doubled\":1},{\"doubled\":2}]";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private AslExecutor executor;
 
     @Inject
@@ -172,7 +173,7 @@ class AslExecutorNestedQueryLanguageTest {
             assertEquals(objectMapper.readTree(expectedJson),
                     objectMapper.readTree(execution.getOutput()),
                     "cause: " + execution.getCause());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AssertionError("execution output is not JSON: " + execution.getOutput()
                     + ", cause: " + execution.getCause(), e);
         }

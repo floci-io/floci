@@ -1,8 +1,5 @@
 package io.floci.aws.services.ecs.exec;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -16,6 +13,9 @@ import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -123,7 +123,7 @@ public class EcsExecChannelHandler implements DataChannelHandler {
             String token;
             try {
                 JsonNode node = objectMapper.readTree(message);
-                token = node.path("TokenValue").asText(null);
+                token = node.path("TokenValue").asString(null);
             } catch (Exception e) {
                 LOG.debugv("ECS Exec channel {0} sent an unreadable opening frame: {1}",
                         sessionId, e.getMessage());

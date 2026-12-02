@@ -1,8 +1,9 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,7 +27,7 @@ public final class S3BucketSubresources {
 
     static final String RESOURCE_NAME = "aws/rest-routes.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String BUCKET_ROUTE = "/{Bucket}?";
 
     private static final class Holder {
@@ -66,8 +67,8 @@ public final class S3BucketSubresources {
         }
         Map<String, Map<String, TreeSet<String>>> found = new TreeMap<>();
         model.properties().forEach(operation -> {
-            String method = operation.getValue().path("method").asText("");
-            String requestUri = operation.getValue().path("requestUri").asText("");
+            String method = operation.getValue().path("method").asString("");
+            String requestUri = operation.getValue().path("requestUri").asString("");
             if (method.isEmpty() || !requestUri.startsWith("/")) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives s3 " + operation.getKey()
                         + " no HTTP method or no request URI");

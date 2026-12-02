@@ -1,8 +1,5 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -35,6 +32,9 @@ import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -1538,7 +1538,7 @@ public class LambdaWebService implements Resettable {
     /** A null Effect or Principal, or an Effect with whitespace, fails before any other statement is checked. */
     private static void requireReadable(JsonNode statement) {
         JsonNode effect = statement.path("Effect");
-        boolean spaced = effect.isTextual() && effect.textValue().chars().anyMatch(Character::isWhitespace);
+        boolean spaced = effect.isString() && effect.stringValue().chars().anyMatch(Character::isWhitespace);
         if (spaced || effect.isNull() || statement.path("Principal").isNull()) {
             throw policySyntax();
         }
@@ -1547,24 +1547,24 @@ public class LambdaWebService implements Resettable {
     /** The principal's shape, then the effect, then the statement's keys, whatever order its members come in. */
     private static void validateStatement(JsonNode statement) {
         JsonNode principal = statement.path("Principal");
-        if (!principal.isMissingNode() && !principal.isObject() && !"*".equals(principal.textValue())) {
+        if (!principal.isMissingNode() && !principal.isObject() && !"*".equals(principal.stringValue())) {
             throw syntaxPosition();
         }
-        Iterator<String> principalKeys = principal.fieldNames();
+        Iterator<String> principalKeys = principal.propertyNames().iterator();
         while (principalKeys.hasNext()) {
             if (!PRINCIPAL_KEYS.contains(principalKeys.next())) {
                 throw syntaxPosition();
             }
         }
         JsonNode effect = statement.path("Effect");
-        if (!effect.isMissingNode() && !effect.isTextual()) {
+        if (!effect.isMissingNode() && !effect.isString()) {
             throw syntaxPosition();
         }
-        if (effect.isTextual() && !effect.textValue().equalsIgnoreCase("Allow")
-                && !effect.textValue().equalsIgnoreCase("Deny")) {
-            throw new AwsException("ValidationException", "Invalid effect: " + effect.textValue(), 400);
+        if (effect.isString() && !effect.stringValue().equalsIgnoreCase("Allow")
+                && !effect.stringValue().equalsIgnoreCase("Deny")) {
+            throw new AwsException("ValidationException", "Invalid effect: " + effect.stringValue(), 400);
         }
-        Iterator<String> keys = statement.fieldNames();
+        Iterator<String> keys = statement.propertyNames().iterator();
         while (keys.hasNext()) {
             if (!STATEMENT_KEYS.contains(keys.next())) {
                 throw syntaxPosition();
@@ -1581,7 +1581,7 @@ public class LambdaWebService implements Resettable {
     /** Only an AWS ARN may carry a slash. An empty list is left to {@link #requirePrincipal}. */
     private static void validatePrincipalValues(JsonNode statement) {
         for (String member : List.of("Principal", "NotPrincipal")) {
-            Iterator<Map.Entry<String, JsonNode>> fields = statement.path(member).fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = statement.path(member).properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 if (field.getValue().isArray() && field.getValue().isEmpty()) {
@@ -1653,7 +1653,7 @@ public class LambdaWebService implements Resettable {
     }
 
     private static void requireNotPublic(JsonNode statement) {
-        if (statement.path("Effect").asText().equalsIgnoreCase("Allow") && isPublicPrincipal(statement.get("Principal"))
+        if (statement.path("Effect").asString().equalsIgnoreCase("Allow") && isPublicPrincipal(statement.get("Principal"))
                 && !hasTrustedCondition(statement.path("Condition"))) {
             throw new AwsException("ValidationException", "Lambda blocked the creation of this policy"
                     + " because it would grant public access to your function.", 400);
@@ -1665,18 +1665,18 @@ public class LambdaWebService implements Resettable {
         if (node == null || node.isNull()) {
             throw policySyntax();
         }
-        if (node.isTextual()) {
-            return List.of(node.textValue());
+        if (node.isString()) {
+            return List.of(node.stringValue());
         }
         if (!node.isArray()) {
             throw policySyntax();
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : node) {
-            if (!item.isTextual()) {
+            if (!item.isString()) {
                 throw policySyntax();
             }
-            values.add(item.textValue());
+            values.add(item.stringValue());
         }
         if (values.isEmpty()) {
             throw policySyntax();
@@ -1689,8 +1689,8 @@ public class LambdaWebService implements Resettable {
      * neither is a Federated list that holds "*".
      */
     private static boolean isPublicPrincipal(JsonNode principal) {
-        if (principal.isTextual()) {
-            return "*".equals(principal.textValue());
+        if (principal.isString()) {
+            return "*".equals(principal.stringValue());
         }
         JsonNode aws = principal.get("AWS");
         JsonNode federated = principal.get("Federated");
@@ -1702,14 +1702,14 @@ public class LambdaWebService implements Resettable {
         if (!condition.isObject()) {
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> operators = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> operators = condition.properties().iterator();
         while (operators.hasNext()) {
             Map.Entry<String, JsonNode> operator = operators.next();
             if (!PINNING_OPERATORS.contains(operator.getKey())) {
                 continue;
             }
             boolean pattern = operator.getKey().endsWith("Like") || "ArnEquals".equals(operator.getKey());
-            Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().fields();
+            Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
                 if (TRUSTED_CONDITION_KEYS.contains(key.getKey()) && (!pattern || pinned(key.getKey(), key.getValue()))) {
@@ -1724,9 +1724,9 @@ public class LambdaWebService implements Resettable {
     private static boolean pinned(String key, JsonNode values) {
         List<String> each = new ArrayList<>();
         if (values.isArray()) {
-            values.forEach(value -> each.add(value.asText()));
+            values.forEach(value -> each.add(value.asString()));
         } else {
-            each.add(values.asText());
+            each.add(values.asString());
         }
         for (String value : each) {
             boolean pins = ARN_CONDITION_KEYS.contains(key)

@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -13,7 +11,6 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.Router;
@@ -27,6 +24,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -598,7 +597,7 @@ public class WebSocketHandler {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
-                        String responseBody = responseJson.get("body").asText();
+                        String responseBody = responseJson.get("body").asString();
                         safeWriteTextMessage(ws, responseBody, finalConnectionId);
                     } else {
                         // If no "body" field, send the entire body as-is

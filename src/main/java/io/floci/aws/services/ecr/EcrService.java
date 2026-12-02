@@ -1,11 +1,5 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -39,6 +33,13 @@ import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -77,7 +78,7 @@ public class EcrService implements ResourceProvider, Resettable {
     private static final Pattern REGISTRY_ID = Pattern.compile("[0-9]{12}");
     private static final String REPOSITORY_RESOURCE = "repository/";
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     /** ECR's imageTag rule, which the service model bounds at 300 characters. */
     private static final Pattern ECR_IMAGE_TAG = Pattern.compile("[a-zA-Z0-9_.-]+");
     /** The OCI distribution spec's tag grammar, which the backing registry's manifest URL takes. */
@@ -505,7 +506,7 @@ public class EcrService implements ResourceProvider, Resettable {
     private static boolean isJsonObject(String text) {
         try {
             return SINGLE_JSON_VALUE.readTree(text).isObject();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return false;
         }
     }
@@ -1469,7 +1470,7 @@ public class EcrService implements ResourceProvider, Resettable {
         if (given != null && !given.isEmpty()) {
             return given;
         }
-        String own = root.path("mediaType").asText("");
+        String own = root.path("mediaType").asString("");
         if (own.isEmpty()) {
             throw new AwsException("InvalidParameterException",
                     "imageManifestMediaType is required when the manifest has no mediaType", 400);
@@ -2169,12 +2170,12 @@ public class EcrService implements ResourceProvider, Resettable {
         JsonNode body = MAPPER.readTree(manifest.body());
         Set<String> listed = new HashSet<>();
         for (JsonNode child : body.path("manifests")) {
-            if (child.path("digest").isTextual()) {
-                listed.add(child.path("digest").asText());
+            if (child.path("digest").isString()) {
+                listed.add(child.path("digest").asString());
             }
         }
         JsonNode subject = body.path("subject").path("digest");
-        return new ManifestReferences(Set.copyOf(listed), subject.isTextual() ? subject.asText() : null);
+        return new ManifestReferences(Set.copyOf(listed), subject.isString() ? subject.asString() : null);
     }
 
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {

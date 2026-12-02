@@ -1,8 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +11,10 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 
@@ -28,7 +29,7 @@ final class WebhookSourceFixture {
     static final String REGION = "us-east-1";
     static final String ACCOUNT = "000000000000";
     static final Instant NOW = Instant.parse("2026-11-25T06:00:00Z");
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = new JsonMapper();
     static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     static final String STATIC_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Tok\","
             + "\"SecretValue\":\"original-token\"}}";

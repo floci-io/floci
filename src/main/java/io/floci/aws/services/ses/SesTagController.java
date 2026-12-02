@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.Tag;
@@ -21,6 +17,10 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -63,7 +63,7 @@ public class SesTagController {
                 throw new AwsException("BadRequestException", "Request body is required.", 400);
             }
             JsonNode request = readOptionBody(objectMapper, body);
-            String arn = request.path("ResourceArn").asText(null);
+            String arn = request.path("ResourceArn").asString(null);
             List<Tag> tags = parseTagsArray(request.path("Tags"));
             if (tags == null) {
                 throw new AwsException("BadRequestException", "Tags must be an array.", 400);

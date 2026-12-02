@@ -1,6 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
@@ -10,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Field;
 import java.net.http.HttpClient;
@@ -70,7 +70,7 @@ class VerdaccioSidecarManagerTest {
     void releaseDefersStopUntilTheLastActiveUseEnds() throws Exception {
         VerdaccioSidecarManager manager = manager();
         seedPooledContainer(manager, "npm-repo-1", "tracked-verdaccio-1", "http://127.0.0.1:1");
-        RepositorySidecarManager client = new VerdaccioSidecarClient(manager, config, new ObjectMapper(),
+        RepositorySidecarManager client = new VerdaccioSidecarClient(manager, config, new JsonMapper(),
                 HttpClient.newHttpClient());
         client.registerRepository("npm-repo-1");
         client.beginUse("npm-repo-1");

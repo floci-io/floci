@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -9,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.util.List;
@@ -148,7 +148,7 @@ class IamManagedPolicyCaseTest {
         }
         String stored = operation.equals("user") ? service.getUser("bounded").getPermissionsBoundaryArn()
                 : service.getRole("bounded").getPermissionsBoundaryArn();
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
         assertEquals(IamPolicyEvaluator.Decision.DENY, evaluator.evaluate(
                 service.resolvePrincipalContext(principal), null, "s3:GetObject", "arn:aws:s3:::bucket/key", null));
         assertEquals(boundary, stored);

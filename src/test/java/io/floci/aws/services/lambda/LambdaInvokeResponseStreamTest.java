@@ -1,12 +1,12 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.EventStreamMessages;
 import io.floci.aws.testing.EventStreamMessages.Message;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -30,7 +30,7 @@ class LambdaInvokeResponseStreamTest {
 
     @BeforeEach
     void setUp() {
-        stream = new LambdaInvokeResponseStream(new ObjectMapper());
+        stream = new LambdaInvokeResponseStream(new JsonMapper());
     }
 
     @Test

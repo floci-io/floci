@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -10,6 +8,8 @@ import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterHistory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.regex.MatchResult;
@@ -141,7 +141,7 @@ public class CfnDynamicReferences {
                 throw new IllegalStateException(
                         "JSON key '" + jsonKey + "' not found in secret " + secretId);
             }
-            return json.get(jsonKey).asText();
+            return json.get(jsonKey).asString();
         }
         if ("ssm".equals(service) || "ssm-secure".equals(service)) {
             if ("ssm-secure".equals(service) && !allowSsmSecure) {

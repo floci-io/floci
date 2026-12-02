@@ -1,9 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -122,6 +118,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -2367,7 +2368,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Map.of();
         }
         try (InputStream input = Files.newInputStream(Path.of(path.get()))) {
-            Map<String, List<PrefixList>> catalog = new ObjectMapper().readValue(input, new TypeReference<>() {});
+            Map<String, List<PrefixList>> catalog = new JsonMapper().readValue(input, new TypeReference<>() {});
             if (catalog == null) {
                 throw new IllegalArgumentException("Expected a region-to-prefix-lists object");
             }
@@ -2416,7 +2417,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 loaded.put(region.getKey(), List.copyOf(retained));
             }
             return Map.copyOf(loaded);
-        } catch (IOException | IllegalArgumentException error) {
+        } catch (JacksonException | IOException | IllegalArgumentException error) {
             throw new IllegalStateException("Invalid EC2 managed prefix list catalog: " + path.get(), error);
         }
     }

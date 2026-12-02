@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
@@ -11,6 +7,11 @@ import io.floci.aws.services.cognito.model.CognitoUser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,7 +39,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
      * user is deleted in its own pool, not the current one.
      */
     private static final String POOLS_ATTR = "__FlociCognitoUserPools";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final CognitoService cognitoService;
 
@@ -85,10 +86,10 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         }
         Map<String, String> clientMetadata = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> entry : resolved.path("ClientMetadata").properties()) {
-            clientMetadata.put(entry.getKey(), entry.getValue().asText());
+            clientMetadata.put(entry.getKey(), entry.getValue().asString());
         }
         List<String> desiredDeliveryMediums = new ArrayList<>();
-        resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(medium.asText()));
+        resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(medium.asString()));
         CognitoUser user = cognitoService.adminCreateUser(userPoolId, name, userAttributes, null, messageAction,
                 Boolean.parseBoolean(text(resolved, "ForceAliasCreation")), desiredDeliveryMediums,
                 attributeMap(resolved.path("ValidationData")), clientMetadata);
@@ -178,7 +179,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
 
     private static String poolFor(Map<String, String> attributes, String physicalId) {
         JsonNode pool = physicalId == null ? null : pools(attributes).get(physicalId);
-        return pool != null && pool.isTextual() ? pool.textValue() : null;
+        return pool != null && pool.isString() ? pool.stringValue() : null;
     }
 
     private static ObjectNode pools(Map<String, String> attributes) {
@@ -188,7 +189,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
                 if (MAPPER.readTree(recorded) instanceof ObjectNode pools) {
                     return pools;
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Unreadable Cognito user pool record, ignoring it: {0}", e.getMessage());
             }
         }
@@ -202,7 +203,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         }
         try {
             return MAPPER.readTree(prior);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Unreadable Cognito user createOnly record, treating it as absent: {0}", e.getMessage());
             return null;
         }
@@ -212,13 +213,13 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
     private static Map<String, String> attributeMap(JsonNode attributes) {
         Map<String, String> map = new LinkedHashMap<>();
         for (JsonNode attribute : attributes) {
-            map.put(attribute.path("Name").asText(), attribute.path("Value").asText());
+            map.put(attribute.path("Name").asString(), attribute.path("Value").asString());
         }
         return map;
     }
 
     private static String text(JsonNode node, String name) {
         JsonNode value = node.path(name);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : value.asString();
     }
 }

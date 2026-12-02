@@ -1,6 +1,5 @@
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
@@ -38,6 +37,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -118,7 +118,7 @@ class ContainerLifecycleManagerNetworkTest {
         order.verify(connectCmd).exec();
         ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(connectCmd).withContainerNetwork(endpoint.capture());
-        String serialized = new ObjectMapper().writeValueAsString(endpoint.getValue());
+        String serialized = new JsonMapper().writeValueAsString(endpoint.getValue());
         assertTrue(serialized.contains("\"LinkLocalIPs\":[\"" + LINK_LOCAL_IP + "\"]"), serialized);
     }
 

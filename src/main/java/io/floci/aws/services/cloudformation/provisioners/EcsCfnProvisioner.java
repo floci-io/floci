@@ -1,11 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -35,6 +29,13 @@ import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -57,7 +58,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String CLUSTER = "AWS::ECS::Cluster";
     private static final String TASK_DEFINITION = "AWS::ECS::TaskDefinition";
     private static final String SERVICE = "AWS::ECS::Service";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
     private static final CfnApiShapeConverter.Rules API_SHAPE = new CfnApiShapeConverter.Rules(
             Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",
@@ -172,12 +173,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(rawSnapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable ECS cluster settings snapshot for "
                     + resource.getLogicalId(), e);
         }
         ecsService.updateClusterSettings(resource.getPhysicalId(),
-                MAPPER.convertValue(snapshot.get("settings"), SETTINGS), snapshot.get("region").asText());
+                MAPPER.convertValue(snapshot.get("settings"), SETTINGS), snapshot.get("region").asString());
         resource.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
     }
 
@@ -199,7 +200,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             for (JsonNode item : resolved) {
                 // An entry that resolved to AWS::NoValue is not an object.
                 if (item.isObject()) {
-                    settings.add(new ClusterSetting(item.path("Name").asText(null), item.path("Value").asText(null)));
+                    settings.add(new ClusterSetting(item.path("Name").asString(null), item.path("Value").asString(null)));
                 }
             }
         }
@@ -544,8 +545,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode item : resolved) {
             ContainerDefinition def = new ContainerDefinition();
-            def.setName(item.path("Name").asText(null));
-            def.setImage(item.path("Image").asText(null));
+            def.setName(item.path("Name").asString(null));
+            def.setImage(item.path("Image").asString(null));
             def.setEssential(item.path("Essential").asBoolean(true));
             if (item.hasNonNull("Cpu")) {
                 def.setCpu(item.path("Cpu").asInt());
@@ -575,7 +576,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 def.setEntryPoint(toStringList(item.path("EntryPoint")));
             }
             if (item.hasNonNull("User")) {
-                def.setUser(item.path("User").asText());
+                def.setUser(item.path("User").asString());
             }
             def.setHealthCheck(parseHealthCheck(item.path("HealthCheck")));
             result.add(def);
@@ -608,8 +609,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static RuntimePlatform parseRuntimePlatform(JsonNode node) {
-        String cpuArchitecture = node.path("CpuArchitecture").asText(null);
-        String operatingSystemFamily = node.path("OperatingSystemFamily").asText(null);
+        String cpuArchitecture = node.path("CpuArchitecture").asString(null);
+        String operatingSystemFamily = node.path("OperatingSystemFamily").asString(null);
         if (cpuArchitecture == null && operatingSystemFamily == null) {
             return null;
         }
@@ -620,7 +621,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || !node.isObject() || !node.hasNonNull("LogDriver")) {
             return null;
         }
-        return new LogConfiguration(node.path("LogDriver").asText(),
+        return new LogConfiguration(node.path("LogDriver").asString(),
                 parseOptions(node.path("Options")),
                 node.has("SecretOptions") ? parseSecrets(node.path("SecretOptions")) : null);
     }
@@ -672,8 +673,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     /** A member the template sets, as the text, integer or boolean the handler converted it to. */
     private static void putValue(Map<String, Object> target, String key, JsonNode value) {
-        if (value.isTextual()) {
-            target.put(key, value.textValue());
+        if (value.isString()) {
+            target.put(key, value.stringValue());
         } else if (value.isInt()) {
             target.put(key, value.intValue());
         } else if (value.isBoolean()) {
@@ -691,7 +692,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (node == null || !node.isObject() || !node.hasNonNull("Type")) {
             return null;
         }
-        return new FirelensConfiguration(node.path("Type").asText(), parseOptions(node.path("Options")));
+        return new FirelensConfiguration(node.path("Type").asString(), parseOptions(node.path("Options")));
     }
 
     private static LinkedHashMap<String, String> parseOptions(JsonNode node) {
@@ -699,7 +700,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         LinkedHashMap<String, String> options = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> options.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().iterator().forEachRemaining(entry -> options.put(entry.getKey(), entry.getValue().asString()));
         return options;
     }
 
@@ -710,7 +711,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode item : node) {
             result.add(new PortMapping(item.path("ContainerPort").asInt(0), item.path("HostPort").asInt(0),
-                    item.path("Protocol").asText("tcp")));
+                    item.path("Protocol").asString("tcp")));
         }
         return result;
     }
@@ -721,7 +722,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return result;
         }
         for (JsonNode item : node) {
-            result.add(new KeyValuePair(item.path("Name").asText(), item.path("Value").asText()));
+            result.add(new KeyValuePair(item.path("Name").asString(), item.path("Value").asString()));
         }
         return result;
     }
@@ -732,7 +733,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return result;
         }
         for (JsonNode item : node) {
-            result.add(new Secret(item.path("Name").asText(), item.path("ValueFrom").asText()));
+            result.add(new Secret(item.path("Name").asString(), item.path("ValueFrom").asString()));
         }
         return result;
     }
@@ -749,13 +750,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         for (JsonNode item : resolved) {
             EcsLoadBalancer lb = new EcsLoadBalancer();
             if (item.hasNonNull("TargetGroupArn")) {
-                lb.setTargetGroupArn(item.path("TargetGroupArn").asText());
+                lb.setTargetGroupArn(item.path("TargetGroupArn").asString());
             }
             if (item.hasNonNull("LoadBalancerName")) {
-                lb.setLoadBalancerName(item.path("LoadBalancerName").asText());
+                lb.setLoadBalancerName(item.path("LoadBalancerName").asString());
             }
             if (item.hasNonNull("ContainerName")) {
-                lb.setContainerName(item.path("ContainerName").asText());
+                lb.setContainerName(item.path("ContainerName").asString());
             }
             if (item.hasNonNull("ContainerPort")) {
                 lb.setContainerPort(item.path("ContainerPort").asInt());
@@ -779,7 +780,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         awsvpcConfig.setSecurityGroups(ctx.engine().resolveStringList(awsvpc.get("SecurityGroups")));
         JsonNode assignPublicIp = resolved.path("AwsvpcConfiguration").path("AssignPublicIp");
         if (!assignPublicIp.isMissingNode() && !assignPublicIp.isNull()) {
-            awsvpcConfig.setAssignPublicIp(assignPublicIp.asText());
+            awsvpcConfig.setAssignPublicIp(assignPublicIp.asString());
         }
         NetworkConfiguration networkConfiguration = new NetworkConfiguration();
         networkConfiguration.setAwsvpcConfiguration(awsvpcConfig);
@@ -817,7 +818,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         for (JsonNode item : resolved) {
             // An entry that resolved to AWS::NoValue is not an object.
             if (item.isObject()) {
-                result.add(new CapacityProviderStrategyItem(item.path("CapacityProvider").asText(),
+                result.add(new CapacityProviderStrategyItem(item.path("CapacityProvider").asString(),
                         item.path("Weight").asInt(0), item.path("Base").asInt(0)));
             }
         }
@@ -872,7 +873,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     private static void putText(Map<String, Object> target, String key, JsonNode source, String member) {
         if (source.hasNonNull(member)) {
-            target.put(key, source.path(member).asText());
+            target.put(key, source.path(member).asString());
         }
     }
 
@@ -884,7 +885,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     private static void putBoolean(Map<String, Object> target, String key, JsonNode source, String member) {
         if (source.hasNonNull(member)) {
-            target.put(key, Boolean.parseBoolean(source.path(member).asText().trim()));
+            target.put(key, Boolean.parseBoolean(source.path(member).asString().trim()));
         }
     }
 
@@ -916,7 +917,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static List<String> toStringList(JsonNode node) {
         List<String> result = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> result.add(v.asText()));
+            node.forEach(v -> result.add(v.asString()));
         }
         return result;
     }

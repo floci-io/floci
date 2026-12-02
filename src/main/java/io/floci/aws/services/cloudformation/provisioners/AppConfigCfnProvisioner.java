@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
@@ -13,6 +9,11 @@ import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -48,7 +49,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     private static final String ENVIRONMENT = "AWS::AppConfig::Environment";
     private static final String PROFILE = "AWS::AppConfig::ConfigurationProfile";
     private static final String STRATEGY = "AWS::AppConfig::DeploymentStrategy";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     /** The registry schemas' length limits. */
     private static final int NAME_MAX_LENGTH = 64;
@@ -251,7 +252,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return MAPPER.readTree(recorded).equals(createOnly);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return false;
         }
     }
@@ -278,7 +279,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private static String text(JsonNode props, String name, ProvisionContext ctx) {
         JsonNode value = resolved(props, name, ctx);
-        return value == null ? null : value.asText();
+        return value == null ? null : value.asString();
     }
 
     /** A required string; {@code maxLength} 0 means the schema sets no limit. */
@@ -330,7 +331,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         if (number == null || number.signum() < 0 || number.compareTo(BigDecimal.valueOf(MAX_MINUTES)) > 0
                 || number.stripTrailingZeros().scale() > 0) {
             throw new AwsException("ValidationError", STRATEGY + " " + name
-                    + " must be a whole number of minutes from 0 to " + MAX_MINUTES + ", got " + value.asText(), 400);
+                    + " must be a whole number of minutes from 0 to " + MAX_MINUTES + ", got " + value.asString(), 400);
         }
         return number.intValueExact();
     }
@@ -344,7 +345,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         BigDecimal number = number(value);
         if (number == null || number.compareTo(BigDecimal.ONE) < 0 || number.compareTo(BigDecimal.valueOf(100)) > 0) {
             throw new AwsException("ValidationError",
-                    STRATEGY + " GrowthFactor must be a number from 1 to 100, got " + value.asText(), 400);
+                    STRATEGY + " GrowthFactor must be a number from 1 to 100, got " + value.asString(), 400);
         }
         return number.floatValue();
     }
@@ -354,7 +355,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             return value.decimalValue();
         }
         try {
-            return new BigDecimal(value.asText().trim());
+            return new BigDecimal(value.asString().trim());
         } catch (NumberFormatException e) {
             return null;
         }
@@ -450,14 +451,14 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             restore(resource.getResourceType(), snapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the AppConfig update snapshot for "
                     + resource.getLogicalId(), e);
         }
         resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
     }
 
-    private void restore(String resourceType, JsonNode snapshot) throws JsonProcessingException {
+    private void restore(String resourceType, JsonNode snapshot) {
         switch (resourceType) {
             case APPLICATION -> {
                 Application prior = MAPPER.treeToValue(snapshot, Application.class);

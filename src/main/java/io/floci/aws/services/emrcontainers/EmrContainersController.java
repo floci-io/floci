@@ -1,9 +1,5 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.emrcontainers.EmrContainersService.ListQuery;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,6 +14,10 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -227,7 +227,7 @@ public class EmrContainersController {
             if (parsed instanceof ObjectNode object) {
                 return object;
             }
-        } catch (JsonProcessingException malformed) {
+        } catch (JacksonException malformed) {
             throw new AwsException("ValidationException", "The request body is not valid JSON.", 400);
         }
         throw new AwsException("ValidationException", "The request body must be a JSON object.", 400);

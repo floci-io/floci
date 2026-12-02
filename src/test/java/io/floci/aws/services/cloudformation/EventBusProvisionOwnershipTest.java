@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -10,6 +7,10 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -45,7 +46,7 @@ class EventBusProvisionOwnershipTest {
     private static final String MANAGED_TAG_KEYS_ATTR = "FlociEventBusManagedTagKeys";
     private static final String MANAGED_POLICY_ATTR = "FlociEventBusManagedPolicy";
     private static final String ROLLBACK_OWNED_ATTR = "__FlociRollbackOwned";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private EventBridgeService eventBridgeService;
     private CfnResourceDispatcher provisioner;

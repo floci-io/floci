@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
@@ -30,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -416,7 +416,7 @@ class EksClusterGuestSetupTest {
 
     private static Container survivingContainer() {
         try {
-            return new ObjectMapper().readValue("{\"Id\":\"" + CONTAINER_ID + "\",\"Labels\":{"
+            return new JsonMapper().readValue("{\"Id\":\"" + CONTAINER_ID + "\",\"Labels\":{"
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}",
                     Container.class);
         } catch (Exception e) {

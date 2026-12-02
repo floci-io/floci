@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -13,6 +10,10 @@ import io.floci.aws.services.ses.model.Identity;
 import io.floci.aws.services.ses.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,7 +31,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEFAULT_KEY_LENGTH = "RSA_2048_BIT";
     private static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
     private static final String UPDATE_SNAPSHOT_ATTR = "__FlociSesUpdateSnapshot";
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+            .findAndAddModules()
+            .build();
     private final SesService sesService;
     private final SesIdentityService identityService;
 
@@ -252,7 +255,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
             return true;
         }
-        String region = snapshot.path("region").asText();
+        String region = snapshot.path("region").asString();
         try {
             Identity previous = MAPPER.treeToValue(snapshot.path("identity"), Identity.class);
             identityService.save(previous, region);
@@ -267,8 +270,8 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreManagedTags(StackResource resource, JsonNode snapshot) {
         JsonNode managedTags = snapshot == null ? null : snapshot.path("managedTags");
-        if (managedTags != null && managedTags.isTextual()) {
-            resource.getAttributes().put(MANAGED_TAGS_ATTR, managedTags.textValue());
+        if (managedTags != null && managedTags.isString()) {
+            resource.getAttributes().put(MANAGED_TAGS_ATTR, managedTags.stringValue());
         } else {
             resource.getAttributes().remove(MANAGED_TAGS_ATTR);
         }
@@ -377,7 +380,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             JsonNode stored = MAPPER.readTree(raw);
             List<Tag> tags = new ArrayList<>();
             for (JsonNode tag : stored) {
-                tags.add(new Tag(tag.path("Key").asText(), tag.path("Value").asText()));
+                tags.add(new Tag(tag.path("Key").asString(), tag.path("Value").asString()));
             }
             return tags;
         } catch (Exception failure) {
@@ -504,7 +507,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void validateKeys(JsonNode object, Set<String> allowed, String name) {
-        Iterator<String> fields = object.fieldNames();
+        Iterator<String> fields = object.propertyNames().iterator();
         while (fields.hasNext()) {
             String field = fields.next();
             if (!allowed.contains(field)) {
@@ -527,10 +530,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String text(JsonNode node, String name) {
-        if (node == null || !node.isTextual()) {
+        if (node == null || !node.isString()) {
             throw invalid(name + " must be a string.");
         }
-        return node.textValue();
+        return node.stringValue();
     }
 
     private Boolean optionalBoolean(JsonNode props, String name) {

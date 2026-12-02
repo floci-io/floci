@@ -1,8 +1,9 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -24,7 +25,7 @@ import java.util.List;
 public class RegistryHttpClient {
 
     private static final Logger LOG = Logger.getLogger(RegistryHttpClient.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final String baseUrl;
     private final HttpClient http;
@@ -70,7 +71,7 @@ public class RegistryHttpClient {
             JsonNode root = MAPPER.readTree(resp.body());
             JsonNode repos = root.get("repositories");
             if (repos != null && repos.isArray()) {
-                repos.forEach(n -> out.add(n.asText()));
+                repos.forEach(n -> out.add(n.asString()));
             }
             url = nextCatalogPage(resp.headers().firstValue("Link").orElse(null));
         }
@@ -128,7 +129,7 @@ public class RegistryHttpClient {
             throw new IOException("Registry tags/list returned non-array tags: " + resp.body());
         }
         List<String> out = new ArrayList<>();
-        tags.forEach(n -> out.add(n.asText()));
+        tags.forEach(n -> out.add(n.asString()));
         return out;
     }
 
@@ -362,7 +363,7 @@ public class RegistryHttpClient {
         try {
             JsonNode errors = MAPPER.readTree(resp.body()).path("errors");
             if (errors.isArray() && !errors.isEmpty()) {
-                code = errors.get(0).path("code").asText(null);
+                code = errors.get(0).path("code").asString(null);
             }
         } catch (Exception ignored) {
             // A body that is not the registry's error JSON leaves the code unknown.
@@ -401,7 +402,7 @@ public class RegistryHttpClient {
         }
         try {
             JsonNode root = MAPPER.readTree(manifestBody);
-            String mt = root.path("config").path("mediaType").asText(null);
+            String mt = root.path("config").path("mediaType").asString(null);
             return (mt == null || mt.isEmpty()) ? null : mt;
         } catch (Exception e) {
             return null;

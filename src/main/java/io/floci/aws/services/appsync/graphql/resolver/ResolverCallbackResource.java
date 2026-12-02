@@ -1,7 +1,5 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.model.Resolver;
@@ -14,6 +12,8 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -92,7 +92,7 @@ public class ResolverCallbackResource {
     }
 
     private Map<String, Object> answer(ResolverCallbackSessions.Session session, JsonNode node) {
-        String id = node.path("id").asText();
+        String id = node.path("id").asString();
         ResolverInvocation invocation = invocationFrom(session, node);
         Resolver resolver;
         try {
@@ -114,8 +114,8 @@ public class ResolverCallbackResource {
     private ResolverInvocation invocationFrom(ResolverCallbackSessions.Session session, JsonNode node) {
         return new ResolverInvocation(
                 session.apiId(),
-                node.path("typeName").asText(),
-                node.path("fieldName").asText(),
+                node.path("typeName").asString(),
+                node.path("fieldName").asString(),
                 asMap(node.get("arguments")),
                 asPlain(node.get("source")),
                 asList(node.get("path")),
@@ -173,7 +173,7 @@ public class ResolverCallbackResource {
     private List<String> asStrings(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(entry -> values.add(entry.asText()));
+            node.forEach(entry -> values.add(entry.asString()));
         }
         return values;
     }

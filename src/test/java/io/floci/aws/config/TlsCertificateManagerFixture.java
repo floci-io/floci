@@ -1,6 +1,5 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -12,6 +11,7 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -63,7 +63,7 @@ abstract class TlsCertificateManagerFixture {
         Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(CertificateMetadata.create(CONFIGURED, "dev")));
+                new JsonMapper().writeValueAsString(CertificateMetadata.create(CONFIGURED, "dev")));
 
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.tls().enabled()).thenReturn(true);
@@ -107,7 +107,7 @@ abstract class TlsCertificateManagerFixture {
     }
 
     CertificateMetadata readMetadata() throws Exception {
-        return new ObjectMapper().readValue(tlsDir.resolve("floci-server.metadata.json").toFile(), CertificateMetadata.class);
+        return new JsonMapper().readValue(tlsDir.resolve("floci-server.metadata.json").toFile(), CertificateMetadata.class);
     }
 
     static Set<String> sans(X509Certificate cert) throws Exception {

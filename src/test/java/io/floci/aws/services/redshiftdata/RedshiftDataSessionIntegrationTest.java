@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.quarkus.test.InjectMock;
@@ -26,6 +25,7 @@ import software.amazon.awssdk.services.redshiftdata.model.SessionData;
 import software.amazon.awssdk.services.redshiftdata.model.SqlParameter;
 import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 import software.amazon.awssdk.services.redshiftdata.model.ValidationException;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.sql.DriverManager;

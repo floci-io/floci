@@ -1,10 +1,5 @@
 package io.floci.aws.services.transfer;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
@@ -16,6 +11,11 @@ import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -85,7 +85,7 @@ public class TransferHandler {
     }
 
     private Response describeServer(JsonNode req) {
-        String serverId = req.path("ServerId").asText();
+        String serverId = req.path("ServerId").asString();
         Server server = service.getServer(serverId);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("Server", buildServerNode(server));
@@ -93,7 +93,7 @@ public class TransferHandler {
     }
 
     private Response deleteServer(JsonNode req) {
-        service.deleteServer(req.path("ServerId").asText());
+        service.deleteServer(req.path("ServerId").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -115,17 +115,17 @@ public class TransferHandler {
     }
 
     private Response startServer(JsonNode req) {
-        service.startServer(req.path("ServerId").asText());
+        service.startServer(req.path("ServerId").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response stopServer(JsonNode req) {
-        service.stopServer(req.path("ServerId").asText());
+        service.stopServer(req.path("ServerId").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response updateServer(JsonNode req) {
-        String serverId = req.path("ServerId").asText();
+        String serverId = req.path("ServerId").asString();
         List<String> protocols = jsonStringList(req.path("Protocols"));
         String endpointType = textOrNull(req, "EndpointType");
         Map<String, Object> endpointDetails = jsonObjectMap(req.path("EndpointDetails"));
@@ -144,8 +144,8 @@ public class TransferHandler {
     // ── User handlers ─────────────────────────────────────────────────────────
 
     private Response createUser(JsonNode req, String region) {
-        String serverId = req.path("ServerId").asText();
-        String userName = req.path("UserName").asText();
+        String serverId = req.path("ServerId").asString();
+        String userName = req.path("UserName").asString();
         String role = textOrNull(req, "Role");
         String homeDirectory = textOrNull(req, "HomeDirectory");
         String homeDirectoryType = textOrNull(req, "HomeDirectoryType");
@@ -169,8 +169,8 @@ public class TransferHandler {
     }
 
     private Response describeUser(JsonNode req) {
-        String serverId = req.path("ServerId").asText();
-        String userName = req.path("UserName").asText();
+        String serverId = req.path("ServerId").asString();
+        String userName = req.path("UserName").asString();
         User user = service.getUser(serverId, userName);
 
         ObjectNode resp = objectMapper.createObjectNode();
@@ -180,12 +180,12 @@ public class TransferHandler {
     }
 
     private Response deleteUser(JsonNode req) {
-        service.deleteUser(req.path("ServerId").asText(), req.path("UserName").asText());
+        service.deleteUser(req.path("ServerId").asString(), req.path("UserName").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response listUsers(JsonNode req) {
-        String serverId = req.path("ServerId").asText();
+        String serverId = req.path("ServerId").asString();
         String nextToken = textOrNull(req, "NextToken");
         int maxResults = req.path("MaxResults").asInt(100);
         requirePageSize(maxResults);
@@ -210,8 +210,8 @@ public class TransferHandler {
     }
 
     private Response updateUser(JsonNode req) {
-        String serverId = req.path("ServerId").asText();
-        String userName = req.path("UserName").asText();
+        String serverId = req.path("ServerId").asString();
+        String userName = req.path("UserName").asString();
         String role = textOrNull(req, "Role");
         String homeDirectory = textOrNull(req, "HomeDirectory");
         String homeDirectoryType = textOrNull(req, "HomeDirectoryType");
@@ -229,9 +229,9 @@ public class TransferHandler {
     // ── SSH key handlers ──────────────────────────────────────────────────────
 
     private Response importSshPublicKey(JsonNode req) {
-        String serverId = req.path("ServerId").asText();
-        String userName = req.path("UserName").asText();
-        String body = req.path("SshPublicKeyBody").asText();
+        String serverId = req.path("ServerId").asString();
+        String userName = req.path("UserName").asString();
+        String body = req.path("SshPublicKeyBody").asString();
 
         SshPublicKey key = service.importSshPublicKey(serverId, userName, body);
 
@@ -244,31 +244,31 @@ public class TransferHandler {
 
     private Response deleteSshPublicKey(JsonNode req) {
         service.deleteSshPublicKey(
-                req.path("ServerId").asText(),
-                req.path("UserName").asText(),
-                req.path("SshPublicKeyId").asText());
+                req.path("ServerId").asString(),
+                req.path("UserName").asString(),
+                req.path("SshPublicKeyId").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ── Tag handlers ──────────────────────────────────────────────────────────
 
     private Response tagResource(JsonNode req) {
-        String arn = req.path("Arn").asText();
+        String arn = req.path("Arn").asString();
         Map<String, String> tags = parseTags(req.path("Tags"));
         service.tagResource(arn, tags);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response untagResource(JsonNode req) {
-        String arn = req.path("Arn").asText();
+        String arn = req.path("Arn").asString();
         List<String> keys = new ArrayList<>();
-        req.path("TagKeys").forEach(n -> keys.add(n.asText()));
+        req.path("TagKeys").forEach(n -> keys.add(n.asString()));
         service.untagResource(arn, keys);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response listTagsForResource(JsonNode req) {
-        String arn = req.path("Arn").asText();
+        String arn = req.path("Arn").asString();
         Map<String, String> tags = service.listTagsForResource(arn);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("Arn", arn);
@@ -392,13 +392,13 @@ public class TransferHandler {
 
     private String textOrNull(JsonNode node, String field) {
         JsonNode child = node.path(field);
-        return child.isMissingNode() || child.isNull() ? null : child.asText();
+        return child.isMissingNode() || child.isNull() ? null : child.asString();
     }
 
     private List<String> jsonStringList(JsonNode node) {
         List<String> list = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(n -> list.add(n.asText()));
+            node.forEach(n -> list.add(n.asString()));
         }
         return list;
     }
@@ -409,7 +409,7 @@ public class TransferHandler {
         }
         Map<String, String> map = new HashMap<>();
         if (node.isObject()) {
-            node.fields().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asString()));
         }
         return map;
     }
@@ -428,8 +428,8 @@ public class TransferHandler {
         Map<String, String> tags = new HashMap<>();
         if (node != null && node.isArray()) {
             node.forEach(t -> {
-                String key = t.path("Key").asText(null);
-                String value = t.path("Value").asText("");
+                String key = t.path("Key").asString(null);
+                String value = t.path("Value").asString("");
                 if (key != null) tags.put(key, value);
             });
         }
@@ -440,8 +440,8 @@ public class TransferHandler {
         List<HomeDirectoryMapping> list = new ArrayList<>();
         if (node != null && node.isArray()) {
             node.forEach(m -> {
-                String entry = m.path("Entry").asText(null);
-                String target = m.path("Target").asText(null);
+                String entry = m.path("Entry").asString(null);
+                String target = m.path("Target").asString(null);
                 if (entry != null && target != null) {
                     list.add(new HomeDirectoryMapping(entry, target));
                 }

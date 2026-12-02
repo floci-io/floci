@@ -1,9 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -19,6 +15,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -52,8 +51,8 @@ class EventBridgeV2ServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-10-28T12:00:00.123Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final ObjectMapper SNAPSHOTS = JsonMapper.builder().addModule(new JavaTimeModule()).build();
+    private static final ObjectMapper MAPPER = new JsonMapper();
+    private static final ObjectMapper SNAPSHOTS = JsonMapper.builder().build();
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 
@@ -383,7 +382,7 @@ class EventBridgeV2ServiceTest {
         assertEquals("RUNNING", subscriber.getState());
         assertEquals("UNORDERED", subscriber.getType());
         assertEquals("LATEST", subscriber.getStartingPosition());
-        assertEquals(QUEUE, subscriber.getInvokeConfiguration().path("TargetArn").asText());
+        assertEquals(QUEUE, subscriber.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals(NOW, subscriber.getCreationTime());
     }
 
@@ -556,7 +555,7 @@ class EventBridgeV2ServiceTest {
         assertTrue(pointInTime.path("StartingPoint").isNumber());
         assertEquals(0, new BigDecimal("1767225600.25").compareTo(pointInTime.path("StartingPoint").decimalValue()));
         assertEquals(0, new BigDecimal("1767312000").compareTo(pointInTime.path("EndPoint").decimalValue()));
-        assertEquals("TIMESTAMP", pointInTime.path("PointType").asText());
+        assertEquals("TIMESTAMP", pointInTime.path("PointType").asString());
     }
 
     @Test
@@ -643,11 +642,11 @@ class EventBridgeV2ServiceTest {
         assertEquals("STOPPED", updated.getState());
         assertEquals("d", updated.getDescription());
         assertEquals("{\"source\":[\"a\"]}", updated.getFilterConfiguration().path("Filters").path(0).path("Pattern")
-                .asText());
+                .asString());
         assertEquals(Map.of("team", "orders"), updated.getTags());
-        assertEquals(QUEUE, updated.getInvokeConfiguration().path("TargetArn").asText(), "the target is kept");
-        assertEquals("arn:aws:iam::000000000000:role/Other", updated.getInvokeConfiguration().path("RoleArn").asText());
-        assertEquals("g", updated.getInvokeConfiguration().path("SqsParameters").path("MessageGroupId").asText());
+        assertEquals(QUEUE, updated.getInvokeConfiguration().path("TargetArn").asString(), "the target is kept");
+        assertEquals("arn:aws:iam::000000000000:role/Other", updated.getInvokeConfiguration().path("RoleArn").asString());
+        assertEquals("g", updated.getInvokeConfiguration().path("SqsParameters").path("MessageGroupId").asString());
         assertEquals(createdAt, updated.getCreationTime());
     }
 
@@ -744,17 +743,17 @@ class EventBridgeV2ServiceTest {
         assertEquals(large.getArn(), delivered.getValue().getArn());
         assertEquals(1, events.getValue().size());
         JsonNode data = events.getValue().getFirst().data();
-        assertEquals("0", data.path("version").asText());
-        assertEquals(results.getFirst().eventId(), data.path("id").asText());
-        assertEquals("Order Placed", data.path("detail-type").asText());
-        assertEquals("shop", data.path("source").asText());
-        assertEquals(ACCOUNT, data.path("account").asText());
-        assertEquals(REGION, data.path("region").asText());
-        assertEquals("2026-10-28T12:00:00Z", data.path("time").asText());
+        assertEquals("0", data.path("version").asString());
+        assertEquals(results.getFirst().eventId(), data.path("id").asString());
+        assertEquals("Order Placed", data.path("detail-type").asString());
+        assertEquals("shop", data.path("source").asString());
+        assertEquals(ACCOUNT, data.path("account").asString());
+        assertEquals(REGION, data.path("region").asString());
+        assertEquals("2026-10-28T12:00:00Z", data.path("time").asString());
         assertEquals(750, data.path("detail").path("total").asInt());
         PublishedEvent published = events.getValue().getFirst();
-        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asText());
-        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asText());
+        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asString());
+        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asString());
     }
 
     @Test
@@ -795,7 +794,7 @@ class EventBridgeV2ServiceTest {
         doAnswer(invocation -> {
             List<PublishedEvent> events = invocation.getArgument(1);
             for (PublishedEvent event : events) {
-                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asString()));
             }
             Thread.yield();
             return null;

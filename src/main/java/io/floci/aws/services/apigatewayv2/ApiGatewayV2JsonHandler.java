@@ -1,10 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
@@ -14,6 +9,11 @@ import io.floci.aws.services.apigatewayv2.model.*;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -107,25 +107,25 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleImportApi(JsonNode request, String region) {
-        Api api = openApiImporter.importApi(region, request.path("Body").asText(null),
-                request.path("Basepath").asText(null), request.path("FailOnWarnings").asBoolean(false));
+        Api api = openApiImporter.importApi(region, request.path("Body").asString(null),
+                request.path("Basepath").asString(null), request.path("FailOnWarnings").asBoolean(false));
         return Response.status(201).entity(toApiNode(api).toString()).build();
     }
 
     private Response handleReimportApi(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        Api api = openApiImporter.reimportApi(region, apiId, request.path("Body").asText(null),
-                request.path("Basepath").asText(null), request.path("FailOnWarnings").asBoolean(false));
+        String apiId = request.path("ApiId").asString();
+        Api api = openApiImporter.reimportApi(region, apiId, request.path("Body").asString(null),
+                request.path("Basepath").asString(null), request.path("FailOnWarnings").asBoolean(false));
         return Response.status(201).entity(toApiNode(api).toString()).build();
     }
 
     private Response handleGetApis(JsonNode request, String region) {
         JsonNode maxResults = request.path("MaxResults");
-        if (maxResults.isContainerNode()) {
+        if (maxResults.isContainer()) {
             throw new AwsException("BadRequestException", "MaxResults must be a string.", 400);
         }
         PaginatedResult<Api> page = service.getApis(region,
-                Pagination.parseMaxResults(maxResults.asText(null), "BadRequestException"),
+                Pagination.parseMaxResults(maxResults.asString(null), "BadRequestException"),
                 Pagination.parseNextToken(request, "NextToken", "BadRequestException"));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -137,18 +137,18 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetApi(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         return Response.ok(toApiNode(service.getApi(region, apiId)).toString()).build();
     }
 
     private Response handleDeleteApi(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         service.deleteApi(region, apiId);
         return Response.noContent().build();
     }
 
     private Response handleUpdateApi(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Api api = service.updateApi(region, apiId, map);
@@ -158,7 +158,7 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Authorizer ────────────────────────────
 
     private Response handleCreateAuthorizer(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Authorizer auth = service.createAuthorizer(region, apiId, map);
@@ -166,13 +166,13 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetAuthorizer(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String authorizerId = request.path("AuthorizerId").asText();
+        String apiId = request.path("ApiId").asString();
+        String authorizerId = request.path("AuthorizerId").asString();
         return Response.ok(toAuthorizerNode(service.getAuthorizer(region, apiId, authorizerId)).toString()).build();
     }
 
     private Response handleGetAuthorizers(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         List<Authorizer> authorizers = service.getAuthorizers(region, apiId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -181,15 +181,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteAuthorizer(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String authorizerId = request.path("AuthorizerId").asText();
+        String apiId = request.path("ApiId").asString();
+        String authorizerId = request.path("AuthorizerId").asString();
         service.deleteAuthorizer(region, apiId, authorizerId);
         return Response.noContent().build();
     }
 
     private Response handleUpdateAuthorizer(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String authorizerId = request.path("AuthorizerId").asText();
+        String apiId = request.path("ApiId").asString();
+        String authorizerId = request.path("AuthorizerId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Authorizer auth = service.updateAuthorizer(region, apiId, authorizerId, map);
@@ -199,7 +199,7 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Route ────────────────────────────
 
     private Response handleCreateRoute(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Route route = service.createRoute(region, apiId, map);
@@ -207,13 +207,13 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetRoute(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
         return Response.ok(toRouteNode(service.getRoute(region, apiId, routeId)).toString()).build();
     }
 
     private Response handleGetRoutes(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         List<Route> routes = service.getRoutes(region, apiId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -222,15 +222,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteRoute(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
         service.deleteRoute(region, apiId, routeId);
         return Response.noContent().build();
     }
 
     private Response handleUpdateRoute(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Route route = service.updateRoute(region, apiId, routeId, map);
@@ -240,19 +240,19 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Integration ────────────────────────────
 
     private Response handleCreateIntegration(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         Integration integration = service.createIntegration(region, apiId, integrationRequest(request));
         return Response.status(201).entity(toIntegrationNode(integration).toString()).build();
     }
 
     private Response handleGetIntegration(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
         return Response.ok(toIntegrationNode(service.getIntegration(region, apiId, integrationId)).toString()).build();
     }
 
     private Response handleGetIntegrations(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         List<Integration> integrations = service.getIntegrations(region, apiId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -261,8 +261,8 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleUpdateIntegration(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
         Integration integration = service.updateIntegration(region, apiId, integrationId, integrationRequest(request));
         return Response.ok(toIntegrationNode(integration).toString()).build();
     }
@@ -290,7 +290,7 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Stage ────────────────────────────
 
     private Response handleCreateStage(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Stage stage = service.createStage(region, apiId, map);
@@ -298,13 +298,13 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetStage(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String stageName = request.path("StageName").asText();
+        String apiId = request.path("ApiId").asString();
+        String stageName = request.path("StageName").asString();
         return Response.ok(toStageNode(service.getStage(region, apiId, stageName)).toString()).build();
     }
 
     private Response handleGetStages(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         List<Stage> stages = service.getStages(region, apiId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -313,15 +313,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteStage(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String stageName = request.path("StageName").asText();
+        String apiId = request.path("ApiId").asString();
+        String stageName = request.path("StageName").asString();
         service.deleteStage(region, apiId, stageName);
         return Response.noContent().build();
     }
 
     private Response handleUpdateStage(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String stageName = request.path("StageName").asText();
+        String apiId = request.path("ApiId").asString();
+        String stageName = request.path("StageName").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Stage stage = service.updateStage(region, apiId, stageName, map);
@@ -331,7 +331,7 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Deployment ────────────────────────────
 
     private Response handleCreateDeployment(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Deployment deployment = service.createDeployment(region, apiId, map);
@@ -339,13 +339,13 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetDeployment(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String deploymentId = request.path("DeploymentId").asText();
+        String apiId = request.path("ApiId").asString();
+        String deploymentId = request.path("DeploymentId").asString();
         return Response.ok(toDeploymentNode(service.getDeployment(region, apiId, deploymentId)).toString()).build();
     }
 
     private Response handleGetDeployments(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         List<Deployment> deployments = service.getDeployments(region, apiId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -354,15 +354,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteDeployment(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String deploymentId = request.path("DeploymentId").asText();
+        String apiId = request.path("ApiId").asString();
+        String deploymentId = request.path("DeploymentId").asString();
         service.deleteDeployment(region, apiId, deploymentId);
         return Response.noContent().build();
     }
 
     private Response handleUpdateDeployment(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String deploymentId = request.path("DeploymentId").asText();
+        String apiId = request.path("ApiId").asString();
+        String deploymentId = request.path("DeploymentId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Deployment deployment = service.updateDeployment(region, apiId, deploymentId, map);
@@ -370,8 +370,8 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteIntegration(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
         service.deleteIntegration(region, apiId, integrationId);
         return Response.noContent().build();
     }
@@ -379,8 +379,8 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Route Response ────────────────────────────
 
     private Response handleCreateRouteResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         RouteResponse rr = service.createRouteResponse(region, apiId, routeId, map);
@@ -388,15 +388,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetRouteResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
-        String routeResponseId = request.path("RouteResponseId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
+        String routeResponseId = request.path("RouteResponseId").asString();
         return Response.ok(toRouteResponseNode(service.getRouteResponse(region, apiId, routeId, routeResponseId)).toString()).build();
     }
 
     private Response handleGetRouteResponses(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
         List<RouteResponse> routeResponses = service.getRouteResponses(region, apiId, routeId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -405,9 +405,9 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleUpdateRouteResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
-        String routeResponseId = request.path("RouteResponseId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
+        String routeResponseId = request.path("RouteResponseId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         RouteResponse rr = service.updateRouteResponse(region, apiId, routeId, routeResponseId, map);
@@ -415,9 +415,9 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteRouteResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String routeId = request.path("RouteId").asText();
-        String routeResponseId = request.path("RouteResponseId").asText();
+        String apiId = request.path("ApiId").asString();
+        String routeId = request.path("RouteId").asString();
+        String routeResponseId = request.path("RouteResponseId").asString();
         service.deleteRouteResponse(region, apiId, routeId, routeResponseId);
         return Response.noContent().build();
     }
@@ -425,8 +425,8 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Integration Response ────────────────────────────
 
     private Response handleCreateIntegrationResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         IntegrationResponse ir = service.createIntegrationResponse(region, apiId, integrationId, map);
@@ -434,15 +434,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetIntegrationResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
-        String integrationResponseId = request.path("IntegrationResponseId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
+        String integrationResponseId = request.path("IntegrationResponseId").asString();
         return Response.ok(toIntegrationResponseNode(service.getIntegrationResponse(region, apiId, integrationId, integrationResponseId)).toString()).build();
     }
 
     private Response handleGetIntegrationResponses(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
         List<IntegrationResponse> integrationResponses = service.getIntegrationResponses(region, apiId, integrationId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -451,9 +451,9 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleUpdateIntegrationResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
-        String integrationResponseId = request.path("IntegrationResponseId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
+        String integrationResponseId = request.path("IntegrationResponseId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         IntegrationResponse ir = service.updateIntegrationResponse(region, apiId, integrationId, integrationResponseId, map);
@@ -461,9 +461,9 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteIntegrationResponse(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String integrationId = request.path("IntegrationId").asText();
-        String integrationResponseId = request.path("IntegrationResponseId").asText();
+        String apiId = request.path("ApiId").asString();
+        String integrationId = request.path("IntegrationId").asString();
+        String integrationResponseId = request.path("IntegrationResponseId").asString();
         service.deleteIntegrationResponse(region, apiId, integrationId, integrationResponseId);
         return Response.noContent().build();
     }
@@ -471,7 +471,7 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Model ────────────────────────────
 
     private Response handleCreateModel(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Model model = service.createModel(region, apiId, map);
@@ -479,13 +479,13 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetModel(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String modelId = request.path("ModelId").asText();
+        String apiId = request.path("ApiId").asString();
+        String modelId = request.path("ModelId").asString();
         return Response.ok(toModelNode(service.getModel(region, apiId, modelId)).toString()).build();
     }
 
     private Response handleGetModels(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
+        String apiId = request.path("ApiId").asString();
         List<Model> models = service.getModels(region, apiId);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Items");
@@ -494,16 +494,16 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleGetModelTemplate(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String modelId = request.path("ModelId").asText();
+        String apiId = request.path("ApiId").asString();
+        String modelId = request.path("ModelId").asString();
         String template = service.getModelTemplate(region, apiId, modelId);
         ObjectNode response = objectMapper.createObjectNode().put("Value", template);
         return Response.ok(response.toString()).build();
     }
 
     private Response handleUpdateModel(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String modelId = request.path("ModelId").asText();
+        String apiId = request.path("ApiId").asString();
+        String modelId = request.path("ModelId").asString();
         @SuppressWarnings("unchecked")
         Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
         Model model = service.updateModel(region, apiId, modelId, map);
@@ -511,8 +511,8 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleDeleteModel(JsonNode request, String region) {
-        String apiId = request.path("ApiId").asText();
-        String modelId = request.path("ModelId").asText();
+        String apiId = request.path("ApiId").asString();
+        String modelId = request.path("ModelId").asString();
         service.deleteModel(region, apiId, modelId);
         return Response.noContent().build();
     }
@@ -520,7 +520,7 @@ public class ApiGatewayV2JsonHandler {
     // ──────────────────────────── Tagging ────────────────────────────
 
     private Response handleTagResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceArn").asText();
+        String resourceArn = request.path("ResourceArn").asString();
         Map<String, String> tags = objectMapper.convertValue(
                 request.path("Tags"), new TypeReference<Map<String, String>>() {});
         service.tagResource(resourceArn, tags);
@@ -528,15 +528,15 @@ public class ApiGatewayV2JsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceArn").asText();
+        String resourceArn = request.path("ResourceArn").asString();
         List<String> tagKeys = new ArrayList<>();
-        request.path("TagKeys").forEach(n -> tagKeys.add(n.asText()));
+        request.path("TagKeys").forEach(n -> tagKeys.add(n.asString()));
         service.untagResource(resourceArn, tagKeys);
         return Response.noContent().build();
     }
 
     private Response handleGetTags(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceArn").asText();
+        String resourceArn = request.path("ResourceArn").asString();
         Map<String, String> tags = service.getTags(resourceArn);
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode tagsNode = root.putObject("Tags");

@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -15,6 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -45,7 +46,7 @@ import static org.mockito.Mockito.when;
 
 class RedshiftClusterCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String ARN_PREFIX = "arn:aws:redshift:us-east-1:000000000000:";
 
     /** A mocked service that mints the ARNs the tag calls take, as the real one does. */
@@ -61,14 +62,14 @@ class RedshiftClusterCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode n = inv.getArgument(0);
-            return n == null || n.isNull() ? null : n.asText();
+            return n == null || n.isNull() ? null : n.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode n = inv.getArgument(0);
             List<String> out = new ArrayList<>();
             if (n != null && n.isArray()) {
-                n.forEach(e -> out.add(e.asText()));
+                n.forEach(e -> out.add(e.asString()));
             }
             return out;
         });

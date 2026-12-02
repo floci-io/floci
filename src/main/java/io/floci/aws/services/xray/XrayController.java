@@ -1,9 +1,5 @@
 package io.floci.aws.services.xray;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.xray.model.SamplingRule;
@@ -18,6 +14,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -53,7 +53,7 @@ public class XrayController {
         JsonNode request = readTree(body);
         List<String> documents = new ArrayList<>();
         for (JsonNode document : request.path("TraceSegmentDocuments")) {
-            documents.add(document.isTextual() ? document.asText() : document.toString());
+            documents.add(document.isString() ? document.asString() : document.toString());
         }
         List<XrayService.UnprocessedSegment> unprocessed =
                 xrayService.putTraceSegments(documents, region);
@@ -76,7 +76,7 @@ public class XrayController {
         JsonNode request = readTree(body);
         List<String> traceIds = new ArrayList<>();
         for (JsonNode id : request.path("TraceIds")) {
-            traceIds.add(id.asText());
+            traceIds.add(id.asString());
         }
         XrayService.BatchGetResult result = xrayService.batchGetTraces(traceIds, region);
 
@@ -109,8 +109,8 @@ public class XrayController {
         double startTime = requiredNumber(request, "StartTime");
         double endTime = requiredNumber(request, "EndTime");
         XrayService.SummaryPage page = xrayService.traceSummaries(startTime, endTime,
-                request.path("FilterExpression").asText(null), null,
-                request.path("NextToken").asText(null), region);
+                request.path("FilterExpression").asString(null), null,
+                request.path("NextToken").asString(null), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("TraceSummaries");
@@ -151,7 +151,7 @@ public class XrayController {
         JsonNode request = readTree(body);
         List<String> traceIds = new ArrayList<>();
         for (JsonNode id : request.path("TraceIds")) {
-            traceIds.add(id.asText());
+            traceIds.add(id.asString());
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -377,7 +377,7 @@ public class XrayController {
     /** The segment id a stored document carries, which the segment entry reports beside it. */
     private String segmentId(String document) {
         try {
-            return objectMapper.readTree(document).path("id").asText("");
+            return objectMapper.readTree(document).path("id").asString("");
         } catch (Exception e) {
             return "";
         }

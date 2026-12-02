@@ -1,6 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.lang.reflect.Field;
@@ -495,7 +495,7 @@ class BagetterSidecarClientTest {
     }
 
     private BagetterSidecarClient client(BagetterSidecarManager manager) {
-        return new BagetterSidecarClient(manager, new ObjectMapper(), HttpClient.newHttpClient());
+        return new BagetterSidecarClient(manager, new JsonMapper(), HttpClient.newHttpClient());
     }
 
     @SuppressWarnings("unchecked")

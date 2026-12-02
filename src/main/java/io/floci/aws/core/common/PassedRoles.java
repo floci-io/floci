@@ -1,16 +1,16 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.dataformat.cbor.CBORMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -129,9 +129,9 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
     private static final Set<String> OPENAPI_OPERATIONS =
             Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
@@ -559,7 +559,7 @@ final class PassedRoles {
                     String field = step.key().substring(0, equals);
                     String held = step.key().substring(equals + 1);
                     for (JsonNode element : value) {
-                        if (held.equals(element.path(field).asText(null))) {
+                        if (held.equals(element.path(field).asString(null))) {
                             collect(element, steps, index + 1, found);
                         }
                     }
@@ -585,11 +585,11 @@ final class PassedRoles {
         }
         try {
             return MAPPER.readTree(text);
-        } catch (IOException expected) {
+        } catch (JacksonException expected) {
             // Not JSON, which YAML would also take but for JSON indented with tabs: read as YAML.
             try {
                 return YamlHolder.MAPPER.readTree(text);
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 LOG.debugv(e, "OpenAPI definition does not parse, so it passes no role");
                 return null;
             }
@@ -598,7 +598,7 @@ final class PassedRoles {
 
     /** The YAML reader, made when a definition first needs it rather than when the class is. */
     private static final class YamlHolder {
-        static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory());
+        static final ObjectMapper MAPPER = new YAMLMapper();
     }
 
     /**
@@ -660,7 +660,7 @@ final class PassedRoles {
             JsonNode body = jsonBody(ctx);
             JsonNode values = body == null ? null : body.get(map);
             if (values != null && values.isObject()) {
-                values.properties().forEach(entry -> attributes.put(entry.getKey(), entry.getValue().asText(null)));
+                values.properties().forEach(entry -> attributes.put(entry.getKey(), entry.getValue().asString(null)));
             }
         }
         List<String> roles = new ArrayList<>();
@@ -685,8 +685,8 @@ final class PassedRoles {
             value = form.get("AttributeValue");
         } else {
             JsonNode body = jsonBody(ctx);
-            name = body == null ? null : body.path("AttributeName").asText(null);
-            value = body == null ? null : body.path("AttributeValue").asText(null);
+            name = body == null ? null : body.path("AttributeName").asString(null);
+            value = body == null ? null : body.path("AttributeValue").asString(null);
         }
         if (name == null || value == null || !roleAttributes.contains(name)) {
             return List.of();
@@ -696,7 +696,7 @@ final class PassedRoles {
 
     /** The role a CloudWatch Logs subscription filter policy's document names; another policy names none. */
     private static List<PassedRole> subscriptionFilterPolicyRole(JsonNode body) {
-        if (body == null || !SUBSCRIPTION_FILTER_POLICY.equals(body.path("policyType").asText(null))) {
+        if (body == null || !SUBSCRIPTION_FILTER_POLICY.equals(body.path("policyType").asString(null))) {
             return List.of();
         }
         return passed(values(embeddedJson(body.get("policyDocument")), "RoleArn"), LOGS);
@@ -716,10 +716,10 @@ final class PassedRoles {
         }
         String type;
         if (update) {
-            String id = blankToNull(body.path("Id").asText(null));
+            String id = blankToNull(body.path("Id").asString(null));
             type = id == null ? null : lookups.serviceCatalogConstraintType(id).orElse(null);
         } else {
-            type = body.path("Type").asText(null);
+            type = body.path("Type").asString(null);
         }
         if (!LAUNCH_CONSTRAINT.equalsIgnoreCase(type)) {
             return List.of();
@@ -744,7 +744,7 @@ final class PassedRoles {
         }
         List<String> roles = new ArrayList<>();
         for (JsonNode decision : decisions) {
-            String attributes = SWF_EXECUTION_DECISIONS.get(decision.path("decisionType").asText(""));
+            String attributes = SWF_EXECUTION_DECISIONS.get(decision.path("decisionType").asString(""));
             if (attributes != null) {
                 roles.addAll(values(decision, attributes, "lambdaRole"));
             }
@@ -754,12 +754,12 @@ final class PassedRoles {
 
     /** The JSON document a string member holds; null when the member holds no JSON. */
     private static JsonNode embeddedJson(JsonNode member) {
-        if (member == null || !member.isTextual()) {
+        if (member == null || !member.isString()) {
             return null;
         }
         try {
-            return MAPPER.readTree(member.asText());
-        } catch (JsonProcessingException e) {
+            return MAPPER.readTree(member.asString());
+        } catch (JacksonException e) {
             // A document that is not JSON has no member to name a role in.
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
             return null;
@@ -1056,7 +1056,7 @@ final class PassedRoles {
      */
     private static void addScalar(JsonNode node, List<String> found) {
         if (node.isValueNode() && !node.isNull()) {
-            found.add(node.asText());
+            found.add(node.asString());
         }
     }
 
@@ -1148,7 +1148,7 @@ final class PassedRoles {
             JsonNode node = (isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
             return node;
-        } catch (IOException | AwsException e) {
+        } catch (JacksonException | AwsException e) {
             // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
             LOG.debugv(e, "Request body cannot be read, so it passes no role");
             return null;

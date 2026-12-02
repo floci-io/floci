@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -11,6 +7,11 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -24,7 +25,7 @@ import java.util.Set;
 @ApplicationScoped
 public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     // Options that update in place: omitting one from an UpdateStack template clears it.
     private static final List<String> CLEARABLE_OPTIONS = List.of(
@@ -84,7 +85,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
-                if (resolved == null || resolved.isNull() || (resolved.isTextual() && resolved.textValue().isEmpty())) {
+                if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue().isEmpty())) {
                     continue;
                 }
                 if (!resolved.isObject()) {
@@ -209,12 +210,12 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
      * members. Returns null for an empty text node.
      */
     private static JsonNode withoutNoValue(JsonNode node) {
-        if (node.isTextual() && node.textValue().isEmpty()) {
+        if (node.isString() && node.stringValue().isEmpty()) {
             return null;
         }
         if (node.isObject()) {
             ObjectNode out = MAPPER.createObjectNode();
-            node.fields().forEachRemaining(e -> {
+            node.properties().iterator().forEachRemaining(e -> {
                 JsonNode value = withoutNoValue(e.getValue());
                 if (value != null) {
                     out.set(e.getKey(), value);

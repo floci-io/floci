@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,6 +8,8 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 
@@ -30,7 +31,7 @@ public final class CloudFormationServiceFixture {
 
     public static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
             StorageFactory storageFactory) {
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = new JsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         RegionResolver regionResolver = mock(RegionResolver.class);

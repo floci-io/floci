@@ -1,8 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
@@ -78,6 +75,10 @@ import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -142,7 +143,7 @@ public class EksClusterManager
         DnsRecordSource, DnsForwardingRuleSource {
 
     private static final Logger LOG = Logger.getLogger(EksClusterManager.class);
-    private static final ObjectMapper NODE_MAPPER = new ObjectMapper();
+    private static final ObjectMapper NODE_MAPPER = new JsonMapper();
     /** A kubelet's node Lease duration, its {@code nodeLeaseDurationSeconds} default. */
     static final int NODE_LEASE_DURATION_SECONDS = 40;
     private static final int K3S_API_SERVER_PORT = 6443;
@@ -4754,7 +4755,7 @@ public class EksClusterManager
             List<Map<String, Object>> leases = new ArrayList<>();
             List<String> notReady = new ArrayList<>();
             for (JsonNode node : NODE_MAPPER.readTree(nodes.stdout()).path("items")) {
-                String name = node.path("metadata").path("name").asText();
+                String name = node.path("metadata").path("name").asString();
                 if (!renewed.containsKey(name)) {
                     continue;
                 }
@@ -4762,7 +4763,7 @@ public class EksClusterManager
                 leases.add(Map.of("apiVersion", "coordination.k8s.io/v1", "kind", "Lease",
                         "metadata", Map.of("name", name, "namespace", "kube-node-lease",
                                 "ownerReferences", List.of(Map.of("apiVersion", "v1", "kind", "Node", "name", name,
-                                        "uid", node.path("metadata").path("uid").asText()))),
+                                        "uid", node.path("metadata").path("uid").asString()))),
                         "spec", Map.of("holderIdentity", name, "leaseDurationSeconds", NODE_LEASE_DURATION_SECONDS,
                                 "renewTime", renewTime)));
                 if (!"True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))) {

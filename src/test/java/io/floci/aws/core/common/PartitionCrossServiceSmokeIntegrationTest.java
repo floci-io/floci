@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
@@ -20,6 +18,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -1216,7 +1216,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void eventBridgeV2EventBusArn(PartitionCase partitionCase) throws Exception {
         String region = offered(partitionCase, "events");
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = new CBORMapper();
         byte[] body = signed(region, "events")
             .header("smithy-protocol", "rpc-v2-cbor")
             .contentType("application/cbor")
@@ -1224,7 +1224,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             .body(cbor.writeValueAsBytes(Map.of("Name", unique("smoke-busv2", partitionCase))))
         .when().post("/service/AWSEventsV2/operation/CreateEventBus").then().statusCode(200)
             .extract().asByteArray();
-        PartitionMatrix.assertArnIn(partitionCase, cbor.readTree(body).path("EventBusArn").asText());
+        PartitionMatrix.assertArnIn(partitionCase, cbor.readTree(body).path("EventBusArn").asString());
     }
 
     @ParameterizedTest

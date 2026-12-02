@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.Pem;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
@@ -15,6 +14,7 @@ import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import tools.jackson.databind.JsonNode;
 
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
@@ -54,7 +54,7 @@ final class EksAutoModeServingCertificates {
         for (JsonNode request : requests.path("items")) {
             String node = nodeName(request);
             if (node != null && approvable(request, nodes.get(node))) {
-                names.add(request.path("metadata").path("name").asText());
+                names.add(request.path("metadata").path("name").asString());
             }
         }
         return names;
@@ -62,12 +62,12 @@ final class EksAutoModeServingCertificates {
 
     private static boolean approvable(JsonNode request, Node node) {
         JsonNode spec = request.path("spec");
-        if (node == null || !SIGNER.equals(spec.path("signerName").asText())
+        if (node == null || !SIGNER.equals(spec.path("signerName").asString())
                 || !request.path("status").path("conditions").isEmpty() || !hasServingUsages(spec.path("usages"))) {
             return false;
         }
         try {
-            return namesOnlyItself(parse(spec.path("request").asText()), node);
+            return namesOnlyItself(parse(spec.path("request").asString()), node);
         } catch (Exception e) {
             return false;
         }
@@ -75,17 +75,17 @@ final class EksAutoModeServingCertificates {
 
     /** The node a request's user is, or null when it isn't a node. */
     private static String nodeName(JsonNode request) {
-        String user = request.path("spec").path("username").asText();
+        String user = request.path("spec").path("username").asString();
         return user.startsWith(NODE_USER_PREFIX) ? user.substring(NODE_USER_PREFIX.length()) : null;
     }
 
     private static boolean hasServingUsages(JsonNode usages) {
         boolean serverAuth = false;
         for (JsonNode usage : usages) {
-            if (!USAGES.contains(usage.asText())) {
+            if (!USAGES.contains(usage.asString())) {
                 return false;
             }
-            serverAuth |= "server auth".equals(usage.asText());
+            serverAuth |= "server auth".equals(usage.asString());
         }
         return serverAuth;
     }

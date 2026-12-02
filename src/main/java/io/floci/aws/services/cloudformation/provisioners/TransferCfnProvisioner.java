@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -16,6 +12,11 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final Set<String> SUPPORTED_PROPERTIES = Set.of("Domain", "Protocols", "EndpointType",
             "EndpointDetails", "IdentityProviderType", "IdentityProviderDetails", "LoggingRole",
             "SecurityPolicyName", "Tags");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
     private static final String USER_UPDATE_SNAPSHOT = "__FlociTransferUserUpdateSnapshot";
@@ -69,7 +70,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         JsonNode protocolNode = props != null ? props.get("Protocols") : null;
         JsonNode resolvedProtocols = protocolNode != null ? ctx.engine().resolveNode(protocolNode) : null;
         boolean protocolsOmitted = resolvedProtocols == null || resolvedProtocols.isNull()
-                || (resolvedProtocols.isTextual() && resolvedProtocols.asText().isBlank());
+                || (resolvedProtocols.isString() && resolvedProtocols.asString().isBlank());
         List<String> protocols = protocolsOmitted ? List.of("SFTP") : ctx.resolveStringList(props, "Protocols");
         if (protocols.isEmpty()) {
             throw new AwsException("ValidationError", "AWS::Transfer::Server Protocols must not be empty", 400);
@@ -166,7 +167,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         ConfigurationSnapshot previous;
         try {
             previous = MAPPER.readValue(saved, ConfigurationSnapshot.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read Transfer server update snapshot", e);
         }
         Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
@@ -225,7 +226,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return MAPPER.readValue(stored, new TypeReference<List<String>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read Transfer server template tag keys", e);
         }
     }
@@ -356,7 +357,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         UserSnapshot previous;
         try {
             previous = MAPPER.readValue(resource.getAttributes().get(USER_UPDATE_SNAPSHOT), UserSnapshot.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read Transfer user update snapshot", e);
         }
         List<HomeDirectoryMapping> mappings = new ArrayList<>();
@@ -464,8 +465,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         List<HomeDirectoryMapping> mappings = new ArrayList<>();
         for (JsonNode mapping : resolved) {
-            mappings.add(new HomeDirectoryMapping(mapping.path("Entry").asText(null),
-                    mapping.path("Target").asText(null)));
+            mappings.add(new HomeDirectoryMapping(mapping.path("Entry").asString(null),
+                    mapping.path("Target").asString(null)));
         }
         return mappings;
     }
@@ -493,7 +494,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         if (!props.isObject()) {
             throw new AwsException("ValidationError", type + " Properties must be an object", 400);
         }
-        props.fieldNames().forEachRemaining(name -> {
+        props.propertyNames().iterator().forEachRemaining(name -> {
             if (!supported.contains(name)) {
                 throw new AwsException("ValidationError",
                         type + " property " + name + " is not supported by Floci", 400);
@@ -507,7 +508,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNode(props.get(name));
         if (resolved == null || resolved.isNull()
-                || (resolved.isTextual() && resolved.asText().isBlank())) {
+                || (resolved.isString() && resolved.asString().isBlank())) {
             return null;
         }
         if (!resolved.isObject()) {

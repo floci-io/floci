@@ -1,7 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +8,9 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +35,7 @@ class StepFunctionsRetryIntegrationTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String RETRY_TABLE = "sfn-retry-1";
     private static final String MISSING_TABLE = "sfn-retry-none";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = new JsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -98,7 +99,7 @@ class StepFunctionsRetryIntegrationTest {
                 .when().post("/");
         getItem.then().statusCode(200);
         assertEquals("attempt-win",
-                mapper.readTree(getItem.body().asString()).path("Item").path("pk").path("S").asText());
+                mapper.readTree(getItem.body().asString()).path("Item").path("pk").path("S").asString());
     }
 
     @Test
@@ -137,7 +138,7 @@ class StepFunctionsRetryIntegrationTest {
         Response describe = waitForTerminalState(execArn);
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"));
         JsonNode output = mapper.readTree(describe.jsonPath().getString("output"));
-        assertEquals("DynamoDB.ResourceNotFoundException", output.path("err").path("Error").asText());
+        assertEquals("DynamoDB.ResourceNotFoundException", output.path("err").path("Error").asString());
     }
 
     @Test

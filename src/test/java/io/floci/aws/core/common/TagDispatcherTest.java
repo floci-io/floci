@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -36,7 +36,7 @@ class TagDispatcherTest {
     private final TagHandler apiGateway = handler("apigateway");
     private final TagHandler backup = handler("backup");
     private final TagDispatcher dispatcher = new TagDispatcher(List.of(scheduler, apiGateway, backup),
-            new RegionResolver("us-east-1", "000000000000"), new ObjectMapper());
+            new RegionResolver("us-east-1", "000000000000"), new JsonMapper());
 
     /**
      * Scheduler, which the generated table reads whole, tags on its modeled /tags/{ResourceArn} alone, the ARN sent

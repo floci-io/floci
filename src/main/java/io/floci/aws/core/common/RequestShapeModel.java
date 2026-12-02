@@ -1,7 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,7 +20,7 @@ import java.util.Map;
  */
 public record RequestShapeModel(Map<String, String> operations, Map<String, Shape> shapes) {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     /**
      * One shape: its type, the shape of each structure member and the members it requires, or the
@@ -36,20 +37,20 @@ public record RequestShapeModel(Map<String, String> operations, Map<String, Shap
 
     public static RequestShapeModel parse(JsonNode root) {
         Map<String, String> operations = new HashMap<>();
-        root.path("operations").properties().forEach(op -> operations.put(op.getKey(), op.getValue().asText()));
+        root.path("operations").properties().forEach(op -> operations.put(op.getKey(), op.getValue().asString()));
         Map<String, Shape> shapes = new HashMap<>();
         for (Map.Entry<String, JsonNode> entry : root.path("shapes").properties()) {
             JsonNode node = entry.getValue();
             Map<String, String> members = new LinkedHashMap<>();
-            node.path("members").properties().forEach(m -> members.put(m.getKey(), m.getValue().asText()));
-            String element = node.hasNonNull("member") ? node.get("member").asText() : node.path("value").asText(null);
+            node.path("members").properties().forEach(m -> members.put(m.getKey(), m.getValue().asString()));
+            String element = node.hasNonNull("member") ? node.get("member").asString() : node.path("value").asString(null);
             List<String> required = new ArrayList<>();
-            node.path("required").forEach(name -> required.add(name.asText()));
-            shapes.put(entry.getKey(), new Shape(node.path("type").asText(), Collections.unmodifiableMap(members),
+            node.path("required").forEach(name -> required.add(name.asString()));
+            shapes.put(entry.getKey(), new Shape(node.path("type").asString(), Collections.unmodifiableMap(members),
                     element, List.copyOf(required),
                     node.hasNonNull("minLength") ? node.get("minLength").asInt() : null,
                     node.hasNonNull("maxLength") ? node.get("maxLength").asInt() : null,
-                    node.hasNonNull("pattern") ? node.get("pattern").asText() : null));
+                    node.hasNonNull("pattern") ? node.get("pattern").asString() : null));
         }
         return new RequestShapeModel(Map.copyOf(operations), Map.copyOf(shapes));
     }

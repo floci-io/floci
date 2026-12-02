@@ -1,15 +1,15 @@
 package io.floci.aws.services.resourcegroupstagging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.*;
 
@@ -45,7 +45,7 @@ public class ResourceGroupsTaggingJsonHandler {
         List<String> arnList = toStringList(request.path("ResourceARNList"));
         List<ResourceGroupsTaggingService.TagFilter> tagFilters = parseTagFilters(request.path("TagFilters"));
         List<String> resourceTypeFilters = toStringList(request.path("ResourceTypeFilters"));
-        String paginationToken = request.path("PaginationToken").asText(null);
+        String paginationToken = request.path("PaginationToken").asString(null);
         int resourcesPerPage = request.path("ResourcesPerPage").asInt(0);
 
         ResourceGroupsTaggingService.PageResult result = service.getResources(
@@ -69,7 +69,7 @@ public class ResourceGroupsTaggingJsonHandler {
     private Response handleTagResources(JsonNode request, String region) {
         List<String> arns = toStringList(request.path("ResourceARNList"));
         Map<String, String> tags = new LinkedHashMap<>();
-        request.path("Tags").fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+        request.path("Tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
 
         Map<String, AwsException> failures = service.applyTags(arns, tags, region);
 
@@ -94,7 +94,7 @@ public class ResourceGroupsTaggingJsonHandler {
     // ─── GetTagKeys ────────────────────────────────────────────────────────────
 
     private Response handleGetTagKeys(JsonNode request, String region) {
-        String paginationToken = request.path("PaginationToken").asText(null);
+        String paginationToken = request.path("PaginationToken").asString(null);
         int maxResults = request.path("MaxResults").asInt(0);
 
         ResourceGroupsTaggingService.PageResult result = service.getTagKeys(paginationToken, maxResults, region);
@@ -110,8 +110,8 @@ public class ResourceGroupsTaggingJsonHandler {
     // ─── GetTagValues ──────────────────────────────────────────────────────────
 
     private Response handleGetTagValues(JsonNode request, String region) {
-        String key = request.path("Key").asText();
-        String paginationToken = request.path("PaginationToken").asText(null);
+        String key = request.path("Key").asString();
+        String paginationToken = request.path("PaginationToken").asString(null);
         int maxResults = request.path("MaxResults").asInt(0);
 
         ResourceGroupsTaggingService.PageResult result = service.getTagValues(key, paginationToken, maxResults, region);
@@ -141,7 +141,7 @@ public class ResourceGroupsTaggingJsonHandler {
     private List<String> toStringList(JsonNode node) {
         List<String> result = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(n -> result.add(n.asText()));
+            node.forEach(n -> result.add(n.asString()));
         }
         return result;
     }
@@ -150,7 +150,7 @@ public class ResourceGroupsTaggingJsonHandler {
         List<ResourceGroupsTaggingService.TagFilter> result = new ArrayList<>();
         if (node == null || !node.isArray()) return result;
         for (JsonNode filter : node) {
-            String key = filter.path("Key").asText();
+            String key = filter.path("Key").asString();
             List<String> values = toStringList(filter.path("Values"));
             result.add(new ResourceGroupsTaggingService.TagFilter(key, values));
         }

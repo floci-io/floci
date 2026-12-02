@@ -1,10 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -53,6 +48,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -297,7 +298,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.durableExecutionService = null;
         this.codeSigningConfigService = storageFactory == null
                 ? null : new LambdaCodeSigningConfigService(storageFactory, regionResolver);
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = new JsonMapper();
     }
 
     LambdaService(LambdaFunctionStore functionStore,
@@ -2013,7 +2014,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             JsonNode patternNode;
             try {
                 patternNode = objectMapper.readTree(pattern);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 // Only a JSON parse failure is client error (400). An unexpected runtime failure
                 // (e.g. a misconfigured mapper) must surface as a server error, not a misleading 400.
                 throw new AwsException("InvalidParameterValueException",
@@ -2095,7 +2096,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * tests them in a fixed order and silently honours only the first.
      */
     private static void validateMatchElement(String field, JsonNode element) {
-        if (element.isTextual() || element.isNumber() || element.isBoolean() || element.isNull()) {
+        if (element.isString() || element.isNumber() || element.isBoolean() || element.isNull()) {
             return;
         }
         if (!element.isObject()) {
@@ -2103,7 +2104,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     + "' has an invalid match value: expected a string, number, boolean, null, or an operator object", 400);
         }
         List<String> operators = new ArrayList<>();
-        element.fieldNames().forEachRemaining(operators::add);
+        element.propertyNames().iterator().forEachRemaining(operators::add);
         if (operators.size() != 1) {
             throw new AwsException("InvalidParameterValueException", "Filter Pattern field '" + field
                     + "' must carry exactly one operator per match element, found " + operators.size(), 400);
@@ -2133,7 +2134,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private static void requireTextual(String field, String op, JsonNode operand) {
-        if (!operand.isTextual()) {
+        if (!operand.isString()) {
             throw new AwsException("InvalidParameterValueException", "Filter Pattern field '" + field
                     + "' operator '" + op + "' requires a string operand", 400);
         }
@@ -2141,7 +2142,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /** {@code anything-but} accepts a string, a non-empty array of strings/numbers, or a nested prefix. */
     private static void validateAnythingBut(String field, JsonNode operand) {
-        if (operand.isTextual()) {
+        if (operand.isString()) {
             return;
         }
         if (operand.isArray()) {
@@ -2150,7 +2151,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         + "' operator 'anything-but' requires a non-empty array", 400);
             }
             for (JsonNode v : operand) {
-                if (!v.isTextual() && !v.isNumber()) {
+                if (!v.isString() && !v.isNumber()) {
                     throw new AwsException("InvalidParameterValueException", "Filter Pattern field '" + field
                             + "' operator 'anything-but' accepts only strings and numbers", 400);
                 }
@@ -2159,7 +2160,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         if (operand.isObject()) {
             List<String> inner = new ArrayList<>();
-            operand.fieldNames().forEachRemaining(inner::add);
+            operand.propertyNames().iterator().forEachRemaining(inner::add);
             if (inner.size() == 1 && "prefix".equals(inner.get(0))) {
                 requireTextual(field, "anything-but prefix", operand.get("prefix"));
                 return;
@@ -2180,7 +2181,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         for (int i = 0; i < operand.size(); i += 2) {
             JsonNode comparison = operand.get(i);
-            if (!comparison.isTextual() || !NUMERIC_COMPARISONS.contains(comparison.asText())) {
+            if (!comparison.isString() || !NUMERIC_COMPARISONS.contains(comparison.asString())) {
                 throw new AwsException("InvalidParameterValueException", "Filter Pattern field '" + field
                         + "' operator 'numeric' has an invalid comparison at index " + i
                         + ": expected one of =, >, >=, <, <=", 400);
@@ -2993,7 +2994,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             // A Writer preserves Unicode characters; Jackson's byte generator escapes surrogate pairs.
             try (OutputStreamWriter writer = new OutputStreamWriter(output, StandardCharsets.UTF_8)) {
                 objectMapper.writer().without(SerializationFeature.INDENT_OUTPUT).writeValue(writer, variables);
-            } catch (IOException e) {
+            } catch (JacksonException | IOException e) {
                 if (!output.truncated) {
                     throw new AwsException("SerializationException", "Environment.Variables could not be serialized", 400);
                 }

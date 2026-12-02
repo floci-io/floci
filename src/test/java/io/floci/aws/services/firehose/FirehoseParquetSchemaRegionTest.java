@@ -1,6 +1,5 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
@@ -11,6 +10,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -55,7 +55,7 @@ class FirehoseParquetSchemaRegionTest {
             return FirehoseParquetConverterTest.table(new Column("ticker", "string"));
         });
         FirehoseParquetConverter converter = new FirehoseParquetConverter(glueService, mock(FlociDuckClient.class),
-                mock(S3Service.class), new ObjectMapper(), regionResolver, FirehoseParquetConverterTest.STAGING);
+                mock(S3Service.class), new JsonMapper(), regionResolver, FirehoseParquetConverterTest.STAGING);
         DeliveryStreamDescription stream = FirehoseParquetConverterTest.stream();
         stream.s3Destination().getDataFormatConversionConfiguration().getSchemaConfiguration().setRegion(schemaRegion);
 

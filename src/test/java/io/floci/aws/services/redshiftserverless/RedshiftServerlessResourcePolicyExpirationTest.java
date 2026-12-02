@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +10,8 @@ import io.floci.aws.services.redshiftserverless.model.ResourcePolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -45,7 +45,7 @@ class RedshiftServerlessResourcePolicyExpirationTest {
                 new RegionResolver(region, account), mock(RedshiftServerlessEndpoints.class),
                 mock(RedshiftServerlessRuntime.class), mock(EmulatorConfig.class));
         RedshiftServerlessResourcePolicyService service = new RedshiftServerlessResourcePolicyService(
-                factory, serverless, new ObjectMapper());
+                factory, serverless, new JsonMapper());
         RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
         snapshot.setSnapshotName("legacy-snap");
         snapshot.setSnapshotArn(arn);
@@ -75,7 +75,7 @@ class RedshiftServerlessResourcePolicyExpirationTest {
         when(factory.create(eq("redshiftserverless"), eq("redshiftserverless-resourcepolicies.json"),
                 any(TypeReference.class))).thenReturn((AccountAwareStorageBackend) store);
         RedshiftServerlessResourcePolicyService service = new RedshiftServerlessResourcePolicyService(
-                factory, mock(RedshiftServerlessService.class), new ObjectMapper());
+                factory, mock(RedshiftServerlessService.class), new JsonMapper());
         RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
         snapshot.setSnapshotArn(arn);
         snapshot.setSnapshotCreateTime(created);
@@ -110,7 +110,7 @@ class RedshiftServerlessResourcePolicyExpirationTest {
         when(factory.create(eq("redshiftserverless"), eq("redshiftserverless-resourcepolicies.json"),
                 any(TypeReference.class))).thenReturn((AccountAwareStorageBackend) store);
         RedshiftServerlessResourcePolicyService service = new RedshiftServerlessResourcePolicyService(
-                factory, mock(RedshiftServerlessService.class), new ObjectMapper());
+                factory, mock(RedshiftServerlessService.class), new JsonMapper());
         RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot();
         snapshot.setSnapshotArn(arn);
         snapshot.setSnapshotCreateTime(created);

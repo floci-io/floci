@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.SesMailboxValidation.Result;
@@ -26,6 +22,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -82,7 +82,7 @@ public class SesInsightsController {
     public Response getEmailAddressInsights(String body) {
         JsonNode request = readOptionBody(objectMapper, body);
         SesV2RequestShapes.check("GetEmailAddressInsights", request);
-        String emailAddress = request.path("EmailAddress").textValue();
+        String emailAddress = request.path("EmailAddress").stringValue();
         if (emailAddress == null || emailAddress.isEmpty()) {
             throw new AwsException("BadRequestException", "Email address must not be null nor empty", 400);
         }

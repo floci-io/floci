@@ -1,7 +1,8 @@
 package io.floci.aws.services.redshift.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -18,7 +19,7 @@ class ClusterTest {
 
     @Test
     void proxyAndContainerFieldsRoundTripThroughJackson() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("c1");
         cluster.setContainerHost("172.17.0.4");
@@ -34,7 +35,7 @@ class ClusterTest {
 
     @Test
     void jsonWithoutNewFieldsDeserializesWithDefaults() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         Cluster restored = mapper.readValue(
                 "{\"clusterIdentifier\":\"legacy\",\"clusterStatus\":\"available\"}", Cluster.class);
 

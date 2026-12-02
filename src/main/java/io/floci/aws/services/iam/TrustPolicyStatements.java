@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -52,14 +52,14 @@ final class TrustPolicyStatements {
 
     /** True when a statement of a {@linkplain #wellFormed well-formed} document is a {@code Deny}. */
     static boolean denies(JsonNode statement) {
-        return "Deny".equals(statement.path("Effect").asText());
+        return "Deny".equals(statement.path("Effect").asString());
     }
 
     private static boolean validStatement(JsonNode statement) {
         if (!statement.isObject()) {
             return false;
         }
-        String effect = statement.path("Effect").asText("");
+        String effect = statement.path("Effect").asString("");
         if (!"Allow".equals(effect) && !"Deny".equals(effect)) {
             return false;
         }

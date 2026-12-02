@@ -1,12 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -54,6 +47,13 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.security.SecureRandom;
@@ -134,7 +134,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private static final String JOB_FLOW_SHUT_DOWN =
             "A job flow that is shutting down, terminated, or finished may not be modified.";
     // Copies a stored resource for a call to answer from; the Studios' service copies its own with it too.
-    static final ObjectMapper SNAPSHOT_MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+    static final ObjectMapper SNAPSHOT_MAPPER = new JsonMapper();
     private static final String RUNNER_DOCKER = "docker";
     // The service a step's driver belongs to, which names it and labels it.
     private static final String SERVICE = "emr";
@@ -1374,7 +1374,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private static boolean isJsonObject(String json) {
         try {
             return SNAPSHOT_MAPPER.readTree(json).isObject();
-        } catch (JsonProcessingException notJson) {
+        } catch (JacksonException notJson) {
             return false;
         }
     }
@@ -1385,7 +1385,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         try {
             return SNAPSHOT_MAPPER.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot read a session's stored configuration", e);
         }
     }
@@ -1702,12 +1702,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return List.of();
         }
         Set<String> protect = new HashSet<>();
-        resize.path("InstancesToProtect").forEach(id -> protect.add(id.asText()));
+        resize.path("InstancesToProtect").forEach(id -> protect.add(id.asString()));
         List<Integer> chosen = new ArrayList<>();
         for (JsonNode id : resize.path("InstancesToTerminate")) {
-            Integer ordinal = running.get(id.asText());
+            Integer ordinal = running.get(id.asString());
             if (ordinal == null) {
-                throw new AwsException("ValidationException", "Instance " + id.asText()
+                throw new AwsException("ValidationException", "Instance " + id.asString()
                         + " is not a running instance of instance group " + group.getId() + ".", 400);
             }
             if (chosen.size() < shrinkBy && !ending.contains(ordinal) && !chosen.contains(ordinal)) {
@@ -1788,7 +1788,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             ArrayNode merged = existing != null && SNAPSHOT_MAPPER.readTree(existing) instanceof ArrayNode held
                     ? held : SNAPSHOT_MAPPER.createArrayNode();
             return merged(merged, (ArrayNode) SNAPSHOT_MAPPER.readTree(added)).toString();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Stored configurations are not JSON", e);
         }
     }
@@ -1796,11 +1796,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private static ArrayNode merged(ArrayNode existing, ArrayNode added) {
         ArrayNode merged = existing.deepCopy();
         for (JsonNode configuration : added) {
-            String classification = configuration.path("Classification").asText(null);
+            String classification = configuration.path("Classification").asString(null);
             ObjectNode match = null;
             for (JsonNode held : merged) {
                 if (classification != null && held instanceof ObjectNode object
-                        && classification.equals(held.path("Classification").asText(null))) {
+                        && classification.equals(held.path("Classification").asString(null))) {
                     match = object;
                 }
             }
@@ -2436,7 +2436,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (!limits.isObject()) {
             throw invalid("ManagedScalingPolicy.ComputeLimits is required.");
         }
-        if (!COMPUTE_LIMITS_UNIT_TYPES.contains(limits.path("UnitType").asText(""))) {
+        if (!COMPUTE_LIMITS_UNIT_TYPES.contains(limits.path("UnitType").asString(""))) {
             throw invalid("ComputeLimits.UnitType must be one of " + COMPUTE_LIMITS_UNIT_TYPES + ".");
         }
         if (!limits.path("MinimumCapacityUnits").isInt() || !limits.path("MaximumCapacityUnits").isInt()) {
@@ -2454,7 +2454,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         }
         JsonNode strategy = policy.path("ScalingStrategy");
-        if (!strategy.isMissingNode() && !SCALING_STRATEGIES.contains(strategy.asText(""))) {
+        if (!strategy.isMissingNode() && !SCALING_STRATEGIES.contains(strategy.asString(""))) {
             throw invalid("ScalingStrategy must be one of " + SCALING_STRATEGIES + ".");
         }
         checkUtilizationPerformanceIndex(policy.path("UtilizationPerformanceIndex"));
@@ -2524,7 +2524,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("AutoScalingPolicy.Rules must contain at least one rule.");
         }
         for (JsonNode rule : rules) {
-            if (rule.path("Name").asText("").isEmpty() || !rule.path("Action").isObject() || !rule.path("Trigger").isObject()) {
+            if (rule.path("Name").asString("").isEmpty() || !rule.path("Action").isObject() || !rule.path("Trigger").isObject()) {
                 throw invalid("Each scaling rule needs a Name, an Action and a Trigger.");
             }
         }
@@ -2565,8 +2565,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("BootstrapActions must be a list.");
         }
         for (JsonNode action : actions) {
-            if (action.path("Name").asText("").isEmpty()
-                    || action.path("ScriptBootstrapAction").path("Path").asText("").isEmpty()) {
+            if (action.path("Name").asString("").isEmpty()
+                    || action.path("ScriptBootstrapAction").path("Path").asString("").isEmpty()) {
                 throw invalid("Each bootstrap action needs a Name and a ScriptBootstrapAction.Path.");
             }
         }
@@ -2599,7 +2599,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         parts.addAll(Arrays.asList(filters));
         try {
             return SNAPSHOT_MAPPER.writeValueAsString(parts);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot write a listing's namespace", e);
         }
     }
@@ -3776,11 +3776,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             for (JsonNode action : SNAPSHOT_MAPPER.readTree(cluster.getBootstrapActions())) {
                 JsonNode script = action.path("ScriptBootstrapAction");
                 List<String> args = new ArrayList<>();
-                script.path("Args").forEach(arg -> args.add(arg.asText()));
-                actions.add(new BootstrapRunner.Action(action.path("Name").asText(), script.path("Path").asText(),
+                script.path("Args").forEach(arg -> args.add(arg.asString()));
+                actions.add(new BootstrapRunner.Action(action.path("Name").asString(), script.path("Path").asString(),
                         args));
             }
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // RunJobFlow stored the list as it came, and checked that it is one.
         }
         return actions;
@@ -4428,8 +4428,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String recorded = null;
         if (cluster.getEc2Attributes() != null) {
             try {
-                recorded = SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone").asText(null);
-            } catch (JsonProcessingException ignored) {
+                recorded = SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone").asString(null);
+            } catch (JacksonException ignored) {
                 // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
             }
         }

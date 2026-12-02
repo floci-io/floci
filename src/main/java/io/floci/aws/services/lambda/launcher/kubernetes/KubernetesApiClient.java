@@ -1,13 +1,16 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
@@ -99,7 +102,7 @@ public class KubernetesApiClient {
         }
     };
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final Object lock = new Object();
     private volatile boolean initialized;
     private URI baseUri;
@@ -188,10 +191,10 @@ public class KubernetesApiClient {
             if (e.getStatusCode() != 409) {
                 throw e;
             }
-            String name = configMap.path("metadata").path("name").asText();
+            String name = configMap.path("metadata").path("name").asString();
             JsonNode existing = getOptional(configMapPath(namespace, name)).orElseThrow(() -> e);
             ((ObjectNode) configMap.path("metadata"))
-                    .put("resourceVersion", existing.path("metadata").path("resourceVersion").asText());
+                    .put("resourceVersion", existing.path("metadata").path("resourceVersion").asString());
             send("PUT", configMapPath(namespace, name), configMap, 200);
         }
     }
@@ -262,8 +265,8 @@ public class KubernetesApiClient {
                         new String(response.body(), StandardCharsets.UTF_8));
             }
             return response.body().length == 0 ? NullNode.getInstance() : mapper.readTree(response.body());
-        } catch (IOException e) {
-            throw new UncheckedIOException("Kubernetes API " + method + " " + path + " failed: " + e.getMessage(), e);
+        } catch (JacksonException | IOException e) {
+            throw new UncheckedIOException("Kubernetes API " + method + " " + path + " failed: " + e.getMessage(), JacksonExceptions.asIOException(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted calling Kubernetes API " + method + " " + path, e);
@@ -282,8 +285,8 @@ public class KubernetesApiClient {
                         new String(response.body(), StandardCharsets.UTF_8));
             }
             return Optional.of(mapper.readTree(response.body()));
-        } catch (IOException e) {
-            throw new UncheckedIOException("Kubernetes API GET " + path + " failed: " + e.getMessage(), e);
+        } catch (JacksonException | IOException e) {
+            throw new UncheckedIOException("Kubernetes API GET " + path + " failed: " + e.getMessage(), JacksonExceptions.asIOException(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted calling Kubernetes API GET " + path, e);
@@ -357,28 +360,28 @@ public class KubernetesApiClient {
         }
         JsonNode root;
         try (InputStream in = Files.newInputStream(path)) {
-            root = new ObjectMapper(new YAMLFactory()).readTree(in);
-        } catch (IOException e) {
+            root = new YAMLMapper().readTree(in);
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not read kubeconfig at " + path + ": " + e.getMessage(), e);
         }
 
-        String currentContextName = root.path("current-context").asText(null);
+        String currentContextName = root.path("current-context").asString(null);
         if (currentContextName == null || currentContextName.isBlank()) {
             throw new IllegalStateException("kubeconfig at " + path + " has no current-context set");
         }
         JsonNode context = findNamed(root.path("contexts"), currentContextName, "context")
                 .orElseThrow(() -> new IllegalStateException(
                         "kubeconfig context '" + currentContextName + "' not found in " + path));
-        String clusterName = context.path("cluster").asText(null);
+        String clusterName = context.path("cluster").asString(null);
         JsonNode cluster = findNamed(root.path("clusters"), clusterName, "cluster")
                 .orElseThrow(() -> new IllegalStateException(
                         "kubeconfig cluster '" + clusterName + "' not found in " + path));
-        String userName = context.path("user").asText(null);
+        String userName = context.path("user").asString(null);
         JsonNode user = userName == null ? JsonNodeFactory.instance.objectNode()
                 : findNamed(root.path("users"), userName, "user")
                         .orElseGet(JsonNodeFactory.instance::objectNode);
 
-        String server = cluster.path("server").asText(null);
+        String server = cluster.path("server").asString(null);
         if (server == null || server.isBlank()) {
             throw new IllegalStateException("kubeconfig cluster '" + clusterName + "' has no server URL in " + path);
         }
@@ -402,7 +405,7 @@ public class KubernetesApiClient {
             keyManagers = keyManagersFromPem(certBytes, keyBytes);
         }
 
-        String token = user.path("token").asText(null);
+        String token = user.path("token").asString(null);
         Supplier<String> execTokenSupplier = user.has("exec")
                 ? EksTokenMinter.tokenSupplierIfRecognized(user.path("exec")).orElse(null)
                 : null;
@@ -449,7 +452,7 @@ public class KubernetesApiClient {
             return Optional.empty();
         }
         for (JsonNode entry : array) {
-            if (name.equals(entry.path("name").asText(null))) {
+            if (name.equals(entry.path("name").asString(null))) {
                 return Optional.of(entry.path(childKey));
             }
         }
@@ -458,11 +461,11 @@ public class KubernetesApiClient {
 
     /** Reads a `<field>` (a path, resolved relative to the kubeconfig) or `<field>-data` (base64) entry. */
     private static byte[] pemBytes(JsonNode node, String fileField, String dataField, Path kubeconfigPath) {
-        String data = node.path(dataField).asText(null);
+        String data = node.path(dataField).asString(null);
         if (data != null && !data.isBlank()) {
             return Base64.getDecoder().decode(data);
         }
-        String file = node.path(fileField).asText(null);
+        String file = node.path(fileField).asString(null);
         if (file == null || file.isBlank()) {
             return null;
         }

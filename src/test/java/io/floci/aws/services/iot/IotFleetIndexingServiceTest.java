@@ -1,9 +1,5 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -16,6 +12,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -81,7 +82,7 @@ class IotFleetIndexingServiceTest {
     private static final String CONNECTIVITY_NOT_ENABLED = "Query includes one or more constraints for Connectivity "
             + "attribute, but Connectivity indexing is not enabled for AWS_Things index";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final IotServiceTestSupport iot = new IotServiceTestSupport(REGION, null);
     private final IotMqttBrokerService broker = mock(IotMqttBrokerService.class);
     private final IotFleetIndexingService service =
@@ -90,7 +91,7 @@ class IotFleetIndexingServiceTest {
     private JsonNode json(String text) {
         try {
             return mapper.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -730,7 +731,7 @@ class IotFleetIndexingServiceTest {
     }
 
     private List<String> names(String queryString) {
-        return search(query(queryString)).items().stream().map(thing -> thing.path("thingName").asText()).toList();
+        return search(query(queryString)).items().stream().map(thing -> thing.path("thingName").asString()).toList();
     }
 
     private ObjectNode document(String thingName) {
@@ -1152,12 +1153,12 @@ class IotFleetIndexingServiceTest {
         fleet();
 
         IotService.Page<ObjectNode> first = search(query("thingName:alpha*").put("maxResults", 1));
-        assertEquals("alpha-1", first.items().get(0).path("thingName").asText());
+        assertEquals("alpha-1", first.items().get(0).path("thingName").asString());
         assertEquals(1, first.items().size());
         assertNotNull(first.nextToken());
         IotService.Page<ObjectNode> second =
                 search(query("thingName:alpha*").put("maxResults", 1).put("nextToken", first.nextToken()));
-        assertEquals("alpha-2", second.items().get(0).path("thingName").asText());
+        assertEquals("alpha-2", second.items().get(0).path("thingName").asString());
         assertNull(second.nextToken());
         assertNull(search(query("thingName:alpha*")).nextToken());
 
@@ -1317,7 +1318,7 @@ class IotFleetIndexingServiceTest {
     }
 
     private static List<String> thingNames(IotService.Page<ObjectNode> page) {
-        return page.items().stream().map(thing -> thing.path("thingName").asText()).toList();
+        return page.items().stream().map(thing -> thing.path("thingName").asString()).toList();
     }
 
     @Test
@@ -1333,6 +1334,6 @@ class IotFleetIndexingServiceTest {
             """), "eu-west-1");
         List<ObjectNode> other = service.searchIndex(query("attributes.provider:acme"), ACCOUNT, "eu-west-1").items();
         assertEquals(1, other.size());
-        assertEquals("alpha-9", other.get(0).path("thingName").asText());
+        assertEquals("alpha-9", other.get(0).path("thingName").asString());
     }
 }

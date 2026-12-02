@@ -1,7 +1,5 @@
 package io.floci.aws.services.signer;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -9,6 +7,9 @@ import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,7 @@ class SignerServiceTest {
     private static final String PROFILE_ARN =
             "arn:aws:signer:us-east-1:" + ACCOUNT + ":/signing-profiles/MyProfile";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private AccountAwareStorageBackend<SigningProfile> profiles;
     private AccountAwareStorageBackend<SigningJob> jobs;
     private SignerService service;
@@ -56,7 +57,7 @@ class SignerServiceTest {
         assertEquals("DAYS", created.getSignatureValidityPeriodType());
         assertEquals(135, created.getSignatureValidityPeriodValue().intValue());
         assertEquals("SHA-384", created.getOverrides().path("signingConfiguration")
-                .path("hashAlgorithm").asText());
+                .path("hashAlgorithm").asString());
         assertEquals("env", created.getTags().keySet().iterator().next());
     }
 
@@ -444,7 +445,7 @@ class SignerServiceTest {
         SigningProfile reread = service.getSigningProfile("MyProfile", REGION);
         assertEquals(CERT_ARN, reread.getSigningMaterialCertificateArn());
         assertEquals("SHA-384", reread.getOverrides().path("signingConfiguration")
-                .path("hashAlgorithm").asText());
+                .path("hashAlgorithm").asString());
         assertEquals("SHA-384", reread.getSigningParameters().get("SignatureFormat"));
     }
 

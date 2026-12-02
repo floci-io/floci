@@ -1,10 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -17,6 +12,12 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,9 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
 
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessCfnProvisioner.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+            .findAndAddModules()
+            .build();
     private static final String NAMESPACE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP = "AWS::RedshiftServerless::Workgroup";
     private static final int NAME_MAX_LENGTH = 64;
@@ -119,12 +122,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             try {
                 JsonNode snapshot = MAPPER.readTree(raw);
                 service.restoreNamespaceUpdate(MAPPER.treeToValue(snapshot.path("state"), NamespaceUpdateSnapshot.class),
-                        snapshot.path("region").asText());
+                        snapshot.path("region").asString());
                 resource.getAttributes().clear();
-                snapshot.path("attributes").fields().forEachRemaining(entry ->
-                        resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
+                snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
+                        resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
                 return true;
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Could not read the Redshift Serverless namespace update snapshot", e);
             }
         }
@@ -259,7 +262,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             if (parsed != null && parsed.isArray()) {
                 return parsed;
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "ConfigParameters is not valid JSON: {0}", text);
         }
         throw new AwsException("ValidationException",
@@ -275,8 +278,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     private WorkgroupSettings settings(JsonNode props, ProvisionContext ctx) {
         List<ConfigParameter> configParameters = new ArrayList<>();
         JsonNode configNode = props != null ? ctx.engine().resolveNode(props.get("ConfigParameters")) : null;
-        if (configNode != null && configNode.isTextual() && !configNode.textValue().isBlank()) {
-            configNode = parseConfigParametersAttribute(configNode.textValue());
+        if (configNode != null && configNode.isString() && !configNode.stringValue().isBlank()) {
+            configNode = parseConfigParametersAttribute(configNode.stringValue());
         }
         if (configNode != null && configNode.isArray()) {
             for (JsonNode entry : configNode) {

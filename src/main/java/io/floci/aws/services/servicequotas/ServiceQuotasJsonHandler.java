@@ -1,12 +1,12 @@
 package io.floci.aws.services.servicequotas;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 /**
  * JSON 1.1 handler for Service Quotas operations.
@@ -79,7 +79,7 @@ public class ServiceQuotasJsonHandler {
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
+        return (value != null && !value.isNull()) ? value.asString() : null;
     }
 
     private static Integer integerOrNull(JsonNode node, String field) {
@@ -89,7 +89,7 @@ public class ServiceQuotasJsonHandler {
         }
         if (!value.isInt()) {
             throw new AwsException("ValidationException",
-                    "1 validation error detected: Value '" + value.asText() + "' at 'maxResults' failed to satisfy constraint: Member must be an integer.", 400);
+                    "1 validation error detected: Value '" + value.asString() + "' at 'maxResults' failed to satisfy constraint: Member must be an integer.", 400);
         }
         return value.asInt();
     }

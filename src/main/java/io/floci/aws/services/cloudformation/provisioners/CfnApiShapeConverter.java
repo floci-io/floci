@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,14 +22,14 @@ final class CfnApiShapeConverter {
     static JsonNode convert(JsonNode node, Rules rules) {
         if (node.isObject()) {
             ObjectNode result = JsonNodeFactory.instance.objectNode();
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 String name = field.getKey();
                 JsonNode value = field.getValue();
                 if (rules.omitNullProperties() && value.isNull()) {
                     return;
                 }
                 String apiName = rules.names().getOrDefault(name, lowerFirst(name));
-                if (rules.integerTextFields().contains(name) && value.isTextual()) {
+                if (rules.integerTextFields().contains(name) && value.isString()) {
                     result.put(apiName, value.asInt());
                 } else if (rules.opaqueFields().contains(name)) {
                     result.set(apiName, value.deepCopy());
@@ -54,7 +54,7 @@ final class CfnApiShapeConverter {
         }
         if (node.isObject()) {
             Map<String, Object> result = new LinkedHashMap<>();
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 Object value = convertToJava(field.getValue());
                 if (value != null) {
                     result.put(lowerFirst(field.getKey()), value);
@@ -81,7 +81,7 @@ final class CfnApiShapeConverter {
         if (node.isNumber()) {
             return node.asDouble();
         }
-        String text = node.asText();
+        String text = node.asString();
         return text.isEmpty() ? null : text;
     }
 

@@ -1,11 +1,11 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,15 +41,15 @@ public final class IcebergGlueTables {
         parameters.put(PARAM_METADATA_LOCATION, metadataLocation);
         table.setParameters(parameters);
         StorageDescriptor descriptor = new StorageDescriptor();
-        descriptor.setLocation(metadata.path("location").asText());
+        descriptor.setLocation(metadata.path("location").asString());
         List<Column> columns = new ArrayList<>();
         for (JsonNode field : IcebergTableMetadata.currentSchema(metadata).path("fields")) {
-            Column column = new Column(field.path("name").asText(), IcebergTypes.hiveType(field.path("type")));
+            Column column = new Column(field.path("name").asString(), IcebergTypes.hiveType(field.path("type")));
             if (field.hasNonNull("doc")) {
-                column.setComment(field.get("doc").asText());
+                column.setComment(field.get("doc").asString());
             }
             column.setParameters(Map.of(
-                    "iceberg.field.id", field.path("id").asText(),
+                    "iceberg.field.id", field.path("id").asString(),
                     "iceberg.field.optional", String.valueOf(!field.path("required").asBoolean(false)),
                     "iceberg.field.current", "true"));
             columns.add(column);

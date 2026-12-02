@@ -1,8 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
 import io.floci.aws.testing.ParallelLocks;
@@ -10,6 +7,10 @@ import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -31,7 +32,7 @@ class RedshiftDataSqlParametersTest {
         Driver.load();
     }
 
-    private final ObjectMapper om = new ObjectMapper();
+    private final ObjectMapper om = new JsonMapper();
 
     @Test
     void rewritesNamedPlaceholdersInOrderAndSkipsLiteralsAndCasts() {

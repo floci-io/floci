@@ -1,7 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
@@ -11,6 +9,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -56,7 +57,7 @@ public class ResourceArnBuilder {
     }
 
     public ResourceArnBuilder() {
-        this(new ObjectMapper());
+        this(new JsonMapper());
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper) {
@@ -198,7 +199,7 @@ public class ResourceArnBuilder {
         }
         if ("/tags".equals(path) && "POST".equalsIgnoreCase(ctx.getMethod())) {
             JsonNode body = readJsonBody(ctx);
-            return body == null ? null : body.path("resourceArn").asText(null);
+            return body == null ? null : body.path("resourceArn").asString(null);
         }
         if ("/tags".equals(path) || "/v1/tags".equals(path)) {
             return ctx.getUriInfo().getQueryParameters().getFirst("resourceArn");

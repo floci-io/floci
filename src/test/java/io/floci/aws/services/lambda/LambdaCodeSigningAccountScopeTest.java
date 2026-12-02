@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,6 +10,8 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -83,7 +84,7 @@ class LambdaCodeSigningAccountScopeTest {
         LambdaService service = new LambdaService(store, new WarmPool(), new CodeStore(codePath),
                 new ZipExtractor(), regions);
         LambdaCodeSigningController controller = new LambdaCodeSigningController(
-                service, regions, new ObjectMapper());
+                service, regions, new JsonMapper());
 
         List<String> references = List.of(
                 REGION + ":" + CALLER_ACCOUNT + ":function:" + FUNCTION_NAME,
@@ -231,7 +232,7 @@ class LambdaCodeSigningAccountScopeTest {
         RegionResolver regions = new RegionResolver(REGION, CALLER_ACCOUNT);
         LambdaService service = new LambdaService(store, new WarmPool(), new CodeStore(codePath),
                 new ZipExtractor(), regions);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         LambdaCodeSigningController controller = new LambdaCodeSigningController(
                 service, regions, mapper);
         String foreignArn = "arn:aws:lambda:" + REGION + ":" + ARN_ACCOUNT

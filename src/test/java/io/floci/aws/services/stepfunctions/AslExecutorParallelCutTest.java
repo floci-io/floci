@@ -1,6 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -8,6 +7,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -103,7 +104,7 @@ class AslExecutorParallelCutTest {
     private static final String FAST_RESULT_BRANCH = """
             {"StartAt":"Out","States":{"Out":{"Type":"Pass","Result":"fast","End":true}}}""";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private StepFunctionsService sfnService;
     private List<HistoryEvent> history;
     private Runnable nestedWaitStarted = () -> { };

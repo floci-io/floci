@@ -1,11 +1,11 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -115,8 +115,8 @@ final class EksTokenMinter {
         }
         LinkedHashMap<String, String> result = new LinkedHashMap<>();
         for (JsonNode entry : envNode) {
-            String name = entry.path("name").asText(null);
-            String value = entry.path("value").asText(null);
+            String name = entry.path("name").asString(null);
+            String value = entry.path("value").asString(null);
             if (name != null && value != null) {
                 result.put(name, value);
             }
@@ -125,7 +125,7 @@ final class EksTokenMinter {
     }
 
     static boolean isAwsEksGetToken(JsonNode exec) {
-        String command = exec.path("command").asText("");
+        String command = exec.path("command").asString("");
         if (command.isBlank()) {
             return false;
         }
@@ -149,7 +149,7 @@ final class EksTokenMinter {
             return -1;
         }
         for (int i = 0; i + 1 < args.size(); i++) {
-            if ("eks".equals(args.get(i).asText()) && "get-token".equals(args.get(i + 1).asText())) {
+            if ("eks".equals(args.get(i).asString()) && "get-token".equals(args.get(i + 1).asString())) {
                 return i;
             }
         }
@@ -173,7 +173,7 @@ final class EksTokenMinter {
             if (i == subcommandIndex || i == subcommandIndex + 1) {
                 continue;
             }
-            String arg = args.get(i).asText();
+            String arg = args.get(i).asString();
             if (isRoleOption(arg)) {
                 throw new IllegalStateException(
                         "kubeconfig exec plugin 'aws eks get-token --role-arn' is not supported: the "
@@ -182,7 +182,7 @@ final class EksTokenMinter {
                                 + "that already have cluster access.");
             }
             if (("--cluster-name".equals(arg) || "--region".equals(arg)) && i + 1 < args.size()) {
-                String value = args.get(++i).asText();
+                String value = args.get(++i).asString();
                 if ("--cluster-name".equals(arg)) {
                     clusterName = value;
                 } else {

@@ -1,7 +1,5 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codebuild.CodeBuildService.BuildPage;
 import io.floci.aws.services.codebuild.CodeBuildService.ProjectPage;
@@ -16,6 +14,8 @@ import io.floci.aws.services.codebuild.model.SourceCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -62,18 +62,18 @@ public class CodeBuildJsonHandler {
     }
 
     private Response createProject(JsonNode req, String region, String account) throws Exception {
-        String name = req.path("name").asText(null);
-        String description = req.has("description") ? req.path("description").asText() : null;
+        String name = req.path("name").asString(null);
+        String description = req.has("description") ? req.path("description").asString() : null;
         ProjectSource source = req.has("source") ? mapper.treeToValue(req.get("source"), ProjectSource.class) : null;
         List<ProjectSource> secondarySources = parseList(req, "secondarySources", ProjectSource.class);
-        String sourceVersion = req.has("sourceVersion") ? req.path("sourceVersion").asText() : null;
+        String sourceVersion = req.has("sourceVersion") ? req.path("sourceVersion").asString() : null;
         ProjectArtifacts artifacts = req.has("artifacts") ? mapper.treeToValue(req.get("artifacts"), ProjectArtifacts.class) : null;
         List<ProjectArtifacts> secondaryArtifacts = parseList(req, "secondaryArtifacts", ProjectArtifacts.class);
         ProjectEnvironment environment = req.has("environment") ? mapper.treeToValue(req.get("environment"), ProjectEnvironment.class) : null;
-        String serviceRole = req.has("serviceRole") ? req.path("serviceRole").asText() : null;
+        String serviceRole = req.has("serviceRole") ? req.path("serviceRole").asString() : null;
         Integer timeout = req.has("timeoutInMinutes") ? req.path("timeoutInMinutes").asInt() : null;
         Integer queuedTimeout = req.has("queuedTimeoutInMinutes") ? req.path("queuedTimeoutInMinutes").asInt() : null;
-        String encryptionKey = req.has("encryptionKey") ? req.path("encryptionKey").asText() : null;
+        String encryptionKey = req.has("encryptionKey") ? req.path("encryptionKey").asString() : null;
         List<Map<String, String>> tags = parseTags(req);
         Map<String, Object> logsConfig = req.has("logsConfig") ? mapper.treeToValue(req.get("logsConfig"), Map.class) : null;
         Map<String, Object> vpcConfig = req.has("vpcConfig") ? mapper.treeToValue(req.get("vpcConfig"), Map.class) : null;
@@ -89,18 +89,18 @@ public class CodeBuildJsonHandler {
     }
 
     private Response updateProject(JsonNode req, String region) throws Exception {
-        String name = req.path("name").asText(null);
-        String description = req.has("description") ? req.path("description").asText() : null;
+        String name = req.path("name").asString(null);
+        String description = req.has("description") ? req.path("description").asString() : null;
         ProjectSource source = req.has("source") ? mapper.treeToValue(req.get("source"), ProjectSource.class) : null;
         List<ProjectSource> secondarySources = parseList(req, "secondarySources", ProjectSource.class);
-        String sourceVersion = req.has("sourceVersion") ? req.path("sourceVersion").asText() : null;
+        String sourceVersion = req.has("sourceVersion") ? req.path("sourceVersion").asString() : null;
         ProjectArtifacts artifacts = req.has("artifacts") ? mapper.treeToValue(req.get("artifacts"), ProjectArtifacts.class) : null;
         List<ProjectArtifacts> secondaryArtifacts = parseList(req, "secondaryArtifacts", ProjectArtifacts.class);
         ProjectEnvironment environment = req.has("environment") ? mapper.treeToValue(req.get("environment"), ProjectEnvironment.class) : null;
-        String serviceRole = req.has("serviceRole") ? req.path("serviceRole").asText() : null;
+        String serviceRole = req.has("serviceRole") ? req.path("serviceRole").asString() : null;
         Integer timeout = req.has("timeoutInMinutes") ? req.path("timeoutInMinutes").asInt() : null;
         Integer queuedTimeout = req.has("queuedTimeoutInMinutes") ? req.path("queuedTimeoutInMinutes").asInt() : null;
-        String encryptionKey = req.has("encryptionKey") ? req.path("encryptionKey").asText() : null;
+        String encryptionKey = req.has("encryptionKey") ? req.path("encryptionKey").asString() : null;
         List<Map<String, String>> tags = parseTags(req);
         Map<String, Object> logsConfig = req.has("logsConfig") ? mapper.treeToValue(req.get("logsConfig"), Map.class) : null;
         Map<String, Object> vpcConfig = req.has("vpcConfig") ? mapper.treeToValue(req.get("vpcConfig"), Map.class) : null;
@@ -116,14 +116,14 @@ public class CodeBuildJsonHandler {
     }
 
     private Response deleteProject(JsonNode req, String region) {
-        String name = req.path("name").asText(null);
+        String name = req.path("name").asString(null);
         service.deleteProject(region, name);
         return Response.ok(Map.of()).build();
     }
 
     private Response batchGetProjects(JsonNode req, String region) {
         List<String> names = new ArrayList<>();
-        req.path("names").forEach(n -> names.add(n.asText()));
+        req.path("names").forEach(n -> names.add(n.asString()));
         List<Project> found = service.batchGetProjects(region, names);
         List<String> foundIdentifiers = found.stream()
                 .flatMap(project -> Stream.of(project.getName(), project.getArn()))
@@ -133,13 +133,13 @@ public class CodeBuildJsonHandler {
     }
 
     private Response listProjects(JsonNode req, String region) {
-        String sortBy = req.path("sortBy").asText(null);
-        String sortOrder = req.path("sortOrder").asText(null);
+        String sortBy = req.path("sortBy").asString(null);
+        String sortOrder = req.path("sortOrder").asString(null);
         JsonNode tokenNode = req.get("nextToken");
-        if (tokenNode != null && !tokenNode.isTextual()) {
+        if (tokenNode != null && !tokenNode.isString()) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
-        String nextToken = tokenNode == null ? null : tokenNode.asText();
+        String nextToken = tokenNode == null ? null : tokenNode.asString();
         ProjectPage page = service.listProjectsPage(region, sortBy, sortOrder, nextToken);
         Map<String, Object> result = new HashMap<>();
         result.put("projects", page.projects());
@@ -150,8 +150,8 @@ public class CodeBuildJsonHandler {
     }
 
     private Response createReportGroup(JsonNode req, String region, String account) throws Exception {
-        String name = req.path("name").asText(null);
-        String type = req.path("type").asText(null);
+        String name = req.path("name").asString(null);
+        String type = req.path("type").asString(null);
         Map<String, Object> exportConfig = req.has("exportConfig") ? mapper.treeToValue(req.get("exportConfig"), Map.class) : null;
         List<Map<String, String>> tags = parseTags(req);
         ReportGroup rg = service.createReportGroup(region, account, name, type, exportConfig, tags);
@@ -159,7 +159,7 @@ public class CodeBuildJsonHandler {
     }
 
     private Response updateReportGroup(JsonNode req, String region) throws Exception {
-        String arn = req.path("arn").asText(null);
+        String arn = req.path("arn").asString(null);
         Map<String, Object> exportConfig = req.has("exportConfig") ? mapper.treeToValue(req.get("exportConfig"), Map.class) : null;
         List<Map<String, String>> tags = parseTags(req);
         ReportGroup rg = service.updateReportGroup(region, arn, exportConfig, tags);
@@ -167,14 +167,14 @@ public class CodeBuildJsonHandler {
     }
 
     private Response deleteReportGroup(JsonNode req, String region) {
-        String arn = req.path("arn").asText(null);
+        String arn = req.path("arn").asString(null);
         service.deleteReportGroup(region, arn);
         return Response.ok(Map.of()).build();
     }
 
     private Response batchGetReportGroups(JsonNode req, String region) {
         List<String> arns = new ArrayList<>();
-        req.path("reportGroupArns").forEach(a -> arns.add(a.asText()));
+        req.path("reportGroupArns").forEach(a -> arns.add(a.asString()));
         List<ReportGroup> found = service.batchGetReportGroups(region, arns);
         List<String> foundArns = found.stream().map(ReportGroup::getArn).toList();
         List<String> notFound = arns.stream().filter(a -> !foundArns.contains(a)).toList();
@@ -187,12 +187,12 @@ public class CodeBuildJsonHandler {
             throw new AwsException("InvalidInputException", "Invalid maxResults", 400);
         }
         JsonNode tokenNode = req.get("nextToken");
-        if (tokenNode != null && !tokenNode.isTextual()) {
+        if (tokenNode != null && !tokenNode.isString()) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
         ReportGroupPage page = service.listReportGroupsPage(region,
-                req.path("sortBy").asText(null), req.path("sortOrder").asText(null),
-                sizeNode == null ? 100 : sizeNode.intValue(), tokenNode == null ? null : tokenNode.asText());
+                req.path("sortBy").asString(null), req.path("sortOrder").asString(null),
+                sizeNode == null ? 100 : sizeNode.intValue(), tokenNode == null ? null : tokenNode.asString());
         Map<String, Object> result = new HashMap<>();
         result.put("reportGroups", page.reportGroups());
         if (page.nextToken() != null) {
@@ -202,9 +202,9 @@ public class CodeBuildJsonHandler {
     }
 
     private Response importSourceCredentials(JsonNode req, String region, String account) {
-        String token = req.path("token").asText(null);
-        String serverType = req.path("serverType").asText(null);
-        String authType = req.path("authType").asText(null);
+        String token = req.path("token").asString(null);
+        String serverType = req.path("serverType").asString(null);
+        String authType = req.path("authType").asString(null);
         Boolean shouldOverwrite = req.has("shouldOverwrite") ? req.path("shouldOverwrite").asBoolean() : null;
         SourceCredential cred = service.importSourceCredentials(region, account, token, serverType, authType, shouldOverwrite);
         return Response.ok(Map.of("arn", cred.getArn())).build();
@@ -216,7 +216,7 @@ public class CodeBuildJsonHandler {
     }
 
     private Response deleteSourceCredentials(JsonNode req, String region) {
-        String arn = req.path("arn").asText(null);
+        String arn = req.path("arn").asString(null);
         service.deleteSourceCredentials(region, arn);
         return Response.ok(Map.of("arn", arn)).build();
     }
@@ -226,16 +226,16 @@ public class CodeBuildJsonHandler {
     }
 
     private Response startBuild(JsonNode req, String region, String account) throws Exception {
-        String projectName = req.path("projectName").asText(null);
-        String buildspecOverride = req.has("buildspecOverride") ? req.path("buildspecOverride").asText(null) : null;
+        String projectName = req.path("projectName").asString(null);
+        String buildspecOverride = req.has("buildspecOverride") ? req.path("buildspecOverride").asString(null) : null;
         ProjectEnvironment envOverride = req.has("environmentVariablesOverride")
                 ? buildEnvOverride(req) : null;
         ProjectArtifacts artifactsOverride = req.has("artifactsOverride")
                 ? mapper.treeToValue(req.get("artifactsOverride"), ProjectArtifacts.class) : null;
-        String sourceVersion = req.has("sourceVersion") ? req.path("sourceVersion").asText(null) : null;
+        String sourceVersion = req.has("sourceVersion") ? req.path("sourceVersion").asString(null) : null;
         Integer timeout = req.has("timeoutInMinutes") ? req.path("timeoutInMinutes").asInt() : null;
-        String imageOverride = req.has("imageOverride") ? req.path("imageOverride").asText(null) : null;
-        String computeTypeOverride = req.has("computeTypeOverride") ? req.path("computeTypeOverride").asText(null) : null;
+        String imageOverride = req.has("imageOverride") ? req.path("imageOverride").asString(null) : null;
+        String computeTypeOverride = req.has("computeTypeOverride") ? req.path("computeTypeOverride").asString(null) : null;
 
         Build build = service.startBuild(region, account, projectName, buildspecOverride,
                 envOverride, artifactsOverride, sourceVersion, timeout, imageOverride, computeTypeOverride);
@@ -248,31 +248,31 @@ public class CodeBuildJsonHandler {
             List<Map<String, String>> vars = new ArrayList<>();
             for (JsonNode v : req.get("environmentVariablesOverride")) {
                 Map<String, String> m = new HashMap<>();
-                m.put("name", v.path("name").asText());
-                m.put("value", v.path("value").asText());
-                m.put("type", v.path("type").asText("PLAINTEXT"));
+                m.put("name", v.path("name").asString());
+                m.put("value", v.path("value").asString());
+                m.put("type", v.path("type").asString("PLAINTEXT"));
                 vars.add(m);
             }
             env.setEnvironmentVariables(vars);
         }
         if (req.has("imageOverride")) {
-            env.setImage(req.path("imageOverride").asText(null));
+            env.setImage(req.path("imageOverride").asString(null));
         }
         if (req.has("computeTypeOverride")) {
-            env.setComputeType(req.path("computeTypeOverride").asText(null));
+            env.setComputeType(req.path("computeTypeOverride").asString(null));
         }
         if (req.has("privilegedModeOverride")) {
             env.setPrivilegedMode(req.path("privilegedModeOverride").asBoolean());
         }
         if (req.has("environmentTypeOverride")) {
-            env.setType(req.path("environmentTypeOverride").asText(null));
+            env.setType(req.path("environmentTypeOverride").asString(null));
         }
         return env;
     }
 
     private Response batchGetBuilds(JsonNode req, String region, String account) {
         List<String> ids = new ArrayList<>();
-        req.path("ids").forEach(n -> ids.add(n.asText()));
+        req.path("ids").forEach(n -> ids.add(n.asString()));
         List<Build> found = service.batchGetBuilds(region, account, ids);
         List<String> foundIds = found.stream().map(Build::getId).toList();
         List<String> notFound = ids.stream().filter(id -> !foundIds.contains(id)).toList();
@@ -281,23 +281,23 @@ public class CodeBuildJsonHandler {
 
     private Response listBuilds(JsonNode req, String region, String account) {
         BuildPage page = service.listBuildsPage(region, account,
-                req.path("sortOrder").asText(null), buildListToken(req));
+                req.path("sortOrder").asString(null), buildListToken(req));
         return buildListResponse(page);
     }
 
     private Response listBuildsForProject(JsonNode req, String region, String account) {
-        String projectName = req.path("projectName").asText(null);
+        String projectName = req.path("projectName").asString(null);
         BuildPage page = service.listBuildsForProjectPage(region, account, projectName,
-                req.path("sortOrder").asText(null), buildListToken(req));
+                req.path("sortOrder").asString(null), buildListToken(req));
         return buildListResponse(page);
     }
 
     private String buildListToken(JsonNode req) {
         JsonNode token = req.get("nextToken");
-        if (token != null && !token.isTextual()) {
+        if (token != null && !token.isString()) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
-        return token == null ? null : token.asText();
+        return token == null ? null : token.asString();
     }
 
     private Response buildListResponse(BuildPage page) {
@@ -310,14 +310,14 @@ public class CodeBuildJsonHandler {
     }
 
     private Response stopBuild(JsonNode req, String region, String account) {
-        String id = req.path("id").asText(null);
+        String id = req.path("id").asString(null);
         service.stopBuild(region, account, id);
         Build build = service.getBuild(region, account, id);
         return Response.ok(Map.of("build", build)).build();
     }
 
     private Response retryBuild(JsonNode req, String region, String account) {
-        String id = req.path("id").asText(null);
+        String id = req.path("id").asString(null);
         Build build = service.retryBuild(region, account, id);
         return Response.ok(Map.of("build", build)).build();
     }
@@ -340,8 +340,8 @@ public class CodeBuildJsonHandler {
         List<Map<String, String>> tags = new ArrayList<>();
         for (JsonNode tag : req.get("tags")) {
             Map<String, String> t = new HashMap<>();
-            t.put("key", tag.path("key").asText());
-            t.put("value", tag.path("value").asText());
+            t.put("key", tag.path("key").asString());
+            t.put("value", tag.path("value").asString());
             tags.add(t);
         }
         return tags;

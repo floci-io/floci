@@ -1,9 +1,10 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -70,7 +71,7 @@ public final class IamAuthorizedActions {
      */
     private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -261,7 +262,7 @@ public final class IamAuthorizedActions {
                         + namespace.getKey() + " as something other than a map");
             }
             namespace.getValue().properties().forEach(operation -> {
-                String action = operation.getValue().asText("");
+                String action = operation.getValue().asString("");
                 if (!action.startsWith(namespace.getKey() + ":")
                         || action.length() == namespace.getKey().length() + 1) {
                     throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace.getKey() + ":"
@@ -284,7 +285,7 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<ReturnedOnlyIf> gated = new ArrayList<>();
             for (JsonNode gate : operation.getValue()) {
-                String member = gate.path("member").asText("");
+                String member = gate.path("member").asString("");
                 if (member.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a response member returned only with an action naming none");
@@ -303,7 +304,7 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
-                String type = each.path("type").asText("");
+                String type = each.path("type").asString("");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " an action on each entry naming no resource type");
@@ -321,11 +322,11 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<Companion> needed = new ArrayList<>();
             for (JsonNode companion : operation.getValue()) {
-                String member = companion.path("member").asText(null);
-                String attribute = companion.path("attribute").asText(null);
-                String claim = companion.path("claim").asText(null);
-                String key = companion.path("key").asText(null);
-                String carried = companion.path("carried").asText(null);
+                String member = companion.path("member").asString(null);
+                String attribute = companion.path("attribute").asString(null);
+                String claim = companion.path("claim").asString(null);
+                String key = companion.path("key").asString(null);
+                String carried = companion.path("carried").asString(null);
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
                 // A value an identity provider sets is always carried into the session; one a request member sets
@@ -359,11 +360,11 @@ public final class IamAuthorizedActions {
         Map<String, Versioned> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             JsonNode choice = operation.getValue();
-            if (!choice.path("parameter").isTextual() || choice.path("parameter").asText().isEmpty()) {
+            if (!choice.path("parameter").isString() || choice.path("parameter").asString().isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                         + operation.getKey() + " a version choice naming no parameter");
             }
-            found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(choice.path("parameter").asText(),
+            found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(choice.path("parameter").asString(),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("without")),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("with"))));
         }));
@@ -386,7 +387,7 @@ public final class IamAuthorizedActions {
 
     /** The action a value names, refused unless it is one of the namespace's. */
     private static String actionOf(String namespace, String operation, JsonNode value) {
-        String action = value.asText("");
+        String action = value.asString("");
         if (!action.startsWith(namespace + ":") || action.length() == namespace.length() + 1) {
             throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
                     + ", which is not an action of " + namespace);
@@ -406,11 +407,11 @@ public final class IamAuthorizedActions {
                         + scope.getKey() + " as something other than a list");
             }
             scope.getValue().forEach(operation -> {
-                if (!operation.isTextual() || operation.textValue().isBlank()) {
+                if (!operation.isString() || operation.stringValue().isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " lists " + operation + " among "
                             + scope.getKey() + "'s operations authorized by method");
                 }
-                operations.add(scope.getKey() + ":" + operation.textValue());
+                operations.add(scope.getKey() + ":" + operation.stringValue());
             });
         });
         return Set.copyOf(operations);
@@ -428,11 +429,11 @@ public final class IamAuthorizedActions {
                         + scope.getKey() + " as something other than a list");
             }
             scope.getValue().forEach(action -> {
-                if (!action.isTextual() || action.textValue().isBlank()) {
+                if (!action.isString() || action.stringValue().isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " lists " + action + " among "
                             + scope.getKey() + "'s actions without resource types");
                 }
-                actions.add((scope.getKey() + ":" + action.textValue()).toLowerCase(Locale.ROOT));
+                actions.add((scope.getKey() + ":" + action.stringValue()).toLowerCase(Locale.ROOT));
             });
         });
         return Set.copyOf(actions);

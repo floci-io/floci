@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -13,6 +9,11 @@ import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -50,7 +51,7 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String DEFAULT_TENANCY = "default";
     private static final String DEDICATED_TENANCY = "dedicated";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     /**
      * What an in-place update changed on a reused VPC, recorded before the change so a stack
      * rollback can put it back, or, for a replacement, the tag-key record it replaced. Internal,
@@ -236,20 +237,20 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode prior;
         try {
             prior = (ObjectNode) MAPPER.readTree(snapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + resource.getLogicalId(), e);
         }
         if (prior.path("replaced").asBoolean(false)) {
             Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, prior);
             return;
         }
-        String region = prior.path("region").asText();
-        String vpcId = prior.path("vpcId").asText();
-        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", prior.path("enableDnsSupport").asText());
-        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", prior.path("enableDnsHostnames").asText());
+        String region = prior.path("region").asString();
+        String vpcId = prior.path("vpcId").asString();
+        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", prior.path("enableDnsSupport").asString());
+        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", prior.path("enableDnsHostnames").asString());
         Ec2Tags.restoreOwned(ec2Service, region, vpcId, resource, TAG_KEYS_ATTR, prior);
         if (prior.hasNonNull("instanceTenancy")) {
-            ec2Service.modifyVpcTenancy(region, vpcId, prior.get("instanceTenancy").asText());
+            ec2Service.modifyVpcTenancy(region, vpcId, prior.get("instanceTenancy").asString());
         }
     }
 

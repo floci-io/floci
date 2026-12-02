@@ -1,8 +1,8 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,7 +24,7 @@ final class RdsCaCertificates {
     // The vendored file always has this entry (parse refuses one without it).
     private static final String FALLBACK_REGION = "us-east-1"; // partition-literal: a key into the vendored data
     private static final Map<String, List<CaCertificate>> BY_REGION = VendoredResources.read(
-            "aws/rds-ca-certificates.json", "RDS CA certificates", in -> parse(new ObjectMapper().readTree(in)));
+            "aws/rds-ca-certificates.json", "RDS CA certificates", in -> parse(new JsonMapper().readTree(in)));
 
     record CaCertificate(String identifier, String thumbprint, Instant validFrom, Instant validTill) {}
 
@@ -49,10 +49,10 @@ final class RdsCaCertificates {
         for (Map.Entry<String, JsonNode> region : doc.path("regions").properties()) {
             List<CaCertificate> certificates = new ArrayList<>();
             for (JsonNode certificate : region.getValue()) {
-                certificates.add(new CaCertificate(certificate.path("certificateIdentifier").asText(),
-                        certificate.path("thumbprint").asText(),
-                        Instant.parse(certificate.path("validFrom").asText()),
-                        Instant.parse(certificate.path("validTill").asText())));
+                certificates.add(new CaCertificate(certificate.path("certificateIdentifier").asString(),
+                        certificate.path("thumbprint").asString(),
+                        Instant.parse(certificate.path("validFrom").asString()),
+                        Instant.parse(certificate.path("validTill").asString())));
             }
             byRegion.put(region.getKey(), List.copyOf(certificates));
         }

@@ -1,9 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -14,6 +10,10 @@ import io.floci.aws.services.secretsmanager.SecretsManagerJsonHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Set;
 
@@ -80,10 +80,10 @@ public class SdkManagementTaskInvoker {
                             : response.getEntity() instanceof String json ? mapper.readTree(json)
                             : mapper.valueToTree(response.getEntity());
                     if (response.getStatus() >= 400) {
-                        String code = body.path("__type").asText("ServiceException");
+                        String code = body.path("__type").asString("ServiceException");
                         code = code.substring(code.lastIndexOf('#') + 1);
-                        throw new AwsException(code, body.path("message").asText(
-                                body.path("Message").asText("Service request failed")), response.getStatus());
+                        throw new AwsException(code, body.path("message").asString(
+                                body.path("Message").asString("Service request failed")), response.getStatus());
                     }
                     JsonNode result = "ecs".equals(integration.service())
                             ? AslExecutor.recaseKeys(mapper, body, true, DICTIONARIES) : body;
@@ -128,15 +128,15 @@ public class SdkManagementTaskInvoker {
                         throw new AwsException("InvalidParameterValueException",
                                 "Pagination for Lambda mapping SDK tasks is not supported by Floci.", 400);
                     }
-                    yield lambda.listEventSourceMappings(input.path("FunctionName").asText(null),
-                            input.path("EventSourceArn").asText(null));
+                    yield lambda.listEventSourceMappings(input.path("FunctionName").asString(null),
+                            input.path("EventSourceArn").asString(null));
                 }
                 case "updateEventSourceMapping" -> {
-                    String uuid = lambdaRequest(input).path("UUID").asText(null);
+                    String uuid = lambdaRequest(input).path("UUID").asString(null);
                     if (uuid == null || uuid.isBlank()) {
                         throw new AwsException("InvalidParameterValueException", "Uuid is required.", 400);
                     }
-                    ObjectNode request = input.deepCopy();
+                    ObjectNode request = (ObjectNode) input.deepCopy();
                     request.remove("Uuid");
                     yield lambda.updateEventSourceMapping(uuid, request.toString());
                 }

@@ -1,7 +1,7 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -308,7 +308,7 @@ final class EksAutoModeNodes {
             nodesByName.forEach((name, node) -> {
                 Map<String, String> labels = new LinkedHashMap<>();
                 node.path("metadata").path("labels").properties()
-                        .forEach(e -> labels.put(e.getKey(), e.getValue().asText()));
+                        .forEach(e -> labels.put(e.getKey(), e.getValue().asString()));
                 String zone = labels.get(ZONE_LABEL);
                 if (zone != null) {
                     labelsOfNode.put(name, labels);
@@ -316,14 +316,14 @@ final class EksAutoModeNodes {
                 }
             });
             for (JsonNode item : podList.path("items")) {
-                Map<String, String> nodeLabels = labelsOfNode.get(item.path("spec").path("nodeName").asText(""));
-                String phase = item.path("status").path("phase").asText();
+                Map<String, String> nodeLabels = labelsOfNode.get(item.path("spec").path("nodeName").asString(""));
+                String phase = item.path("status").path("phase").asString();
                 if (nodeLabels == null || "Succeeded".equals(phase) || "Failed".equals(phase)
                         || !item.path("metadata").path("deletionTimestamp").isMissingNode()) {
                     continue;
                 }
                 zones.pods.computeIfAbsent(nodeLabels.get(ZONE_LABEL), z -> new ArrayList<>()).add(new CountedPod(
-                        new BoundPod(item.path("metadata").path("namespace").asText(), podLabels(item), List.of()),
+                        new BoundPod(item.path("metadata").path("namespace").asString(), podLabels(item), List.of()),
                         nodeLabels));
             }
             return zones;
@@ -800,8 +800,8 @@ final class EksAutoModeNodes {
                 continue;
             }
             long[] requests = requests(spec);
-            daemons.add(new PendingPod(item.path("metadata").path("namespace").asText(),
-                    item.path("metadata").path("name").asText(), requests[0], requests[1], ask.get().nodeSelector(),
+            daemons.add(new PendingPod(item.path("metadata").path("namespace").asString(),
+                    item.path("metadata").path("name").asString(), requests[0], requests[1], ask.get().nodeSelector(),
                     ask.get().affinityTerms(), ask.get().tolerations()));
         }
         return daemons;
@@ -836,10 +836,10 @@ final class EksAutoModeNodes {
             return Optional.empty();
         }
         Map<String, String> selector = new LinkedHashMap<>();
-        spec.path("nodeSelector").properties().forEach(e -> selector.put(e.getKey(), e.getValue().asText()));
+        spec.path("nodeSelector").properties().forEach(e -> selector.put(e.getKey(), e.getValue().asString()));
         List<Toleration> tolerations = new ArrayList<>();
-        spec.path("tolerations").forEach(t -> tolerations.add(new Toleration(t.path("key").asText(""),
-                t.path("operator").asText("Equal"), t.path("value").asText(""), t.path("effect").asText(""))));
+        spec.path("tolerations").forEach(t -> tolerations.add(new Toleration(t.path("key").asString(""),
+                t.path("operator").asString("Equal"), t.path("value").asString(""), t.path("effect").asString(""))));
         return Optional.of(new NodeAsk(selector, List.copyOf(terms), List.copyOf(tolerations)));
     }
 
@@ -856,9 +856,9 @@ final class EksAutoModeNodes {
     /** A pool's {@code limits}: {@code cpu}, {@code memory} and {@code nodes}, each unlimited when it doesn't say. */
     static Capacity limits(JsonNode limits) {
         return new Capacity(
-                limits.hasNonNull("cpu") ? cpuMillis(limits.path("cpu").asText()) : Long.MAX_VALUE,
-                limits.hasNonNull("memory") ? bytes(limits.path("memory").asText()) : Long.MAX_VALUE,
-                limits.hasNonNull("nodes") ? count(limits.path("nodes").asText()) : Long.MAX_VALUE);
+                limits.hasNonNull("cpu") ? cpuMillis(limits.path("cpu").asString()) : Long.MAX_VALUE,
+                limits.hasNonNull("memory") ? bytes(limits.path("memory").asString()) : Long.MAX_VALUE,
+                limits.hasNonNull("nodes") ? count(limits.path("nodes").asString()) : Long.MAX_VALUE);
     }
 
     /** The NodePools of {@code kubectl get nodepools -o json}. */
@@ -872,18 +872,18 @@ final class EksAutoModeNodes {
             JsonNode template = item.path("spec").path("template");
             Map<String, String> labels = new LinkedHashMap<>();
             template.path("metadata").path("labels").properties()
-                    .forEach(e -> labels.put(e.getKey(), e.getValue().asText()));
+                    .forEach(e -> labels.put(e.getKey(), e.getValue().asString()));
             List<Taint> taints = new ArrayList<>();
-            template.path("spec").path("taints").forEach(t -> taints.add(new Taint(t.path("key").asText(),
-                    t.path("value").asText(""), t.path("effect").asText())));
+            template.path("spec").path("taints").forEach(t -> taints.add(new Taint(t.path("key").asString(),
+                    t.path("value").asString(""), t.path("effect").asString())));
             JsonNode disruption = item.path("spec").path("disruption");
-            pools.add(new NodePool(item.path("metadata").path("name").asText(),
-                    template.path("spec").path("nodeClassRef").path("name").asText("default"),
+            pools.add(new NodePool(item.path("metadata").path("name").asString(),
+                    template.path("spec").path("nodeClassRef").path("name").asString("default"),
                     requirements(template.path("spec").path("requirements")), List.copyOf(taints), labels,
-                    item.path("spec").path("weight").asInt(0), consolidateAfter(disruption.path("consolidateAfter").asText("0s")),
+                    item.path("spec").path("weight").asInt(0), consolidateAfter(disruption.path("consolidateAfter").asString("0s")),
                     budgets(disruption, "Empty"), limits(item.path("spec").path("limits")),
                     budgets(disruption, "Underutilized"),
-                    !"WhenEmpty".equals(disruption.path("consolidationPolicy").asText("WhenEmptyOrUnderutilized"))));
+                    !"WhenEmpty".equals(disruption.path("consolidationPolicy").asString("WhenEmptyOrUnderutilized"))));
         }
         return pools;
     }
@@ -898,10 +898,10 @@ final class EksAutoModeNodes {
         disruption.path("budgets").forEach(b -> {
             boolean covers = !b.has("reasons") || b.path("reasons").isEmpty();
             for (JsonNode named : b.path("reasons")) {
-                covers |= reason.equals(named.asText());
+                covers |= reason.equals(named.asString());
             }
-            if (covers && b.path("schedule").asText("").isEmpty() && !b.path("nodes").asText("").isEmpty()) {
-                budgets.add(b.path("nodes").asText());
+            if (covers && b.path("schedule").asString("").isEmpty() && !b.path("nodes").asString("").isEmpty()) {
+                budgets.add(b.path("nodes").asString());
             }
         });
         return List.copyOf(budgets);
@@ -916,22 +916,22 @@ final class EksAutoModeNodes {
     static List<PendingPod> unschedulablePods(JsonNode list) {
         List<PendingPod> pods = new ArrayList<>();
         for (JsonNode item : list.path("items")) {
-            if (!"Pending".equals(item.path("status").path("phase").asText())
-                    || !item.path("spec").path("nodeName").asText("").isEmpty()) {
+            if (!"Pending".equals(item.path("status").path("phase").asString())
+                    || !item.path("spec").path("nodeName").asString("").isEmpty()) {
                 continue;
             }
             boolean unschedulable = false;
             for (JsonNode condition : item.path("status").path("conditions")) {
-                unschedulable |= "PodScheduled".equals(condition.path("type").asText())
-                        && "False".equals(condition.path("status").asText())
-                        && "Unschedulable".equals(condition.path("reason").asText());
+                unschedulable |= "PodScheduled".equals(condition.path("type").asString())
+                        && "False".equals(condition.path("status").asString())
+                        && "Unschedulable".equals(condition.path("reason").asString());
             }
             if (!unschedulable) {
                 continue;
             }
             boolean daemonSet = false;
             for (JsonNode owner : item.path("metadata").path("ownerReferences")) {
-                daemonSet |= "DaemonSet".equals(owner.path("kind").asText());
+                daemonSet |= "DaemonSet".equals(owner.path("kind").asString());
             }
             if (!daemonSet) {
                 pod(item).ifPresent(pods::add);
@@ -951,8 +951,8 @@ final class EksAutoModeNodes {
             return Optional.empty();
         }
         long[] requests = requests(spec);
-        return Optional.of(new PendingPod(item.path("metadata").path("namespace").asText(),
-                item.path("metadata").path("name").asText(), requests[0], requests[1], ask.get().nodeSelector(),
+        return Optional.of(new PendingPod(item.path("metadata").path("namespace").asString(),
+                item.path("metadata").path("name").asString(), requests[0], requests[1], ask.get().nodeSelector(),
                 ask.get().affinityTerms(), ask.get().tolerations(), podLabels(item), antiAffinity(item),
                 zoneSpread(item)));
     }
@@ -965,16 +965,16 @@ final class EksAutoModeNodes {
      */
     private static List<ZoneSpread> zoneSpread(JsonNode item) {
         List<ZoneSpread> spreads = new ArrayList<>();
-        String own = item.path("metadata").path("namespace").asText();
+        String own = item.path("metadata").path("namespace").asString();
         for (JsonNode constraint : item.path("spec").path("topologySpreadConstraints")) {
             JsonNode selector = constraint.path("labelSelector");
-            if (!ZONE_LABEL.equals(constraint.path("topologyKey").asText())
-                    || !"DoNotSchedule".equals(constraint.path("whenUnsatisfiable").asText("DoNotSchedule"))
+            if (!ZONE_LABEL.equals(constraint.path("topologyKey").asString())
+                    || !"DoNotSchedule".equals(constraint.path("whenUnsatisfiable").asString("DoNotSchedule"))
                     || selector.isMissingNode() || selector.isNull()) {
                 continue;
             }
             Map<String, String> matchLabels = new LinkedHashMap<>();
-            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asText()));
+            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asString()));
             spreads.add(new ZoneSpread(new PodTerm(matchLabels, requirements(selector.path("matchExpressions")),
                     Set.of(own)), Math.max(1, constraint.path("maxSkew").asInt(1))));
         }
@@ -997,7 +997,7 @@ final class EksAutoModeNodes {
         Map<String, List<PendingPod>> pods = new LinkedHashMap<>();
         Set<String> kept = new HashSet<>();
         for (JsonNode item : list.path("items")) {
-            String node = item.path("spec").path("nodeName").asText("");
+            String node = item.path("spec").path("nodeName").asString("");
             if (!isWorkload(item)) {
                 continue;
             }
@@ -1005,7 +1005,7 @@ final class EksAutoModeNodes {
             Optional<PendingPod> pod = pod(item);
             pod.ifPresent(onNode::add);
             if (pod.isEmpty() || "true".equals(item.path("metadata").path("annotations").path(DO_NOT_DISRUPT)
-                    .asText())) {
+                    .asString())) {
                 kept.add(node);
             }
         }
@@ -1028,9 +1028,9 @@ final class EksAutoModeNodes {
                 continue;
             }
             Map<String, String> matchLabels = new LinkedHashMap<>();
-            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asText()));
+            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asString()));
             terms.add(new PodTerm(matchLabels, requirements(selector.path("matchExpressions")),
-                    Set.of(item.path("metadata").path("namespace").asText())));
+                    Set.of(item.path("metadata").path("namespace").asString())));
         }
         return List.copyOf(terms);
     }
@@ -1039,20 +1039,20 @@ final class EksAutoModeNodes {
     static Map<String, List<BoundPod>> boundPodsByNode(JsonNode list) {
         Map<String, List<BoundPod>> byNode = new LinkedHashMap<>();
         for (JsonNode item : list.path("items")) {
-            String node = item.path("spec").path("nodeName").asText("");
-            String phase = item.path("status").path("phase").asText();
+            String node = item.path("spec").path("nodeName").asString("");
+            String phase = item.path("status").path("phase").asString();
             if (node.isEmpty() || "Succeeded".equals(phase) || "Failed".equals(phase)) {
                 continue;
             }
             byNode.computeIfAbsent(node, k -> new ArrayList<>()).add(new BoundPod(
-                    item.path("metadata").path("namespace").asText(), podLabels(item), antiAffinity(item)));
+                    item.path("metadata").path("namespace").asString(), podLabels(item), antiAffinity(item)));
         }
         return byNode;
     }
 
     private static Map<String, String> podLabels(JsonNode item) {
         Map<String, String> labels = new LinkedHashMap<>();
-        item.path("metadata").path("labels").properties().forEach(e -> labels.put(e.getKey(), e.getValue().asText()));
+        item.path("metadata").path("labels").properties().forEach(e -> labels.put(e.getKey(), e.getValue().asString()));
         return labels;
     }
 
@@ -1062,18 +1062,18 @@ final class EksAutoModeNodes {
      */
     private static List<PodTerm> antiAffinity(JsonNode item) {
         List<PodTerm> terms = new ArrayList<>();
-        String own = item.path("metadata").path("namespace").asText();
+        String own = item.path("metadata").path("namespace").asString();
         for (JsonNode term : item.path("spec").path("affinity").path("podAntiAffinity")
                 .path("requiredDuringSchedulingIgnoredDuringExecution")) {
             JsonNode selector = term.path("labelSelector");
-            if (!HOSTNAME_LABEL.equals(term.path("topologyKey").asText()) || selector.isMissingNode()
+            if (!HOSTNAME_LABEL.equals(term.path("topologyKey").asString()) || selector.isMissingNode()
                     || selector.isNull()) {
                 continue;
             }
             Map<String, String> matchLabels = new LinkedHashMap<>();
-            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asText()));
+            selector.path("matchLabels").properties().forEach(e -> matchLabels.put(e.getKey(), e.getValue().asString()));
             Set<String> named = new HashSet<>();
-            term.path("namespaces").forEach(n -> named.add(n.asText()));
+            term.path("namespaces").forEach(n -> named.add(n.asString()));
             if (named.isEmpty()) {
                 named.add(own);
             }
@@ -1092,20 +1092,20 @@ final class EksAutoModeNodes {
         Set<String> nodes = new HashSet<>();
         for (JsonNode item : list.path("items")) {
             if (isWorkload(item)) {
-                nodes.add(item.path("spec").path("nodeName").asText());
+                nodes.add(item.path("spec").path("nodeName").asString());
             }
         }
         return nodes;
     }
 
     private static boolean isWorkload(JsonNode item) {
-        String node = item.path("spec").path("nodeName").asText("");
-        String phase = item.path("status").path("phase").asText();
+        String node = item.path("spec").path("nodeName").asString("");
+        String phase = item.path("status").path("phase").asString();
         if (node.isEmpty() || "Succeeded".equals(phase) || "Failed".equals(phase)) {
             return false;
         }
         for (JsonNode owner : item.path("metadata").path("ownerReferences")) {
-            if ("DaemonSet".equals(owner.path("kind").asText()) || "Node".equals(owner.path("kind").asText())) {
+            if ("DaemonSet".equals(owner.path("kind").asString()) || "Node".equals(owner.path("kind").asString())) {
                 return false;
             }
         }
@@ -1118,8 +1118,8 @@ final class EksAutoModeNodes {
      */
     static String conditionStatus(JsonNode object, String type) {
         for (JsonNode condition : object.path("status").path("conditions")) {
-            if (type.equals(condition.path("type").asText())) {
-                return condition.path("status").asText("Unknown");
+            if (type.equals(condition.path("type").asString())) {
+                return condition.path("status").asString("Unknown");
             }
         }
         return null;
@@ -1132,8 +1132,8 @@ final class EksAutoModeNodes {
     static Map<String, long[]> requestsByNode(JsonNode list) {
         Map<String, long[]> byNode = new LinkedHashMap<>();
         for (JsonNode item : list.path("items")) {
-            String node = item.path("spec").path("nodeName").asText("");
-            String phase = item.path("status").path("phase").asText();
+            String node = item.path("spec").path("nodeName").asString("");
+            String phase = item.path("status").path("phase").asString();
             if (node.isEmpty() || "Succeeded".equals(phase) || "Failed".equals(phase)) {
                 continue;
             }
@@ -1154,8 +1154,8 @@ final class EksAutoModeNodes {
         long[] total = new long[2];
         for (JsonNode container : spec.path("containers")) {
             JsonNode requests = container.path("resources").path("requests");
-            total[0] += cpuMillis(requests.path("cpu").asText(""));
-            total[1] += bytes(requests.path("memory").asText(""));
+            total[0] += cpuMillis(requests.path("cpu").asString(""));
+            total[1] += bytes(requests.path("memory").asString(""));
         }
         // Init containers run in order. A sidecar (restartPolicy Always) keeps running from its start, alongside the
         // init containers after it and the app's; any other one runs alone with the sidecars started before it.
@@ -1163,9 +1163,9 @@ final class EksAutoModeNodes {
         long[] init = new long[2];
         for (JsonNode container : spec.path("initContainers")) {
             JsonNode requests = container.path("resources").path("requests");
-            long cpu = cpuMillis(requests.path("cpu").asText(""));
-            long memory = bytes(requests.path("memory").asText(""));
-            boolean sidecar = "Always".equals(container.path("restartPolicy").asText());
+            long cpu = cpuMillis(requests.path("cpu").asString(""));
+            long memory = bytes(requests.path("memory").asString(""));
+            boolean sidecar = "Always".equals(container.path("restartPolicy").asString());
             init[0] = Math.max(init[0], sidecars[0] + cpu);
             init[1] = Math.max(init[1], sidecars[1] + memory);
             if (sidecar) {
@@ -1173,8 +1173,8 @@ final class EksAutoModeNodes {
                 sidecars[1] += memory;
             }
         }
-        total[0] = Math.max(total[0] + sidecars[0], init[0]) + cpuMillis(spec.path("overhead").path("cpu").asText(""));
-        total[1] = Math.max(total[1] + sidecars[1], init[1]) + bytes(spec.path("overhead").path("memory").asText(""));
+        total[0] = Math.max(total[0] + sidecars[0], init[0]) + cpuMillis(spec.path("overhead").path("cpu").asString(""));
+        total[1] = Math.max(total[1] + sidecars[1], init[1]) + bytes(spec.path("overhead").path("memory").asString(""));
         return total;
     }
 
@@ -1182,8 +1182,8 @@ final class EksAutoModeNodes {
         List<Requirement> requirements = new ArrayList<>();
         for (JsonNode r : list) {
             List<String> values = new ArrayList<>();
-            r.path("values").forEach(v -> values.add(v.asText()));
-            requirements.add(new Requirement(r.path("key").asText(), r.path("operator").asText(), List.copyOf(values)));
+            r.path("values").forEach(v -> values.add(v.asString()));
+            requirements.add(new Requirement(r.path("key").asString(), r.path("operator").asString(), List.copyOf(values)));
         }
         return List.copyOf(requirements);
     }

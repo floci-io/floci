@@ -1,14 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.emr.EmrHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -101,14 +101,14 @@ public class EmrTaskInvoker {
             ObjectNode request = clusterRequest(job.clusterId());
             request.put("StepId", job.stepId());
             JsonNode described = call("DescribeStep", request, region);
-            String state = described.path("Step").path("Status").path("State").asText();
+            String state = described.path("Step").path("Status").path("State").asString();
             if (FAILED_STEP_STATES.contains(state)) {
                 throw failed(described);
             }
             return "COMPLETED".equals(state) ? Optional.of(merged(described, job.response())) : Optional.empty();
         }
         JsonNode described = call("DescribeCluster", clusterRequest(job.clusterId()), region);
-        String state = described.path("Cluster").path("Status").path("State").asText();
+        String state = described.path("Cluster").path("Status").path("State").asString();
         if ("terminateCluster".equals(job.api())) {
             return TERMINATED_STATES.contains(state)
                     ? Optional.of(merged(described, job.response())) : Optional.empty();
@@ -155,7 +155,7 @@ public class EmrTaskInvoker {
         if (request.has("Steps")) {
             throw refused("The field Steps is not allowed.");
         }
-        String clusterId = call("RunJobFlow", request, region).path("JobFlowId").asText();
+        String clusterId = call("RunJobFlow", request, region).path("JobFlowId").asString();
         return new Job("createCluster", clusterId, null, objectMapper.createObjectNode().put("ClusterId", clusterId));
     }
 
@@ -163,17 +163,17 @@ public class EmrTaskInvoker {
         if (!request.path("Step").isObject()) {
             throw refused("The field Step is required.");
         }
-        ObjectNode add = request.deepCopy();
+        ObjectNode add = (ObjectNode) request.deepCopy();
         add.remove(List.of("ClusterId", "Step"));
         add.put("JobFlowId", clusterId);
         add.putArray("Steps").add(request.get("Step"));
-        String stepId = call("AddJobFlowSteps", add, region).path("StepIds").path(0).asText();
+        String stepId = call("AddJobFlowSteps", add, region).path("StepIds").path(0).asString();
         return new Job("addStep", clusterId, stepId, objectMapper.createObjectNode().put("StepId", stepId));
     }
 
     private Job cancelStep(JsonNode request, String clusterId, String region) {
         String stepId = required(request, "StepId");
-        ObjectNode cancel = request.deepCopy();
+        ObjectNode cancel = (ObjectNode) request.deepCopy();
         cancel.remove("StepId");
         cancel.putArray("StepIds").add(stepId);
         JsonNode info = call("CancelSteps", cancel, region).path("CancelStepsInfoList").path(0);
@@ -189,7 +189,7 @@ public class EmrTaskInvoker {
         }
         String name = required(request, "InstanceFleetName");
         JsonNode fleets = call("ListInstanceFleets", clusterRequest(clusterId), region).path("InstanceFleets");
-        ObjectNode modification = fleet.isObject() ? fleet.deepCopy() : objectMapper.createObjectNode();
+        ObjectNode modification = fleet.isObject() ? (ObjectNode) fleet.deepCopy() : objectMapper.createObjectNode();
         modification.put("InstanceFleetId", idOfNamed(fleets, name, "instance fleet"));
         ObjectNode modify = clusterRequest(clusterId);
         modify.set("InstanceFleet", modification);
@@ -203,7 +203,7 @@ public class EmrTaskInvoker {
         }
         String name = required(request, "InstanceGroupName");
         JsonNode groups = call("ListInstanceGroups", clusterRequest(clusterId), region).path("InstanceGroups");
-        ObjectNode modification = group.isObject() ? group.deepCopy() : objectMapper.createObjectNode();
+        ObjectNode modification = group.isObject() ? (ObjectNode) group.deepCopy() : objectMapper.createObjectNode();
         modification.put("InstanceGroupId", idOfNamed(groups, name, "instance group"));
         ObjectNode modify = clusterRequest(clusterId);
         modify.putArray("InstanceGroups").add(modification);
@@ -214,8 +214,8 @@ public class EmrTaskInvoker {
     private static String idOfNamed(JsonNode members, String name, String kind) {
         List<String> ids = new ArrayList<>();
         for (JsonNode member : members) {
-            if (name.equals(member.path("Name").asText(null))) {
-                ids.add(member.path("Id").asText());
+            if (name.equals(member.path("Name").asString(null))) {
+                ids.add(member.path("Id").asString());
             }
         }
         if (ids.size() == 1) {
@@ -228,7 +228,7 @@ public class EmrTaskInvoker {
 
     /** The request with {@code ClusterId} renamed to EMR's {@code JobFlowIds}. */
     private ObjectNode withJobFlowIds(JsonNode request) {
-        ObjectNode renamed = request.deepCopy();
+        ObjectNode renamed = (ObjectNode) request.deepCopy();
         renamed.putArray("JobFlowIds").add(renamed.remove("ClusterId"));
         return renamed;
     }
@@ -238,7 +238,7 @@ public class EmrTaskInvoker {
     }
 
     private ObjectNode merged(JsonNode described, ObjectNode response) {
-        ObjectNode result = described.deepCopy();
+        ObjectNode result = (ObjectNode) described.deepCopy();
         result.setAll(response);
         return result;
     }
@@ -248,9 +248,9 @@ public class EmrTaskInvoker {
         Response response = RequestScopes.callAs(null, region, () -> emr.handle(action, request, region));
         if (response.getStatus() >= 400) {
             JsonNode error = objectMapper.valueToTree(response.getEntity());
-            String type = error.path("__type").asText();
+            String type = error.path("__type").asString();
             String name = MODELED_ERRORS.contains(type) ? type : BASE_ERROR;
-            throw new AslExecutor.FailStateException("EMR." + name, error.path("message").asText());
+            throw new AslExecutor.FailStateException("EMR." + name, error.path("message").asString());
         }
         return response.getEntity() instanceof ObjectNode body ? body : objectMapper.createObjectNode();
     }

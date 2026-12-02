@@ -1,9 +1,5 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -56,6 +52,10 @@ import io.floci.aws.services.ecs.model.VolumeFrom;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -178,7 +178,7 @@ public class EcsJsonHandler {
 
     private Response handleCreateCluster(JsonNode req, String region) {
         CreateClusterRequest request = new CreateClusterRequest();
-        request.setClusterName(req.has("clusterName") ? req.path("clusterName").asText() : null);
+        request.setClusterName(req.has("clusterName") ? req.path("clusterName").asString() : null);
         request.setTags(parseTagMap(req.path("tags")));
         request.setSettings(parseClusterSettings(req.path("settings")));
         request.setConfiguration(parseRawObject(req.path("configuration")));
@@ -232,7 +232,7 @@ public class EcsJsonHandler {
 
     private Response handleListClusters(JsonNode req, String region) {
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
         EcsService.ListPage page = service.listClusters(maxResults, nextToken, region);
         ObjectNode resp = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -245,7 +245,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeleteCluster(JsonNode req, String region) {
-        String clusterId = req.path("cluster").asText();
+        String clusterId = req.path("cluster").asString();
         EcsCluster cluster = service.deleteCluster(clusterId, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("cluster", writer.clusterNode(cluster));
@@ -253,7 +253,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateCluster(JsonNode req, String region) {
-        String clusterId = req.path("cluster").asText();
+        String clusterId = req.path("cluster").asString();
         List<ClusterSetting> settings = parseClusterSettings(req.path("settings"));
         EcsCluster cluster = service.updateCluster(clusterId, settings,
                 parseRawObject(req.path("configuration")),
@@ -264,7 +264,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateClusterSettings(JsonNode req, String region) {
-        String clusterId = req.path("cluster").asText();
+        String clusterId = req.path("cluster").asString();
         List<ClusterSetting> settings = parseClusterSettings(req.path("settings"));
         EcsCluster cluster = service.updateClusterSettings(clusterId, settings, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -273,7 +273,7 @@ public class EcsJsonHandler {
     }
 
     private Response handlePutClusterCapacityProviders(JsonNode req, String region) {
-        String clusterId = req.path("cluster").asText();
+        String clusterId = req.path("cluster").asString();
         List<String> providers = jsonArrayToList(req.path("capacityProviders"));
         List<Map<String, Object>> defaultStrategy = parseRawObjectList(req.path("defaultCapacityProviderStrategy"));
         EcsCluster cluster = service.putClusterCapacityProviders(clusterId, providers, defaultStrategy, region);
@@ -292,14 +292,14 @@ public class EcsJsonHandler {
 
     private Response handleRegisterTaskDefinition(JsonNode req, String region) {
         RegisterTaskDefinitionRequest request = new RegisterTaskDefinitionRequest();
-        request.setFamily(req.path("family").asText());
+        request.setFamily(req.path("family").asString());
         request.setContainerDefinitions(parseContainerDefinitions(req.path("containerDefinitions")));
         request.setNetworkMode(parseEnum(req, "networkMode", NetworkMode.class));
-        request.setCpu(req.has("cpu") ? req.path("cpu").asText() : null);
-        request.setMemory(req.has("memory") ? req.path("memory").asText() : null);
-        request.setTaskRoleArn(req.hasNonNull("taskRoleArn") ? req.path("taskRoleArn").asText() : null);
+        request.setCpu(req.has("cpu") ? req.path("cpu").asString() : null);
+        request.setMemory(req.has("memory") ? req.path("memory").asString() : null);
+        request.setTaskRoleArn(req.hasNonNull("taskRoleArn") ? req.path("taskRoleArn").asString() : null);
         request.setExecutionRoleArn(req.hasNonNull("executionRoleArn")
-                ? req.path("executionRoleArn").asText() : null);
+                ? req.path("executionRoleArn").asString() : null);
         request.setRequiresCompatibilities(parseCompatibilities(req.path("requiresCompatibilities")));
         request.setVolumes(parseVolumes(req.path("volumes")));
         validateMountSources(request.getContainerDefinitions(), request.getVolumes());
@@ -321,7 +321,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDescribeTaskDefinition(JsonNode req, String region) {
-        String tdRef = req.path("taskDefinition").asText();
+        String tdRef = req.path("taskDefinition").asString();
         TaskDefinition td = service.describeTaskDefinition(tdRef, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("taskDefinition", writer.taskDefinitionNode(td));
@@ -334,11 +334,11 @@ public class EcsJsonHandler {
     }
 
     private Response handleListTaskDefinitions(JsonNode req, String region) {
-        String familyPrefix = req.has("familyPrefix") ? req.path("familyPrefix").asText() : null;
+        String familyPrefix = req.has("familyPrefix") ? req.path("familyPrefix").asString() : null;
         String status = parseChoice(req, "status", TASK_DEFINITION_STATUSES);
         String sort = parseChoice(req, "sort", SORT_ORDERS);
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
 
         EcsService.ListPage page = service.listTaskDefinitions(region, familyPrefix, status, sort,
                 maxResults, nextToken);
@@ -354,10 +354,10 @@ public class EcsJsonHandler {
     }
 
     private Response handleListTaskDefinitionFamilies(JsonNode req, String region) {
-        String familyPrefix = req.has("familyPrefix") ? req.path("familyPrefix").asText() : null;
+        String familyPrefix = req.has("familyPrefix") ? req.path("familyPrefix").asString() : null;
         String status = parseChoice(req, "status", FAMILY_STATUSES);
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
 
         EcsService.ListPage page = service.listTaskDefinitionFamilies(region, familyPrefix, status,
                 maxResults, nextToken);
@@ -373,7 +373,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeregisterTaskDefinition(JsonNode req, String region) {
-        String tdRef = req.path("taskDefinition").asText();
+        String tdRef = req.path("taskDefinition").asString();
         TaskDefinition td = service.deregisterTaskDefinition(tdRef, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("taskDefinition", writer.taskDefinitionNode(td));
@@ -420,29 +420,29 @@ public class EcsJsonHandler {
 
     private RunTaskRequest parseRunTaskRequest(JsonNode req) {
         RunTaskRequest request = new RunTaskRequest();
-        request.setCluster(req.has("cluster") ? req.path("cluster").asText() : null);
-        request.setTaskDefinition(req.path("taskDefinition").asText());
+        request.setCluster(req.has("cluster") ? req.path("cluster").asString() : null);
+        request.setTaskDefinition(req.path("taskDefinition").asString());
         request.setCount(req.path("count").asInt(1));
         request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
         request.setCapacityProviderStrategy(parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
-        request.setGroup(req.has("group") ? req.path("group").asText() : null);
-        request.setStartedBy(req.has("startedBy") ? req.path("startedBy").asText() : null);
+        request.setGroup(req.has("group") ? req.path("group").asString() : null);
+        request.setStartedBy(req.has("startedBy") ? req.path("startedBy").asString() : null);
         request.setOverrides(parseTaskOverride(req.path("overrides")));
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
-                ? req.path("platformVersion").asText() : null);
+                ? req.path("platformVersion").asString() : null);
         request.setEnableExecuteCommand(req.path("enableExecuteCommand").asBoolean(false));
         request.setEnableECSManagedTags(req.path("enableECSManagedTags").asBoolean(false));
         request.setPropagateTags(parseChoice(req, "propagateTags", PROPAGATE_TAGS));
-        request.setReferenceId(req.has("referenceId") ? req.path("referenceId").asText() : null);
+        request.setReferenceId(req.has("referenceId") ? req.path("referenceId").asString() : null);
         request.setTags(parseTagMap(req.path("tags")));
         return request;
     }
 
     private Response handleStopTask(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String task = req.path("task").asText();
-        String reason = req.has("reason") ? req.path("reason").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String task = req.path("task").asString();
+        String reason = req.has("reason") ? req.path("reason").asString() : null;
 
         EcsTask stopped = service.stopTask(cluster, task, reason, region);
 
@@ -452,7 +452,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDescribeTasks(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
         boolean includeTags = jsonArrayToList(req.path("include")).contains("TAGS");
         EcsService.DescribeTasksResult found = service.describeTasksDetailed(cluster, taskRefs, region);
@@ -469,16 +469,16 @@ public class EcsJsonHandler {
 
     private Response handleListTasks(JsonNode req, String region) {
         ListTasksRequest request = new ListTasksRequest();
-        request.setCluster(req.has("cluster") ? req.path("cluster").asText() : null);
+        request.setCluster(req.has("cluster") ? req.path("cluster").asString() : null);
         request.setContainerInstance(req.hasNonNull("containerInstance")
-                ? req.path("containerInstance").asText() : null);
+                ? req.path("containerInstance").asString() : null);
         request.setDesiredStatus(parseChoice(req, "desiredStatus", DESIRED_STATUSES));
-        request.setFamily(req.has("family") ? req.path("family").asText() : null);
+        request.setFamily(req.has("family") ? req.path("family").asString() : null);
         request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
-        request.setServiceName(req.has("serviceName") ? req.path("serviceName").asText() : null);
-        request.setStartedBy(req.hasNonNull("startedBy") ? req.path("startedBy").asText() : null);
+        request.setServiceName(req.has("serviceName") ? req.path("serviceName").asString() : null);
+        request.setStartedBy(req.hasNonNull("startedBy") ? req.path("startedBy").asString() : null);
         request.setMaxResults(req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null);
-        request.setNextToken(req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null);
+        request.setNextToken(req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null);
 
         EcsService.ListPage result = service.listTasks(request, region);
 
@@ -493,7 +493,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateTaskProtection(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
         boolean protectionEnabled = req.path("protectionEnabled").asBoolean(false);
         Integer expiresInMinutes = req.has("expiresInMinutes") ? req.path("expiresInMinutes").asInt() : null;
@@ -510,7 +510,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleGetTaskProtection(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
 
         List<ProtectedTask> result = service.getTaskProtection(cluster, taskRefs, region);
@@ -524,10 +524,10 @@ public class EcsJsonHandler {
     }
 
     private Response handleExecuteCommand(JsonNode req, String region, URI requestBaseUri) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String task = req.path("task").asText();
-        String container = req.hasNonNull("container") ? req.path("container").asText() : null;
-        String command = req.path("command").asText(null);
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String task = req.path("task").asString();
+        String container = req.hasNonNull("container") ? req.path("container").asString() : null;
+        String command = req.path("command").asString(null);
         boolean interactive = req.path("interactive").asBoolean(false);
 
         EcsService.ExecuteCommandResult result =
@@ -564,14 +564,14 @@ public class EcsJsonHandler {
 
     private Response handleCreateService(JsonNode req, String region) {
         CreateServiceRequest request = new CreateServiceRequest();
-        request.setCluster(req.has("cluster") ? req.path("cluster").asText() : null);
-        request.setServiceName(req.path("serviceName").asText());
-        request.setTaskDefinition(req.path("taskDefinition").asText());
+        request.setCluster(req.has("cluster") ? req.path("cluster").asString() : null);
+        request.setServiceName(req.path("serviceName").asString());
+        request.setTaskDefinition(req.path("taskDefinition").asString());
         request.setDesiredCount(req.path("desiredCount").asInt(1));
         request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
         request.setCapacityProviderStrategy(parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
-                ? req.path("platformVersion").asText() : null);
+                ? req.path("platformVersion").asString() : null);
         request.setLoadBalancers(parseLoadBalancers(req.path("loadBalancers")));
         request.setServiceRegistries(parseRawObjectList(req.path("serviceRegistries")));
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
@@ -587,7 +587,7 @@ public class EcsJsonHandler {
         request.setPropagateTags(parseChoice(req, "propagateTags", PROPAGATE_TAGS));
         request.setHealthCheckGracePeriodSeconds(req.hasNonNull("healthCheckGracePeriodSeconds")
                 ? req.path("healthCheckGracePeriodSeconds").asInt() : null);
-        request.setRoleArn(req.hasNonNull("role") ? req.path("role").asText() : null);
+        request.setRoleArn(req.hasNonNull("role") ? req.path("role").asString() : null);
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, SERVICE_CONSUMED));
 
         EcsServiceModel svc = service.createService(request, region);
@@ -599,9 +599,9 @@ public class EcsJsonHandler {
 
     private Response handleUpdateService(JsonNode req, String region) {
         UpdateServiceRequest request = new UpdateServiceRequest();
-        request.setCluster(req.has("cluster") ? req.path("cluster").asText() : null);
-        request.setService(req.path("service").asText());
-        request.setTaskDefinition(req.has("taskDefinition") ? req.path("taskDefinition").asText() : null);
+        request.setCluster(req.has("cluster") ? req.path("cluster").asString() : null);
+        request.setService(req.path("service").asString());
+        request.setTaskDefinition(req.has("taskDefinition") ? req.path("taskDefinition").asString() : null);
         request.setDesiredCount(req.has("desiredCount") ? req.path("desiredCount").asInt() : null);
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setAvailabilityZoneRebalancing(parseChoice(req, "availabilityZoneRebalancing", AZ_REBALANCING));
@@ -609,7 +609,7 @@ public class EcsJsonHandler {
         request.setServiceConnectConfiguration(parseRawObject(req.path("serviceConnectConfiguration")));
         request.setCapacityProviderStrategy(parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
-                ? req.path("platformVersion").asText() : null);
+                ? req.path("platformVersion").asString() : null);
         request.setEnableExecuteCommand(req.hasNonNull("enableExecuteCommand")
                 ? req.path("enableExecuteCommand").asBoolean() : null);
         request.setEnableECSManagedTags(req.hasNonNull("enableECSManagedTags")
@@ -640,11 +640,11 @@ public class EcsJsonHandler {
         }
         for (JsonNode lb : node) {
             String targetGroupArn = lb.hasNonNull("targetGroupArn")
-                    ? lb.path("targetGroupArn").asText() : null;
+                    ? lb.path("targetGroupArn").asString() : null;
             String loadBalancerName = lb.hasNonNull("loadBalancerName")
-                    ? lb.path("loadBalancerName").asText() : null;
+                    ? lb.path("loadBalancerName").asString() : null;
             String containerName = lb.hasNonNull("containerName")
-                    ? lb.path("containerName").asText() : null;
+                    ? lb.path("containerName").asString() : null;
             Integer containerPort = lb.hasNonNull("containerPort")
                     ? lb.path("containerPort").asInt() : null;
 
@@ -691,7 +691,7 @@ public class EcsJsonHandler {
         awsvpcConfig.setSubnets(jsonArrayToList(awsvpc.path("subnets")));
         awsvpcConfig.setSecurityGroups(jsonArrayToList(awsvpc.path("securityGroups")));
         if (awsvpc.hasNonNull("assignPublicIp")) {
-            awsvpcConfig.setAssignPublicIp(awsvpc.path("assignPublicIp").asText());
+            awsvpcConfig.setAssignPublicIp(awsvpc.path("assignPublicIp").asString());
         }
         NetworkConfiguration networkConfiguration = new NetworkConfiguration();
         networkConfiguration.setAwsvpcConfiguration(awsvpcConfig);
@@ -699,8 +699,8 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeleteService(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String serviceName = req.path("service").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String serviceName = req.path("service").asString();
         boolean force = req.path("force").asBoolean(false);
 
         EcsServiceModel svc = service.deleteService(cluster, serviceName, force, region);
@@ -711,7 +711,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDescribeServices(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> serviceIds = jsonArrayToList(req.path("services"));
 
         boolean includeTags = jsonArrayToList(req.path("include")).contains("TAGS");
@@ -729,11 +729,11 @@ public class EcsJsonHandler {
     }
 
     private Response handleListServices(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         LaunchType launchType = parseEnum(req, "launchType", LaunchType.class);
         String schedulingStrategy = parseChoice(req, "schedulingStrategy", SCHEDULING_STRATEGIES);
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
 
         EcsService.ListPage page = service.listServices(cluster, launchType, schedulingStrategy,
                 maxResults, nextToken, region);
@@ -749,9 +749,9 @@ public class EcsJsonHandler {
     }
 
     private Response handleListServicesByNamespace(JsonNode req, String region) {
-        String namespace = req.hasNonNull("namespace") ? req.path("namespace").asText() : null;
+        String namespace = req.hasNonNull("namespace") ? req.path("namespace").asString() : null;
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
         EcsService.ListPage page = service.listServicesByNamespace(namespace, maxResults, nextToken, region);
 
         ObjectNode resp = objectMapper.createObjectNode();
@@ -767,21 +767,21 @@ public class EcsJsonHandler {
     // ── Tags ──────────────────────────────────────────────────────────────────
 
     private Response handleTagResource(JsonNode req, String region) {
-        String resourceArn = req.path("resourceArn").asText();
+        String resourceArn = req.path("resourceArn").asString();
         Map<String, String> tags = parseTagMap(req.path("tags"));
         service.tagResource(resourceArn, tags);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagResource(JsonNode req, String region) {
-        String resourceArn = req.path("resourceArn").asText();
+        String resourceArn = req.path("resourceArn").asString();
         List<String> tagKeys = jsonArrayToList(req.path("tagKeys"));
         service.untagResource(resourceArn, tagKeys);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListTagsForResource(JsonNode req, String region) {
-        String resourceArn = req.path("resourceArn").asText();
+        String resourceArn = req.path("resourceArn").asString();
         Map<String, String> tags = service.listTagsForResource(resourceArn);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("tags", writer.tagsNode(tags));
@@ -792,7 +792,7 @@ public class EcsJsonHandler {
 
     private Response handlePutAccountSetting(JsonNode req, String region) {
         EcsService.AccountSetting setting = service.putAccountSetting(
-                req.path("name").asText(), req.path("value").asText(), principalArn(req), region);
+                req.path("name").asString(), req.path("value").asString(), principalArn(req), region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("setting", writer.settingNode(setting));
         return Response.ok(resp).build();
@@ -800,7 +800,7 @@ public class EcsJsonHandler {
 
     private Response handlePutAccountSettingDefault(JsonNode req, String region) {
         EcsService.AccountSetting setting = service.putAccountSettingDefault(
-                req.path("name").asText(), req.path("value").asText(), region);
+                req.path("name").asString(), req.path("value").asString(), region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("setting", writer.settingNode(setting));
         return Response.ok(resp).build();
@@ -808,7 +808,7 @@ public class EcsJsonHandler {
 
     private Response handleDeleteAccountSetting(JsonNode req, String region) {
         EcsService.AccountSetting setting =
-                service.deleteAccountSetting(req.path("name").asText(), principalArn(req), region);
+                service.deleteAccountSetting(req.path("name").asString(), principalArn(req), region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("setting", writer.settingNode(setting));
         return Response.ok(resp).build();
@@ -816,12 +816,12 @@ public class EcsJsonHandler {
 
     private Response handleListAccountSettings(JsonNode req, String region) {
         EcsService.AccountSettingPage page = service.listAccountSettings(
-                req.hasNonNull("name") ? req.path("name").asText() : null,
-                req.hasNonNull("value") ? req.path("value").asText() : null,
+                req.hasNonNull("name") ? req.path("name").asString() : null,
+                req.hasNonNull("value") ? req.path("value").asString() : null,
                 principalArn(req),
                 req.path("effectiveSettings").asBoolean(false),
                 req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null,
-                req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null,
+                req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null,
                 region);
         ObjectNode resp = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -834,13 +834,13 @@ public class EcsJsonHandler {
     }
 
     private static String principalArn(JsonNode req) {
-        return req.hasNonNull("principalArn") ? req.path("principalArn").asText() : null;
+        return req.hasNonNull("principalArn") ? req.path("principalArn").asString() : null;
     }
 
     // ── Attributes ────────────────────────────────────────────────────────────
 
     private Response handlePutAttributes(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<Attribute> attrs = parseAttributes(req.path("attributes"));
         List<Attribute> stored = service.putAttributes(cluster, attrs, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -851,7 +851,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeleteAttributes(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<Attribute> attrs = parseAttributes(req.path("attributes"));
         List<Attribute> deleted = service.deleteAttributes(cluster, attrs, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -862,12 +862,12 @@ public class EcsJsonHandler {
     }
 
     private Response handleListAttributes(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String targetType = req.hasNonNull("targetType") ? req.path("targetType").asText() : null;
-        String attributeName = req.hasNonNull("attributeName") ? req.path("attributeName").asText() : null;
-        String attributeValue = req.hasNonNull("attributeValue") ? req.path("attributeValue").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String targetType = req.hasNonNull("targetType") ? req.path("targetType").asString() : null;
+        String attributeName = req.hasNonNull("attributeName") ? req.path("attributeName").asString() : null;
+        String attributeValue = req.hasNonNull("attributeValue") ? req.path("attributeValue").asString() : null;
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
 
         EcsService.ListAttributesPage page = service.listAttributes(cluster, targetType,
                 attributeName, attributeValue, maxResults, nextToken, region);
@@ -886,11 +886,11 @@ public class EcsJsonHandler {
 
     private Response handleRegisterContainerInstance(JsonNode req, String region) {
         RegisterContainerInstanceRequest request = new RegisterContainerInstanceRequest();
-        request.setCluster(req.has("cluster") ? req.path("cluster").asText() : null);
+        request.setCluster(req.has("cluster") ? req.path("cluster").asString() : null);
         request.setContainerInstanceArn(req.hasNonNull("containerInstanceArn")
-                ? req.path("containerInstanceArn").asText() : null);
+                ? req.path("containerInstanceArn").asString() : null);
         request.setInstanceIdentityDocument(req.hasNonNull("instanceIdentityDocument")
-                ? req.path("instanceIdentityDocument").asText() : null);
+                ? req.path("instanceIdentityDocument").asString() : null);
         request.setAttributes(parseAttributes(req.path("attributes")));
         if (req.has("totalResources")) {
             request.setTotalResources(parseRawObjectList(req.path("totalResources")));
@@ -907,8 +907,8 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeregisterContainerInstance(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String containerInstance = req.path("containerInstance").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String containerInstance = req.path("containerInstance").asString();
         boolean force = req.path("force").asBoolean(false);
         ContainerInstance instance = service.deregisterContainerInstance(cluster, containerInstance, force, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -917,7 +917,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDescribeContainerInstances(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> instanceRefs = jsonArrayToList(req.path("containerInstances"));
         List<String> include = jsonArrayToList(req.path("include"));
         validateIncludes(include, CONTAINER_INSTANCE_INCLUDES);
@@ -935,11 +935,11 @@ public class EcsJsonHandler {
     }
 
     private Response handleListContainerInstances(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         String status = parseChoice(req, "status", CONTAINER_INSTANCE_STATUSES);
-        String filter = req.hasNonNull("filter") ? req.path("filter").asText() : null;
+        String filter = req.hasNonNull("filter") ? req.path("filter").asString() : null;
         Integer maxResults = req.hasNonNull("maxResults") ? req.path("maxResults").asInt() : null;
-        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asText() : null;
+        String nextToken = req.hasNonNull("nextToken") ? req.path("nextToken").asString() : null;
         EcsService.ListPage page =
                 service.listContainerInstances(cluster, status, filter, maxResults, nextToken, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -953,8 +953,8 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateContainerAgent(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String containerInstance = req.path("containerInstance").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String containerInstance = req.path("containerInstance").asString();
         ContainerInstance instance = service.updateContainerAgent(cluster, containerInstance, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("containerInstance", writer.containerInstanceNode(instance, cluster, region));
@@ -962,9 +962,9 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateContainerInstancesState(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> instanceRefs = jsonArrayToList(req.path("containerInstances"));
-        String status = req.path("status").asText();
+        String status = req.path("status").asString();
         EcsService.UpdateContainerInstancesStateResult updated =
                 service.updateContainerInstancesState(cluster, instanceRefs, status, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -979,7 +979,7 @@ public class EcsJsonHandler {
     // ── Capacity Providers ────────────────────────────────────────────────────
 
     private Response handleCreateCapacityProvider(JsonNode req, String region) {
-        String name = req.path("name").asText();
+        String name = req.path("name").asString();
         Map<String, Object> asgProvider = parseRawObject(req.path("autoScalingGroupProvider"));
         Map<String, String> tags = parseTagMap(req.path("tags"));
         CapacityProvider cp = service.createCapacityProvider(name, asgProvider, tags, region);
@@ -989,7 +989,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateCapacityProvider(JsonNode req, String region) {
-        String name = req.path("name").asText();
+        String name = req.path("name").asString();
         Map<String, Object> asgProvider = parseRawObject(req.path("autoScalingGroupProvider"));
         CapacityProvider cp = service.updateCapacityProvider(name, asgProvider, region);
         ObjectNode resp = objectMapper.createObjectNode();
@@ -998,7 +998,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeleteCapacityProvider(JsonNode req, String region) {
-        String nameOrArn = req.path("capacityProvider").asText();
+        String nameOrArn = req.path("capacityProvider").asString();
         CapacityProvider cp = service.deleteCapacityProvider(nameOrArn, region);
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("capacityProvider", writer.capacityProviderNode(cp));
@@ -1024,20 +1024,20 @@ public class EcsJsonHandler {
 
     private Response handleCreateTaskSet(JsonNode req, String region) {
         CreateTaskSetRequest request = new CreateTaskSetRequest();
-        request.setCluster(req.has("cluster") ? req.path("cluster").asText() : null);
-        request.setService(req.path("service").asText());
-        request.setTaskDefinition(req.path("taskDefinition").asText());
+        request.setCluster(req.has("cluster") ? req.path("cluster").asString() : null);
+        request.setService(req.path("service").asString());
+        request.setTaskDefinition(req.path("taskDefinition").asString());
         request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
         request.setCapacityProviderStrategy(
                 parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
-                ? req.path("platformVersion").asText() : null);
+                ? req.path("platformVersion").asString() : null);
         if (req.hasNonNull("scale")) {
             request.setScaleValue(req.path("scale").path("value").asDouble(100.0));
             request.setScaleUnit(req.path("scale").hasNonNull("unit")
-                    ? req.path("scale").path("unit").asText() : null);
+                    ? req.path("scale").path("unit").asString() : null);
         }
-        request.setExternalId(req.has("externalId") ? req.path("externalId").asText() : null);
+        request.setExternalId(req.has("externalId") ? req.path("externalId").asString() : null);
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setLoadBalancers(parseLoadBalancers(req.path("loadBalancers")));
         request.setServiceRegistries(req.has("serviceRegistries")
@@ -1052,12 +1052,12 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateTaskSet(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String svc = req.path("service").asText();
-        String taskSet = req.path("taskSet").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String svc = req.path("service").asString();
+        String taskSet = req.path("taskSet").asString();
         double scaleValue = req.path("scale").path("value").asDouble(100.0);
         String scaleUnit = req.path("scale").hasNonNull("unit")
-                ? req.path("scale").path("unit").asText() : null;
+                ? req.path("scale").path("unit").asString() : null;
 
         TaskSet ts = service.updateTaskSet(cluster, svc, taskSet, scaleValue, scaleUnit, region);
 
@@ -1067,9 +1067,9 @@ public class EcsJsonHandler {
     }
 
     private Response handleDeleteTaskSet(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String svc = req.path("service").asText();
-        String taskSet = req.path("taskSet").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String svc = req.path("service").asString();
+        String taskSet = req.path("taskSet").asString();
         boolean force = req.path("force").asBoolean(false);
 
         TaskSet ts = service.deleteTaskSet(cluster, svc, taskSet, force, region);
@@ -1080,8 +1080,8 @@ public class EcsJsonHandler {
     }
 
     private Response handleDescribeTaskSets(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String svc = req.path("service").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String svc = req.path("service").asString();
         List<String> taskSetRefs = req.has("taskSets") ? jsonArrayToList(req.path("taskSets")) : null;
         boolean includeTags = jsonArrayToList(req.path("include")).contains("TAGS");
 
@@ -1099,9 +1099,9 @@ public class EcsJsonHandler {
     }
 
     private Response handleUpdateServicePrimaryTaskSet(JsonNode req, String region) {
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
-        String svc = req.path("service").asText();
-        String primaryTaskSet = req.path("primaryTaskSet").asText();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
+        String svc = req.path("service").asString();
+        String primaryTaskSet = req.path("primaryTaskSet").asString();
 
         TaskSet ts = service.updateServicePrimaryTaskSet(cluster, svc, primaryTaskSet, region);
 
@@ -1134,8 +1134,8 @@ public class EcsJsonHandler {
     }
 
     private Response handleListServiceDeployments(JsonNode req, String region) {
-        String svc = req.path("service").asText();
-        String cluster = req.has("cluster") ? req.path("cluster").asText() : null;
+        String svc = req.path("service").asString();
+        String cluster = req.has("cluster") ? req.path("cluster").asString() : null;
         List<String> statusFilter = req.has("status") ? jsonArrayToList(req.path("status")) : null;
 
         List<ServiceDeployment> deployments = service.listServiceDeploymentsDetailed(svc, cluster, statusFilter, region);
@@ -1229,8 +1229,8 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             ContainerDefinition def = new ContainerDefinition();
-            def.setName(item.path("name").asText());
-            def.setImage(item.path("image").asText());
+            def.setName(item.path("name").asString());
+            def.setImage(item.path("image").asString());
             def.setEssential(item.path("essential").asBoolean(true));
             if (item.has("cpu")) { def.setCpu(item.path("cpu").asInt()); }
             if (item.has("memory")) { def.setMemory(item.path("memory").asInt()); }
@@ -1265,11 +1265,11 @@ public class EcsJsonHandler {
 
             if (item.hasNonNull("startTimeout")) { def.setStartTimeout(item.path("startTimeout").asInt()); }
             if (item.hasNonNull("stopTimeout")) { def.setStopTimeout(item.path("stopTimeout").asInt()); }
-            if (item.hasNonNull("user")) { def.setUser(item.path("user").asText()); }
+            if (item.hasNonNull("user")) { def.setUser(item.path("user").asString()); }
             if (item.hasNonNull("workingDirectory")) {
-                def.setWorkingDirectory(item.path("workingDirectory").asText());
+                def.setWorkingDirectory(item.path("workingDirectory").asString());
             }
-            if (item.hasNonNull("hostname")) { def.setHostname(item.path("hostname").asText()); }
+            if (item.hasNonNull("hostname")) { def.setHostname(item.path("hostname").asString()); }
             if (item.hasNonNull("readonlyRootFilesystem")) {
                 def.setReadonlyRootFilesystem(item.path("readonlyRootFilesystem").asBoolean());
             }
@@ -1291,13 +1291,13 @@ public class EcsJsonHandler {
             }
             if (item.path("dockerLabels").isObject()) {
                 Map<String, String> labels = new LinkedHashMap<>();
-                item.path("dockerLabels").fields()
-                        .forEachRemaining(entry -> labels.put(entry.getKey(), entry.getValue().asText()));
+                item.path("dockerLabels").properties().iterator()
+                        .forEachRemaining(entry -> labels.put(entry.getKey(), entry.getValue().asString()));
                 def.setDockerLabels(labels);
             }
             if (item.path("repositoryCredentials").hasNonNull("credentialsParameter")) {
                 def.setRepositoryCredentialsParameter(
-                        item.path("repositoryCredentials").path("credentialsParameter").asText());
+                        item.path("repositoryCredentials").path("credentialsParameter").asString());
             }
             def.setUnparsed(EcsJsonPassthrough.capture(item, objectMapper, CONTAINER_DEFINITION_CONSUMED));
 
@@ -1314,11 +1314,11 @@ public class EcsJsonHandler {
         for (JsonNode item : node) {
             int containerPort = item.path("containerPort").asInt(0);
             int hostPort = item.path("hostPort").asInt(0);
-            String protocol = item.path("protocol").asText("tcp");
-            String name = item.hasNonNull("name") ? item.path("name").asText() : null;
-            String appProtocol = item.hasNonNull("appProtocol") ? item.path("appProtocol").asText() : null;
+            String protocol = item.path("protocol").asString("tcp");
+            String name = item.hasNonNull("name") ? item.path("name").asString() : null;
+            String appProtocol = item.hasNonNull("appProtocol") ? item.path("appProtocol").asString() : null;
             String containerPortRange = item.hasNonNull("containerPortRange")
-                    ? item.path("containerPortRange").asText() : null;
+                    ? item.path("containerPortRange").asString() : null;
             result.add(new PortMapping(containerPort, hostPort, protocol, name, appProtocol,
                     containerPortRange));
         }
@@ -1331,7 +1331,7 @@ public class EcsJsonHandler {
             return result;
         }
         for (JsonNode item : node) {
-            result.add(new KeyValuePair(item.path("name").asText(), item.path("value").asText()));
+            result.add(new KeyValuePair(item.path("name").asString(), item.path("value").asString()));
         }
         return result;
     }
@@ -1342,7 +1342,7 @@ public class EcsJsonHandler {
             return result;
         }
         for (JsonNode item : node) {
-            result.add(new EnvironmentFile(item.path("value").asText(), item.path("type").asText("s3")));
+            result.add(new EnvironmentFile(item.path("value").asString(), item.path("type").asString("s3")));
         }
         return result;
     }
@@ -1357,15 +1357,15 @@ public class EcsJsonHandler {
             return result;
         }
         for (JsonNode item : node) {
-            String condition = item.path("condition").asText();
+            String condition = item.path("condition").asString();
             if (!DEPENDENCY_CONDITIONS.contains(condition)) {
                 throw new AwsException("ClientException",
                         "Container '" + containerName + "' depends on container '"
-                                + item.path("containerName").asText() + "' with an invalid condition: "
+                                + item.path("containerName").asString() + "' with an invalid condition: "
                                 + condition + ". Valid values: "
                                 + String.join(", ", new TreeSet<>(DEPENDENCY_CONDITIONS)) + ".", 400);
             }
-            result.add(new ContainerDependency(item.path("containerName").asText(), condition));
+            result.add(new ContainerDependency(item.path("containerName").asString(), condition));
         }
         return result;
     }
@@ -1376,7 +1376,7 @@ public class EcsJsonHandler {
             return result;
         }
         for (JsonNode item : node) {
-            result.add(new Secret(item.path("name").asText(), item.path("valueFrom").asText()));
+            result.add(new Secret(item.path("name").asString(), item.path("valueFrom").asString()));
         }
         return result;
     }
@@ -1388,7 +1388,7 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             result.add(new VolumeFrom(
-                    item.path("sourceContainer").asText(),
+                    item.path("sourceContainer").asString(),
                     item.hasNonNull("readOnly") ? item.get("readOnly").asBoolean() : null));
         }
         return result;
@@ -1398,8 +1398,8 @@ public class EcsJsonHandler {
         if (node == null || !node.isObject()) {
             return null;
         }
-        String cpuArchitecture = node.path("cpuArchitecture").asText(null);
-        String operatingSystemFamily = node.path("operatingSystemFamily").asText(null);
+        String cpuArchitecture = node.path("cpuArchitecture").asString(null);
+        String operatingSystemFamily = node.path("operatingSystemFamily").asString(null);
         if (cpuArchitecture == null && operatingSystemFamily == null) {
             return null;
         }
@@ -1420,7 +1420,7 @@ public class EcsJsonHandler {
         List<CapacityProviderStrategyItem> result = new ArrayList<>();
         for (JsonNode item : node) {
             result.add(new CapacityProviderStrategyItem(
-                    item.path("capacityProvider").asText(),
+                    item.path("capacityProvider").asString(),
                     item.path("weight").asInt(0),
                     item.path("base").asInt(0)));
         }
@@ -1433,11 +1433,11 @@ public class EcsJsonHandler {
         }
         TaskOverride overrides = new TaskOverride();
         overrides.setContainerOverrides(parseContainerOverrides(node.path("containerOverrides")));
-        if (node.hasNonNull("cpu")) { overrides.setCpu(node.path("cpu").asText()); }
-        if (node.hasNonNull("memory")) { overrides.setMemory(node.path("memory").asText()); }
-        if (node.hasNonNull("taskRoleArn")) { overrides.setTaskRoleArn(node.path("taskRoleArn").asText()); }
+        if (node.hasNonNull("cpu")) { overrides.setCpu(node.path("cpu").asString()); }
+        if (node.hasNonNull("memory")) { overrides.setMemory(node.path("memory").asString()); }
+        if (node.hasNonNull("taskRoleArn")) { overrides.setTaskRoleArn(node.path("taskRoleArn").asString()); }
         if (node.hasNonNull("executionRoleArn")) {
-            overrides.setExecutionRoleArn(node.path("executionRoleArn").asText());
+            overrides.setExecutionRoleArn(node.path("executionRoleArn").asString());
         }
         overrides.setEphemeralStorage(parseEphemeralStorage(node.path("ephemeralStorage")));
         return overrides.isEmpty() ? null : overrides;
@@ -1447,15 +1447,15 @@ public class EcsJsonHandler {
         if (node == null || !node.isObject()) {
             return null;
         }
-        String logDriver = node.path("logDriver").asText(null);
+        String logDriver = node.path("logDriver").asString(null);
         if (logDriver == null) {
             return null;
         }
         Map<String, String> options = null;
         if (node.path("options").isObject()) {
             Map<String, String> parsed = new LinkedHashMap<>();
-            node.path("options").fields()
-                    .forEachRemaining(entry -> parsed.put(entry.getKey(), entry.getValue().asText()));
+            node.path("options").properties().iterator()
+                    .forEachRemaining(entry -> parsed.put(entry.getKey(), entry.getValue().asString()));
             options = parsed;
         }
         List<Secret> secretOptions = node.has("secretOptions") ? parseSecrets(node.path("secretOptions")) : null;
@@ -1471,7 +1471,7 @@ public class EcsJsonHandler {
                     SmithyValidationErrors.notNull("containerDefinitions." + containerIndex
                             + ".member.firelensConfiguration.type"));
         }
-        String type = node.path("type").asText();
+        String type = node.path("type").asString();
         if (!"fluentd".equals(type) && !"fluentbit".equals(type)) {
             throw SmithyValidationErrors.exception("ClientException",
                     "Value '" + type + "' at 'containerDefinitions." + containerIndex
@@ -1481,8 +1481,8 @@ public class EcsJsonHandler {
         Map<String, String> options = null;
         if (node.path("options").isObject()) {
             LinkedHashMap<String, String> parsed = new LinkedHashMap<>();
-            node.path("options").fields()
-                    .forEachRemaining(entry -> parsed.put(entry.getKey(), entry.getValue().asText()));
+            node.path("options").properties().iterator()
+                    .forEachRemaining(entry -> parsed.put(entry.getKey(), entry.getValue().asString()));
             options = parsed;
         }
         return new FirelensConfiguration(type, options);
@@ -1507,7 +1507,7 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             validateVolume(item);
-            String hostSourcePath = item.path("host").path("sourcePath").asText(null);
+            String hostSourcePath = item.path("host").path("sourcePath").asString(null);
             if (hostSourcePath != null && !hostSourcePath.isBlank()) {
                 hostVolumePolicy.validate(hostSourcePath);
             }
@@ -1515,7 +1515,7 @@ public class EcsJsonHandler {
             // "host" stays out of the consumed set so that a volume declaring an empty one reads
             // back with it; a host that did carry a sourcePath is written from the typed field and
             // the passthrough leaves it alone.
-            result.add(new Volume(item.path("name").asText(), hostSourcePath, efs,
+            result.add(new Volume(item.path("name").asString(), hostSourcePath, efs,
                     EcsJsonPassthrough.capture(item, objectMapper, VOLUME_CONSUMED)));
         }
         return result;
@@ -1526,7 +1526,7 @@ public class EcsJsonHandler {
             return;
         }
         JsonNode efs = item.path("efsVolumeConfiguration");
-        String name = item.path("name").asText(null);
+        String name = item.path("name").asString(null);
         if ((efs.isObject() || item.path("s3filesVolumeConfiguration").isObject()
                 || item.path("configuredAtLaunch").asBoolean(false))
                 && (name == null || name.isBlank())) {
@@ -1535,9 +1535,9 @@ public class EcsJsonHandler {
         }
         if (efs.isObject()) {
             JsonNode authorization = efs.path("authorizationConfig");
-            String accessPointId = authorization.path("accessPointId").asText(null);
-            String transitEncryption = efs.path("transitEncryption").asText(null);
-            String iam = authorization.path("iam").asText(null);
+            String accessPointId = authorization.path("accessPointId").asString(null);
+            String transitEncryption = efs.path("transitEncryption").asString(null);
+            String iam = authorization.path("iam").asString(null);
             if (((accessPointId != null && !accessPointId.isBlank()) || "ENABLED".equals(iam))
                     && !"ENABLED".equals(transitEncryption)) {
                 throw new AwsException("InvalidParameterException",
@@ -1586,7 +1586,7 @@ public class EcsJsonHandler {
         if (!node.isObject()) {
             throw new AwsException("InvalidParameterException", "EFS volume configuration must be an object.", 400);
         }
-        String fileSystemId = node.path("fileSystemId").asText(null);
+        String fileSystemId = node.path("fileSystemId").asString(null);
         if (fileSystemId == null || fileSystemId.isBlank()) {
             throw new AwsException("InvalidParameterException",
                     "EFS volume configuration requires a fileSystemId.", 400);
@@ -1594,8 +1594,8 @@ public class EcsJsonHandler {
         Integer transitEncryptionPort = node.path("transitEncryptionPort").isNumber()
                 ? node.path("transitEncryptionPort").asInt() : null;
         JsonNode auth = node.path("authorizationConfig");
-        String rootDirectory = node.path("rootDirectory").asText(null);
-        String accessPointId = auth.path("accessPointId").asText(null);
+        String rootDirectory = node.path("rootDirectory").asString(null);
+        String accessPointId = auth.path("accessPointId").asString(null);
         if (accessPointId != null && !accessPointId.isBlank()
                 && rootDirectory != null && !rootDirectory.isBlank() && !"/".equals(rootDirectory)) {
             throw new AwsException("InvalidParameterException",
@@ -1605,10 +1605,10 @@ public class EcsJsonHandler {
         return new EfsVolumeConfiguration(
                 fileSystemId,
                 rootDirectory,
-                node.path("transitEncryption").asText(null),
+                node.path("transitEncryption").asString(null),
                 transitEncryptionPort,
                 accessPointId,
-                auth.path("iam").asText(null));
+                auth.path("iam").asString(null));
     }
 
     public List<MountPoint> parseMountPoints(JsonNode node) {
@@ -1618,8 +1618,8 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             result.add(new MountPoint(
-                    item.path("sourceVolume").asText(),
-                    item.path("containerPath").asText(),
+                    item.path("sourceVolume").asString(),
+                    item.path("containerPath").asString(),
                     item.hasNonNull("readOnly") ? item.get("readOnly").asBoolean() : null));
         }
         return result;
@@ -1634,7 +1634,7 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             ContainerOverride co = new ContainerOverride();
-            co.setName(item.path("name").asText());
+            co.setName(item.path("name").asString());
             if (item.has("command") && item.path("command").isArray()) {
                 co.setCommand(jsonArrayToList(item.path("command")));
             }
@@ -1658,7 +1658,7 @@ public class EcsJsonHandler {
             return result;
         }
         for (JsonNode item : node) {
-            result.add(new ClusterSetting(item.path("name").asText(), item.path("value").asText()));
+            result.add(new ClusterSetting(item.path("name").asString(), item.path("value").asString()));
         }
         return result;
     }
@@ -1670,10 +1670,10 @@ public class EcsJsonHandler {
         }
         for (JsonNode item : node) {
             result.add(new Attribute(
-                    item.path("name").asText(),
-                    item.has("value") ? item.path("value").asText() : null,
-                    item.has("targetType") ? item.path("targetType").asText() : null,
-                    item.has("targetId") ? item.path("targetId").asText() : null
+                    item.path("name").asString(),
+                    item.has("value") ? item.path("value").asString() : null,
+                    item.has("targetType") ? item.path("targetType").asString() : null,
+                    item.has("targetId") ? item.path("targetId").asString() : null
             ));
         }
         return result;
@@ -1696,8 +1696,8 @@ public class EcsJsonHandler {
                             + MAX_TAGS_PER_RESOURCE + " tags.", 400);
         }
         for (JsonNode item : node) {
-            String key = item.path("key").asText();
-            String value = item.path("value").asText();
+            String key = item.path("key").asString();
+            String value = item.path("value").asString();
             if (key.isEmpty() || key.length() > MAX_TAG_KEY_LENGTH) {
                 throw new AwsException("InvalidParameterException",
                         "Tag keys must be between 1 and " + MAX_TAG_KEY_LENGTH
@@ -1740,7 +1740,7 @@ public class EcsJsonHandler {
     private List<String> jsonArrayToList(JsonNode node) {
         List<String> result = new ArrayList<>();
         if (node.isArray()) {
-            node.forEach(n -> result.add(n.asText()));
+            node.forEach(n -> result.add(n.asString()));
         }
         return result;
     }
@@ -1755,7 +1755,7 @@ public class EcsJsonHandler {
         if (!req.hasNonNull(field)) {
             return null;
         }
-        String val = req.path(field).asText();
+        String val = req.path(field).asString();
         try {
             return Enum.valueOf(enumClass, val);
         } catch (IllegalArgumentException e) {
@@ -1807,7 +1807,7 @@ public class EcsJsonHandler {
         if (node == null || node.isMissingNode() || !node.hasNonNull(field)) {
             return null;
         }
-        String value = node.path(field).asText();
+        String value = node.path(field).asString();
         if (!allowed.contains(value)) {
             throw new AwsException("InvalidParameterException",
                     "Invalid " + displayName + ": " + value + ". Valid values: "

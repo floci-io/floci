@@ -1,6 +1,5 @@
 package io.floci.aws.services.ecs.exec;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -87,7 +87,7 @@ class EcsExecChannelHandlerTest {
         when(lifecycleManager.getStreamingDockerClient()).thenReturn(streamingDocker);
 
         Router router = Router.router(vertx);
-        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, new ObjectMapper(), vertx);
+        EcsExecChannelHandler handler = new EcsExecChannelHandler(sessions, lifecycleManager, new JsonMapper(), vertx);
         new DataChannelRouter(List.of(handler)).init(router);
         HttpServer server = vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);

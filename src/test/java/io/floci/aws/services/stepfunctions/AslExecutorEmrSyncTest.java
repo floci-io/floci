@@ -1,7 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.emr.EmrAppUiService;
 import io.floci.aws.services.emr.EmrHandler;
@@ -15,6 +13,9 @@ import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -48,7 +49,7 @@ class AslExecutorEmrSyncTest {
             {"Name": "sync", "Instances": {"KeepJobFlowAliveWhenNoSteps": true}}
             """;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private final AtomicLong testNanos = new AtomicLong();
     private EmrService emrService;
     private StepFunctionsService sfnService;
@@ -155,8 +156,8 @@ class AslExecutorEmrSyncTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         JsonNode cause = objectMapper.readTree(execution.getCause());
-        assertEquals(STEP_ID, cause.path("Step").path("Id").asText());
-        assertEquals("FAILED", cause.path("Step").path("Status").path("State").asText());
+        assertEquals(STEP_ID, cause.path("Step").path("Id").asString());
+        assertEquals("FAILED", cause.path("Step").path("Status").path("State").asString());
         verify(emrService, never()).cancelSteps(any(), any(), any());
     }
 
@@ -172,8 +173,8 @@ class AslExecutorEmrSyncTest {
         assertEquals(3, polls.get());
         JsonNode output = objectMapper.readTree(execution.getOutput());
         assertEquals(List.of("Step", "StepId"), fieldNames(output));
-        assertEquals("COMPLETED", output.path("Step").path("Status").path("State").asText());
-        assertEquals(STEP_ID, output.path("StepId").asText());
+        assertEquals("COMPLETED", output.path("Step").path("Status").path("State").asString());
+        assertEquals(STEP_ID, output.path("StepId").asString());
     }
 
     @Test
@@ -185,7 +186,7 @@ class AslExecutorEmrSyncTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         JsonNode cause = objectMapper.readTree(execution.getCause());
-        assertEquals("TERMINATED_WITH_ERRORS", cause.path("Cluster").path("Status").path("State").asText());
+        assertEquals("TERMINATED_WITH_ERRORS", cause.path("Cluster").path("Status").path("State").asString());
     }
 
     @Test
@@ -230,7 +231,7 @@ class AslExecutorEmrSyncTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

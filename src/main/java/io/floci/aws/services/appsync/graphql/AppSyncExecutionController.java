@@ -1,8 +1,5 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -37,6 +34,9 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -359,7 +359,7 @@ public class AppSyncExecutionController {
         JsonNode root;
         try {
             root = objectMapper.readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AppSyncTransportException(400, "MalformedHttpRequestException",
                     AppSyncErrorFormatter.MSG_UNABLE_TO_PARSE);
         }
@@ -374,13 +374,13 @@ public class AppSyncExecutionController {
         }
 
         JsonNode queryNode = root.get("query");
-        if (queryNode == null || !queryNode.isTextual()) {
+        if (queryNode == null || !queryNode.isString()) {
             throw new AppSyncTransportException(400, "MalformedHttpRequestException",
                     AppSyncErrorFormatter.MSG_UNABLE_TO_PARSE);
         }
         // Blank queries are valid GraphQL-over-HTTP JSON and become SyntaxError (HTTP 200)
         // via graphql-java — not MalformedHttpRequestException (400).
-        String query = queryNode.asText();
+        String query = queryNode.asString();
 
         Map<String, Object> variables = null;
         JsonNode variablesNode = root.get("variables");
@@ -395,11 +395,11 @@ public class AppSyncExecutionController {
         String operationName = null;
         JsonNode opNode = root.get("operationName");
         if (opNode != null && !opNode.isNull()) {
-            if (!opNode.isTextual()) {
+            if (!opNode.isString()) {
                 throw new AppSyncTransportException(400, "MalformedHttpRequestException",
                         AppSyncErrorFormatter.MSG_UNABLE_TO_PARSE);
             }
-            operationName = opNode.asText();
+            operationName = opNode.asString();
         }
 
         return new ParsedRequest(query, variables, operationName);

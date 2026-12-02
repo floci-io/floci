@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,6 +7,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.util.UUID;
 
@@ -46,14 +46,14 @@ class CognitoManagedLoginBrandingIntegrationTest {
                 {
                   "PoolName": "BrandingTestPool"
                 }
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
 
         clientId = cognitoJson("CreateUserPoolClient", """
                 {
                   "UserPoolId": "%s",
                   "ClientName": "branding-client"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
     }
 
     @Test
@@ -83,13 +83,13 @@ class CognitoManagedLoginBrandingIntegrationTest {
                 }
                 """.formatted(poolId, clientId)).path("ManagedLoginBranding");
 
-        brandingId = branding.path("ManagedLoginBrandingId").asText();
+        brandingId = branding.path("ManagedLoginBrandingId").asString();
         assertTrue(branding.path("Settings").isMissingNode(),
                 "AWS omits Settings when the caller supplied none");
         assertTrue(branding.path("Assets").isArray(), "Assets is always returned");
         assertEquals(0, branding.path("Assets").size());
         assertTrue(branding.path("UseCognitoProvidedValues").asBoolean());
-        assertEquals(poolId, branding.path("UserPoolId").asText());
+        assertEquals(poolId, branding.path("UserPoolId").asString());
     }
 
     @Test
@@ -119,7 +119,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                 }
                 """.formatted(poolId, brandingId)).path("ManagedLoginBranding");
 
-        assertEquals(brandingId, branding.path("ManagedLoginBrandingId").asText());
+        assertEquals(brandingId, branding.path("ManagedLoginBrandingId").asString());
         assertTrue(branding.path("Settings").isMissingNode());
     }
 
@@ -169,7 +169,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
 
         assertTrue(branding.path("Settings").isObject());
         assertEquals(1, branding.path("Assets").size());
-        assertEquals("FAVICON_SVG", branding.path("Assets").get(0).path("Category").asText());
+        assertEquals("FAVICON_SVG", branding.path("Assets").get(0).path("Category").asString());
 
         JsonNode readBack = cognitoJson("DescribeManagedLoginBrandingByClient", """
                 {
@@ -233,7 +233,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientName": "branding-client-2"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
 
         cognitoAction("CreateManagedLoginBranding", """
                 {
@@ -294,7 +294,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UseCognitoProvidedValues": "yes"
                 }
                 """.formatted(poolId, otherClient)).path("ManagedLoginBranding");
-        assertTrue(coerced.path("ManagedLoginBrandingId").isTextual(),
+        assertTrue(coerced.path("ManagedLoginBrandingId").isString(),
                 "AWS accepts a non-boolean UseCognitoProvidedValues rather than rejecting it");
 
         cognitoAction("DeleteManagedLoginBranding", """
@@ -302,7 +302,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UserPoolId": "%s",
                   "ManagedLoginBrandingId": "%s"
                 }
-                """.formatted(poolId, coerced.path("ManagedLoginBrandingId").asText()))
+                """.formatted(poolId, coerced.path("ManagedLoginBrandingId").asString()))
                 .then()
                 .statusCode(200);
     }
@@ -346,7 +346,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientName": "branding-source-client"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
 
         // Own the branding this test updates: the shared brandingId is deleted earlier.
         String ownBrandingId = cognitoJson("CreateManagedLoginBranding", """
@@ -356,14 +356,14 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UseCognitoProvidedValues": true
                 }
                 """.formatted(poolId, freshClient))
-                .path("ManagedLoginBranding").path("ManagedLoginBrandingId").asText();
+                .path("ManagedLoginBranding").path("ManagedLoginBrandingId").asString();
 
         String bareClient = cognitoJson("CreateUserPoolClient", """
                 {
                   "UserPoolId": "%s",
                   "ClientName": "branding-source-bare"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
 
         cognitoAction("CreateManagedLoginBranding", """
                 {
@@ -439,7 +439,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                       "ClientName": "malformed-flag-%s"
                     }
                     """.formatted(poolId, Integer.toHexString(malformed.hashCode())))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
 
             cognitoAction("CreateManagedLoginBranding", """
                     {
@@ -460,7 +460,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientName": "malformed-flag-control"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoAction("CreateManagedLoginBranding", """
                 {
                   "UserPoolId": "%s",
@@ -500,7 +500,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientName": "forty-asset-client"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
 
         cognitoAction("CreateManagedLoginBranding", """
                 {
@@ -584,7 +584,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientName": "rejected-update-client"
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String branding = cognitoJson("CreateManagedLoginBranding", """
                 {
                   "UserPoolId": "%s",
@@ -593,7 +593,7 @@ class CognitoManagedLoginBrandingIntegrationTest {
                   "Assets": %s
                 }
                 """.formatted(poolId, client, assetArray(1)))
-                .path("ManagedLoginBranding").path("ManagedLoginBrandingId").asText();
+                .path("ManagedLoginBranding").path("ManagedLoginBrandingId").asString();
 
         cognitoAction("UpdateManagedLoginBranding", """
                 {

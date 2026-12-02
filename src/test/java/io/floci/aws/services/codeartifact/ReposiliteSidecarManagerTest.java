@@ -1,6 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -153,7 +153,7 @@ class ReposiliteSidecarManagerTest {
         ReposiliteSidecarManager manager = manager();
         setField(manager, "containerId", "removed-reposilite");
         setField(manager, "resolvedUrl", "http://127.0.0.1:" + fakeSidecar.getAddress().getPort());
-        ReposiliteSidecarClient client = new ReposiliteSidecarClient(manager, new ObjectMapper());
+        ReposiliteSidecarClient client = new ReposiliteSidecarClient(manager, new JsonMapper());
 
         manager.stopManagedContainers();
         client.releaseRepository("unused-maven-repository");

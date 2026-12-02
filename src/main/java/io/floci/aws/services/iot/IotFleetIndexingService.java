@@ -1,11 +1,5 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -20,6 +14,12 @@ import io.floci.aws.services.iot.model.IotThingGroup;
 import io.floci.aws.services.iot.model.Thing;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -245,7 +245,7 @@ public class IotFleetIndexingService {
             return new IotService.Page<>(matches, null);
         }
         matches.removeLast();
-        return new IotService.Page<>(matches, pageToken(parameters, matches.getLast().path("thingName").asText()));
+        return new IotService.Page<>(matches, pageToken(parameters, matches.getLast().path("thingName").asString()));
     }
 
     /**
@@ -519,7 +519,7 @@ public class IotFleetIndexingService {
     private static List<String> texts(JsonNode node, String path) {
         List<String> values = new ArrayList<>();
         for (JsonNode value : list(node, path, JsonNodeType.STRING)) {
-            values.add(value.asText());
+            values.add(value.asString());
         }
         return values;
     }

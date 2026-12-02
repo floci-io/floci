@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -24,6 +20,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -65,7 +65,7 @@ public class SesTemplateController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode request = readOptionBody(objectMapper, body);
-            String templateName = request.path("TemplateName").asText(null);
+            String templateName = request.path("TemplateName").asString(null);
             if (templateName == null || templateName.isEmpty()) {
                 throw new AwsException("BadRequestException", "TemplateName is required.", 400);
             }
@@ -159,11 +159,11 @@ public class SesTemplateController {
             JsonNode request = readOptionBody(objectMapper, body);
             JsonNode templateDataNode = request.path("TemplateData");
             if (!templateDataNode.isMissingNode() && !templateDataNode.isNull()
-                    && !templateDataNode.isTextual()) {
+                    && !templateDataNode.isString()) {
                 throw new AwsException("BadRequestException",
                         "TemplateData must be a JSON-encoded string.", 400);
             }
-            String templateDataRaw = templateDataNode.asText("");
+            String templateDataRaw = templateDataNode.asString("");
             String rendered = templateService.renderTestTemplate(templateName, templateDataRaw,
                     region, regionResolver.getAccountId());
             ObjectNode result = objectMapper.createObjectNode();
@@ -175,9 +175,9 @@ public class SesTemplateController {
     }
 
     private EmailTemplate parseTemplateContent(String templateName, JsonNode content) {
-        String subject = content.path("Subject").asText(null);
-        String text = content.path("Text").asText(null);
-        String html = content.path("Html").asText(null);
+        String subject = content.path("Subject").asString(null);
+        String text = content.path("Text").asString(null);
+        String html = content.path("Html").asString(null);
         return new EmailTemplate(templateName, subject, text, html);
     }
 

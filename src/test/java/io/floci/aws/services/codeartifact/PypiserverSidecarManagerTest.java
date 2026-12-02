@@ -1,6 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Field;
 import java.util.Optional;
@@ -62,7 +62,7 @@ class PypiserverSidecarManagerTest {
     void releaseDefersContainerStopUntilAnInFlightUseEnds() throws Exception {
         PypiserverSidecarManager manager = manager();
         seedPooledContainer(manager, "pypi-repo-1", "tracked-pypiserver-1", "http://127.0.0.1:1");
-        PypiserverSidecarClient client = new PypiserverSidecarClient(manager, new ObjectMapper());
+        PypiserverSidecarClient client = new PypiserverSidecarClient(manager, new JsonMapper());
         client.registerRepository("pypi-repo-1");
         client.beginUse("pypi-repo-1");
 

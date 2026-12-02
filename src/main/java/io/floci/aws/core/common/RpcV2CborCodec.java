@@ -1,12 +1,14 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORGenerator;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
+import tools.jackson.dataformat.cbor.CBORGenerator;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -26,8 +28,8 @@ import java.util.Map;
 /** Converts only members whose wire types are identified by the vendored operation model. */
 final class RpcV2CborCodec {
 
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper CBOR = new CBORMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
     private final JsonNode metadata;
 
     private RpcV2CborCodec(JsonNode metadata) {
@@ -36,7 +38,7 @@ final class RpcV2CborCodec {
 
     static RpcV2CborCodec load() {
         return VendoredResources.read("aws/rpcv2-cbor-shapes.json", "RPC v2 CBOR wire model",
-                in -> parse(new ObjectMapper().readTree(in)));
+                in -> parse(new JsonMapper().readTree(in)));
     }
 
     static RpcV2CborCodec parse(JsonNode metadata) {
@@ -53,13 +55,13 @@ final class RpcV2CborCodec {
 
     JsonNode decodeRequest(String serviceId, String operation, JsonNode body) {
         JsonNode service = service(serviceId);
-        String root = service.path("operations").path(operation).path("input").asText(null);
+        String root = service.path("operations").path(operation).path("input").asString(null);
         return decode(service, root, body, null);
     }
 
     byte[] encodeResponse(String serviceId, String operation, JsonNode body) throws IOException {
         JsonNode service = service(serviceId);
-        String root = service.path("operations").path(operation).path("output").asText(null);
+        String root = service.path("operations").path(operation).path("output").asString(null);
         return encode(service, root, body);
     }
 
@@ -67,7 +69,7 @@ final class RpcV2CborCodec {
     byte[] encodeEventStream(String serviceId, String operation, byte[] frames) throws IOException {
         JsonNode service = service(serviceId);
         JsonNode model = service.path("operations").path(operation);
-        JsonNode events = shape(service, model.path("eventStream").asText(null));
+        JsonNode events = shape(service, model.path("eventStream").asString(null));
         ByteBuffer input = ByteBuffer.wrap(frames);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         while (input.hasRemaining()) {
@@ -95,8 +97,8 @@ final class RpcV2CborCodec {
             input.get(payload);
             input.getInt(); // The encoder also replaces the message checksum.
             String type = headers.getOrDefault(":event-type", headers.get(":exception-type"));
-            String root = "initial-response".equals(type) ? model.path("output").asText(null)
-                    : events.path("members").path(type == null ? "" : type).path("shape").asText(null);
+            String root = "initial-response".equals(type) ? model.path("output").asString(null)
+                    : events.path("members").path(type == null ? "" : type).path("shape").asString(null);
             if (!"application/json".equals(headers.get(":content-type"))) {
                 throw new IOException("Handler event-stream payload must be JSON");
             }
@@ -117,14 +119,14 @@ final class RpcV2CborCodec {
 
     private byte[] encode(JsonNode service, String root, JsonNode body) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (CBORGenerator generator = (CBORGenerator) CBOR.getFactory().createGenerator(bytes)) {
+        try (CBORGenerator generator = (CBORGenerator) CBOR.createGenerator(bytes)) {
             encode(generator, service, root, body, null);
         }
         return bytes.toByteArray();
     }
 
     private JsonNode service(String serviceId) {
-        String name = metadata.path("aliases").path(serviceId).asText("");
+        String name = metadata.path("aliases").path(serviceId).asString("");
         return metadata.path("services").path(name);
     }
 
@@ -133,14 +135,14 @@ final class RpcV2CborCodec {
             return value;
         }
         JsonNode shape = shape(service, name);
-        return switch (shape.path("type").asText()) {
+        return switch (shape.path("type").asString()) {
             case "blob" -> {
                 if (!value.isBinary()) {
                     throw serialization("A CBOR blob must be a byte string");
                 }
                 try {
-                    yield TextNode.valueOf(Base64.getEncoder().encodeToString(value.binaryValue()));
-                } catch (IOException e) {
+                    yield StringNode.valueOf(Base64.getEncoder().encodeToString(value.binaryValue()));
+                } catch (JacksonException e) {
                     throw serialization("Could not decode a CBOR byte string");
                 }
             }
@@ -150,8 +152,8 @@ final class RpcV2CborCodec {
                 }
                 String format = timestampFormat(service, shape, formatOverride);
                 yield switch (format) {
-                    case "iso8601" -> TextNode.valueOf(instant(value.decimalValue()).toString());
-                    case "rfc822" -> TextNode.valueOf(DateTimeFormatter.RFC_1123_DATE_TIME
+                    case "iso8601" -> StringNode.valueOf(instant(value.decimalValue()).toString());
+                    case "rfc822" -> StringNode.valueOf(DateTimeFormatter.RFC_1123_DATE_TIME
                             .format(instant(value.decimalValue()).atZone(ZoneOffset.UTC)));
                     default -> value;
                 };
@@ -160,17 +162,17 @@ final class RpcV2CborCodec {
                 if (!value.isObject()) {
                     yield value.deepCopy();
                 }
-                ObjectNode result = value.deepCopy();
+                ObjectNode result = (ObjectNode) value.deepCopy();
                 for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
                     JsonNode child = value.get(member.getKey());
                     if (child == null) {
                         continue;
                     }
                     JsonNode spec = member.getValue();
-                    String jsonName = spec.path("jsonName").asText(member.getKey());
+                    String jsonName = spec.path("jsonName").asString(member.getKey());
                     result.remove(member.getKey());
-                    result.set(jsonName, decode(service, spec.path("shape").asText(null), child,
-                            spec.path("timestampFormat").asText(null)));
+                    result.set(jsonName, decode(service, spec.path("shape").asString(null), child,
+                            spec.path("timestampFormat").asString(null)));
                 }
                 yield result;
             }
@@ -180,7 +182,7 @@ final class RpcV2CborCodec {
                 }
                 ArrayNode result = CBOR.createArrayNode();
                 for (JsonNode child : value) {
-                    result.add(decode(service, shape.path("member").asText(null), child, formatOverride));
+                    result.add(decode(service, shape.path("member").asString(null), child, formatOverride));
                 }
                 yield result;
             }
@@ -190,7 +192,7 @@ final class RpcV2CborCodec {
                 }
                 ObjectNode result = CBOR.createObjectNode();
                 for (Map.Entry<String, JsonNode> entry : value.properties()) {
-                    result.set(entry.getKey(), decode(service, shape.path("value").asText(null), entry.getValue(),
+                    result.set(entry.getKey(), decode(service, shape.path("value").asString(null), entry.getValue(),
                             formatOverride));
                 }
                 yield result;
@@ -204,16 +206,16 @@ final class RpcV2CborCodec {
         JsonNode shape = shape(service, name);
         if (value == null || value.isNull()) {
             generator.writeNull();
-        } else if ("blob".equals(shape.path("type").asText())) {
-            generator.writeBinary(value.isBinary() ? value.binaryValue() : Base64.getDecoder().decode(value.asText()));
-        } else if ("timestamp".equals(shape.path("type").asText())) {
+        } else if ("blob".equals(shape.path("type").asString())) {
+            generator.writeBinary(value.isBinary() ? value.binaryValue() : Base64.getDecoder().decode(value.asString()));
+        } else if ("timestamp".equals(shape.path("type").asString())) {
             BigDecimal seconds;
             if (value.isNumber()) {
                 seconds = value.decimalValue();
             } else {
                 Instant timestamp = "rfc822".equals(timestampFormat(service, shape, formatOverride))
-                        ? ZonedDateTime.parse(value.asText(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
-                        : Instant.parse(value.asText());
+                        ? ZonedDateTime.parse(value.asString(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+                        : Instant.parse(value.asString());
                 seconds = BigDecimal.valueOf(timestamp.getEpochSecond())
                         .add(BigDecimal.valueOf(timestamp.getNano(), 9));
             }
@@ -223,27 +225,27 @@ final class RpcV2CborCodec {
             } else {
                 generator.writeNumber(seconds.doubleValue());
             }
-        } else if ("structure".equals(shape.path("type").asText()) && value.isObject()) {
+        } else if ("structure".equals(shape.path("type").asString()) && value.isObject()) {
             generator.writeStartObject();
             for (Map.Entry<String, JsonNode> field : value.properties()) {
                 Map.Entry<String, JsonNode> member = jsonMember(shape, field.getKey());
-                generator.writeFieldName(member == null ? field.getKey() : member.getKey());
+                generator.writeName(member == null ? field.getKey() : member.getKey());
                 JsonNode spec = member == null ? CBOR.nullNode() : member.getValue();
-                encode(generator, service, spec.path("shape").asText(null), field.getValue(),
-                        spec.path("timestampFormat").asText(null));
+                encode(generator, service, spec.path("shape").asString(null), field.getValue(),
+                        spec.path("timestampFormat").asString(null));
             }
             generator.writeEndObject();
-        } else if ("list".equals(shape.path("type").asText()) && value.isArray()) {
+        } else if ("list".equals(shape.path("type").asString()) && value.isArray()) {
             generator.writeStartArray();
             for (JsonNode child : value) {
-                encode(generator, service, shape.path("member").asText(null), child, formatOverride);
+                encode(generator, service, shape.path("member").asString(null), child, formatOverride);
             }
             generator.writeEndArray();
-        } else if ("map".equals(shape.path("type").asText()) && value.isObject()) {
+        } else if ("map".equals(shape.path("type").asString()) && value.isObject()) {
             generator.writeStartObject();
             for (Map.Entry<String, JsonNode> field : value.properties()) {
-                generator.writeFieldName(field.getKey());
-                encode(generator, service, shape.path("value").asText(null), field.getValue(), formatOverride);
+                generator.writeName(field.getKey());
+                encode(generator, service, shape.path("value").asString(null), field.getValue(), formatOverride);
             }
             generator.writeEndObject();
         } else {
@@ -257,7 +259,7 @@ final class RpcV2CborCodec {
 
     private static Map.Entry<String, JsonNode> jsonMember(JsonNode shape, String jsonName) {
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
-            if (jsonName.equals(member.getValue().path("jsonName").asText(member.getKey()))) {
+            if (jsonName.equals(member.getValue().path("jsonName").asString(member.getKey()))) {
                 return member;
             }
         }
@@ -266,7 +268,7 @@ final class RpcV2CborCodec {
 
     private static String timestampFormat(JsonNode service, JsonNode shape, String override) {
         return override != null ? override
-                : shape.path("timestampFormat").asText(service.path("timestampFormat").asText("unixTimestamp"));
+                : shape.path("timestampFormat").asString(service.path("timestampFormat").asString("unixTimestamp"));
     }
 
     private static Instant instant(BigDecimal seconds) {

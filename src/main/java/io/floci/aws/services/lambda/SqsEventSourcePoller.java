@@ -1,9 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -21,6 +17,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -435,14 +435,14 @@ public class SqsEventSourcePoller implements Resettable {
             Set<String> failedIds = new HashSet<>();
             for (JsonNode item : failures) {
                 JsonNode id = item.get("itemIdentifier");
-                if (id == null || id.isNull() || id.asText().isEmpty()) {
+                if (id == null || id.isNull() || id.asString().isEmpty()) {
                     return failWholeBatch(esm, receivedIds, "entry has a missing, null or empty itemIdentifier");
                 }
-                if (!receivedIds.contains(id.asText())) {
+                if (!receivedIds.contains(id.asString())) {
                     return failWholeBatch(esm, receivedIds,
-                            "itemIdentifier " + id.asText() + " is not in the received batch");
+                            "itemIdentifier " + id.asString() + " is not in the received batch");
                 }
-                failedIds.add(id.asText());
+                failedIds.add(id.asString());
             }
             return failedIds;
         } catch (Exception e) {

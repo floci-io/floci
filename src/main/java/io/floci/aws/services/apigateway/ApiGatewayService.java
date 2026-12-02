@@ -1,11 +1,6 @@
 package io.floci.aws.services.apigateway;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -71,6 +66,13 @@ import io.swagger.v3.parser.util.OpenAPIDeserializer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -112,7 +114,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     private static final String UNSOURCED_REGIONAL_HOSTED_ZONE_ID = "Z2FDTNDATAQYL2"; // partition-literal: placeholder kept where no per-region source exists
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
 
     /** Documented default page size for the paged list calls. */
     private static final int DEFAULT_PAGE_SIZE = 25;
@@ -944,7 +946,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     getRequestValidators(region, apiId), getGatewayResponses(region, apiId).stream()
                             .filter(response -> !response.isDefaultResponse()).toList()));
             schemas = modelSchemas(JSON.readValue(snapshot, DeploymentExportSnapshot.class).models());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot capture REST API deployment", e);
         }
         Deployment deployment = new Deployment(shortId(10), description, System.currentTimeMillis() / 1000L, snapshot);
@@ -1096,7 +1098,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 document.putArray("servers").addObject().put("url", "https://" + host + "/" + stageName);
             }
             return document;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot read REST API deployment snapshot", e);
         }
     }
@@ -1314,7 +1316,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static ObjectNode readMethodFields(String value) {
         try {
             return JSON.readValue(value, ObjectNode.class);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("Invalid stack method setting", failure);
         }
     }
@@ -2923,7 +2925,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             if (content == null || !content.isObject()) {
                 throw new AwsException("BadRequestException", "Documentation part properties must be a JSON object", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("BadRequestException", "Invalid documentation part properties", 400);
         }
         return properties;
@@ -5233,8 +5235,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private Operation parseAnyMethodOperation(String path, Object anyMethodExt,
                                                OpenAPIDeserializer.ParseResult result) {
-        JsonNode node = Json.mapper().valueToTree(anyMethodExt);
-        if (!(node instanceof ObjectNode operationNode)) {
+        // swagger-parser's deserializer reads Jackson 2 trees, built with its own mapper.
+        com.fasterxml.jackson.databind.JsonNode node = Json.mapper().valueToTree(anyMethodExt);
+        if (!(node instanceof com.fasterxml.jackson.databind.node.ObjectNode operationNode)) {
             throw new AwsException("BadRequestException",
                     "Invalid x-amazon-apigateway-any-method definition for path " + path
                             + ": expected an Operation object",

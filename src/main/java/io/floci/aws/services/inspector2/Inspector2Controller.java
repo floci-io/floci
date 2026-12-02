@@ -1,9 +1,5 @@
 package io.floci.aws.services.inspector2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,6 +15,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -52,7 +52,7 @@ public class Inspector2Controller {
                 throw new AwsException("ValidationException", "maxResults must be between 1 and 5.", 400);
             }
         }
-        if (request.hasNonNull("nextToken") && !request.path("nextToken").asText().isBlank()) {
+        if (request.hasNonNull("nextToken") && !request.path("nextToken").asString().isBlank()) {
             throw new AwsException("ValidationException", "nextToken is invalid.", 400);
         }
         InspectorState state = service.delegatedAdminState(region(headers), requestContext.getAccountId());
@@ -68,7 +68,7 @@ public class Inspector2Controller {
     @Path("/delegatedadminaccounts/enable")
     public Response enableDelegatedAdminAccount(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
-        String accountId = request.path("delegatedAdminAccountId").asText(null);
+        String accountId = request.path("delegatedAdminAccountId").asString(null);
         service.enableDelegatedAdmin(region(headers), requestContext.getAccountId(), accountId);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("delegatedAdminAccountId", accountId);
@@ -79,7 +79,7 @@ public class Inspector2Controller {
     @Path("/delegatedadminaccounts/disable")
     public Response disableDelegatedAdminAccount(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
-        String accountId = request.path("delegatedAdminAccountId").asText(null);
+        String accountId = request.path("delegatedAdminAccountId").asString(null);
         service.disableDelegatedAdmin(region(headers), requestContext.getAccountId(), accountId);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("delegatedAdminAccountId", accountId);
@@ -172,8 +172,8 @@ public class Inspector2Controller {
         }
         List<String> result = new ArrayList<>(accountIds.size());
         for (JsonNode accountId : accountIds) {
-            Inspector2Service.requireAccountId(accountId.asText(null));
-            result.add(accountId.asText());
+            Inspector2Service.requireAccountId(accountId.asString(null));
+            result.add(accountId.asString());
         }
         return result;
     }

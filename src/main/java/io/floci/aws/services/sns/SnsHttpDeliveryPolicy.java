@@ -1,8 +1,8 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Locale;
@@ -50,7 +50,7 @@ record SnsHttpDeliveryPolicy(int numRetries, int numNoDelayRetries, int numMinDe
                 Math.max(0, retry.path("numMinDelayRetries").asInt(0)),
                 Math.max(0, retry.path("numMaxDelayRetries").asInt(0)),
                 minDelay, maxDelay,
-                retry.path("backoffFunction").asText(DEFAULT.backoffFunction).toLowerCase(Locale.ROOT));
+                retry.path("backoffFunction").asString(DEFAULT.backoffFunction).toLowerCase(Locale.ROOT));
     }
 
     /** How long to wait before retry number {@code retry}, counted from 1 up to {@link #numRetries}. */

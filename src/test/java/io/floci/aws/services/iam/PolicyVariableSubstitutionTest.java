@@ -1,8 +1,8 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -24,7 +24,7 @@ class PolicyVariableSubstitutionTest {
     private static final String OWN_USER = "arn:aws:iam::111122223333:user/Alice";
     private static final String OTHER_USER = "arn:aws:iam::111122223333:user/Bob";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
 
     private static String allowingUserResource(String version, String resource) {
         return """

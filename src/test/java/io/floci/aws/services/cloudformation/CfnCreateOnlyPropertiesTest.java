@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,7 +43,7 @@ class CfnCreateOnlyPropertiesTest {
 
     @Test
     void healthCheckEndpointTypeChangesRequireReplacement() throws IOException {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         JsonNode previous = mapper.readTree("""
                 {"HealthCheckConfig":{"EndpointType":"first","Port":80}}
                 """);
@@ -203,7 +204,7 @@ class CfnCreateOnlyPropertiesTest {
         assertEquals(Set.of("ConfigurationSetName", "EventDestination/Name"),
                 CfnCreateOnlyProperties.replacementPointers(type));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         JsonNode previous = mapper.readTree("""
                 {"ConfigurationSetName":"set","EventDestination":{"Name":"old","Enabled":true}}
                 """);
@@ -235,7 +236,7 @@ class CfnCreateOnlyPropertiesTest {
         Map<String, Set<String>> entries;
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/create-only-properties.json")) {
-            entries = new ObjectMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
+            entries = new JsonMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
         }
         Set<String> missing = new TreeSet<>();
         for (String line : Files.readAllLines(INVENTORY)) {

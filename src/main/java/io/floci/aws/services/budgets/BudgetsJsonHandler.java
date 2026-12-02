@@ -1,9 +1,5 @@
 package io.floci.aws.services.budgets;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.budgets.model.BudgetActionRecord;
@@ -11,6 +7,10 @@ import io.floci.aws.services.budgets.model.BudgetRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @ApplicationScoped
 public class BudgetsJsonHandler {
@@ -97,7 +97,7 @@ public class BudgetsJsonHandler {
         response.put("AccountId", record.getAccountId());
         response.put("BudgetName", record.getBudgetName());
         response.put("ActionId", record.getActionId());
-        response.put("ExecutionType", request.path("ExecutionType").asText());
+        response.put("ExecutionType", request.path("ExecutionType").asString());
         return Response.ok(response).build();
     }
 

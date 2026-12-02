@@ -1,8 +1,5 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -11,6 +8,10 @@ import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class GlueCustomEntityServiceTest {
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private final AccountAwareStorageBackend<CustomEntityType> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
     private final GlueCustomEntityService service = service(ACCOUNT);
@@ -90,7 +91,7 @@ class GlueCustomEntityServiceTest {
         assertEquals(List.of(Map.of("Name", "a", "RegexString", "a")), page.get("CustomEntityTypes"));
         String token = (String) page.get("NextToken");
         assertNotNull(token);
-        ObjectNode next = first.deepCopy();
+        ObjectNode next = (ObjectNode) first.deepCopy();
         next.put("NextToken", token);
         service.delete(named("a"), REGION);
         assertEquals(List.of(Map.of("Name", "b", "RegexString", "b")),

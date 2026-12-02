@@ -1,10 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Pagination;
@@ -24,6 +19,11 @@ import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -48,15 +48,15 @@ public class CognitoJsonHandler {
         // Every operation naming a UserPoolId is signed for the caller's region, except the unsigned
         // UpdateAuthEventFeedback, whose region Floci cannot know.
         if (region != null && request.hasNonNull("UserPoolId") && !"UpdateAuthEventFeedback".equals(action)) {
-            service.requireUserPoolInRegion(request.path("UserPoolId").asText(), region);
+            service.requireUserPoolInRegion(request.path("UserPoolId").asString(), region);
         }
         // The tag operations name the pool by ARN, and a domain is looked up by its name.
         if (region != null) {
             switch (action) {
                 case "TagResource", "UntagResource", "ListTagsForResource" ->
-                        service.requireUserPoolArnInRegion(request.path("ResourceArn").asText(), region);
+                        service.requireUserPoolArnInRegion(request.path("ResourceArn").asString(), region);
                 case "DescribeUserPoolDomain" ->
-                        service.requireUserPoolDomainInRegion(request.path("Domain").asText(), region);
+                        service.requireUserPoolDomainInRegion(request.path("Domain").asString(), region);
                 default -> { }
             }
         }
@@ -168,7 +168,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleDescribeUserPool(JsonNode request) {
-        UserPool pool = service.describeUserPool(request.path("UserPoolId").asText());
+        UserPool pool = service.describeUserPool(request.path("UserPoolId").asString());
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));
         return Response.ok(response).build();
@@ -192,7 +192,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAddCustomAttributes(JsonNode request) {
-        String userPoolId = request.path("UserPoolId").asText();
+        String userPoolId = request.path("UserPoolId").asString();
         List<Map<String, Object>> customAttributes = new ArrayList<>();
         JsonNode attrsNode = request.path("CustomAttributes");
         if (attrsNode.isArray()) {
@@ -211,31 +211,31 @@ public class CognitoJsonHandler {
     private Response handleTagResource(JsonNode request) {
         @SuppressWarnings("unchecked")
         Map<String, String> tags = objectMapper.convertValue(request.path("Tags"), Map.class);
-        service.tagResource(request.path("ResourceArn").asText(), tags);
+        service.tagResource(request.path("ResourceArn").asString(), tags);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagResource(JsonNode request) {
-        service.untagResource(request.path("ResourceArn").asText(), readStringList(request.path("TagKeys")));
+        service.untagResource(request.path("ResourceArn").asString(), readStringList(request.path("TagKeys")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListTagsForResource(JsonNode request) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Tags", objectMapper.valueToTree(service.listTagsForResource(request.path("ResourceArn").asText())));
+        response.set("Tags", objectMapper.valueToTree(service.listTagsForResource(request.path("ResourceArn").asString())));
         return Response.ok(response).build();
     }
 
     private Response handleGetUserPoolMfaConfig(JsonNode request) {
-        UserPool pool = service.describeUserPool(request.path("UserPoolId").asText());
+        UserPool pool = service.describeUserPool(request.path("UserPoolId").asString());
         return Response.ok(buildMfaConfigResponse(pool)).build();
     }
 
     private Response handleSetUserPoolMfaConfig(JsonNode request) {
         JsonNode softwareToken = request.path("SoftwareTokenMfaConfiguration");
         UserPool pool = service.setUserPoolMfaConfig(
-                request.path("UserPoolId").asText(),
-                request.hasNonNull("MfaConfiguration") ? request.path("MfaConfiguration").asText() : null,
+                request.path("UserPoolId").asString(),
+                request.hasNonNull("MfaConfiguration") ? request.path("MfaConfiguration").asString() : null,
                 softwareToken.hasNonNull("Enabled") ? softwareToken.path("Enabled").asBoolean() : null,
                 objectMember(request, "SmsMfaConfiguration"),
                 objectMember(request, "EmailMfaConfiguration"),
@@ -254,11 +254,11 @@ public class CognitoJsonHandler {
             return null;
         }
         WebAuthnConfiguration configuration = new WebAuthnConfiguration();
-        configuration.setRelyingPartyId(node.hasNonNull("RelyingPartyId") ? node.path("RelyingPartyId").asText() : null);
+        configuration.setRelyingPartyId(node.hasNonNull("RelyingPartyId") ? node.path("RelyingPartyId").asString() : null);
         configuration.setUserVerification(
-                node.hasNonNull("UserVerification") ? node.path("UserVerification").asText() : null);
+                node.hasNonNull("UserVerification") ? node.path("UserVerification").asString() : null);
         configuration.setFactorConfiguration(
-                node.hasNonNull("FactorConfiguration") ? node.path("FactorConfiguration").asText() : null);
+                node.hasNonNull("FactorConfiguration") ? node.path("FactorConfiguration").asString() : null);
         return configuration;
     }
 
@@ -296,14 +296,14 @@ public class CognitoJsonHandler {
     }
 
     private Response handleDeleteUserPool(JsonNode request) {
-        service.deleteUserPool(request.path("UserPoolId").asText());
+        service.deleteUserPool(request.path("UserPoolId").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleCreateUserPoolClient(JsonNode request) {
         UserPoolClient client = service.createUserPoolClient(
-                request.path("UserPoolId").asText(),
-                request.path("ClientName").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("ClientName").asString(),
                 request.path("GenerateSecret").asBoolean(false),
                 request.path("AllowedOAuthFlowsUserPoolClient").asBoolean(false),
                 readStringList(request.path("AllowedOAuthFlows")),
@@ -313,13 +313,13 @@ public class CognitoJsonHandler {
                                 new TypeReference<Map<String, Object>>() {})
                         : null,
                 readStringList(request.path("CallbackURLs")),
-                request.path("DefaultRedirectURI").asText(null),
+                request.path("DefaultRedirectURI").asString(null),
                 readStringList(request.path("ExplicitAuthFlows")),
                 request.has("AccessTokenValidity") ? request.path("AccessTokenValidity").asInt()
                         : null,
                 request.has("IdTokenValidity") ? request.path("IdTokenValidity").asInt() : null,
                 readStringList(request.path("LogoutURLs")),
-                request.path("PreventUserExistenceErrors").asText(null),
+                request.path("PreventUserExistenceErrors").asString(null),
                 readStringList(request.path("ReadAttributes")),
                 request.has("RefreshTokenValidity") ? request.path("RefreshTokenValidity").asInt()
                         : null,
@@ -345,8 +345,8 @@ public class CognitoJsonHandler {
 
     private Response handleDescribeUserPoolClient(JsonNode request) {
         UserPoolClient client = service.addressedUserPoolClient(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText()
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString()
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPoolClient", clientToNode(client));
@@ -354,7 +354,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListUserPoolClients(JsonNode request) {
-        List<UserPoolClient> clients = service.listUserPoolClients(request.path("UserPoolId").asText());
+        List<UserPoolClient> clients = service.listUserPoolClients(request.path("UserPoolId").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("UserPoolClients");
         clients.forEach(c -> items.add(clientToDescriptionNode(c)));
@@ -363,17 +363,17 @@ public class CognitoJsonHandler {
 
     private Response handleDeleteUserPoolClient(JsonNode request) {
         service.deleteUserPoolClient(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText()
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUpdateUserPoolClient(JsonNode request) {
         UserPoolClient client = service.updateUserPoolClient(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText(),
-                request.has("ClientName") ? request.path("ClientName").asText() : null,
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString(),
+                request.has("ClientName") ? request.path("ClientName").asString() : null,
                 request.has("AllowedOAuthFlowsUserPoolClient") ? request.path("AllowedOAuthFlowsUserPoolClient").asBoolean() : null,
                 request.has("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
                 request.has("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
@@ -382,12 +382,12 @@ public class CognitoJsonHandler {
                         new TypeReference<Map<String, Object>>() {})
                         : null,
                 request.has("CallbackURLs") ? readStringList(request.path("CallbackURLs")) : null,
-                request.has("DefaultRedirectURI") ? request.path("DefaultRedirectURI").asText(null) : null,
+                request.has("DefaultRedirectURI") ? request.path("DefaultRedirectURI").asString(null) : null,
                 request.has("ExplicitAuthFlows") ? readStringList(request.path("ExplicitAuthFlows")) : null,
                 request.has("AccessTokenValidity") ? request.path("AccessTokenValidity").asInt() : null,
                 request.has("IdTokenValidity") ? request.path("IdTokenValidity").asInt() : null,
                 request.has("LogoutURLs") ? readStringList(request.path("LogoutURLs")) : null,
-                request.has("PreventUserExistenceErrors") ? request.path("PreventUserExistenceErrors").asText(null) : null,
+                request.has("PreventUserExistenceErrors") ? request.path("PreventUserExistenceErrors").asString(null) : null,
                 request.has("ReadAttributes") ? readStringList(request.path("ReadAttributes")) : null,
                 request.has("RefreshTokenValidity") ? request.path("RefreshTokenValidity").asInt() : null,
                 request.has("SupportedIdentityProviders") ? readStringList(request.path("SupportedIdentityProviders")) : null,
@@ -410,9 +410,9 @@ public class CognitoJsonHandler {
 
     private Response handleCreateResourceServer(JsonNode request) {
         ResourceServer server = service.createResourceServer(
-                request.path("UserPoolId").asText(),
-                request.path("Identifier").asText(),
-                request.path("Name").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Identifier").asString(),
+                request.path("Name").asString(),
                 parseScopes(request.path("Scopes"))
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -422,8 +422,8 @@ public class CognitoJsonHandler {
 
     private Response handleDescribeResourceServer(JsonNode request) {
         ResourceServer server = service.describeResourceServer(
-                request.path("UserPoolId").asText(),
-                request.path("Identifier").asText()
+                request.path("UserPoolId").asString(),
+                request.path("Identifier").asString()
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ResourceServer", resourceServerToNode(server));
@@ -431,7 +431,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListResourceServers(JsonNode request) {
-        List<ResourceServer> servers = service.listResourceServers(request.path("UserPoolId").asText());
+        List<ResourceServer> servers = service.listResourceServers(request.path("UserPoolId").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("ResourceServers");
         servers.forEach(server -> items.add(resourceServerToNode(server)));
@@ -440,9 +440,9 @@ public class CognitoJsonHandler {
 
     private Response handleUpdateResourceServer(JsonNode request) {
         ResourceServer server = service.updateResourceServer(
-                request.path("UserPoolId").asText(),
-                request.path("Identifier").asText(),
-                request.path("Name").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Identifier").asString(),
+                request.path("Name").asString(),
                 parseScopes(request.path("Scopes"))
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -452,17 +452,17 @@ public class CognitoJsonHandler {
 
     private Response handleDeleteResourceServer(JsonNode request) {
         service.deleteResourceServer(
-                request.path("UserPoolId").asText(),
-                request.path("Identifier").asText()
+                request.path("UserPoolId").asString(),
+                request.path("Identifier").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleCreateIdentityProvider(JsonNode request) {
         IdentityProvider provider = service.createIdentityProvider(
-                request.path("UserPoolId").asText(),
-                request.path("ProviderName").asText(),
-                request.path("ProviderType").asText(null),
+                request.path("UserPoolId").asString(),
+                request.path("ProviderName").asString(),
+                request.path("ProviderType").asString(null),
                 readStringMap(request, "ProviderDetails"),
                 readStringMap(request, "AttributeMapping"),
                 readStringList(request, "IdpIdentifiers")
@@ -474,8 +474,8 @@ public class CognitoJsonHandler {
 
     private Response handleDescribeIdentityProvider(JsonNode request) {
         IdentityProvider provider = service.describeIdentityProvider(
-                request.path("UserPoolId").asText(),
-                request.path("ProviderName").asText()
+                request.path("UserPoolId").asString(),
+                request.path("ProviderName").asString()
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("IdentityProvider", identityProviderToNode(provider, true));
@@ -483,7 +483,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListIdentityProviders(JsonNode request) {
-        List<IdentityProvider> providers = service.listIdentityProviders(request.path("UserPoolId").asText());
+        List<IdentityProvider> providers = service.listIdentityProviders(request.path("UserPoolId").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Providers");
         providers.forEach(provider -> items.add(providerDescriptionToNode(provider)));
@@ -492,8 +492,8 @@ public class CognitoJsonHandler {
 
     private Response handleUpdateIdentityProvider(JsonNode request) {
         IdentityProvider provider = service.updateIdentityProvider(
-                request.path("UserPoolId").asText(),
-                request.path("ProviderName").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("ProviderName").asString(),
                 readStringMap(request, "ProviderDetails"),
                 readStringMap(request, "AttributeMapping"),
                 readStringList(request, "IdpIdentifiers")
@@ -505,16 +505,16 @@ public class CognitoJsonHandler {
 
     private Response handleDeleteIdentityProvider(JsonNode request) {
         service.deleteIdentityProvider(
-                request.path("UserPoolId").asText(),
-                request.path("ProviderName").asText()
+                request.path("UserPoolId").asString(),
+                request.path("ProviderName").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleCreateUserPoolDomain(JsonNode request) {
         UserPoolDomain domain = service.createUserPoolDomain(
-                request.path("Domain").asText(),
-                request.path("UserPoolId").asText(),
+                request.path("Domain").asString(),
+                request.path("UserPoolId").asString(),
                 customDomainConfig(request),
                 managedLoginVersion(request)
         );
@@ -523,8 +523,8 @@ public class CognitoJsonHandler {
 
     private Response handleUpdateUserPoolDomain(JsonNode request) {
         UserPoolDomain domain = service.updateUserPoolDomain(
-                request.path("Domain").asText(),
-                request.path("UserPoolId").asText(),
+                request.path("Domain").asString(),
+                request.path("UserPoolId").asString(),
                 customDomainConfig(request),
                 managedLoginVersion(request)
         );
@@ -563,7 +563,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleDescribeUserPoolDomain(JsonNode request) {
-        UserPoolDomain domain = service.describeUserPoolDomain(request.path("Domain").asText());
+        UserPoolDomain domain = service.describeUserPoolDomain(request.path("Domain").asString());
         ObjectNode response = objectMapper.createObjectNode();
         response.set("DomainDescription", userPoolDomainToNode(domain));
         return Response.ok(response).build();
@@ -571,7 +571,7 @@ public class CognitoJsonHandler {
 
     private Response handleSetLogDeliveryConfiguration(JsonNode request) {
         UserPool pool = service.setLogDeliveryConfiguration(
-                request.path("UserPoolId").asText(),
+                request.path("UserPoolId").asString(),
                 readObjectList(request, "LogConfigurations")
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -580,7 +580,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleGetLogDeliveryConfiguration(JsonNode request) {
-        UserPool pool = service.getLogDeliveryConfiguration(request.path("UserPoolId").asText());
+        UserPool pool = service.getLogDeliveryConfiguration(request.path("UserPoolId").asString());
         ObjectNode response = objectMapper.createObjectNode();
         response.set("LogDeliveryConfiguration", logDeliveryConfigurationToNode(pool));
         return Response.ok(response).build();
@@ -622,8 +622,8 @@ public class CognitoJsonHandler {
 
     private Response handleDeleteUserPoolDomain(JsonNode request) {
         service.deleteUserPoolDomain(
-                request.path("Domain").asText(),
-                request.path("UserPoolId").asText()
+                request.path("Domain").asString(),
+                request.path("UserPoolId").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -653,17 +653,17 @@ public class CognitoJsonHandler {
     private Response handleAdminCreateUser(JsonNode request) {
         Map<String, String> attrs = readNameValuePairs(request, "UserAttributes");
         String tempPassword = request.path("TemporaryPassword").isMissingNode() ? null
-                : request.path("TemporaryPassword").asText(null);
+                : request.path("TemporaryPassword").asString(null);
         String messageAction = request.path("MessageAction").isMissingNode() ? null
-                : request.path("MessageAction").asText(null);
+                : request.path("MessageAction").asString(null);
         Map<String, String> validationData = readNameValuePairs(request, "ValidationData");
         Map<String, String> clientMetadata = clientMetadata(request);
         List<String> desiredDeliveryMediums = new ArrayList<>();
-        request.path("DesiredDeliveryMediums").forEach(m -> desiredDeliveryMediums.add(m.asText()));
+        request.path("DesiredDeliveryMediums").forEach(m -> desiredDeliveryMediums.add(m.asString()));
 
         CognitoUser user = service.adminCreateUser(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString(),
                 attrs,
                 tempPassword,
                 messageAction,
@@ -679,8 +679,8 @@ public class CognitoJsonHandler {
 
     private Response handleAdminGetUser(JsonNode request) {
         CognitoUser user = service.adminGetUser(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText()
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString()
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Username", user.getUsername());
@@ -695,26 +695,26 @@ public class CognitoJsonHandler {
             attr.put("Value", v);
         });
         Map<String, Object> mfaSettings = new LinkedHashMap<>();
-        CognitoService.putMfaSettings(mfaSettings, service.describeUserPool(request.path("UserPoolId").asText()), user);
+        CognitoService.putMfaSettings(mfaSettings, service.describeUserPool(request.path("UserPoolId").asString()), user);
         response.setAll(objectMapper.<ObjectNode>valueToTree(mfaSettings));
         return Response.ok(response).build();
     }
 
     private Response handleAdminResetUserPassword(JsonNode request) {
-        service.adminResetUserPassword(request.path("UserPoolId").asText(), request.path("Username").asText());
+        service.adminResetUserPassword(request.path("UserPoolId").asString(), request.path("Username").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminDeleteUser(JsonNode request) {
-        service.adminDeleteUser(request.path("UserPoolId").asText(), request.path("Username").asText());
+        service.adminDeleteUser(request.path("UserPoolId").asString(), request.path("Username").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminSetUserPassword(JsonNode request) {
         service.adminSetUserPassword(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText(),
-                request.path("Password").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString(),
+                request.path("Password").asString(),
                 request.path("Permanent").asBoolean(true)
         );
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -723,8 +723,8 @@ public class CognitoJsonHandler {
     private Response handleAdminUpdateUserAttributes(JsonNode request) {
         Map<String, String> attrs = readNameValuePairs(request, "UserAttributes");
         service.adminUpdateUserAttributes(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString(),
                 attrs,
                 clientMetadata(request)
         );
@@ -732,8 +732,8 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAdminDeleteUserAttributes(JsonNode request) {
-        String userPoolId = request.path("UserPoolId").asText();
-        String username = request.path("Username").asText();
+        String userPoolId = request.path("UserPoolId").asString();
+        String username = request.path("Username").asString();
         List<String> attributeNames = readStringList(request.path("UserAttributeNames"));
         service.adminDeleteUserAttributes(userPoolId, username, attributeNames);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -741,19 +741,19 @@ public class CognitoJsonHandler {
 
     private Response handleAdminUserGlobalSignOut(JsonNode request) {
         service.adminUserGlobalSignOut(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText()
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminEnableUser(JsonNode request) {
-        service.adminEnableUser(request.path("UserPoolId").asText(), request.path("Username").asText());
+        service.adminEnableUser(request.path("UserPoolId").asString(), request.path("Username").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminDisableUser(JsonNode request) {
-        service.adminDisableUser(request.path("UserPoolId").asText(), request.path("Username").asText());
+        service.adminDisableUser(request.path("UserPoolId").asString(), request.path("Username").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -781,16 +781,16 @@ public class CognitoJsonHandler {
         if (node.isBoolean()) {
             return node.booleanValue();
         }
-        if (node.isTextual()) {
-            return !"false".equalsIgnoreCase(node.asText());
+        if (node.isString()) {
+            return !"false".equalsIgnoreCase(node.asString());
         }
         throw new AwsException("SerializationException", null, 400);
     }
 
     private Response handleCreateManagedLoginBranding(JsonNode request) {
         ManagedLoginBranding branding = service.createManagedLoginBranding(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString(),
                 readUseCognitoProvidedValues(request),
                 readObjectMap(request, "Settings"),
                 readMapList(request, "Assets")
@@ -800,20 +800,20 @@ public class CognitoJsonHandler {
 
     private Response handleDescribeManagedLoginBranding(JsonNode request) {
         return brandingResponse(service.describeManagedLoginBranding(
-                request.path("UserPoolId").asText(),
-                request.path("ManagedLoginBrandingId").asText(null)));
+                request.path("UserPoolId").asString(),
+                request.path("ManagedLoginBrandingId").asString(null)));
     }
 
     private Response handleDescribeManagedLoginBrandingByClient(JsonNode request) {
         return brandingResponse(service.describeManagedLoginBrandingByClient(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText()));
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString()));
     }
 
     private Response handleUpdateManagedLoginBranding(JsonNode request) {
         return brandingResponse(service.updateManagedLoginBranding(
-                request.path("UserPoolId").asText(),
-                request.path("ManagedLoginBrandingId").asText(null),
+                request.path("UserPoolId").asString(),
+                request.path("ManagedLoginBrandingId").asString(null),
                 readUseCognitoProvidedValues(request),
                 readObjectMap(request, "Settings"),
                 readMapList(request, "Assets")));
@@ -821,8 +821,8 @@ public class CognitoJsonHandler {
 
     private Response handleDeleteManagedLoginBranding(JsonNode request) {
         service.deleteManagedLoginBranding(
-                request.path("UserPoolId").asText(),
-                request.path("ManagedLoginBrandingId").asText(null));
+                request.path("UserPoolId").asString(),
+                request.path("ManagedLoginBrandingId").asString(null));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -893,16 +893,16 @@ public class CognitoJsonHandler {
     private Response handleAdminLinkProviderForUser(JsonNode request) {
         JsonNode sourceUser = request.path("SourceUser");
         service.adminLinkProviderForUser(
-                request.path("UserPoolId").asText(),
-                request.path("DestinationUser").path("ProviderAttributeValue").asText(),
-                sourceUser.path("ProviderName").asText(),
-                sourceUser.path("ProviderAttributeValue").asText());
+                request.path("UserPoolId").asString(),
+                request.path("DestinationUser").path("ProviderAttributeValue").asString(),
+                sourceUser.path("ProviderName").asString(),
+                sourceUser.path("ProviderAttributeValue").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListUsers(JsonNode request) {
-        String filter = request.path("Filter").isMissingNode() ? null : request.path("Filter").asText(null);
-        List<CognitoUser> users = service.listUsers(request.path("UserPoolId").asText(), filter);
+        String filter = request.path("Filter").isMissingNode() ? null : request.path("Filter").asString(null);
+        List<CognitoUser> users = service.listUsers(request.path("UserPoolId").asString(), filter);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
         users.forEach(u -> items.add(userToNode(u)));
@@ -911,8 +911,8 @@ public class CognitoJsonHandler {
 
     private Response handleGetTokensFromRefreshToken(JsonNode request) {
         Map<String, Object> result = service.getTokensFromRefreshToken(
-                request.path("ClientId").asText(),
-                request.path("RefreshToken").asText(),
+                request.path("ClientId").asString(),
+                request.path("RefreshToken").asString(),
                 clientMetadata(request)
         );
         return Response.ok(objectMapper.valueToTree(result)).build();
@@ -920,21 +920,21 @@ public class CognitoJsonHandler {
 
     private Response handleRevokeToken(JsonNode request) {
         service.revokeToken(
-                request.path("ClientId").asText(null),
-                request.path("Token").asText(null),
-                request.path("ClientSecret").asText(null)
+                request.path("ClientId").asString(null),
+                request.path("Token").asString(null),
+                request.path("ClientSecret").asString(null)
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleInitiateAuth(JsonNode request) {
         Map<String, String> params = new HashMap<>();
-        request.path("AuthParameters").fields().forEachRemaining(e -> params.put(e.getKey(), e.getValue().asText()));
+        request.path("AuthParameters").properties().iterator().forEachRemaining(e -> params.put(e.getKey(), e.getValue().asString()));
         Map<String, String> clientMetadata = clientMetadata(request);
 
         Map<String, Object> result = service.initiateAuth(
-                request.path("ClientId").asText(),
-                request.path("AuthFlow").asText(),
+                request.path("ClientId").asString(),
+                request.path("AuthFlow").asString(),
                 params,
                 clientMetadata
         );
@@ -943,13 +943,13 @@ public class CognitoJsonHandler {
 
     private Response handleAdminInitiateAuth(JsonNode request) {
         Map<String, String> params = new HashMap<>();
-        request.path("AuthParameters").fields().forEachRemaining(e -> params.put(e.getKey(), e.getValue().asText()));
+        request.path("AuthParameters").properties().iterator().forEachRemaining(e -> params.put(e.getKey(), e.getValue().asString()));
         Map<String, String> clientMetadata = clientMetadata(request);
 
         Map<String, Object> result = service.adminInitiateAuth(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText(),
-                request.path("AuthFlow").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString(),
+                request.path("AuthFlow").asString(),
                 params,
                 clientMetadata
         );
@@ -958,13 +958,13 @@ public class CognitoJsonHandler {
 
     private Response handleRespondToAuthChallenge(JsonNode request) {
         Map<String, String> responses = new HashMap<>();
-        request.path("ChallengeResponses").fields().forEachRemaining(e -> responses.put(e.getKey(), e.getValue().asText()));
+        request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), e.getValue().asString()));
         Map<String, String> clientMetadata = clientMetadata(request);
 
         Map<String, Object> result = service.respondToAuthChallenge(
-                request.path("ClientId").asText(),
-                request.path("ChallengeName").asText(),
-                request.path("Session").asText(null),
+                request.path("ClientId").asString(),
+                request.path("ChallengeName").asString(),
+                request.path("Session").asString(null),
                 responses,
                 clientMetadata
         );
@@ -973,14 +973,14 @@ public class CognitoJsonHandler {
 
     private Response handleAdminRespondToAuthChallenge(JsonNode request) {
         Map<String, String> responses = new HashMap<>();
-        request.path("ChallengeResponses").fields().forEachRemaining(e -> responses.put(e.getKey(), e.getValue().asText()));
+        request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), e.getValue().asString()));
         Map<String, String> clientMetadata = clientMetadata(request);
 
         Map<String, Object> result = service.adminRespondToAuthChallenge(
-                request.path("UserPoolId").asText(),
-                request.path("ClientId").asText(),
-                request.path("ChallengeName").asText(),
-                request.path("Session").asText(null),
+                request.path("UserPoolId").asString(),
+                request.path("ClientId").asString(),
+                request.path("ChallengeName").asString(),
+                request.path("Session").asString(null),
                 responses,
                 clientMetadata
         );
@@ -989,14 +989,14 @@ public class CognitoJsonHandler {
 
     private Response handleAssociateSoftwareToken(JsonNode request) {
         Map<String, Object> result = service.associateSoftwareToken(
-                request.path("AccessToken").asText(null), request.path("Session").asText(null));
+                request.path("AccessToken").asString(null), request.path("Session").asString(null));
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
     private Response handleVerifySoftwareToken(JsonNode request) {
         Map<String, Object> result = service.verifySoftwareToken(
-                request.path("AccessToken").asText(null), request.path("Session").asText(null),
-                request.path("UserCode").asText(null), request.path("FriendlyDeviceName").asText(null));
+                request.path("AccessToken").asString(null), request.path("Session").asString(null),
+                request.path("UserCode").asString(null), request.path("FriendlyDeviceName").asString(null));
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
@@ -1006,9 +1006,9 @@ public class CognitoJsonHandler {
         Map<String, String> clientMetadata = clientMetadata(request);
 
         CognitoUser user = service.signUp(
-                request.path("ClientId").asText(),
-                request.path("Username").asText(),
-                request.path("Password").asText(),
+                request.path("ClientId").asString(),
+                request.path("Username").asString(),
+                request.path("Password").asString(),
                 attrs,
                 validationData,
                 clientMetadata
@@ -1031,9 +1031,9 @@ public class CognitoJsonHandler {
     private Response handleConfirmSignUp(JsonNode request) {
         Map<String, String> clientMetadata = clientMetadata(request);
         service.confirmSignUp(
-                request.path("ClientId").asText(),
-                request.path("Username").asText(),
-                request.path("ConfirmationCode").asText(),
+                request.path("ClientId").asString(),
+                request.path("Username").asString(),
+                request.path("ConfirmationCode").asString(),
                 clientMetadata
         );
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -1041,8 +1041,8 @@ public class CognitoJsonHandler {
 
     private Response handleResendConfirmationCode(JsonNode request) {
         Map<String, String> deliveryDetails = service.resendConfirmationCode(
-                request.path("ClientId").asText(),
-                request.path("Username").asText(),
+                request.path("ClientId").asString(),
+                request.path("Username").asString(),
                 clientMetadata(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -1056,8 +1056,8 @@ public class CognitoJsonHandler {
     private Response handleAdminConfirmSignUp(JsonNode request) {
         Map<String, String> clientMetadata = clientMetadata(request);
         service.adminConfirmSignUp(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString(),
                 clientMetadata
         );
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -1065,17 +1065,17 @@ public class CognitoJsonHandler {
 
     private Response handleChangePassword(JsonNode request) {
         service.changePassword(
-                request.path("AccessToken").asText(),
-                request.path("PreviousPassword").asText(),
-                request.path("ProposedPassword").asText()
+                request.path("AccessToken").asString(),
+                request.path("PreviousPassword").asString(),
+                request.path("ProposedPassword").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleForgotPassword(JsonNode request) {
         Map<String, Object> deliveryDetails = service.forgotPassword(
-                request.path("ClientId").asText(),
-                request.path("Username").asText(),
+                request.path("ClientId").asString(),
+                request.path("Username").asString(),
                 clientMetadata(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -1089,29 +1089,29 @@ public class CognitoJsonHandler {
     private Response handleConfirmForgotPassword(JsonNode request) {
         Map<String, String> clientMetadata = clientMetadata(request);
         service.confirmForgotPassword(
-                request.path("ClientId").asText(),
-                request.path("Username").asText(),
-                request.path("ConfirmationCode").asText(),
-                request.path("Password").asText(),
+                request.path("ClientId").asString(),
+                request.path("Username").asString(),
+                request.path("ConfirmationCode").asString(),
+                request.path("Password").asString(),
                 clientMetadata
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleGetUser(JsonNode request) {
-        Map<String, Object> result = service.getUser(request.path("AccessToken").asText());
+        Map<String, Object> result = service.getUser(request.path("AccessToken").asString());
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
     private Response handleGetUserAuthFactors(JsonNode request) {
-        Map<String, Object> result = service.getUserAuthFactors(request.path("AccessToken").asText());
+        Map<String, Object> result = service.getUserAuthFactors(request.path("AccessToken").asString());
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
     private Response handleGetUserAttributeVerificationCode(JsonNode request) {
         Map<String, Object> deliveryDetails = service.getUserAttributeVerificationCode(
-                request.path("AccessToken").asText(),
-                request.path("AttributeName").asText(),
+                request.path("AccessToken").asString(),
+                request.path("AttributeName").asString(),
                 clientMetadata(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -1124,9 +1124,9 @@ public class CognitoJsonHandler {
 
     private Response handleVerifyUserAttribute(JsonNode request) {
         service.verifyUserAttribute(
-                request.path("AccessToken").asText(),
-                request.path("AttributeName").asText(),
-                request.path("Code").asText()
+                request.path("AccessToken").asString(),
+                request.path("AttributeName").asString(),
+                request.path("Code").asString()
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -1134,26 +1134,26 @@ public class CognitoJsonHandler {
     private Response handleUpdateUserAttributes(JsonNode request) {
         Map<String, String> attrs = readNameValuePairs(request, "UserAttributes");
         List<Map<String, Object>> deliveryDetails = service.updateUserAttributes(
-                request.path("AccessToken").asText(), attrs, clientMetadata(request));
+                request.path("AccessToken").asString(), attrs, clientMetadata(request));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("CodeDeliveryDetailsList", objectMapper.valueToTree(deliveryDetails));
         return Response.ok(response).build();
     }
 
     private Response handleDeleteUserAttributes(JsonNode request) {
-        String accessToken = request.path("AccessToken").asText();
+        String accessToken = request.path("AccessToken").asString();
         List<String> attributeNames = readStringList(request.path("UserAttributeNames"));
         service.deleteUserAttributes(accessToken, attributeNames);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleGlobalSignOut(JsonNode request) {
-        service.globalSignOut(request.path("AccessToken").asText(null));
+        service.globalSignOut(request.path("AccessToken").asString(null));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteUser(JsonNode request) {
-        service.deleteUser(request.path("AccessToken").asText(null));
+        service.deleteUser(request.path("AccessToken").asString(null));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -1378,13 +1378,13 @@ public class CognitoJsonHandler {
             return null;
         }
         Map<String, String> values = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asString()));
         return values;
     }
 
     private Map<String, String> readNameValuePairs(JsonNode request, String member) {
         Map<String, String> pairs = new HashMap<>();
-        request.path(member).forEach(a -> pairs.put(a.path("Name").asText(), a.path("Value").asText()));
+        request.path(member).forEach(a -> pairs.put(a.path("Name").asString(), a.path("Value").asString()));
         return pairs;
     }
 
@@ -1394,7 +1394,7 @@ public class CognitoJsonHandler {
             return null;
         }
         List<String> values = new ArrayList<>();
-        node.forEach(item -> values.add(item.asText()));
+        node.forEach(item -> values.add(item.asString()));
         return values;
     }
 
@@ -1406,8 +1406,8 @@ public class CognitoJsonHandler {
         List<ResourceServerScope> scopes = new ArrayList<>();
         scopesNode.forEach(item -> {
             ResourceServerScope scope = new ResourceServerScope();
-            scope.setScopeName(item.path("ScopeName").asText());
-            scope.setScopeDescription(item.path("ScopeDescription").asText(null));
+            scope.setScopeName(item.path("ScopeName").asString());
+            scope.setScopeDescription(item.path("ScopeDescription").asString(null));
             scopes.add(scope);
         });
         return scopes;
@@ -1419,7 +1419,7 @@ public class CognitoJsonHandler {
         }
 
         List<String> values = new ArrayList<>();
-        node.forEach(item -> values.add(item.asText()));
+        node.forEach(item -> values.add(item.asString()));
         return values;
     }
 
@@ -1440,12 +1440,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleCreateGroup(JsonNode request) {
-        String userPoolId = request.path("UserPoolId").asText();
-        String groupName = request.path("GroupName").asText();
-        String description = request.path("Description").asText(null);
+        String userPoolId = request.path("UserPoolId").asString();
+        String groupName = request.path("GroupName").asString();
+        String description = request.path("Description").asString(null);
         JsonNode precNode = request.path("Precedence");
         Integer precedence = precNode.isMissingNode() || precNode.isNull() ? null : precNode.asInt();
-        String roleArn = request.path("RoleArn").asText(null);
+        String roleArn = request.path("RoleArn").asString(null);
         CognitoGroup group = service.createGroup(userPoolId, groupName, description, precedence, roleArn);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Group", groupToNode(group));
@@ -1454,15 +1454,15 @@ public class CognitoJsonHandler {
 
     private Response handleGetGroup(JsonNode request) {
         CognitoGroup group = service.getGroup(
-                request.path("UserPoolId").asText(),
-                request.path("GroupName").asText());
+                request.path("UserPoolId").asString(),
+                request.path("GroupName").asString());
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Group", groupToNode(group));
         return Response.ok(response).build();
     }
 
     private Response handleListGroups(JsonNode request) {
-        List<CognitoGroup> groups = service.listGroups(request.path("UserPoolId").asText());
+        List<CognitoGroup> groups = service.listGroups(request.path("UserPoolId").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Groups");
         groups.forEach(g -> items.add(groupToNode(g)));
@@ -1471,31 +1471,31 @@ public class CognitoJsonHandler {
 
     private Response handleDeleteGroup(JsonNode request) {
         service.deleteGroup(
-                request.path("UserPoolId").asText(),
-                request.path("GroupName").asText());
+                request.path("UserPoolId").asString(),
+                request.path("GroupName").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminAddUserToGroup(JsonNode request) {
         service.adminAddUserToGroup(
-                request.path("UserPoolId").asText(),
-                request.path("GroupName").asText(),
-                request.path("Username").asText());
+                request.path("UserPoolId").asString(),
+                request.path("GroupName").asString(),
+                request.path("Username").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminRemoveUserFromGroup(JsonNode request) {
         service.adminRemoveUserFromGroup(
-                request.path("UserPoolId").asText(),
-                request.path("GroupName").asText(),
-                request.path("Username").asText());
+                request.path("UserPoolId").asString(),
+                request.path("GroupName").asString(),
+                request.path("Username").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAdminListGroupsForUser(JsonNode request) {
         List<CognitoGroup> groups = service.adminListGroupsForUser(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText());
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Groups");
         groups.forEach(g -> items.add(groupToNode(g)));
@@ -1503,12 +1503,12 @@ public class CognitoJsonHandler {
     }
 
     private Response handleUpdateGroup(JsonNode request) {
-        String userPoolId = request.path("UserPoolId").asText();
-        String groupName = request.path("GroupName").asText();
-        String description = request.has("Description") ? request.path("Description").asText() : null;
+        String userPoolId = request.path("UserPoolId").asString();
+        String groupName = request.path("GroupName").asString();
+        String description = request.has("Description") ? request.path("Description").asString() : null;
         JsonNode precNode = request.path("Precedence");
         Integer precedence = precNode.isMissingNode() || precNode.isNull() ? null : precNode.asInt();
-        String roleArn = request.has("RoleArn") ? request.path("RoleArn").asText() : null;
+        String roleArn = request.has("RoleArn") ? request.path("RoleArn").asString() : null;
         CognitoGroup group = service.updateGroup(userPoolId, groupName, description, precedence, roleArn);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Group", groupToNode(group));
@@ -1516,8 +1516,8 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListUsersInGroup(JsonNode request) {
-        String userPoolId = request.path("UserPoolId").asText();
-        String groupName = request.path("GroupName").asText();
+        String userPoolId = request.path("UserPoolId").asString();
+        String groupName = request.path("GroupName").asString();
         List<CognitoUser> users = service.listUsersInGroup(userPoolId, groupName);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
@@ -1540,8 +1540,8 @@ public class CognitoJsonHandler {
     private Response handleListUserPoolClientSecrets(JsonNode request) {
         List<UserPoolClientSecret> clientSecrets =
                 service.listUserPoolClientSecrets(
-                        request.path("UserPoolId").asText(),
-                        request.path("ClientId").asText()
+                        request.path("UserPoolId").asString(),
+                        request.path("ClientId").asString()
                 );
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("ClientSecrets");
@@ -1550,9 +1550,9 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAddUserPoolClientSecret(JsonNode request) {
-        String clientId = request.path("ClientId").asText();
-        String clientSecret = request.path("ClientSecret").asText(null);
-        String userPoolId = request.path("UserPoolId").asText();
+        String clientId = request.path("ClientId").asString();
+        String clientSecret = request.path("ClientSecret").asString(null);
+        String userPoolId = request.path("UserPoolId").asString();
 
         UserPoolClientSecret cs = service.addUserPoolClientSecret(
                 clientId, clientSecret, userPoolId
@@ -1565,9 +1565,9 @@ public class CognitoJsonHandler {
     }
 
     private Response handleDeleteUserPoolClientSecret(JsonNode request) {
-        String clientId = request.path("ClientId").asText();
-        String clientSecretId = request.path("ClientSecretId").asText();
-        String userPoolId = request.path("UserPoolId").asText();
+        String clientId = request.path("ClientId").asString();
+        String clientSecretId = request.path("ClientSecretId").asString();
+        String userPoolId = request.path("UserPoolId").asString();
 
         service.deleteUserPoolClientSecret(clientId, clientSecretId, userPoolId);
 
@@ -1586,8 +1586,8 @@ public class CognitoJsonHandler {
     }
     private Response handleAdminSetUserMFAPreference(JsonNode request) {
         service.adminSetUserMFAPreference(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString(),
                 mfaSettingsUpdate(request.path("SMSMfaSettings")),
                 mfaSettingsUpdate(request.path("EmailMfaSettings")),
                 mfaSettingsUpdate(request.path("SoftwareTokenMfaSettings")),
@@ -1597,7 +1597,7 @@ public class CognitoJsonHandler {
 
     private Response handleSetUserMFAPreference(JsonNode request) {
         service.setUserMFAPreference(
-                request.path("AccessToken").asText(),
+                request.path("AccessToken").asString(),
                 mfaSettingsUpdate(request.path("SMSMfaSettings")),
                 mfaSettingsUpdate(request.path("EmailMfaSettings")),
                 mfaSettingsUpdate(request.path("SoftwareTokenMfaSettings")),
@@ -1619,7 +1619,7 @@ public class CognitoJsonHandler {
 
     private Response handleStartWebAuthnRegistration(JsonNode request) {
         return Response.ok(objectMapper.valueToTree(
-                service.startWebAuthnRegistration(request.path("AccessToken").asText()))).build();
+                service.startWebAuthnRegistration(request.path("AccessToken").asString()))).build();
     }
 
     /**
@@ -1628,34 +1628,34 @@ public class CognitoJsonHandler {
      */
     private Response handleCompleteWebAuthnRegistration(JsonNode request) {
         JsonNode credential = request.path("Credential");
-        if (credential.isTextual()) {
+        if (credential.isString()) {
             try {
-                credential = objectMapper.readTree(credential.asText());
+                credential = objectMapper.readTree(credential.asString());
             } catch (Exception e) {
                 throw new AwsException("InvalidParameterException", "Credential is not valid JSON", 400);
             }
         }
-        service.completeWebAuthnRegistration(request.path("AccessToken").asText(), credential);
+        service.completeWebAuthnRegistration(request.path("AccessToken").asString(), credential);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListWebAuthnCredentials(JsonNode request) {
         return Response.ok(objectMapper.valueToTree(service.listWebAuthnCredentials(
-                request.path("AccessToken").asText(),
+                request.path("AccessToken").asString(),
                 Pagination.parseMaxResults(request, "MaxResults", "SerializationException"),
-                request.hasNonNull("NextToken") ? request.path("NextToken").asText() : null))).build();
+                request.hasNonNull("NextToken") ? request.path("NextToken").asString() : null))).build();
     }
 
     private Response handleAdminListUserAuthEvents(JsonNode request) {
         return Response.ok(objectMapper.valueToTree(service.adminListUserAuthEvents(
-                request.path("UserPoolId").asText(),
-                request.path("Username").asText(),
+                request.path("UserPoolId").asString(),
+                request.path("Username").asString(),
                 Pagination.parseMaxResults(request, "MaxResults", "SerializationException"),
-                request.hasNonNull("NextToken") ? request.path("NextToken").asText() : null))).build();
+                request.hasNonNull("NextToken") ? request.path("NextToken").asString() : null))).build();
     }
 
     private Response handleDeleteWebAuthnCredential(JsonNode request) {
-        service.deleteWebAuthnCredential(request.path("AccessToken").asText(), request.path("CredentialId").asText());
+        service.deleteWebAuthnCredential(request.path("AccessToken").asString(), request.path("CredentialId").asString());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 

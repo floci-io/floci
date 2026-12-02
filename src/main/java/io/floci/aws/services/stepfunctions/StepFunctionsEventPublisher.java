@@ -1,8 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -10,6 +7,8 @@ import io.floci.aws.services.stepfunctions.model.Execution;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -83,7 +82,7 @@ public class StepFunctionsEventPublisher {
     // The fields are read under the Execution's monitor, the one the worker and StopExecution take
     // for their terminal writes, so the event never pairs one status with another's stopDate.
     // Every key of the documented event is always present, null when it does not apply.
-    private ObjectNode buildDetail(Execution exec) throws JsonProcessingException {
+    private ObjectNode buildDetail(Execution exec) {
         ObjectNode detail = objectMapper.createObjectNode();
         synchronized (exec) {
             String status = exec.getStatus();
@@ -129,7 +128,7 @@ public class StepFunctionsEventPublisher {
      * The size of {@code value} once escaped as a JSON string, the measure AWS applies its 248 KiB
      * rule to. A null value takes no room.
      */
-    private long escapedSize(String value) throws JsonProcessingException {
+    private long escapedSize(String value) {
         if (value == null) {
             return 0;
         }

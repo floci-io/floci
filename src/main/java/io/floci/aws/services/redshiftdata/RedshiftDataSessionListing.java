@@ -1,9 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -12,6 +8,10 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.Scope;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.SessionInfo;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Objects;
@@ -137,10 +137,10 @@ final class RedshiftDataSessionListing {
         if (value == null) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static AwsException validation(String message) {

@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.redshiftserverless.model.CustomDomainAssociation;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -65,10 +65,10 @@ final class ServerlessSupport {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw validation(field + " must be a string.");
         }
-        return node.textValue();
+        return node.stringValue();
     }
 
     static Integer integer(JsonNode request, String field) {
@@ -103,10 +103,10 @@ final class ServerlessSupport {
         }
         List<String> list = new ArrayList<>();
         for (JsonNode element : node) {
-            if (!element.isTextual()) {
+            if (!element.isString()) {
                 throw validation(field + " must contain only strings.");
             }
-            list.add(element.textValue());
+            list.add(element.stringValue());
         }
         return list;
     }

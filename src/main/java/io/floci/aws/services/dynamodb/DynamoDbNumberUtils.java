@@ -1,10 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.util.Set;
@@ -71,7 +71,7 @@ final class DynamoDbNumberUtils {
     static void requirePartiQLParameterNumberSet(JsonNode members) {
         Set<BigDecimal> seen = new TreeSet<>();
         for (JsonNode member : members) {
-            if (!seen.add(requirePartiQLParameterNumber(member.asText()))) {
+            if (!seen.add(requirePartiQLParameterNumber(member.asString()))) {
                 throw new AwsException("ValidationException", "Input collection contains duplicates", 400);
             }
         }
@@ -183,7 +183,7 @@ final class DynamoDbNumberUtils {
     static ObjectNode normalizeNumbersInItem(JsonNode item) {
         if (item == null || !item.isObject()) return (ObjectNode) item;
         ObjectNode result = JsonNodeFactory.instance.objectNode();
-        item.fields().forEachRemaining(entry -> {
+        item.properties().iterator().forEachRemaining(entry -> {
             result.set(entry.getKey(), normalizeAttrValue(entry.getValue()));
         });
         return result;
@@ -200,12 +200,12 @@ final class DynamoDbNumberUtils {
         }
 
         // DynamoDB stores a NULL flag written as a string as true.
-        if (attr.path("NULL").isTextual()) {
+        if (attr.path("NULL").isString()) {
             return JsonNodeFactory.instance.objectNode().put("NULL", true);
         }
 
         if (attr.has("N")) {
-            String raw = attr.get("N").asText();
+            String raw = attr.get("N").asString();
             String normalized = validateAndNormalize(raw);
             ObjectNode result = JsonNodeFactory.instance.objectNode();
             result.put("N", normalized);
@@ -217,7 +217,7 @@ final class DynamoDbNumberUtils {
             ObjectNode result = JsonNodeFactory.instance.objectNode();
             ArrayNode ns = JsonNodeFactory.instance.arrayNode();
             for (JsonNode elem : attr.get("NS")) {
-                ns.add(validateAndNormalize(elem.asText()));
+                ns.add(validateAndNormalize(elem.asString()));
             }
             result.set("NS", DynamoDbSetOrder.sorted("NS", ns));
             return result;

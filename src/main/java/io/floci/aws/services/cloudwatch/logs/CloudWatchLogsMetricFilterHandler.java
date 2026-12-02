@@ -1,13 +1,13 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.MetricTransformation;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -81,7 +81,7 @@ class CloudWatchLogsMetricFilterHandler {
         t.setMetricValue(text(node, "metricValue"));
         if (node.has("defaultValue")) {
             JsonNode defaultValue = node.get("defaultValue");
-            if (defaultValue.isTextual()) {
+            if (defaultValue.isString()) {
                 throw new AwsException("SerializationException", "STRING_VALUE cannot be converted to Double", 400);
             }
             if (!defaultValue.isNumber()) {
@@ -96,7 +96,7 @@ class CloudWatchLogsMetricFilterHandler {
         if (node.has("dimensions")) {
             Map<String, String> dimensions = new LinkedHashMap<>();
             requireObject(node.get("dimensions"), "dimensions");
-            node.get("dimensions").fields().forEachRemaining(entry ->
+            node.get("dimensions").properties().iterator().forEachRemaining(entry ->
                     dimensions.put(entry.getKey(), string(entry.getValue(), "dimension value")));
             t.setDimensions(dimensions);
         }
@@ -183,10 +183,10 @@ class CloudWatchLogsMetricFilterHandler {
     }
 
     private static String string(JsonNode node, String member) {
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw invalid(member + " must be a string.");
         }
-        return node.textValue();
+        return node.stringValue();
     }
 
     private static void requireObject(JsonNode node, String member) {

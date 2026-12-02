@@ -1,10 +1,5 @@
 package io.floci.aws.services.rekognition;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -21,6 +16,11 @@ import io.floci.aws.services.rekognition.model.FaceCollection;
 import io.floci.aws.services.rekognition.model.FaceCollection.IndexedFace;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,7 +59,7 @@ public class RekognitionCollectionService implements Resettable {
     }
 
     public synchronized ObjectNode createCollection(JsonNode request, String region) {
-        String id = request.path("CollectionId").asText();
+        String id = request.path("CollectionId").asString();
         Map<String, String> tags = tags(request);
         String key = key(region, id);
         if (collections.get(key).isPresent()) {
@@ -132,7 +132,7 @@ public class RekognitionCollectionService implements Resettable {
 
     public synchronized ObjectNode indexFaces(JsonNode request, String region, String mockKey) {
         FaceCollection collection = requireCollection(request, region);
-        String externalId = request.path("ExternalImageId").asText(null);
+        String externalId = request.path("ExternalImageId").asString(null);
         int maxFaces = request.path("MaxFaces").asInt(100);
         String imageKey = imageKey(request.get("Image"));
         List<ObjectNode> details = faceDetails(mockKey);
@@ -141,9 +141,9 @@ public class RekognitionCollectionService implements Resettable {
         Map<String, IndexedFace> faces = new HashMap<>(faces(region, collection));
         Map<FaceIdentity, IndexedFace> existing = new HashMap<>();
         faces.values().forEach(face -> existing.put(new FaceIdentity(face.imageKey(), face.position(),
-                face.face().path("ExternalImageId").asText(null)), face));
+                face.face().path("ExternalImageId").asString(null)), face));
         String imageId = faces.values().stream().filter(face -> face.imageKey().equals(imageKey))
-                .map(face -> face.face().path("ImageId").asText()).findFirst().orElseGet(() -> UUID.randomUUID().toString());
+                .map(face -> face.face().path("ImageId").asString()).findFirst().orElseGet(() -> UUID.randomUUID().toString());
         Map<String, IndexedFace> additions = new HashMap<>();
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode records = result.putArray("FaceRecords");
@@ -168,7 +168,7 @@ public class RekognitionCollectionService implements Resettable {
                     face.put("ExternalImageId", externalId);
                 }
                 indexed = new IndexedFace(imageKey, position, face, detail.deepCopy());
-                String id = face.path("FaceId").asText();
+                String id = face.path("FaceId").asString();
                 faces.put(id, indexed);
                 additions.put(id, indexed);
                 existing.put(identity, indexed);
@@ -188,11 +188,11 @@ public class RekognitionCollectionService implements Resettable {
     public synchronized ObjectNode listFaces(JsonNode request, String region) {
         FaceCollection collection = requireCollection(request, region);
         List<String> ids = faceIds(request);
-        String userId = request.path("UserId").asText(null);
+        String userId = request.path("UserId").asString(null);
         List<IndexedFace> faces = faces(region, collection).values().stream()
-                .filter(face -> ids == null || ids.contains(face.face().path("FaceId").asText()))
-                .filter(face -> userId == null || userId.equals(face.face().path("UserId").asText(null))).toList();
-        PaginatedResult<IndexedFace> page = page(faces, face -> face.face().path("FaceId").asText(), request,
+                .filter(face -> ids == null || ids.contains(face.face().path("FaceId").asString()))
+                .filter(face -> userId == null || userId.equals(face.face().path("UserId").asString(null))).toList();
+        PaginatedResult<IndexedFace> page = page(faces, face -> face.face().path("FaceId").asString(), request,
                 "faces:" + collection.arn() + ":" + Digests.sha256Hex(String.valueOf(ids) + ":" + userId));
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode entries = result.putArray("Faces");
@@ -227,7 +227,7 @@ public class RekognitionCollectionService implements Resettable {
 
     public synchronized ObjectNode searchFaces(JsonNode request, String region) {
         FaceCollection collection = requireCollection(request, region);
-        String id = request.path("FaceId").asText();
+        String id = request.path("FaceId").asString();
         Map<String, IndexedFace> faces = faces(region, collection);
         IndexedFace source = faces.get(id);
         if (source == null) {
@@ -253,8 +253,8 @@ public class RekognitionCollectionService implements Resettable {
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode matches = result.putArray("FaceMatches");
         faces.values().stream().filter(face -> face.imageKey().equals(imageKey) && face.position().equals(position))
-                .filter(face -> !face.face().path("FaceId").asText().equals(excludedId))
-                .sorted(Comparator.comparing(face -> face.face().path("FaceId").asText())).limit(limit)
+                .filter(face -> !face.face().path("FaceId").asString().equals(excludedId))
+                .sorted(Comparator.comparing(face -> face.face().path("FaceId").asString())).limit(limit)
                 .forEach(face -> {
                     ObjectNode match = matches.addObject().put("Similarity", 100.0);
                     match.set("Face", face.face().deepCopy());
@@ -286,15 +286,15 @@ public class RekognitionCollectionService implements Resettable {
 
     private static String imageKey(JsonNode image) {
         if (image.hasNonNull("Bytes")) {
-            return Digests.sha256Hex(Base64.getEncoder().encodeToString(Base64.getDecoder().decode(image.get("Bytes").asText())));
+            return Digests.sha256Hex(Base64.getEncoder().encodeToString(Base64.getDecoder().decode(image.get("Bytes").asString())));
         }
         JsonNode s3 = image.path("S3Object");
-        return Digests.sha256Hex(s3.path("Bucket").asText() + "\n" + s3.path("Name").asText() + "\n" + s3.path("Version").asText());
+        return Digests.sha256Hex(s3.path("Bucket").asString() + "\n" + s3.path("Name").asString() + "\n" + s3.path("Version").asString());
     }
 
     private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursor, JsonNode request, String scope) {
         int limit = request.path("MaxResults").asInt(1000);
-        String token = request.path("NextToken").asText(null);
+        String token = request.path("NextToken").asString(null);
         PaginatedResult<T> page = Pagination.slice(all, cursor, Math.max(1, limit), token, markers, scope,
                 ignored -> new AwsException("InvalidPaginationTokenException", "Invalid NextToken.", 400));
         if (limit == 0) {
@@ -311,7 +311,7 @@ public class RekognitionCollectionService implements Resettable {
     }
 
     private FaceCollection requireCollection(JsonNode request, String region) {
-        String id = request.path("CollectionId").asText();
+        String id = request.path("CollectionId").asString();
         return collections.get(key(region, id)).orElseThrow(() ->
                 new AwsException("ResourceNotFoundException", "Collection not found: " + id, 400));
     }
@@ -332,13 +332,13 @@ public class RekognitionCollectionService implements Resettable {
             return null;
         }
         List<String> result = new ArrayList<>();
-        ids.forEach(id -> result.add(id.asText()));
+        ids.forEach(id -> result.add(id.asString()));
         return result;
     }
 
     private static Map<String, String> tags(JsonNode request) {
         Map<String, String> result = new HashMap<>();
-        request.path("Tags").properties().forEach(tag -> result.put(tag.getKey(), tag.getValue().asText()));
+        request.path("Tags").properties().forEach(tag -> result.put(tag.getKey(), tag.getValue().asString()));
         return Map.copyOf(result);
     }
 

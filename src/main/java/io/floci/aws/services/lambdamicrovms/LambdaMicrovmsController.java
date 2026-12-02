@@ -1,10 +1,5 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -30,6 +25,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -435,7 +435,7 @@ public class LambdaMicrovmsController {
         JsonNode logging = request.path("logging");
         List<String> architectures = new ArrayList<>();
         for (JsonNode cpu : request.path("cpuConfigurations")) {
-            architectures.add(cpu.path("architecture").asText());
+            architectures.add(cpu.path("architecture").asString());
         }
         return new RuntimeSettings(
                 request.hasNonNull("egressNetworkConnectors")
@@ -632,6 +632,6 @@ public class LambdaMicrovmsController {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 }

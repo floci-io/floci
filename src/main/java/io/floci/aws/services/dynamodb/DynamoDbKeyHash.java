@@ -1,8 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
@@ -75,13 +75,13 @@ final class DynamoDbKeyHash {
 
     private static byte[] bytesOf(JsonNode value) {
         if (value.has("S")) {
-            return value.get("S").asText().getBytes(StandardCharsets.UTF_8);
+            return value.get("S").asString().getBytes(StandardCharsets.UTF_8);
         }
         if (value.has("B")) {
-            return Base64.getDecoder().decode(value.get("B").asText());
+            return Base64.getDecoder().decode(value.get("B").asString());
         }
         if (value.has("N")) {
-            return numberBytes(new BigDecimal(value.get("N").asText()));
+            return numberBytes(new BigDecimal(value.get("N").asString()));
         }
         return new byte[0];
     }

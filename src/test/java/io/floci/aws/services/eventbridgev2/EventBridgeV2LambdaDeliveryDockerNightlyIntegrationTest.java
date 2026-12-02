@@ -1,7 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -25,6 +23,9 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -48,7 +49,7 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/EventBusDelivery";
     private static final Duration DEADLINE = Duration.ofSeconds(90);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String HANDLER = """
             exports.handler = async (events, context) => {
               for (const event of [].concat(events)) {
@@ -117,19 +118,19 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                 assertEquals(3, raw.path("events").size(), raw.toString());
                 for (int i = 0; i < 3; i++) {
                     JsonNode event = raw.path("events").get(i);
-                    assertEquals("raw", event.path("detail-type").asText(), event.toString());
-                    assertEquals("floci.test", event.path("source").asText(), event.toString());
+                    assertEquals("raw", event.path("detail-type").asString(), event.toString());
+                    assertEquals("floci.test", event.path("source").asString(), event.toString());
                     assertEquals(i, event.at("/detail/n").asInt(), event.toString());
                 }
-                JsonNode meta = invocations.stream().filter(invocation -> invocation.path("arn").asText()
+                JsonNode meta = invocations.stream().filter(invocation -> invocation.path("arn").asString()
                         .startsWith(functionArn + ":")).findFirst()
                         .orElseThrow(() -> new AssertionError("no qualified invocation: " + invocations));
                 assertTrue(meta.path("events").isObject(), meta.toString());
                 JsonNode withMetadata = meta.path("events");
-                assertEquals("meta", withMetadata.at("/Data/detail-type").asText(), withMetadata.toString());
+                assertEquals("meta", withMetadata.at("/Data/detail-type").asString(), withMetadata.toString());
                 assertEquals(9, withMetadata.at("/Data/detail/n").asInt(), withMetadata.toString());
                 assertTrue(withMetadata.path("Metadata").isObject(), withMetadata.toString());
-                assertEquals("meta", withMetadata.at("/SystemMetadata/aws:DetailType").asText(),
+                assertEquals("meta", withMetadata.at("/SystemMetadata/aws:DetailType").asString(),
                         withMetadata.toString());
                 assertEquals(2, invocations.size(), "one invocation for each subscriber");
 
@@ -139,12 +140,12 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                                 found -> !found.isEmpty());
                 assertEquals(1, deadLetters.size(), deadLetters.toString());
                 JsonNode deadLetter = MAPPER.readTree(deadLetters.getFirst().body());
-                assertEquals("COMPUTE_EXECUTION_ERROR", deadLetter.path("errorCode").asText(), deadLetter.toString());
-                assertEquals("MaximumRetryAttempts", deadLetter.path("exhaustedRetryCondition").asText(),
+                assertEquals("COMPUTE_EXECUTION_ERROR", deadLetter.path("errorCode").asString(), deadLetter.toString());
+                assertEquals("MaximumRetryAttempts", deadLetter.path("exhaustedRetryCondition").asString(),
                         deadLetter.toString());
                 assertEquals(1, deadLetter.path("retryAttempts").asInt(), deadLetter.toString());
                 assertEquals(published.entries().get(entries.size() - 1).eventId(),
-                        deadLetter.at("/failedMessages/0/eventId").asText(), deadLetter.toString());
+                        deadLetter.at("/failedMessages/0/eventId").asString(), deadLetter.toString());
                 Map<String, MessageAttributeValue> attributes = deadLetters.getFirst().messageAttributes();
                 assertEquals(Set.of("BUS_ARN", "SUBSCRIBER_ARN", "TARGET_ARN", "ERROR_CODE", "ERROR_MESSAGE",
                         "EXHAUSTED_RETRY_CONDITION", "RETRY_ATTEMPTS"), attributes.keySet());
@@ -192,7 +193,7 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
     }
 
     private static JsonNode invocationAs(List<JsonNode> invocations, String invokedArn) {
-        return invocations.stream().filter(invocation -> invokedArn.equals(invocation.path("arn").asText()))
+        return invocations.stream().filter(invocation -> invokedArn.equals(invocation.path("arn").asString()))
                 .findFirst().orElseThrow(() -> new AssertionError("no invocation as " + invokedArn + ": " + invocations));
     }
 }

@@ -1,9 +1,5 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
@@ -28,8 +24,12 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -244,7 +244,7 @@ public class DurableExecutionController {
         Map<String, Object> error;
         try {
             error = objectMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             error = null;
         }
         if (error == null) {
@@ -260,7 +260,7 @@ public class DurableExecutionController {
         try {
             Map<String, Object> request = objectMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
             return request == null ? Map.of() : request;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new AwsException("SerializationException", "Request body must be a JSON object", 400);
         }
     }

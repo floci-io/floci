@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.ApiGatewayService.StoredMapping;
@@ -12,6 +8,11 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,7 +39,7 @@ import java.util.Set;
 public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2DomainCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String DOMAIN_NAME_TYPE = "AWS::ApiGatewayV2::DomainName";
     private static final String API_MAPPING_TYPE = "AWS::ApiGatewayV2::ApiMapping";
     private static final String NOT_FOUND = "NotFoundException";
@@ -241,19 +242,19 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         if (snapshot == null) {
             return false;
         }
-        String region = snapshot.path("region").asText();
-        String domainName = snapshot.path("domainName").asText();
+        String region = snapshot.path("region").asString();
+        String domainName = snapshot.path("domainName").asString();
         Map<String, Object> configuration = new LinkedHashMap<>();
-        putIfPresent(configuration, "certificateArn", snapshot.path("certificateArn").asText(null));
-        putIfPresent(configuration, "certificateName", snapshot.path("certificateName").asText(null));
-        putIfPresent(configuration, "endpointType", snapshot.path("endpointType").asText(null));
-        putIfPresent(configuration, "securityPolicy", snapshot.path("securityPolicy").asText(null));
+        putIfPresent(configuration, "certificateArn", snapshot.path("certificateArn").asString(null));
+        putIfPresent(configuration, "certificateName", snapshot.path("certificateName").asString(null));
+        putIfPresent(configuration, "endpointType", snapshot.path("endpointType").asString(null));
+        putIfPresent(configuration, "securityPolicy", snapshot.path("securityPolicy").asString(null));
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("domainName", domainName);
         request.put("domainNameConfigurations", List.of(configuration));
         CustomDomain restored = apiGatewayService.replaceV2DomainConfiguration(region, domainName, request);
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").fields().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
         reconcileTags(restored, tags, region);
         return true;
     }
@@ -392,9 +393,9 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         if (snapshot == null) {
             return false;
         }
-        apiGatewayService.updateApiMapping(snapshot.path("region").asText(), snapshot.path("domainName").asText(),
-                snapshot.path("apiMappingId").asText(), snapshot.path("apiMappingKey").asText(null),
-                snapshot.path("apiId").asText(), snapshot.path("stage").asText());
+        apiGatewayService.updateApiMapping(snapshot.path("region").asString(), snapshot.path("domainName").asString(),
+                snapshot.path("apiMappingId").asString(), snapshot.path("apiMappingKey").asString(null),
+                snapshot.path("apiId").asString(), snapshot.path("stage").asString());
         return true;
     }
 
@@ -461,8 +462,8 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
             return domains;
         }
         try {
-            MAPPER.readTree(raw).fields().forEachRemaining(e -> domains.put(e.getKey(), e.getValue().asText()));
-        } catch (JsonProcessingException e) {
+            MAPPER.readTree(raw).properties().iterator().forEachRemaining(e -> domains.put(e.getKey(), e.getValue().asString()));
+        } catch (JacksonException e) {
             LOG.warnv("Unreadable displaced API mapping domains on {0}, dropping them: {1}",
                     resource.getLogicalId(), e.getMessage());
         }
@@ -484,7 +485,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
     private static JsonNode readSnapshot(StackResource resource, String rawSnapshot) {
         try {
             return MAPPER.readTree(rawSnapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.errorv("Could not parse the update snapshot of {0}: {1}", resource.getLogicalId(), e.getMessage());
             return null;
         }

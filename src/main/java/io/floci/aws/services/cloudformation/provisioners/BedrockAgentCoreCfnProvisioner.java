@@ -1,10 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
@@ -17,6 +12,12 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -85,7 +86,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociBedrockAgentCorePrior";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final BedrockAgentCoreControlService runtimeService;
     private final BedrockAgentCoreMemoryService memoryService;
@@ -481,8 +482,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      */
     private void restoreInPlace(StackResource resource, String snapshot) {
         ObjectNode prior = readSnapshot(resource, snapshot);
-        String region = prior.path("region").asText();
-        String entityId = prior.path("entityId").asText();
+        String region = prior.path("region").asString();
+        String entityId = prior.path("entityId").asString();
         switch (resource.getResourceType()) {
             case RUNTIME -> {
                 AgentRuntime runtime = runtimeService.getAgentRuntime(entityId, region);
@@ -548,7 +549,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static ObjectNode readSnapshot(StackResource r, String snapshot) {
         try {
             return (ObjectNode) MAPPER.readTree(snapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + r.getLogicalId(), e);
         }
     }
@@ -598,7 +599,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         if (resolved != null && resolved.isObject()) {
-            resolved.fields().forEachRemaining(field -> {
+            resolved.properties().iterator().forEachRemaining(field -> {
                 String value = ctx.engine().resolve(field.getValue());
                 values.put(field.getKey(), value == null ? "" : value);
             });
@@ -610,13 +611,13 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(field -> values.put(field.getKey(), field.getValue().asText()));
+            node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), field.getValue().asString()));
         }
         return values;
     }
 
     private static String text(ObjectNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asText() : null;
+        return node.hasNonNull(field) ? node.get(field).asString() : null;
     }
 
     private static JsonNode node(ObjectNode node, String field) {

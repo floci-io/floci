@@ -1,6 +1,5 @@
 package io.floci.aws.services.rds.integration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -18,6 +17,7 @@ import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.RowChange;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -287,7 +287,7 @@ class RdsIntegrationReplicatorTest {
     void currentValuesReadsTheColumnsAsTheirOutputTextUnderTheKey() {
         RdsContainerManager containers = rowsFromSource("[\"huge-toast\", null]\n".getBytes(StandardCharsets.UTF_8));
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
         Map<String, String> keys = new LinkedHashMap<>();
         keys.put("id", "1");
         keys.put("o'k", "x");
@@ -311,7 +311,7 @@ class RdsIntegrationReplicatorTest {
     void currentValuesRefusesARowLargerThanOneChangeWithoutHoldingIt() {
         RdsContainerManager containers = rowsFromSource(new byte[RdsIntegrationSource.MAX_CHANGE_LINE_CHARS + 1]);
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         assertThrows(RdsIntegrationSource.RowUnreadableException.class, () -> realSource.currentValues(source,
                 "orders", "public", "items", Map.of("id", "1"), List.of("name")));
@@ -338,7 +338,7 @@ class RdsIntegrationReplicatorTest {
         when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
                 startsWith("SELECT count(DISTINCT attname)"))).thenReturn("1\n");
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         RdsIntegrationSource.RowUnreadableException e = assertThrows(
                 RdsIntegrationSource.RowUnreadableException.class, () -> realSource.currentValues(source, "orders",
@@ -357,7 +357,7 @@ class RdsIntegrationReplicatorTest {
         when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
                 startsWith("SELECT count(DISTINCT attname)"))).thenReturn("2\n");
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> realSource.currentValues(source,
                 "orders", "public", "items", Map.of("id", "1"), List.of("name")));
@@ -372,7 +372,7 @@ class RdsIntegrationReplicatorTest {
         when(containers.queryPostgres(eq("container-1"), eq("postgres"), eq("orders"),
                 startsWith("SELECT count(DISTINCT attname)"))).thenThrow(new IllegalStateException("still down"));
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> realSource.currentValues(source,
                 "orders", "public", "items", Map.of("id", "1"), List.of("name")));
@@ -403,7 +403,7 @@ class RdsIntegrationReplicatorTest {
     void currentValuesIsEmptyWhenNoRowHasTheKey() {
         RdsContainerManager containers = rowsFromSource("\n".getBytes(StandardCharsets.UTF_8));
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         assertTrue(realSource.currentValues(source, "orders", "public", "items", Map.of("id", "1"),
                 List.of("name")).isEmpty());
@@ -470,7 +470,7 @@ class RdsIntegrationReplicatorTest {
         }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
                 any(OutputStream.class), anyInt());
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         Path stagedFile;
         try (StagedChanges staged = realSource.peekChanges(source, "orders", name, 10)) {
@@ -496,7 +496,7 @@ class RdsIntegrationReplicatorTest {
                 .when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
                         any(OutputStream.class), anyInt());
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         assertThrows(IllegalStateException.class, () -> realSource.peekChanges(source, "orders", name, 10));
     }
@@ -516,7 +516,7 @@ class RdsIntegrationReplicatorTest {
         }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
                 any(OutputStream.class), anyInt());
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         assertThrows(UncheckedIOException.class, () -> realSource.peekChanges(source, "orders", name, 10));
     }
@@ -534,7 +534,7 @@ class RdsIntegrationReplicatorTest {
         }).when(containers).queryPostgres(eq("container-1"), eq("postgres"), eq("orders"), anyString(),
                 any(OutputStream.class), anyInt());
         RdsIntegrationSource realSource = new RdsIntegrationSource(mock(RdsService.class), containers,
-                new ObjectMapper());
+                new JsonMapper());
 
         RdsIntegrationSource.RowUnreadableException e = assertThrows(
                 RdsIntegrationSource.RowUnreadableException.class,

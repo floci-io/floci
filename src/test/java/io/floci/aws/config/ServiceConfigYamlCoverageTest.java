@@ -1,11 +1,11 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.floci.aws.testing.ParallelLocks;
 import io.smallrye.config.common.utils.StringUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -77,7 +77,7 @@ class ServiceConfigYamlCoverageTest {
         // Config binding validates Boolean values after resolving expressions. This guard only
         // checks that the YAML declares a value instead of relying on the interface fallback.
         return enabled.isValueNode() && !enabled.isNull()
-                && (!enabled.isTextual() || !enabled.textValue().isBlank());
+                && (!enabled.isString() || !enabled.stringValue().isBlank());
     }
 
     /**

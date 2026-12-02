@@ -1,9 +1,5 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -21,6 +17,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -76,9 +76,9 @@ public class AcmJsonHandler {
     }
 
     private Response handleResendValidationEmail(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText(null);
-        String domain = request.path("Domain").asText(null);
-        String validationDomain = request.path("ValidationDomain").asText(null);
+        String certificateArn = request.path("CertificateArn").asString(null);
+        String domain = request.path("Domain").asString(null);
+        String validationDomain = request.path("ValidationDomain").asString(null);
         if (certificateArn == null || certificateArn.isBlank() || domain == null || domain.isBlank() || validationDomain == null || validationDomain.isBlank()) {
             return Response.status(400).entity(new AwsErrorResponse("ValidationException", "Required parameter is missing")).build();
         }
@@ -95,7 +95,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleRequestCertificate(JsonNode request, String region) {
-        String domainName = request.path("DomainName").asText(null);
+        String domainName = request.path("DomainName").asString(null);
         if (domainName == null || domainName.isBlank()) {
             return Response.status(400)
                 .entity(new AwsErrorResponse("ValidationException",
@@ -109,10 +109,10 @@ public class AcmJsonHandler {
                     + "constraint: Member must have length greater than or equal to 1");
         }
         List<String> sans = parseStringList(sanNode);
-        ValidationMethod validationMethod = parseValidationMethod(request.path("ValidationMethod").asText(null));
-        String idempotencyToken = request.path("IdempotencyToken").asText(null);
-        KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(request.path("KeyAlgorithm").asText(null));
-        String certAuthorityArn = request.path("CertificateAuthorityArn").asText(null);
+        ValidationMethod validationMethod = parseValidationMethod(request.path("ValidationMethod").asString(null));
+        String idempotencyToken = request.path("IdempotencyToken").asString(null);
+        KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(request.path("KeyAlgorithm").asString(null));
+        String certAuthorityArn = request.path("CertificateAuthorityArn").asString(null);
         CertificateOptions options = parseOptions(request.path("Options"));
         Map<String, String> tags = parseTags(request.path("Tags"));
         Map<String, String> validationDomains = parseDomainValidationOptions(request.path("DomainValidationOptions"));
@@ -126,7 +126,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleDescribeCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
+        String certificateArn = request.path("CertificateArn").asString();
         Certificate cert = service.describeCertificate(certificateArn, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -135,7 +135,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleGetCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
+        String certificateArn = request.path("CertificateArn").asString();
         Certificate cert = service.getCertificate(certificateArn, region);
 
         // AWS returns RequestInProgressException for certificates still pending validation
@@ -158,7 +158,7 @@ public class AcmJsonHandler {
         List<CertificateStatus> statuses = parseCertificateStatuses(request.path("CertificateStatuses"));
         List<KeyAlgorithm> keyTypes = parseKeyTypes(request.path("Includes").path("keyTypes"));
         int maxItems = request.path("MaxItems").asInt(100);
-        String nextToken = request.path("NextToken").asText(null);
+        String nextToken = request.path("NextToken").asString(null);
 
         ListResult result = service.listCertificates(statuses, keyTypes, region, maxItems, nextToken);
 
@@ -176,19 +176,19 @@ public class AcmJsonHandler {
     }
 
     private Response handleDeleteCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
+        String certificateArn = request.path("CertificateArn").asString();
         service.deleteCertificate(certificateArn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleImportCertificate(JsonNode request, String region) {
-        String certificate = decodeBlob(request.path("Certificate").asText());
-        String privateKey = decodeBlob(request.path("PrivateKey").asText());
-        String chain = request.path("CertificateChain").asText(null);
+        String certificate = decodeBlob(request.path("Certificate").asString());
+        String privateKey = decodeBlob(request.path("PrivateKey").asString());
+        String chain = request.path("CertificateChain").asString(null);
         if (chain != null) {
             chain = decodeBlob(chain);
         }
-        String existingArn = request.path("CertificateArn").asText(null);
+        String existingArn = request.path("CertificateArn").asString(null);
         Map<String, String> tags = parseTags(request.path("Tags"));
 
         Certificate cert = service.importCertificate(certificate, privateKey, chain, existingArn, tags, region);
@@ -199,8 +199,8 @@ public class AcmJsonHandler {
     }
 
     private Response handleExportCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
-        String passphrase = request.path("Passphrase").asText();
+        String certificateArn = request.path("CertificateArn").asString();
+        String passphrase = request.path("Passphrase").asString();
 
         Certificate cert = service.exportCertificate(certificateArn, passphrase, region);
 
@@ -214,7 +214,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleAddTagsToCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
+        String certificateArn = request.path("CertificateArn").asString();
         Map<String, String> tags = parseTags(request.path("Tags"));
 
         service.addTagsToCertificate(certificateArn, tags, region);
@@ -222,7 +222,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleListTagsForCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
+        String certificateArn = request.path("CertificateArn").asString();
         Map<String, String> tags = service.listTagsForCertificate(certificateArn, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -238,15 +238,15 @@ public class AcmJsonHandler {
     }
 
     private Response handleRemoveTagsFromCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText();
+        String certificateArn = request.path("CertificateArn").asString();
         List<Map<String, String>> tagSpecs = new ArrayList<>();
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
             for (JsonNode tagNode : tagsNode) {
                 Map<String, String> spec = new HashMap<>();
-                spec.put("Key", tagNode.path("Key").asText());
+                spec.put("Key", tagNode.path("Key").asString());
                 if (tagNode.has("Value")) {
-                    spec.put("Value", tagNode.path("Value").asText());
+                    spec.put("Value", tagNode.path("Value").asString());
                 }
                 tagSpecs.add(spec);
             }
@@ -267,7 +267,7 @@ public class AcmJsonHandler {
     }
 
     private Response handlePutAccountConfiguration(JsonNode request, String region) {
-        String idempotencyToken = request.path("IdempotencyToken").asText(null);
+        String idempotencyToken = request.path("IdempotencyToken").asString(null);
         int daysBeforeExpiry = request.path("ExpiryEvents").path("DaysBeforeExpiry").asInt(45);
 
         service.putAccountConfiguration(daysBeforeExpiry, idempotencyToken);
@@ -275,14 +275,14 @@ public class AcmJsonHandler {
     }
 
     private Response handleRevokeCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText(null);
+        String certificateArn = request.path("CertificateArn").asString(null);
         if (certificateArn == null || certificateArn.isBlank()) {
             return Response.status(400)
                 .entity(new AwsErrorResponse("ValidationException", "CertificateArn is required"))
                 .build();
         }
 
-        String reasonStr = request.path("RevocationReason").asText(null);
+        String reasonStr = request.path("RevocationReason").asString(null);
         if (reasonStr == null || reasonStr.isBlank()) {
             return Response.status(400)
                 .entity(new AwsErrorResponse("ValidationException", "RevocationReason is required"))
@@ -306,7 +306,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleRenewCertificate(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText(null);
+        String certificateArn = request.path("CertificateArn").asString(null);
         if (certificateArn == null || certificateArn.isBlank()) {
             return Response.status(400)
                 .entity(new AwsErrorResponse("ValidationException", "CertificateArn is required"))
@@ -317,7 +317,7 @@ public class AcmJsonHandler {
     }
 
     private Response handleUpdateCertificateOptions(JsonNode request, String region) {
-        String certificateArn = request.path("CertificateArn").asText(null);
+        String certificateArn = request.path("CertificateArn").asString(null);
         if (certificateArn == null || certificateArn.isBlank()) {
             return Response.status(400)
                 .entity(new AwsErrorResponse("ValidationException", "CertificateArn is required"))
@@ -343,7 +343,7 @@ public class AcmJsonHandler {
         if (!optionsNode.has(field)) {
             return null;
         }
-        String value = optionsNode.path(field).asText();
+        String value = optionsNode.path(field).asString();
         if (!"ENABLED".equals(value) && !"DISABLED".equals(value)) {
             throw new AwsException(
                 "ValidationException", field + " must be ENABLED or DISABLED", 400);
@@ -517,7 +517,7 @@ public class AcmJsonHandler {
     private List<String> parseStringList(JsonNode node) {
         if (!node.isArray()) return null;
         List<String> list = new ArrayList<>();
-        node.forEach(n -> list.add(n.asText()));
+        node.forEach(n -> list.add(n.asString()));
         return list;
     }
 
@@ -525,8 +525,8 @@ public class AcmJsonHandler {
         if (!tagsNode.isArray()) return null;
         Map<String, String> tags = new HashMap<>();
         for (JsonNode tagNode : tagsNode) {
-            String key = tagNode.path("Key").asText();
-            String value = tagNode.path("Value").asText(null);
+            String key = tagNode.path("Key").asString();
+            String value = tagNode.path("Value").asString(null);
             tags.put(key, value);
         }
         return tags;
@@ -543,8 +543,8 @@ public class AcmJsonHandler {
         }
         Map<String, String> validationDomains = new LinkedHashMap<>();
         for (JsonNode option : optionsNode) {
-            String domainName = option.path("DomainName").asText(null);
-            String validationDomain = option.path("ValidationDomain").asText(null);
+            String domainName = option.path("DomainName").asString(null);
+            String validationDomain = option.path("ValidationDomain").asString(null);
             if (domainName == null || domainName.isBlank() || validationDomain == null || validationDomain.isBlank()) {
                 throw new AwsException(
                     "InvalidDomainValidationOptionsException",
@@ -570,7 +570,7 @@ public class AcmJsonHandler {
 
     private CertificateOptions parseOptions(JsonNode optionsNode) {
         if (optionsNode.isMissingNode()) return null;
-        String ctPref = optionsNode.path("CertificateTransparencyLoggingPreference").asText("ENABLED");
+        String ctPref = optionsNode.path("CertificateTransparencyLoggingPreference").asString("ENABLED");
         return new CertificateOptions(ctPref, "DISABLED");
     }
 
@@ -579,9 +579,9 @@ public class AcmJsonHandler {
         List<CertificateStatus> list = new ArrayList<>();
         for (JsonNode n : node) {
             try {
-                list.add(CertificateStatus.valueOf(n.asText()));
+                list.add(CertificateStatus.valueOf(n.asString()));
             } catch (IllegalArgumentException e) {
-                LOG.debugv("Ignoring unknown certificate status: {0}", n.asText());
+                LOG.debugv("Ignoring unknown certificate status: {0}", n.asString());
             }
         }
         return list.isEmpty() ? null : list;
@@ -609,7 +609,7 @@ public class AcmJsonHandler {
         if (!node.isArray()) return null;
         List<KeyAlgorithm> list = new ArrayList<>();
         for (JsonNode n : node) {
-            KeyAlgorithm alg = KeyAlgorithm.fromAwsName(n.asText());
+            KeyAlgorithm alg = KeyAlgorithm.fromAwsName(n.asString());
             if (alg != null) {
                 list.add(alg);
             }

@@ -1,7 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
@@ -13,6 +11,8 @@ import io.floci.aws.services.iam.model.PolicyStatement;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -2369,7 +2369,7 @@ public class IamPolicyEvaluator {
     private List<PolicyStatement> parseStatements(String document) throws Exception {
         JsonNode root = objectMapper.readTree(document);
         JsonNode stmtNode = root.path("Statement");
-        String version = root.path("Version").asText(null);
+        String version = root.path("Version").asString(null);
         List<PolicyStatement> result = new ArrayList<>();
         if (stmtNode.isArray()) {
             for (JsonNode s : stmtNode) {
@@ -2390,7 +2390,7 @@ public class IamPolicyEvaluator {
         // sensitive" (IAM User Guide, "AWS JSON policy elements: Effect"), which is the comparison
         // IamPolicyDocuments makes of a document being written, so "allow" states nothing here
         // rather than granting what no write of this package would have stored.
-        String effect = stmt.path("Effect").isTextual() ? stmt.get("Effect").asText() : "";
+        String effect = stmt.path("Effect").isString() ? stmt.get("Effect").asString() : "";
         Map<String, List<String>> principals = parsePrincipals(stmt.get("Principal"));
         Map<String, List<String>> notPrincipals = parsePrincipals(stmt.get("NotPrincipal"));
         // Action names are case-insensitive on AWS, so they are lowercased once here instead of
@@ -2410,7 +2410,7 @@ public class IamPolicyEvaluator {
                 notResources.isEmpty()? null : notResources,
                 conditions,
                 version,
-                stmt.path("Sid").isTextual() ? stmt.get("Sid").asText() : null);
+                stmt.path("Sid").isString() ? stmt.get("Sid").asString() : null);
     }
 
     /**
@@ -2440,13 +2440,13 @@ public class IamPolicyEvaluator {
             return null;
         }
         Map<String, List<String>> result = new LinkedHashMap<>();
-        if (node.isTextual() || node.isArray()) {
+        if (node.isString() || node.isArray()) {
             List<String> values = patternValues(node);
             if (!values.isEmpty()) {
                 result.put("*", values);
             }
         } else if (node.isObject()) {
-            node.fields().forEachRemaining(entry -> {
+            node.properties().iterator().forEachRemaining(entry -> {
                 List<String> values = patternValues(entry.getValue());
                 if (!values.isEmpty()) {
                     result.put(entry.getKey(), values);
@@ -2461,12 +2461,12 @@ public class IamPolicyEvaluator {
             return null;
         }
         Map<String, Map<String, List<String>>> result = new LinkedHashMap<>();
-        condNode.fields().forEachRemaining(opEntry -> {
+        condNode.properties().iterator().forEachRemaining(opEntry -> {
             Map<String, List<String>> kvMap = new LinkedHashMap<>();
-            opEntry.getValue().fields().forEachRemaining(kvEntry -> {
+            opEntry.getValue().properties().iterator().forEachRemaining(kvEntry -> {
                 JsonNode value = kvEntry.getValue();
                 kvMap.put(kvEntry.getKey(), value.isBoolean() || value.isNumber()
-                        ? List.of(value.asText()) : conditionValues(value));
+                        ? List.of(value.asString()) : conditionValues(value));
             });
             result.put(opEntry.getKey(), kvMap);
         });
@@ -2499,12 +2499,12 @@ public class IamPolicyEvaluator {
         if (node == null) {
             return values;
         }
-        if (node.isTextual()) {
-            values.add(node.asText());
+        if (node.isString()) {
+            values.add(node.asString());
         } else if (node.isArray()) {
             for (JsonNode item : node) {
-                if (item.isTextual()) {
-                    values.add(item.asText());
+                if (item.isString()) {
+                    values.add(item.asString());
                 }
             }
         }
@@ -2522,11 +2522,11 @@ public class IamPolicyEvaluator {
         if (node == null) {
             return list;
         }
-        if (node.isTextual()) {
-            list.add(node.asText());
+        if (node.isString()) {
+            list.add(node.asString());
         } else if (node.isArray()) {
             for (JsonNode item : node) {
-                list.add(item.asText());
+                list.add(item.asString());
             }
         }
         return list;

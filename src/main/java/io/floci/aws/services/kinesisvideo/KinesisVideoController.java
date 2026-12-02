@@ -1,10 +1,5 @@
 package io.floci.aws.services.kinesisvideo;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,6 +14,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -123,7 +123,7 @@ public class KinesisVideoController {
     // null, or of its modeled type.
     private static String text(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.textValue();
+        return value == null || value.isNull() ? null : value.stringValue();
     }
 
     private static Integer integer(JsonNode request, String field) {
@@ -138,7 +138,7 @@ public class KinesisVideoController {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> field : value.properties()) {
-            tags.put(field.getKey(), field.getValue().textValue());
+            tags.put(field.getKey(), field.getValue().stringValue());
         }
         return tags;
     }
@@ -154,7 +154,7 @@ public class KinesisVideoController {
                 throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
             }
             return tree;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }
     }

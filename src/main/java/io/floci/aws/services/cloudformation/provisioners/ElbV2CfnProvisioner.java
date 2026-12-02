@@ -1,10 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -23,6 +18,12 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -71,7 +72,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             "__FlociTargetGroupTargets", "__FlociTargetGroupTargetsPrior");
     private static final TypeReference<List<TargetDescription>> TARGET_LIST = new TypeReference<>() { };
     private static final TypeReference<List<String>> CERTIFICATE_LIST = new TypeReference<>() { };
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final ElbV2Service elbV2Service;
 
@@ -574,7 +575,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return MAPPER.readValue(recorded, TARGET_LIST);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Ignoring unreadable Targets record on {0} ({1}): {2}", r.getLogicalId(), e.getMessage(),
                     recorded);
             return List.of();
@@ -796,7 +797,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** The Region a record was provisioned in, else {@code fallback}, else the listener ARN's. */
     private static String recordRegion(JsonNode record, String listenerArn, String fallback) {
-        String recorded = record == null ? null : record.path("region").asText(null);
+        String recorded = record == null ? null : record.path("region").asString(null);
         if (recorded != null) {
             return recorded;
         }
@@ -823,7 +824,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         try {
             JsonNode parsed = MAPPER.readTree(recorded);
             return parsed.isObject() ? (ObjectNode) parsed : MAPPER.createObjectNode();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Ignoring unreadable listener certificates record ({0}): {1}", e.getMessage(), recorded);
             return MAPPER.createObjectNode();
         }
@@ -907,10 +908,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode m = ctx.engine().resolveNode(props.get("Matcher"));
         if (m.hasNonNull("HttpCode")) {
-            return m.path("HttpCode").asText();
+            return m.path("HttpCode").asString();
         }
         if (m.hasNonNull("GrpcCode")) {
-            return m.path("GrpcCode").asText();
+            return m.path("GrpcCode").asString();
         }
         return null;
     }
@@ -924,7 +925,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (resolved.isArray()) {
             for (JsonNode c : resolved) {
                 if (c.hasNonNull("CertificateArn")) {
-                    result.add(c.path("CertificateArn").asText());
+                    result.add(c.path("CertificateArn").asString());
                 }
             }
         }
@@ -947,7 +948,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 action.setOrder(item.path("Order").asInt());
             }
             if (item.hasNonNull("TargetGroupArn")) {
-                action.setTargetGroupArn(item.path("TargetGroupArn").asText());
+                action.setTargetGroupArn(item.path("TargetGroupArn").asString());
             }
             JsonNode forward = item.path("ForwardConfig");
             if (forward.isObject()) {
@@ -957,7 +958,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     for (JsonNode t : tgs) {
                         Action.TargetGroupTuple tuple = new Action.TargetGroupTuple();
                         if (t.hasNonNull("TargetGroupArn")) {
-                            tuple.setTargetGroupArn(t.path("TargetGroupArn").asText());
+                            tuple.setTargetGroupArn(t.path("TargetGroupArn").asString());
                         }
                         if (t.hasNonNull("Weight")) {
                             tuple.setWeight(t.path("Weight").asInt());
@@ -1075,13 +1076,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node != null && node.hasNonNull(field) ? node.path(field).asString() : null;
     }
 
     private static List<String> toStringList(JsonNode node) {
         List<String> result = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> result.add(v.asText()));
+            node.forEach(v -> result.add(v.asString()));
         }
         return result;
     }

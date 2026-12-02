@@ -1,11 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.stepfunctions.model.MockedResponseStep;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -45,7 +45,7 @@ class SfnMockLoaderTest {
     private SfnMockLoader loader(String content) throws IOException {
         Path file = tempDir.resolve("mock-config.json");
         Files.writeString(file, content);
-        return new SfnMockLoader(Optional.of(file.toString()), new ObjectMapper());
+        return new SfnMockLoader(Optional.of(file.toString()), new JsonMapper());
     }
 
     @Test
@@ -169,14 +169,14 @@ class SfnMockLoaderTest {
     @Test
     void reportsMissingFile() {
         SfnMockLoader loader = new SfnMockLoader(
-                Optional.of(tempDir.resolve("absent.json").toString()), new ObjectMapper());
+                Optional.of(tempDir.resolve("absent.json").toString()), new JsonMapper());
         AwsException e = assertThrows(AwsException.class, () -> loader.requireTestCase("Test", "Case"));
         assertTrue(e.getMessage().contains("not found"));
     }
 
     @Test
     void reportsUnconfiguredLoader() {
-        SfnMockLoader loader = new SfnMockLoader(Optional.empty(), new ObjectMapper());
+        SfnMockLoader loader = new SfnMockLoader(Optional.empty(), new JsonMapper());
         AwsException e = assertThrows(AwsException.class, () -> loader.requireTestCase("Test", "Case"));
         assertTrue(e.getMessage().contains("SFN_MOCK_CONFIG"));
     }
@@ -185,7 +185,7 @@ class SfnMockLoaderTest {
     void reloadsFileWhenModified() throws IOException, InterruptedException {
         Path file = tempDir.resolve("mock-config.json");
         Files.writeString(file, CONFIG);
-        SfnMockLoader loader = new SfnMockLoader(Optional.of(file.toString()), new ObjectMapper());
+        SfnMockLoader loader = new SfnMockLoader(Optional.of(file.toString()), new JsonMapper());
         assertEquals(2, loader.requireTestCase("Test", "Case").stateResponses().get("Call API").size());
 
         Thread.sleep(1100);

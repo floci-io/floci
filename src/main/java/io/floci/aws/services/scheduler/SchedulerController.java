@@ -1,10 +1,5 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -36,6 +31,11 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -80,7 +80,7 @@ public class SchedulerController {
             return Response.ok(response).build();
         } catch (AwsException e) {
             throw e;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException", e.getMessage(), 400);
         }
     }
@@ -147,7 +147,7 @@ public class SchedulerController {
             return Response.ok(response).build();
         } catch (AwsException e) {
             throw e;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException", e.getMessage(), 400);
         }
     }
@@ -182,7 +182,7 @@ public class SchedulerController {
             return Response.ok(response).build();
         } catch (AwsException e) {
             throw e;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException", e.getMessage(), 400);
         }
     }
@@ -372,7 +372,7 @@ public class SchedulerController {
 
     private String textField(JsonNode node, String field) {
         JsonNode f = node.get(field);
-        return (f != null && !f.isNull()) ? f.asText() : null;
+        return (f != null && !f.isNull()) ? f.asString() : null;
     }
 
     private Instant instantField(JsonNode node, String field) {
@@ -411,7 +411,7 @@ public class SchedulerController {
         }
         FlexibleTimeWindow ftw = new FlexibleTimeWindow();
         if (node.has("Mode")) {
-            ftw.setMode(node.get("Mode").asText());
+            ftw.setMode(node.get("Mode").asString());
         }
         if (node.has("MaximumWindowInMinutes") && !node.get("MaximumWindowInMinutes").isNull()) {
             ftw.setMaximumWindowInMinutes(node.get("MaximumWindowInMinutes").asInt());
@@ -425,13 +425,13 @@ public class SchedulerController {
         }
         Target target = new Target();
         if (node.has("Arn")) {
-            target.setArn(node.get("Arn").asText());
+            target.setArn(node.get("Arn").asString());
         }
         if (node.has("RoleArn")) {
-            target.setRoleArn(node.get("RoleArn").asText());
+            target.setRoleArn(node.get("RoleArn").asString());
         }
         if (node.has("Input") && !node.get("Input").isNull()) {
-            target.setInput(node.get("Input").asText());
+            target.setInput(node.get("Input").asString());
         }
         if (node.has("RetryPolicy") && !node.get("RetryPolicy").isNull()) {
             JsonNode rpNode = node.get("RetryPolicy");
@@ -448,7 +448,7 @@ public class SchedulerController {
             JsonNode dlcNode = node.get("DeadLetterConfig");
             DeadLetterConfig dlc = new DeadLetterConfig();
             if (dlcNode.has("Arn") && !dlcNode.get("Arn").isNull()) {
-                dlc.setArn(dlcNode.get("Arn").asText());
+                dlc.setArn(dlcNode.get("Arn").asString());
             }
             target.setDeadLetterConfig(dlc);
         }
@@ -456,7 +456,7 @@ public class SchedulerController {
             JsonNode spNode = node.get("SqsParameters");
             SqsParameters sp = new SqsParameters();
             if (spNode.has("MessageGroupId") && !spNode.get("MessageGroupId").isNull()) {
-                sp.setMessageGroupId(spNode.get("MessageGroupId").asText());
+                sp.setMessageGroupId(spNode.get("MessageGroupId").asString());
             }
             target.setSqsParameters(sp);
         }
@@ -469,16 +469,16 @@ public class SchedulerController {
             if (
                 ebNode.has("DetailType") &&
                 !ebNode.get("DetailType").isNull() &&
-                !ebNode.get("DetailType").asText().isBlank()
+                !ebNode.get("DetailType").asString().isBlank()
             ) {
-                ebp.setDetailType(ebNode.get("DetailType").asText());
+                ebp.setDetailType(ebNode.get("DetailType").asString());
             }
             if (
                 ebNode.has("Source") &&
                 !ebNode.get("Source").isNull() &&
-                !ebNode.get("Source").asText().isBlank()
+                !ebNode.get("Source").asString().isBlank()
             ) {
-                ebp.setSource(ebNode.get("Source").asText());
+                ebp.setSource(ebNode.get("Source").asString());
             }
             if (ebp.getDetailType() == null || ebp.getSource() == null) {
                  throw new AwsException("ValidationException",
@@ -516,13 +516,13 @@ public class SchedulerController {
             ecs.setEnableExecuteCommand(node.get("EnableExecuteCommand").asBoolean());
         }
         if (node.has("Group") && !node.get("Group").isNull()) {
-            ecs.setGroup(node.get("Group").asText());
+            ecs.setGroup(node.get("Group").asString());
         }
         if (node.has("TaskDefinitionArn") && !node.get("TaskDefinitionArn").isNull()) {
-            ecs.setTaskDefinitionArn(node.get("TaskDefinitionArn").asText());
+            ecs.setTaskDefinitionArn(node.get("TaskDefinitionArn").asString());
         }
         if (node.has("LaunchType") && !node.get("LaunchType").isNull()) {
-            ecs.setLaunchType(node.get("LaunchType").asText());
+            ecs.setLaunchType(node.get("LaunchType").asString());
         }
         if (node.has("PlacementConstraints") && !node.get("PlacementConstraints").isNull()) {
             ecs.setPlacementConstraints(mapList("PlacementConstraints", node.get("PlacementConstraints")));
@@ -534,13 +534,13 @@ public class SchedulerController {
             ecs.setTaskCount(node.get("TaskCount").asInt());
         }
         if (node.has("PlatformVersion") && !node.get("PlatformVersion").isNull()) {
-            ecs.setPlatformVersion(node.get("PlatformVersion").asText());
+            ecs.setPlatformVersion(node.get("PlatformVersion").asString());
         }
         if (node.has("PropagateTags") && !node.get("PropagateTags").isNull()) {
-            ecs.setPropagateTags(node.get("PropagateTags").asText());
+            ecs.setPropagateTags(node.get("PropagateTags").asString());
         }
         if (node.has("ReferenceId") && !node.get("ReferenceId").isNull()) {
-            ecs.setReferenceId(node.get("ReferenceId").asText());
+            ecs.setReferenceId(node.get("ReferenceId").asString());
         }
         if (node.has("Tags") && !node.get("Tags").isNull()) {
             ecs.setTags(mapList("Tags", node.get("Tags")));
@@ -579,7 +579,7 @@ public class SchedulerController {
             throw malformedList(field, "strings");
         }
         for (JsonNode element : node) {
-            if (!element.isTextual()) {
+            if (!element.isString()) {
                 throw malformedList(field, "strings");
             }
         }
@@ -613,7 +613,7 @@ public class SchedulerController {
             vpc.setSecurityGroups(stringList("SecurityGroups", node.get("SecurityGroups")));
         }
         if (node.has("AssignPublicIp") && !node.get("AssignPublicIp").isNull()) {
-            vpc.setAssignPublicIp(node.get("AssignPublicIp").asText());
+            vpc.setAssignPublicIp(node.get("AssignPublicIp").asString());
         }
         return vpc;
     }
@@ -688,7 +688,7 @@ public class SchedulerController {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, String> parseTags(String body) throws JsonProcessingException {
+    private Map<String, String> parseTags(String body) {
         if (body == null || body.isBlank()) {
             return Map.of();
         }

@@ -1,7 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -61,7 +61,7 @@ class EventBridgeRedshiftTargetAuthorizationTest {
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
                 null, null, null, null, null, null, redshiftDataService, authorizer, serviceRegistry, resolver,
-                new ObjectMapper(), config);
+                new JsonMapper(), config);
     }
 
     @Test

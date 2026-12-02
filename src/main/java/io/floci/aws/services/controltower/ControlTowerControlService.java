@@ -1,7 +1,5 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.UuidShapes;
@@ -10,6 +8,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.controltower.model.EnabledControl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -214,15 +214,15 @@ public class ControlTowerControlService {
 
     private static String requireArn(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || !value.isTextual()) throw validation(field + " must be a string.");
-        return requireArnValue(value.textValue(), field);
+        if (value == null || !value.isString()) throw validation(field + " must be a string.");
+        return requireArnValue(value.stringValue(), field);
     }
 
     private static String optionalArn(JsonNode request, String field) {
         JsonNode value = request.get(field);
         if (value == null || value.isNull()) return null;
-        if (!value.isTextual()) throw validation(field + " must be a string.");
-        return requireArnValue(value.textValue(), field);
+        if (!value.isString()) throw validation(field + " must be a string.");
+        return requireArnValue(value.stringValue(), field);
     }
 
     private static String requireArnValue(String value, String field) {
@@ -239,7 +239,7 @@ public class ControlTowerControlService {
         }
         if (!parameters.isArray()) throw validation("parameters must be an array.");
         for (JsonNode parameter : parameters) {
-            if (!parameter.isObject() || !parameter.path("key").isTextual() || parameter.path("key").asText().isBlank()
+            if (!parameter.isObject() || !parameter.path("key").isString() || parameter.path("key").asString().isBlank()
                     || !parameter.has("value")) {
                 throw validation("each parameter must contain a non-empty key and value.");
             }
@@ -252,8 +252,8 @@ public class ControlTowerControlService {
         if (!node.isArray() || node.size() == 0) throw validation("filter values must be non-empty arrays.");
         Set<String> result = new HashSet<>();
         for (JsonNode item : node) {
-            if (!item.isTextual() || item.asText().isBlank()) throw validation("filter values must be strings.");
-            result.add(item.asText());
+            if (!item.isString() || item.asString().isBlank()) throw validation("filter values must be strings.");
+            result.add(item.asString());
         }
         return result;
     }
@@ -268,9 +268,9 @@ public class ControlTowerControlService {
     private static int nextToken(JsonNode request) {
         JsonNode value = request.get("nextToken");
         if (value == null || value.isNull()) return 0;
-        if (!value.isTextual() || value.asText().isBlank()) throw validation("nextToken must be a non-empty string.");
+        if (!value.isString() || value.asString().isBlank()) throw validation("nextToken must be a non-empty string.");
         try {
-            int offset = Integer.parseInt(value.asText());
+            int offset = Integer.parseInt(value.asString());
             if (offset < 0) {
                 throw validation("nextToken is invalid.");
             }

@@ -1,10 +1,5 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
@@ -15,6 +10,11 @@ import io.floci.aws.services.marketplace.model.MarketplaceChangeSetRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -135,7 +135,7 @@ public class MarketplaceService implements Resettable {
         if (name != null && !CHANGE_SET_NAME.matcher(name).matches()) {
             throw validation("ChangeSetName is invalid.");
         }
-        String intent = request.path("Intent").asText("APPLY");
+        String intent = request.path("Intent").asString("APPLY");
         if (!Set.of("APPLY", "VALIDATE").contains(intent)) {
             throw validation("Intent must be APPLY or VALIDATE.");
         }
@@ -144,7 +144,7 @@ public class MarketplaceService implements Resettable {
         MarketplaceChangeSetRequest retry = new MarketplaceChangeSetRequest(token, idempotencyPayload);
         if (token != null) {
             for (JsonNode existing : changeSets.scan(key -> true)) {
-                if (!token.equals(existing.path("ClientRequestToken").asText(null))) {
+                if (!token.equals(existing.path("ClientRequestToken").asString(null))) {
                     continue;
                 }
                 if (!retry.matches(existing.path("_IdempotencyRequest"))) {
@@ -185,7 +185,7 @@ public class MarketplaceService implements Resettable {
         requireCatalog(catalog);
         ObjectNode cs = changeSet(id);
         ensureStoredRegion(cs, region);
-        String status = cs.path("Status").asText();
+        String status = cs.path("Status").asString();
         if (!"PREPARING".equals(status) && !"APPLYING".equals(status)) {
             throw new AwsException("ResourceInUseException",
                     "Change set cannot be cancelled in status " + status + ".", 423);
@@ -201,7 +201,7 @@ public class MarketplaceService implements Resettable {
         requireCatalog(catalog);
         ObjectNode cs = changeSet(id);
         ensureStoredRegion(cs, region);
-        if ("PREPARING".equals(cs.path("Status").asText())) {
+        if ("PREPARING".equals(cs.path("Status").asString())) {
             applyChangeSet(cs);
             changeSets.put(id, cs);
         }
@@ -213,7 +213,7 @@ public class MarketplaceService implements Resettable {
         requireCatalog(text(request, "Catalog", true));
         completePending();
         List<JsonNode> all = new ArrayList<>(changeSets.scan(key -> true));
-        all.removeIf(cs -> !region.equals(cs.path("_Region").asText(REGION)));
+        all.removeIf(cs -> !region.equals(cs.path("_Region").asString(REGION)));
         all.removeIf(cs -> !matchesChangeSetFilters(cs, request.get("FilterList")));
         sortChangeSets(all, request.get("Sort"));
         return page("ChangeSetSummaryList", all.stream().map(this::changeSummary).toList(), request, 20, 1, 20);
@@ -231,7 +231,7 @@ public class MarketplaceService implements Resettable {
         validateRegion(region);
         requireCatalog(text(request, "Catalog", true));
         String type = text(request, "EntityType", true);
-        String ownership = request.path("OwnershipType").asText("SELF");
+        String ownership = request.path("OwnershipType").asString("SELF");
         if (!Set.of("SELF", "SHARED").contains(ownership)) {
             throw validation("OwnershipType must be SELF or SHARED.");
         }
@@ -246,7 +246,7 @@ public class MarketplaceService implements Resettable {
             throw validation("EntityTypeSort is not supported by this local catalog implementation.");
         }
         List<JsonNode> list = new ArrayList<>(entities.scan(key -> true));
-        list.removeIf(entity -> !type.equals(baseEntityType(entity.path("EntityType").asText())));
+        list.removeIf(entity -> !type.equals(baseEntityType(entity.path("EntityType").asString())));
         list.removeIf(entity -> !matchesEntityFilters(entity, request.get("FilterList")));
         sortEntities(list, request.get("Sort"));
         return page("EntitySummaryList", list.stream().map(this::entitySummary).toList(), request, 20, 1, 50);
@@ -269,7 +269,7 @@ public class MarketplaceService implements Resettable {
         ArrayNode incoming = requireArray(request, "Tags");
         Map<String, String> merged = new LinkedHashMap<>();
         tags.get(arn).ifPresent(old -> old.forEach(tag ->
-                merged.put(tag.path("Key").asText(), tag.path("Value").asText())));
+                merged.put(tag.path("Key").asString(), tag.path("Value").asString())));
         for (JsonNode tag : incoming) {
             merged.put(text(tag, "Key", true), text(tag, "Value", true));
         }
@@ -288,10 +288,10 @@ public class MarketplaceService implements Resettable {
         ensureResource(arn);
         ArrayNode keys = requireArray(request, "TagKeys");
         Set<String> remove = new HashSet<>();
-        keys.forEach(key -> remove.add(key.asText()));
+        keys.forEach(key -> remove.add(key.asString()));
         ArrayNode out = mapper.createArrayNode();
         tags.get(arn).ifPresent(old -> old.forEach(tag -> {
-            if (!remove.contains(tag.path("Key").asText())) {
+            if (!remove.contains(tag.path("Key").asString())) {
                 out.add(tag.deepCopy());
             }
         }));
@@ -320,7 +320,7 @@ public class MarketplaceService implements Resettable {
         }
         ensureResource(arn);
         JsonNode policy = resourcePolicies.get(arn).orElseThrow(() -> notFound("Resource policy", arn));
-        return mapper.createObjectNode().put("Policy", policy.asText());
+        return mapper.createObjectNode().put("Policy", policy.asString());
     }
 
     public ObjectNode deleteResourcePolicy(String arn, String region) {
@@ -342,7 +342,7 @@ public class MarketplaceService implements Resettable {
         List<JsonNode> list = new ArrayList<>(assessments.scan(key -> true));
         String frameworkId = text(request, "FrameworkId", false);
         if (frameworkId != null) {
-            list.removeIf(value -> !frameworkId.equals(value.path("FrameworkId").asText()));
+            list.removeIf(value -> !frameworkId.equals(value.path("FrameworkId").asString()));
         }
         JsonNode target = request.get("AssessmentTargetFilter");
         if (target != null && !target.isNull()) {
@@ -355,10 +355,10 @@ public class MarketplaceService implements Resettable {
                 throw validation("AssessmentTargetFilter can specify only one target.");
             }
             if (entityId != null) {
-                list.removeIf(value -> !entityId.equals(value.path("EntityId").asText()));
+                list.removeIf(value -> !entityId.equals(value.path("EntityId").asString()));
             }
             if (changeSetId != null) {
-                list.removeIf(value -> !changeSetId.equals(value.path("ChangeSetId").asText()));
+                list.removeIf(value -> !changeSetId.equals(value.path("ChangeSetId").asString()));
             }
         }
         if (request.hasNonNull("FrameworkFilters")) {
@@ -367,7 +367,7 @@ public class MarketplaceService implements Resettable {
                 throw validation("FrameworkFilters must contain exactly one framework filter.");
             }
         }
-        list.sort(Comparator.comparing(value -> value.path("CreatedAt").asText(), Comparator.reverseOrder()));
+        list.sort(Comparator.comparing(value -> value.path("CreatedAt").asString(), Comparator.reverseOrder()));
         return page("AssessmentSummaryList", list.stream().map(this::assessmentSummary).toList(), request, 20, 1, 100);
     }
 
@@ -427,8 +427,8 @@ public class MarketplaceService implements Resettable {
     private void validateNoDuplicateChanges(ArrayNode changes) {
         Set<String> seen = new HashSet<>();
         for (JsonNode change : changes) {
-            String key = change.path("ChangeType").asText() + "|"
-                    + change.path("Entity").path("Identifier").asText();
+            String key = change.path("ChangeType").asString() + "|"
+                    + change.path("Entity").path("Identifier").asString();
             if (!seen.add(key)) {
                 throw validation("A change set cannot contain the same change type for the same entity more than once.");
             }
@@ -437,12 +437,12 @@ public class MarketplaceService implements Resettable {
 
     private void applyChangeSet(ObjectNode changeSet) {
         changeSet.put("Status", "APPLYING");
-        if (!"VALIDATE".equals(changeSet.path("Intent").asText())) {
+        if (!"VALIDATE".equals(changeSet.path("Intent").asString())) {
             for (JsonNode change : changeSet.path("ChangeSet")) {
-                String changeType = change.path("ChangeType").asText();
+                String changeType = change.path("ChangeType").asString();
                 JsonNode reference = change.path("Entity");
-                String type = reference.path("Type").asText();
-                String id = reference.path("Identifier").asText();
+                String type = reference.path("Type").asString();
+                String id = reference.path("Identifier").asString();
                 if (changeType.toLowerCase(Locale.ROOT).startsWith("delete")) {
                     entities.delete(id);
                     continue;
@@ -454,7 +454,7 @@ public class MarketplaceService implements Resettable {
                 entity.put("EntityType", type);
                 entity.put("EntityIdentifier", id);
                 entity.put("EntityId", id);
-                entity.put("EntityArn", arn(changeSet.path("_Region").asText(REGION),
+                entity.put("EntityArn", arn(changeSet.path("_Region").asString(REGION),
                         "AWSMarketplace/" + arnEntityType(type) + "/" + id));
                 entity.put("LastModifiedDate", Instant.now().toString());
                 JsonNode details = change.get("DetailsDocument");
@@ -463,10 +463,10 @@ public class MarketplaceService implements Resettable {
                 }
                 JsonNode legacy = change.get("Details");
                 if (legacy != null && !legacy.isNull()) {
-                    entity.put("Details", legacy.asText());
+                    entity.put("Details", legacy.asString());
                     if (!entity.has("DetailsDocument")) {
                         try {
-                            entity.set("DetailsDocument", mapper.readTree(legacy.asText()));
+                            entity.set("DetailsDocument", mapper.readTree(legacy.asString()));
                         } catch (Exception parseError) {
                             LOG.debug("Legacy Marketplace Details is not JSON; preserving it as an opaque string.",
                                     parseError);
@@ -484,8 +484,8 @@ public class MarketplaceService implements Resettable {
         for (String key : changeSets.keys()) {
             JsonNode node = changeSets.get(key).orElse(null);
             if (node instanceof ObjectNode objectNode
-                    && REGION.equals(objectNode.path("_Region").asText(REGION))
-                    && "PREPARING".equals(objectNode.path("Status").asText())) {
+                    && REGION.equals(objectNode.path("_Region").asString(REGION))
+                    && "PREPARING".equals(objectNode.path("Status").asString())) {
                 applyChangeSet(objectNode);
                 changeSets.put(key, objectNode);
             }
@@ -504,13 +504,13 @@ public class MarketplaceService implements Resettable {
                 throw validation("Filter ValueList must contain between 1 and 10 values.");
             }
             boolean match = switch (name) {
-                case "ChangeSetName" -> contains(values, changeSet.path("ChangeSetName").asText());
-                case "Status" -> contains(values, changeSet.path("Status").asText());
+                case "ChangeSetName" -> contains(values, changeSet.path("ChangeSetName").asString());
+                case "Status" -> contains(values, changeSet.path("Status").asString());
                 case "EntityId" -> anyChangeEntityMatches(changeSet, values);
-                case "BeforeStartTime" -> compareTime(changeSet.path("StartTime").asText(null), values, true);
-                case "AfterStartTime" -> compareTime(changeSet.path("StartTime").asText(null), values, false);
-                case "BeforeEndTime" -> compareTime(changeSet.path("EndTime").asText(null), values, true);
-                case "AfterEndTime" -> compareTime(changeSet.path("EndTime").asText(null), values, false);
+                case "BeforeStartTime" -> compareTime(changeSet.path("StartTime").asString(null), values, true);
+                case "AfterStartTime" -> compareTime(changeSet.path("StartTime").asString(null), values, false);
+                case "BeforeEndTime" -> compareTime(changeSet.path("EndTime").asString(null), values, true);
+                case "AfterEndTime" -> compareTime(changeSet.path("EndTime").asString(null), values, false);
                 case "Scope" -> !contains(values, "SharedWithMe");
                 default -> throw validation("Unsupported ListChangeSets filter: " + name + ".");
             };
@@ -541,7 +541,7 @@ public class MarketplaceService implements Resettable {
             if (!"EntityId".equals(name)) {
                 throw validation("Unsupported ListEntities filter: " + name + ".");
             }
-            if (!contains(values, entity.path("EntityId").asText())) {
+            if (!contains(values, entity.path("EntityId").asString())) {
                 return false;
             }
         }
@@ -559,9 +559,9 @@ public class MarketplaceService implements Resettable {
             return false;
         }
         for (JsonNode filter : filters) {
-            if ("Scope".equals(filter.path("Name").asText())) {
+            if ("Scope".equals(filter.path("Name").asString())) {
                 for (JsonNode value : filter.path("ValueList")) {
-                    if ("SharedWithMe".equals(value.asText())) {
+                    if ("SharedWithMe".equals(value.asString())) {
                         return true;
                     }
                 }
@@ -571,24 +571,24 @@ public class MarketplaceService implements Resettable {
     }
 
     private void sortChangeSets(List<JsonNode> values, JsonNode sort) {
-        String sortBy = sort == null || sort.isNull() ? "StartTime" : sort.path("SortBy").asText("StartTime");
+        String sortBy = sort == null || sort.isNull() ? "StartTime" : sort.path("SortBy").asString("StartTime");
         if (!Set.of("StartTime", "EndTime").contains(sortBy)) {
             throw validation("ListChangeSets SortBy must be StartTime or EndTime.");
         }
-        boolean ascending = sort != null && "ASCENDING".equals(sort.path("SortOrder").asText());
+        boolean ascending = sort != null && "ASCENDING".equals(sort.path("SortOrder").asString());
         validateSortOrder(sort);
-        Comparator<JsonNode> comparator = Comparator.comparing(value -> value.path(sortBy).asText(""));
+        Comparator<JsonNode> comparator = Comparator.comparing(value -> value.path(sortBy).asString(""));
         values.sort(ascending ? comparator : comparator.reversed());
     }
 
     private void sortEntities(List<JsonNode> values, JsonNode sort) {
-        String sortBy = sort == null || sort.isNull() ? "LastModifiedDate" : sort.path("SortBy").asText("LastModifiedDate");
+        String sortBy = sort == null || sort.isNull() ? "LastModifiedDate" : sort.path("SortBy").asString("LastModifiedDate");
         if (!Set.of("LastModifiedDate", "EntityId").contains(sortBy)) {
             throw validation("ListEntities SortBy must be LastModifiedDate or EntityId.");
         }
-        boolean ascending = sort != null && "ASCENDING".equals(sort.path("SortOrder").asText());
+        boolean ascending = sort != null && "ASCENDING".equals(sort.path("SortOrder").asString());
         validateSortOrder(sort);
-        Comparator<JsonNode> comparator = Comparator.comparing(value -> value.path(sortBy).asText(""));
+        Comparator<JsonNode> comparator = Comparator.comparing(value -> value.path(sortBy).asString(""));
         values.sort(ascending ? comparator : comparator.reversed());
     }
 
@@ -596,7 +596,7 @@ public class MarketplaceService implements Resettable {
         if (sort == null || sort.isNull() || !sort.hasNonNull("SortOrder")) {
             return;
         }
-        String order = sort.path("SortOrder").asText();
+        String order = sort.path("SortOrder").asString();
         if (!Set.of("ASCENDING", "DESCENDING").contains(order)) {
             throw validation("SortOrder must be ASCENDING or DESCENDING.");
         }
@@ -604,7 +604,7 @@ public class MarketplaceService implements Resettable {
 
     private static boolean anyChangeEntityMatches(JsonNode changeSet, ArrayNode values) {
         for (JsonNode change : changeSet.path("ChangeSet")) {
-            if (contains(values, change.path("Entity").path("Identifier").asText())) {
+            if (contains(values, change.path("Entity").path("Identifier").asString())) {
                 return true;
             }
         }
@@ -613,7 +613,7 @@ public class MarketplaceService implements Resettable {
 
     private static boolean contains(ArrayNode values, String actual) {
         for (JsonNode value : values) {
-            if (value.isTextual() && value.asText().equals(actual)) {
+            if (value.isString() && value.asString().equals(actual)) {
                 return true;
             }
         }
@@ -632,7 +632,7 @@ public class MarketplaceService implements Resettable {
         }
         for (JsonNode value : values) {
             try {
-                Instant boundary = Instant.parse(value.asText());
+                Instant boundary = Instant.parse(value.asString());
                 if (before ? actual.isBefore(boundary) : actual.isAfter(boundary)) {
                     return true;
                 }
@@ -651,8 +651,8 @@ public class MarketplaceService implements Resettable {
 
     private ObjectNode ids(JsonNode changeSet) {
         return mapper.createObjectNode()
-                .put("ChangeSetId", changeSet.path("ChangeSetId").asText())
-                .put("ChangeSetArn", changeSet.path("ChangeSetArn").asText());
+                .put("ChangeSetId", changeSet.path("ChangeSetId").asString())
+                .put("ChangeSetArn", changeSet.path("ChangeSetArn").asString());
     }
 
     private ObjectNode changeSet(String id) {
@@ -675,7 +675,7 @@ public class MarketplaceService implements Resettable {
         }
         ArrayNode entityIds = out.putArray("EntityIdList");
         Set<String> unique = new LinkedHashSet<>();
-        changeSet.path("ChangeSet").forEach(change -> unique.add(change.path("Entity").path("Identifier").asText()));
+        changeSet.path("ChangeSet").forEach(change -> unique.add(change.path("Entity").path("Identifier").asString()));
         unique.forEach(entityIds::add);
         return out;
     }
@@ -683,21 +683,21 @@ public class MarketplaceService implements Resettable {
     private JsonNode entitySummary(JsonNode entity) {
         ObjectNode out = mapper.createObjectNode();
         out.put("Name", entityName(entity));
-        out.put("EntityType", baseEntityType(entity.path("EntityType").asText()));
-        out.put("EntityId", entity.path("EntityId").asText());
-        out.put("EntityArn", entity.path("EntityArn").asText());
-        out.put("LastModifiedDate", entity.path("LastModifiedDate").asText());
+        out.put("EntityType", baseEntityType(entity.path("EntityType").asString()));
+        out.put("EntityId", entity.path("EntityId").asString());
+        out.put("EntityArn", entity.path("EntityArn").asString());
+        out.put("LastModifiedDate", entity.path("LastModifiedDate").asString());
         return out;
     }
 
     private static String entityName(JsonNode entity) {
         JsonNode details = entity.path("DetailsDocument");
         for (String field : List.of("ProductTitle", "OfferName", "OfferSetName", "Name", "Title")) {
-            if (details.hasNonNull(field) && !details.path(field).asText().isBlank()) {
-                return details.path(field).asText();
+            if (details.hasNonNull(field) && !details.path(field).asString().isBlank()) {
+                return details.path(field).asString();
             }
         }
-        return entity.path("EntityIdentifier").asText();
+        return entity.path("EntityIdentifier").asString();
     }
 
     private JsonNode assessmentSummary(JsonNode assessment) {
@@ -717,7 +717,7 @@ public class MarketplaceService implements Resettable {
         if (size < min || size > max) {
             throw validation("MaxResults is out of range.");
         }
-        int offset = decodeToken(request.path("NextToken").asText(null));
+        int offset = decodeToken(request.path("NextToken").asString(null));
         if (offset > values.size()) {
             throw validation("NextToken is invalid.");
         }
@@ -752,9 +752,9 @@ public class MarketplaceService implements Resettable {
 
     private void ensureResource(String arn) {
         boolean exists = entities.scan(key -> true).stream()
-                .anyMatch(entity -> arn.equals(entity.path("EntityArn").asText()))
+                .anyMatch(entity -> arn.equals(entity.path("EntityArn").asString()))
                 || changeSets.scan(key -> true).stream()
-                .anyMatch(changeSet -> arn.equals(changeSet.path("ChangeSetArn").asText()));
+                .anyMatch(changeSet -> arn.equals(changeSet.path("ChangeSetArn").asString()));
         if (!exists) {
             throw notFound("Resource", arn);
         }
@@ -770,13 +770,13 @@ public class MarketplaceService implements Resettable {
 
     private static String text(JsonNode node, String field, boolean required) {
         JsonNode value = node == null ? null : node.get(field);
-        if (value == null || value.isNull() || !value.isTextual() || value.asText().isBlank()) {
+        if (value == null || value.isNull() || !value.isString() || value.asString().isBlank()) {
             if (required) {
                 throw validation(field + " is required.");
             }
             return null;
         }
-        return value.asText();
+        return value.asString();
     }
 
     private static void requireCatalog(String catalog) {
@@ -795,8 +795,8 @@ public class MarketplaceService implements Resettable {
     }
 
     private static void ensureStoredRegion(JsonNode changeSet, String region) {
-        if (!region.equals(changeSet.path("_Region").asText(REGION))) {
-            throw notFound("Change set", changeSet.path("ChangeSetId").asText());
+        if (!region.equals(changeSet.path("_Region").asString(REGION))) {
+            throw notFound("Change set", changeSet.path("ChangeSetId").asString());
         }
     }
 

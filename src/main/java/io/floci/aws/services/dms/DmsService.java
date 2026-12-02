@@ -1,12 +1,5 @@
 package io.floci.aws.services.dms;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -23,6 +16,14 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -55,7 +56,7 @@ public class DmsService implements Resettable {
     private static final int RESOURCE_IDENTIFIER_ARN_MAX = 31;
     private static final String RESOURCE_ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
     private static final String TASK_RUNNING = "running";
 
     /** Members of {@code Endpoint} that are strings on both CreateEndpoint and ModifyEndpoint. */
@@ -433,7 +434,7 @@ public class DmsService implements Resettable {
     private boolean subnetGroupInUse(String region, String identifier) {
         return regionScan(instances, region).stream()
                 .anyMatch(instance -> identifier.equals(instance.getAttributes()
-                        .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asText(null)));
+                        .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asString(null)));
     }
 
     public List<ResourceTag> listTagsForResource(JsonNode request, String region) {
@@ -483,9 +484,9 @@ public class DmsService implements Resettable {
         return kind.store().keysIncludingLegacyForAccount(account, key -> key.startsWith(region + "::")).stream()
                 .map(key -> AccountAwareStorageBackend.readInAccount(kind.store(), account, key))
                 .flatMap(Optional::stream)
-                .filter(resource -> value.equals(resource.getAttributes().path(kind.arnMember()).asText(null))
-                        || identifier.equals(resource.getAttributes().path(kind.idMember()).asText(null)))
-                .map(resource -> resource.getAttributes().path(kind.arnMember()).asText(null))
+                .filter(resource -> value.equals(resource.getAttributes().path(kind.arnMember()).asString(null))
+                        || identifier.equals(resource.getAttributes().path(kind.idMember()).asString(null)))
+                .map(resource -> resource.getAttributes().path(kind.arnMember()).asString(null))
                 .filter(Objects::nonNull)
                 .findFirst();
     }
@@ -745,7 +746,7 @@ public class DmsService implements Resettable {
         putText(attributes, request, "PreferredMaintenanceWindow");
         putText(attributes, request, "EngineVersion");
         putText(attributes, request, "NetworkType");
-        String instanceClass = attributes.path("ReplicationInstanceClass").asText();
+        String instanceClass = attributes.path("ReplicationInstanceClass").asString();
         if (!instanceClass.startsWith("dms.")) {
             throw invalidParameter("Invalid ReplicationInstanceClass " + instanceClass + ".");
         }
@@ -806,7 +807,7 @@ public class DmsService implements Resettable {
             if (JSON.readTree(value) instanceof ObjectNode) {
                 return;
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             // reported below
         }
         throw invalidParameter(member + " must be a JSON object.");
@@ -827,7 +828,7 @@ public class DmsService implements Resettable {
     }
 
     private static String member(DmsResource resource, String name) {
-        return resource.getAttributes().path(name).asText(null);
+        return resource.getAttributes().path(name).asString(null);
     }
 
     private static String arnOf(Kind kind, DmsResource resource) {
@@ -1061,10 +1062,10 @@ public class DmsService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw serialization(field + " must be a string.");
         }
-        return node.textValue();
+        return node.stringValue();
     }
 
     private static List<String> stringList(JsonNode array, String field) {
@@ -1073,10 +1074,10 @@ public class DmsService implements Resettable {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode element : array) {
-            if (!element.isTextual()) {
+            if (!element.isString()) {
                 throw serialization(field + " must be a list of strings.");
             }
-            values.add(element.textValue());
+            values.add(element.stringValue());
         }
         return values;
     }

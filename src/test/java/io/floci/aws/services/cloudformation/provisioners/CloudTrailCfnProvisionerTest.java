@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -13,6 +11,9 @@ import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -35,7 +36,7 @@ class CloudTrailCfnProvisionerTest {
 
     private final CloudTrailService trailService = mock(CloudTrailService.class);
     private final CloudTrailCfnProvisioner provisioner = new CloudTrailCfnProvisioner(trailService);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
 
     @Test
     void createsTrailAppliesBasicSelectorsAndStartsLoggingWhenRequested() {
@@ -185,7 +186,7 @@ class CloudTrailCfnProvisionerTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory("111122223333"));
         return new CloudTrailService(storageFactory, new RegionResolver("us-east-1", "111122223333"),
-                mock(IamService.class), new ObjectMapper());
+                mock(IamService.class), new JsonMapper());
     }
 
     private StackResource deployTrail(CloudTrailService real, String properties) throws Exception {

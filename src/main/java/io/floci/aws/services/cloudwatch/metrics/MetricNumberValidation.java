@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
 
 /** Numeric validation shared by the JSON and Query metric publication protocols. */
 final class MetricNumberValidation {

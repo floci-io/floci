@@ -1,9 +1,5 @@
 package io.floci.aws.services.servicequotas;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ServiceQuotasStartupValidator;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -13,6 +9,10 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -287,8 +287,8 @@ public class ServiceQuotasService {
         }
         List<ObjectNode> matching = new ArrayList<>();
         for (ObjectNode requested : requestedQuotaStore.scan(key -> key.startsWith(region + "/"))) {
-            if (serviceCode.equals(requested.path("ServiceCode").asText())
-                    && quotaCode.equals(requested.path("QuotaCode").asText())) {
+            if (serviceCode.equals(requested.path("ServiceCode").asString())
+                    && quotaCode.equals(requested.path("QuotaCode").asString())) {
                 matching.add(requested);
             }
         }
@@ -377,9 +377,9 @@ public class ServiceQuotasService {
                                   ObjectNode requestedQuota) {
         synchronized (openRequestLock) {
             boolean hasOpen = requestedQuotaStore.scan(key -> key.startsWith(region + "/")).stream()
-                    .anyMatch(r -> serviceCode.equals(r.path("ServiceCode").asText())
-                            && quotaCode.equals(r.path("QuotaCode").asText())
-                            && "PENDING".equals(r.path("Status").asText()));
+                    .anyMatch(r -> serviceCode.equals(r.path("ServiceCode").asString())
+                            && quotaCode.equals(r.path("QuotaCode").asString())
+                            && "PENDING".equals(r.path("Status").asString()));
             if (hasOpen) {
                 throw new AwsException("ResourceAlreadyExistsException",
                         "Only one open service quota increase request is allowed per quota.", 400);

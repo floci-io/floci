@@ -1,9 +1,5 @@
 package io.floci.aws.services.macie2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.RegionResolver;
@@ -23,6 +19,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -55,7 +55,7 @@ public class MacieController {
     @POST @Path("/admin")
     public Response enableOrganizationAdminAccount(@Context HttpHeaders headers, String body) {
         macieService.enableOrganizationAdminAccount(
-                region(headers), readTree(body).path("adminAccountId").asText(null));
+                region(headers), readTree(body).path("adminAccountId").asString(null));
         return empty();
     }
 
@@ -91,14 +91,14 @@ public class MacieController {
                 throw new AwsException(
                         "ValidationException", "tags must be an object.", 400);
             }
-            tagsNode.fields().forEachRemaining(entry -> tags.put(
-                    entry.getKey(), entry.getValue().isTextual() ? entry.getValue().asText() : null));
+            tagsNode.properties().iterator().forEachRemaining(entry -> tags.put(
+                    entry.getKey(), entry.getValue().isString() ? entry.getValue().asString() : null));
         }
         MacieMember member = macieService.createMember(
                 region,
                 regionResolver.getAccountId(),
-                account.path("accountId").asText(null),
-                account.path("email").asText(null),
+                account.path("accountId").asString(null),
+                account.path("email").asString(null),
                 tags);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("arn", member.arn());

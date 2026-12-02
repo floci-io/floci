@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -9,6 +8,7 @@ import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -328,7 +328,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         List<String> tokenDomains = new ArrayList<>();
         JsonNode tokens = props.path("TokenDomains");
         if (tokens.isArray()) {
-            tokens.forEach(token -> tokenDomains.add(token.asText()));
+            tokens.forEach(token -> tokenDomains.add(token.asString()));
         }
         acl.setTokenDomains(tokenDomains);
         acl.setTags(tags(props));
@@ -355,7 +355,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", IP_SET + " requires Addresses", 400);
         }
         List<String> addresses = new ArrayList<>();
-        node.forEach(address -> addresses.add(address.asText()));
+        node.forEach(address -> addresses.add(address.asString()));
         return addresses;
     }
 
@@ -421,7 +421,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private String raw(JsonNode node, String field) {
@@ -429,8 +429,8 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (value.isTextual()) {
-            return value.asText();
+        if (value.isString()) {
+            return value.asString();
         }
         return value.isEmpty() ? null : value.toString();
     }

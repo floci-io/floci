@@ -1,10 +1,5 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RequestContext;
@@ -14,6 +9,12 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.marketplace.model.AgreementProposalContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -144,7 +145,7 @@ public class MarketplaceAgreementService implements Resettable {
         }
         if (token != null) {
             for (JsonNode existing : agreementRequests.scan(key -> true)) {
-                if (!token.equals(existing.path("clientToken").asText(null))) {
+                if (!token.equals(existing.path("clientToken").asString(null))) {
                     continue;
                 }
                 if (!existing.path("_idempotencyRequest").equals(request)) {
@@ -176,7 +177,7 @@ public class MarketplaceAgreementService implements Resettable {
 
     private ObjectNode createAgreementRequestResponse(JsonNode record) {
         ObjectNode out = mapper.createObjectNode()
-                .put("agreementRequestId", record.path("agreementRequestId").asText());
+                .put("agreementRequestId", record.path("agreementRequestId").asString());
         ObjectNode charges = out.putObject("chargeSummary");
         charges.put("currencyCode", "USD");
         charges.put("newAgreementValue", "0");
@@ -188,11 +189,11 @@ public class MarketplaceAgreementService implements Resettable {
     private ObjectNode acceptAgreementRequest(JsonNode request) {
         String requestId = text(request, "agreementRequestId", true);
         ObjectNode agreementRequest = object(agreementRequests, requestId, "Agreement request");
-        if ("ACCEPTED".equals(agreementRequest.path("status").asText())) {
-            return mapper.createObjectNode().put("agreementId", agreementRequest.path("agreementId").asText());
+        if ("ACCEPTED".equals(agreementRequest.path("status").asString())) {
+            return mapper.createObjectNode().put("agreementId", agreementRequest.path("agreementId").asString());
         }
-        String source = agreementRequest.path("sourceAgreementIdentifier").asText(null);
-        String intent = agreementRequest.path("intent").asText();
+        String source = agreementRequest.path("sourceAgreementIdentifier").asString(null);
+        String intent = agreementRequest.path("intent").asString();
         String id = "AMEND".equals(intent) && source != null ? source : "agr-" + compactId();
         ObjectNode agreement = source == null
                 ? mapper.createObjectNode()
@@ -200,7 +201,7 @@ public class MarketplaceAgreementService implements Resettable {
                         .map(node -> (ObjectNode) node.deepCopy()).orElseGet(mapper::createObjectNode);
         double now = epoch();
         agreement.put("agreementId", id);
-        agreement.put("initialAgreementId", agreement.path("initialAgreementId").asText(id));
+        agreement.put("initialAgreementId", agreement.path("initialAgreementId").asString(id));
         agreement.put("agreementType", "PurchaseAgreement");
         agreement.put("status", "ACTIVE");
         agreement.put("acceptanceTime", now);
@@ -228,7 +229,7 @@ public class MarketplaceAgreementService implements Resettable {
 
     private ObjectNode proposalSummary(JsonNode agreementRequest) {
         AgreementProposalContext context = resolveProposalContext(
-                agreementRequest.path("agreementProposalIdentifier").asText(null));
+                agreementRequest.path("agreementProposalIdentifier").asString(null));
         ObjectNode proposal = mapper.createObjectNode();
         if (context.offerId() != null) {
             proposal.put("offerId", context.offerId());
@@ -247,19 +248,19 @@ public class MarketplaceAgreementService implements Resettable {
             return new AgreementProposalContext(null, null, List.of());
         }
         for (JsonNode entity : catalogEntities.scan(key -> true)) {
-            String entityType = entity.path("EntityType").asText();
+            String entityType = entity.path("EntityType").asString();
             if (!entityType.startsWith("Offer")) {
                 continue;
             }
             JsonNode details = entity.path("DetailsDocument");
-            if (!proposalIdentifier.equals(details.path("AgreementProposalId").asText(null))
-                    && !proposalIdentifier.equals(details.path("AgreementProposalIdentifier").asText(null))) {
+            if (!proposalIdentifier.equals(details.path("AgreementProposalId").asString(null))
+                    && !proposalIdentifier.equals(details.path("AgreementProposalIdentifier").asString(null))) {
                 continue;
             }
-            String offerId = entity.path("EntityId").asText(null);
-            String offerSetId = details.path("OfferSetId").asText(null);
-            String productId = details.path("ProductId").asText(null);
-            String productType = details.path("ProductType").asText("SaaSProduct");
+            String offerId = entity.path("EntityId").asString(null);
+            String offerSetId = details.path("OfferSetId").asString(null);
+            String productId = details.path("ProductId").asString(null);
+            String productType = details.path("ProductType").asString("SaaSProduct");
             List<AgreementProposalContext.ResourceReference> resources = productId == null
                     ? List.of()
                     : List.of(new AgreementProposalContext.ResourceReference(productId, productType));
@@ -307,8 +308,8 @@ public class MarketplaceAgreementService implements Resettable {
             }
         }
         JsonNode sort = request.path("sort");
-        String sortBy = sort.path("sortBy").asText("EndTime");
-        String sortOrder = sort.path("sortOrder").asText("DESCENDING");
+        String sortBy = sort.path("sortBy").asString("EndTime");
+        String sortOrder = sort.path("sortOrder").asString("DESCENDING");
         if (!SEARCH_SORTS.contains(sortBy)) {
             throw validation("Unsupported SearchAgreements sortBy value.");
         }
@@ -345,7 +346,7 @@ public class MarketplaceAgreementService implements Resettable {
             }
             boolean any = false;
             for (JsonNode value : values) {
-                if (matchesAgreementFilter(agreement, name, value.asText())) {
+                if (matchesAgreementFilter(agreement, name, value.asString())) {
                     any = true;
                     break;
                 }
@@ -359,11 +360,11 @@ public class MarketplaceAgreementService implements Resettable {
 
     private boolean matchesAgreementFilter(JsonNode agreement, String name, String wanted) {
         return switch (name) {
-            case "AgreementType" -> wanted.equals(agreement.path("agreementType").asText());
-            case "Status" -> wanted.equals(agreement.path("status").asText());
-            case "AcceptorAccountId" -> wanted.equals(agreement.path("acceptor").path("accountId").asText());
-            case "OfferId" -> wanted.equals(agreement.path("proposalSummary").path("offerId").asText());
-            case "OfferSetId" -> wanted.equals(agreement.path("proposalSummary").path("offerSetId").asText());
+            case "AgreementType" -> wanted.equals(agreement.path("agreementType").asString());
+            case "Status" -> wanted.equals(agreement.path("status").asString());
+            case "AcceptorAccountId" -> wanted.equals(agreement.path("acceptor").path("accountId").asString());
+            case "OfferId" -> wanted.equals(agreement.path("proposalSummary").path("offerId").asString());
+            case "OfferSetId" -> wanted.equals(agreement.path("proposalSummary").path("offerSetId").asString());
             case "ResourceIdentifier" -> resourceMatches(agreement, wanted, null);
             case "ResourceType" -> resourceMatches(agreement, null, wanted);
             case "PartyType" -> Set.of("Acceptor", "Proposer").contains(wanted);
@@ -373,9 +374,9 @@ public class MarketplaceAgreementService implements Resettable {
             case "AfterStartTime" -> agreement.path("startTime").asDouble() > timestampFilter(wanted);
             case "BeforeLastUpdateTime" -> agreement.path("lastUpdateTime").asDouble() < timestampFilter(wanted);
             case "AfterLastUpdateTime" -> agreement.path("lastUpdateTime").asDouble() > timestampFilter(wanted);
-            case "EndTimeBehaviorType" -> wanted.equals(agreement.path("endTimeBehaviorType").asText());
-            case "EndTimeBehaviorReasonCode" -> wanted.equals(agreement.path("endTimeBehaviorReasonCode").asText());
-            case "InitialAgreementId" -> wanted.equals(agreement.path("initialAgreementId").asText());
+            case "EndTimeBehaviorType" -> wanted.equals(agreement.path("endTimeBehaviorType").asString());
+            case "EndTimeBehaviorReasonCode" -> wanted.equals(agreement.path("endTimeBehaviorReasonCode").asString());
+            case "InitialAgreementId" -> wanted.equals(agreement.path("initialAgreementId").asString());
             case "LicenseArn" -> licenseMatches(agreement, wanted);
             default -> false;
         };
@@ -391,9 +392,9 @@ public class MarketplaceAgreementService implements Resettable {
             return null;
         }
         for (JsonNode filter : filters) {
-            if (name.equals(filter.path("name").asText())) {
+            if (name.equals(filter.path("name").asString())) {
                 JsonNode values = filter.path("values");
-                return values.isArray() && !values.isEmpty() ? values.get(0).asText(null) : null;
+                return values.isArray() && !values.isEmpty() ? values.get(0).asString(null) : null;
             }
         }
         return null;
@@ -404,7 +405,7 @@ public class MarketplaceAgreementService implements Resettable {
             JsonNode values = agreement.path(field);
             if (values.isArray()) {
                 for (JsonNode value : values) {
-                    if (wanted.equals(value.path("licenseArn").asText())) {
+                    if (wanted.equals(value.path("licenseArn").asString())) {
                         return true;
                     }
                 }
@@ -419,8 +420,8 @@ public class MarketplaceAgreementService implements Resettable {
             return false;
         }
         for (JsonNode resource : resources) {
-            boolean idMatches = resourceId == null || resourceId.equals(resource.path("id").asText());
-            boolean typeMatches = resourceType == null || resourceType.equals(resource.path("type").asText());
+            boolean idMatches = resourceId == null || resourceId.equals(resource.path("id").asString());
+            boolean typeMatches = resourceType == null || resourceType.equals(resource.path("type").asString());
             if (idMatches && typeMatches) {
                 return true;
             }
@@ -451,14 +452,14 @@ public class MarketplaceAgreementService implements Resettable {
         ObjectNode record = mapper.createObjectNode()
                 .put("agreementCancellationRequestId", id)
                 .put("agreementId", agreementId)
-                .put("agreementType", agreement.path("agreementType").asText("PurchaseAgreement"))
+                .put("agreementType", agreement.path("agreementType").asString("PurchaseAgreement"))
                 .put("catalog", CATALOG)
                 .put("reasonCode", text(request, "reasonCode", true))
                 .put("status", "PENDING_APPROVAL")
                 .put("createdAt", now)
                 .put("updatedAt", now);
         if (request.hasNonNull("description")) {
-            record.put("description", request.path("description").asText());
+            record.put("description", request.path("description").asString());
         }
         cancellationRequests.put(id, record);
         return record.deepCopy();
@@ -468,7 +469,7 @@ public class MarketplaceAgreementService implements Resettable {
         String agreementId = text(request, "agreementId", true);
         String id = text(request, "agreementCancellationRequestId", true);
         ObjectNode record = object(cancellationRequests, id, "Agreement cancellation request");
-        if (!agreementId.equals(record.path("agreementId").asText())) {
+        if (!agreementId.equals(record.path("agreementId").asString())) {
             throw notFound("Agreement cancellation request", id);
         }
         return record;
@@ -476,11 +477,11 @@ public class MarketplaceAgreementService implements Resettable {
 
     private ObjectNode acceptCancellation(JsonNode request) {
         ObjectNode record = transitionCancellation(request, "APPROVED", null);
-        ObjectNode agreement = requireAgreement(record.path("agreementId").asText());
+        ObjectNode agreement = requireAgreement(record.path("agreementId").asString());
         agreement.put("status", "CANCELLED");
         agreement.put("endTime", epoch());
         agreement.put("lastUpdateTime", epoch());
-        agreements.put(agreement.path("agreementId").asText(), agreement);
+        agreements.put(agreement.path("agreementId").asString(), agreement);
         return record;
     }
 
@@ -491,7 +492,7 @@ public class MarketplaceAgreementService implements Resettable {
         if (statusMessage != null) {
             record.put("statusMessage", statusMessage);
         }
-        cancellationRequests.put(record.path("agreementCancellationRequestId").asText(), record);
+        cancellationRequests.put(record.path("agreementCancellationRequestId").asString(), record);
         return record.deepCopy();
     }
 
@@ -512,16 +513,16 @@ public class MarketplaceAgreementService implements Resettable {
         ObjectNode record = mapper.createObjectNode()
                 .put("paymentRequestId", id)
                 .put("agreementId", agreementId)
-                .put("agreementType", agreement.path("agreementType").asText("PurchaseAgreement"))
+                .put("agreementType", agreement.path("agreementType").asString("PurchaseAgreement"))
                 .put("catalog", CATALOG)
                 .put("status", "PENDING_APPROVAL")
                 .put("name", text(request, "name", true))
                 .put("chargeAmount", text(request, "chargeAmount", true))
-                .put("currencyCode", request.path("currencyCode").asText("USD"))
+                .put("currencyCode", request.path("currencyCode").asString("USD"))
                 .put("createdAt", now)
                 .put("updatedAt", now);
         if (request.hasNonNull("description")) {
-            record.put("description", request.path("description").asText());
+            record.put("description", request.path("description").asString());
         }
         paymentRequests.put(id, record);
         return record.deepCopy();
@@ -531,7 +532,7 @@ public class MarketplaceAgreementService implements Resettable {
         String agreementId = text(request, "agreementId", true);
         String id = text(request, "paymentRequestId", true);
         ObjectNode record = object(paymentRequests, id, "Agreement payment request");
-        if (!agreementId.equals(record.path("agreementId").asText())) {
+        if (!agreementId.equals(record.path("agreementId").asString())) {
             throw notFound("Agreement payment request", id);
         }
         return record;
@@ -547,7 +548,7 @@ public class MarketplaceAgreementService implements Resettable {
         if (message != null) {
             record.put("statusMessage", message);
         }
-        paymentRequests.put(record.path("paymentRequestId").asText(), record);
+        paymentRequests.put(record.path("paymentRequestId").asString(), record);
         return record.deepCopy();
     }
 
@@ -575,12 +576,12 @@ public class MarketplaceAgreementService implements Resettable {
             ObjectNode record = mapper.createObjectNode()
                     .put("billingAdjustmentRequestId", id)
                     .put("agreementId", agreementId)
-                    .put("agreementType", agreement.path("agreementType").asText("PurchaseAgreement"))
+                    .put("agreementType", agreement.path("agreementType").asString("PurchaseAgreement"))
                     .put("catalog", CATALOG)
                     .put("status", "PENDING")
-                    .put("adjustmentReasonCode", entry.path("adjustmentReasonCode").asText("OTHER"))
-                    .put("adjustmentAmount", entry.path("adjustmentAmount").asText("0"))
-                    .put("currencyCode", entry.path("currencyCode").asText("USD"))
+                    .put("adjustmentReasonCode", entry.path("adjustmentReasonCode").asString("OTHER"))
+                    .put("adjustmentAmount", entry.path("adjustmentAmount").asString("0"))
+                    .put("currencyCode", entry.path("currencyCode").asString("USD"))
                     .put("createdAt", now)
                     .put("updatedAt", now);
             if (entry.has("description")) {
@@ -599,7 +600,7 @@ public class MarketplaceAgreementService implements Resettable {
         String agreementId = text(request, "agreementId", true);
         String id = text(request, "billingAdjustmentRequestId", true);
         ObjectNode record = object(billingAdjustments, id, "Billing adjustment request");
-        if (!agreementId.equals(record.path("agreementId").asText())) {
+        if (!agreementId.equals(record.path("agreementId").asString())) {
             throw notFound("Billing adjustment request", id);
         }
         return record;
@@ -616,19 +617,19 @@ public class MarketplaceAgreementService implements Resettable {
     private ObjectNode listAgreementCharges(JsonNode request) {
         List<JsonNode> list = new ArrayList<>();
         for (JsonNode payment : paymentRequests.scan(key -> true)) {
-            if (!"APPROVED".equals(payment.path("status").asText())) {
+            if (!"APPROVED".equals(payment.path("status").asString())) {
                 continue;
             }
             if (!matchesListRequest(payment, request, false)) {
                 continue;
             }
             ObjectNode charge = mapper.createObjectNode()
-                    .put("id", payment.path("chargeId").asText("ch-" + compactId()))
+                    .put("id", payment.path("chargeId").asString("ch-" + compactId()))
                     .put("revision", 1)
-                    .put("agreementId", payment.path("agreementId").asText())
-                    .put("agreementType", payment.path("agreementType").asText("PurchaseAgreement"))
-                    .put("amount", payment.path("chargeAmount").asText())
-                    .put("currencyCode", payment.path("currencyCode").asText("USD"))
+                    .put("agreementId", payment.path("agreementId").asString())
+                    .put("agreementType", payment.path("agreementType").asString("PurchaseAgreement"))
+                    .put("amount", payment.path("chargeAmount").asString())
+                    .put("currencyCode", payment.path("currencyCode").asString("USD"))
                     .put("time", payment.path("updatedAt").asDouble(payment.path("createdAt").asDouble()));
             list.add(charge);
         }
@@ -657,7 +658,7 @@ public class MarketplaceAgreementService implements Resettable {
     }
 
     private static boolean optionalEquals(JsonNode record, JsonNode request, String field) {
-        return !request.hasNonNull(field) || request.path(field).asText().equals(record.path(field).asText());
+        return !request.hasNonNull(field) || request.path(field).asString().equals(record.path(field).asString());
     }
 
     private ObjectNode listInvoiceLineItems(JsonNode request) {
@@ -684,7 +685,7 @@ public class MarketplaceAgreementService implements Resettable {
         if (max < 1 || max > 50) {
             throw validation("maxResults must be between 1 and 50.");
         }
-        int offset = token(request.path("nextToken").asText(null));
+        int offset = token(request.path("nextToken").asString(null));
         if (offset > values.size()) {
             throw validation("nextToken is invalid.");
         }
@@ -734,7 +735,7 @@ public class MarketplaceAgreementService implements Resettable {
             if (required) {
                 throw validation(field + " is required.");
             }
-            return new ObjectMapper().createArrayNode();
+            return new JsonMapper().createArrayNode();
         }
         if (!node.isArray()) {
             throw validation(field + " must be an array.");
@@ -744,13 +745,13 @@ public class MarketplaceAgreementService implements Resettable {
 
     private static String text(JsonNode request, String field, boolean required) {
         JsonNode node = request == null ? null : request.get(field);
-        if (node == null || node.isNull() || !node.isTextual() || node.asText().isBlank()) {
+        if (node == null || node.isNull() || !node.isString() || node.asString().isBlank()) {
             if (required) {
                 throw validation(field + " is required.");
             }
             return null;
         }
-        return node.asText();
+        return node.asString();
     }
 
     private static List<JsonNode> nodes(JsonNode node) {

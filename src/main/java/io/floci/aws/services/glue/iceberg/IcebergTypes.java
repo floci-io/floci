@@ -1,6 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.StringJoiner;
 
@@ -15,14 +15,14 @@ final class IcebergTypes {
     }
 
     static String hiveType(JsonNode type) {
-        if (type.isTextual()) {
-            return primitive(type.asText());
+        if (type.isString()) {
+            return primitive(type.asString());
         }
-        return switch (type.path("type").asText()) {
+        return switch (type.path("type").asString()) {
             case "struct" -> {
                 StringJoiner fields = new StringJoiner(",", "struct<", ">");
                 for (JsonNode field : type.path("fields")) {
-                    fields.add(field.path("name").asText() + ":" + hiveType(field.path("type")));
+                    fields.add(field.path("name").asString() + ":" + hiveType(field.path("type")));
                 }
                 yield fields.toString();
             }

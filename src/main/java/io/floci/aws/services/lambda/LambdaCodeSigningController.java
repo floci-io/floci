@@ -1,7 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.inject.Inject;
@@ -16,6 +14,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Lambda code-signing endpoints — use the /2020-06-30 API version prefix.
@@ -70,7 +70,7 @@ public class LambdaCodeSigningController {
                                                   ObjectNode body) {
         String region = regionResolver.resolveRegion(headers);
         String arn = body == null || !body.hasNonNull("CodeSigningConfigArn")
-                ? null : body.get("CodeSigningConfigArn").asText();
+                ? null : body.get("CodeSigningConfigArn").asString();
         LambdaFunction fn = lambdaService.attachFunctionCodeSigningConfig(region, functionName, arn);
 
         ObjectNode root = objectMapper.createObjectNode();

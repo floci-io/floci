@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -8,6 +7,7 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -59,7 +59,7 @@ class ServiceCallAuthorizerTest {
         Instance<ResourcePolicyProvider> instance = mock(Instance.class);
         when(instance.isUnsatisfied()).thenAnswer(invocation -> providers.isEmpty());
         when(instance.iterator()).thenAnswer(invocation -> providers.iterator());
-        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(new ObjectMapper()), instance);
+        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(new JsonMapper()), instance);
     }
 
     private void topicPolicy(String policy) {

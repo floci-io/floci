@@ -1,6 +1,5 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
@@ -8,6 +7,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -48,7 +48,7 @@ class SecretsManagerRotationBoundsTest {
                 });
 
         SecretsManagerService svc = new SecretsManagerService(new InMemoryStorage<String, Secret>(), 30,
-                new RegionResolver(REGION, "000000000000"), mockLambda, new ObjectMapper());
+                new RegionResolver(REGION, "000000000000"), mockLambda, new JsonMapper());
 
         int secretCount = 300;
         for (int i = 0; i < secretCount; i++) {

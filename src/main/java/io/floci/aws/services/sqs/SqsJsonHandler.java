@@ -1,9 +1,5 @@
 package io.floci.aws.services.sqs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -13,6 +9,10 @@ import io.floci.aws.services.sqs.model.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -71,8 +71,8 @@ public class SqsJsonHandler {
     }
 
     private Response handleAddPermission(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
-        String label = request.path("Label").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
+        String label = request.path("Label").asString(null);
         List<String> accountIds = jsonNodeToList(request.path("AWSAccountIds"));
         List<String> actions = jsonNodeToList(request.path("Actions"));
         sqsService.addPermission(queueUrl, label, accountIds, actions, region);
@@ -80,8 +80,8 @@ public class SqsJsonHandler {
     }
 
     private Response handleRemovePermission(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
-        String label = request.path("Label").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
+        String label = request.path("Label").asString(null);
         sqsService.removePermission(queueUrl, label, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -129,14 +129,14 @@ public class SqsJsonHandler {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
             for (JsonNode item : node) {
-                values.add(item.asText());
+                values.add(item.asString());
             }
         }
         return values;
     }
 
     private Response handleCreateQueue(JsonNode request, String region) {
-        String queueName = request.path("QueueName").asText(null);
+        String queueName = request.path("QueueName").asString(null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         Map<String, String> tags = jsonNodeToMap(request.path("tags"));
         Queue queue = sqsService.createQueue(queueName, attributes, tags, region);
@@ -146,15 +146,15 @@ public class SqsJsonHandler {
     }
 
     private Response handleDeleteQueue(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         sqsService.deleteQueue(queueUrl, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListQueues(JsonNode request, String region) {
-        String prefix = request.path("QueueNamePrefix").asText(null);
+        String prefix = request.path("QueueNamePrefix").asString(null);
         Integer maxResults = getOptionalIntField(request, "MaxResults");
-        String nextToken = request.path("NextToken").asText(null);
+        String nextToken = request.path("NextToken").asString(null);
         PaginatedResult<Queue> page = sqsService.listQueues(prefix, maxResults, nextToken, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode queueUrls = response.putArray("QueueUrls");
@@ -168,7 +168,7 @@ public class SqsJsonHandler {
     }
 
     private Response handleGetQueueUrl(JsonNode request, String region) {
-        String queueName = request.path("QueueName").asText(null);
+        String queueName = request.path("QueueName").asString(null);
         String queueUrl = sqsService.getQueueUrl(queueName, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("QueueUrl", queueUrl);
@@ -176,12 +176,12 @@ public class SqsJsonHandler {
     }
 
     private Response handleGetQueueAttributes(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         List<String> attributeNames = new ArrayList<>();
         JsonNode namesNode = request.path("AttributeNames");
         if (namesNode.isArray()) {
             for (JsonNode name : namesNode) {
-                attributeNames.add(name.asText());
+                attributeNames.add(name.asString());
             }
         }
         if (attributeNames.isEmpty()) {
@@ -199,8 +199,8 @@ public class SqsJsonHandler {
     }
 
     private static MessageAttributeValue messageAttribute(String name, JsonNode attribute) {
-        return SqsService.messageAttributeValue(name, attribute.path("DataType").asText(null),
-                attribute.path("StringValue").asText(null), attribute.path("BinaryValue").asText(null));
+        return SqsService.messageAttributeValue(name, attribute.path("DataType").asString(null),
+                attribute.path("StringValue").asString(null), attribute.path("BinaryValue").asString(null));
     }
 
     private static int messageAttributesSize(JsonNode attrsNode) {
@@ -208,35 +208,35 @@ public class SqsJsonHandler {
         if (!attrsNode.isObject()) {
             return size;
         }
-        Iterator<Map.Entry<String, JsonNode>> attributes = attrsNode.fields();
+        Iterator<Map.Entry<String, JsonNode>> attributes = attrsNode.properties().iterator();
         while (attributes.hasNext()) {
             Map.Entry<String, JsonNode> attribute = attributes.next();
             JsonNode value = attribute.getValue();
-            size += SqsService.messageAttributeSize(attribute.getKey(), value.path("DataType").asText(null),
-                    value.path("StringValue").asText(null), value.path("BinaryValue").asText(null));
+            size += SqsService.messageAttributeSize(attribute.getKey(), value.path("DataType").asString(null),
+                    value.path("StringValue").asString(null), value.path("BinaryValue").asString(null));
         }
         return size;
     }
 
     private Response handleSendMessage(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
-        String messageBody = request.path("MessageBody").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
+        String messageBody = request.path("MessageBody").asString(null);
         JsonNode delayNode = request.path("DelaySeconds");
         Integer delaySeconds = parseOptionalInteger(delayNode, "DelaySeconds");
-        String messageGroupId = request.path("MessageGroupId").asText(null);
-        String messageDeduplicationId = request.path("MessageDeduplicationId").asText(null);
+        String messageGroupId = request.path("MessageGroupId").asString(null);
+        String messageDeduplicationId = request.path("MessageDeduplicationId").asString(null);
 
         Map<String, MessageAttributeValue> messageAttributes = new HashMap<>();
         JsonNode attrsNode = request.path("MessageAttributes");
         if (attrsNode.isObject()) {
-            attrsNode.fields().forEachRemaining(entry ->
+            attrsNode.properties().iterator().forEachRemaining(entry ->
                     messageAttributes.put(entry.getKey(), messageAttribute(entry.getKey(), entry.getValue())));
         }
 
         // The AWS SDK only allows AWSTraceHeader to be set via MessageSystemAttributes;
         // capture it (if present) so ReceiveMessage can return it as a system attribute.
         String awsTraceHeader = request.path("MessageSystemAttributes")
-                .path("AWSTraceHeader").path("StringValue").asText(null);
+                .path("AWSTraceHeader").path("StringValue").asString(null);
 
         Message msg = sqsService.sendMessage(queueUrl, messageBody, delaySeconds,
                 messageGroupId, messageDeduplicationId, messageAttributes, awsTraceHeader,
@@ -261,13 +261,13 @@ public class SqsJsonHandler {
         }
         if (!node.isIntegralNumber() || !node.canConvertToInt()) {
             throw new AwsException("InvalidParameterValue",
-                    "Value " + node.asText() + " for parameter " + field + " is invalid. Reason: Must be an integer.", 400);
+                    "Value " + node.asString() + " for parameter " + field + " is invalid. Reason: Must be an integer.", 400);
         }
         return node.asInt();
     }
 
     private Response handleReceiveMessage(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         Integer requestedMax = getOptionalIntField(request, "MaxNumberOfMessages");
         int maxMessages = requestedMax == null ? 1 : requestedMax;
         int visibilityTimeout = request.path("VisibilityTimeout").asInt(-1);
@@ -326,22 +326,22 @@ public class SqsJsonHandler {
     }
 
     private Response handleDeleteMessage(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
-        String receiptHandle = request.path("ReceiptHandle").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
+        String receiptHandle = request.path("ReceiptHandle").asString(null);
         sqsService.deleteMessage(queueUrl, receiptHandle, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleChangeMessageVisibility(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
-        String receiptHandle = request.path("ReceiptHandle").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
+        String receiptHandle = request.path("ReceiptHandle").asString(null);
         int visibilityTimeout = request.path("VisibilityTimeout").asInt(30);
         sqsService.changeMessageVisibility(queueUrl, receiptHandle, visibilityTimeout, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteMessageBatch(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("DeleteMessageBatchRequestEntry", entries.size());
 
@@ -349,8 +349,8 @@ public class SqsJsonHandler {
         ArrayNode failed = objectMapper.createArrayNode();
 
         for (JsonNode entry : entries) {
-            String id = entry.path("Id").asText();
-            String receiptHandle = entry.path("ReceiptHandle").asText(null);
+            String id = entry.path("Id").asString();
+            String receiptHandle = entry.path("ReceiptHandle").asString(null);
             try {
                 sqsService.deleteMessageInBatch(queueUrl, receiptHandle, region);
                 ObjectNode success = objectMapper.createObjectNode();
@@ -375,7 +375,7 @@ public class SqsJsonHandler {
     }
 
     private Response handleSendMessageBatch(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry", entries.size());
 
@@ -389,13 +389,13 @@ public class SqsJsonHandler {
         List<Integer> entryDelays = new ArrayList<>();
         int totalSize = 0;
         for (JsonNode entry : entries) {
-            String id = entry.path("Id").asText();
-            String messageBody = entry.path("MessageBody").asText(null);
+            String id = entry.path("Id").asString();
+            String messageBody = entry.path("MessageBody").asString(null);
             JsonNode entryDelayNode = entry.path("DelaySeconds");
             Integer delaySeconds = parseOptionalInteger(entryDelayNode, "DelaySeconds");
             entryDelays.add(delaySeconds);
-            String messageGroupId = entry.path("MessageGroupId").asText(null);
-            String messageDeduplicationId = entry.path("MessageDeduplicationId").asText(null);
+            String messageGroupId = entry.path("MessageGroupId").asString(null);
+            String messageDeduplicationId = entry.path("MessageDeduplicationId").asString(null);
 
             JsonNode attrsNode = entry.path("MessageAttributes");
             totalSize += SqsService.computeMessageSize(messageBody, null) + messageAttributesSize(attrsNode);
@@ -403,7 +403,7 @@ public class SqsJsonHandler {
             Map<String, MessageAttributeValue> messageAttributes = new HashMap<>();
             if (attrsNode.isObject()) {
                 try {
-                    attrsNode.fields().forEachRemaining(attrEntry -> messageAttributes.put(attrEntry.getKey(),
+                    attrsNode.properties().iterator().forEachRemaining(attrEntry -> messageAttributes.put(attrEntry.getKey(),
                             messageAttribute(attrEntry.getKey(), attrEntry.getValue())));
                 } catch (AwsException e) {
                     failed.add(batchFailure(id, e));
@@ -412,7 +412,7 @@ public class SqsJsonHandler {
             }
 
             String entryAwsTraceHeader = entry.path("MessageSystemAttributes")
-                    .path("AWSTraceHeader").path("StringValue").asText(null);
+                    .path("AWSTraceHeader").path("StringValue").asString(null);
 
             parsedEntries.add(new ParsedEntry(id, messageBody, delaySeconds,
                     messageGroupId, messageDeduplicationId, messageAttributes,
@@ -463,7 +463,7 @@ public class SqsJsonHandler {
     }
 
     private Response handleListDeadLetterSourceQueues(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         List<String> queues = sqsService.listDeadLetterSourceQueues(queueUrl, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode urls = response.putArray("queueUrls");
@@ -474,8 +474,8 @@ public class SqsJsonHandler {
     }
 
     private Response handleStartMessageMoveTask(JsonNode request, String region) {
-        String sourceArn = request.path("SourceArn").asText(null);
-        String destinationArn = request.path("DestinationArn").asText(null);
+        String sourceArn = request.path("SourceArn").asString(null);
+        String destinationArn = request.path("DestinationArn").asString(null);
         int maxRate = request.path("MaxNumberOfMessagesPerSecond").asInt(0);
         String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -484,7 +484,7 @@ public class SqsJsonHandler {
     }
 
     private Response handleListMessageMoveTasks(JsonNode request, String region) {
-        String sourceArn = request.path("SourceArn").asText(null);
+        String sourceArn = request.path("SourceArn").asString(null);
         int maxResults = request.path("MaxResults").asInt(10);
         List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -511,7 +511,7 @@ public class SqsJsonHandler {
     }
 
     private Response handleCancelMessageMoveTask(JsonNode request, String region) {
-        String taskHandle = request.path("TaskHandle").asText(null);
+        String taskHandle = request.path("TaskHandle").asString(null);
         long moved = sqsService.cancelMessageMoveTask(taskHandle, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ApproximateNumberOfMessagesMoved", moved);
@@ -519,22 +519,22 @@ public class SqsJsonHandler {
     }
 
     private Response handleSetQueueAttributes(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         sqsService.setQueueAttributes(queueUrl, attributes, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleChangeMessageVisibilityBatch(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("ChangeMessageVisibilityBatchRequestEntry", entries.size());
 
         List<SqsService.ChangeVisibilityBatchEntry> batchEntries = new ArrayList<>();
         for (JsonNode entry : entries) {
             batchEntries.add(new SqsService.ChangeVisibilityBatchEntry(
-                    entry.path("Id").asText(),
-                    entry.path("ReceiptHandle").asText(null),
+                    entry.path("Id").asString(),
+                    entry.path("ReceiptHandle").asString(null),
                     entry.path("VisibilityTimeout").asInt(30)));
         }
 
@@ -567,19 +567,19 @@ public class SqsJsonHandler {
     }
 
     private Response handleTagQueue(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         Map<String, String> tags = jsonNodeToMap(request.path("Tags"));
         sqsService.tagQueue(queueUrl, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagQueue(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         List<String> tagKeys = new ArrayList<>();
         JsonNode keysNode = request.path("TagKeys");
         if (keysNode.isArray()) {
             for (JsonNode key : keysNode) {
-                tagKeys.add(key.asText());
+                tagKeys.add(key.asString());
             }
         }
         sqsService.untagQueue(queueUrl, tagKeys, region);
@@ -587,7 +587,7 @@ public class SqsJsonHandler {
     }
 
     private Response handleListQueueTags(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         Map<String, String> tags = sqsService.listQueueTags(queueUrl, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -599,7 +599,7 @@ public class SqsJsonHandler {
     }
 
     private Response handlePurgeQueue(JsonNode request, String region) {
-        String queueUrl = request.path("QueueUrl").asText(null);
+        String queueUrl = request.path("QueueUrl").asString(null);
         sqsService.purgeQueue(queueUrl, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -607,13 +607,13 @@ public class SqsJsonHandler {
     private Map<String, String> jsonNodeToMap(JsonNode node) {
         Map<String, String> map = new HashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(entry -> {
+            node.properties().iterator().forEachRemaining(entry -> {
                 JsonNode value = entry.getValue();
                 if (value == null || value.isNull() || value.isMissingNode()) {
                     throw new AwsException("InvalidParameterValue",
                             "the parameter 'value' may not be null", 400);
                 }
-                map.put(entry.getKey(), value.asText());
+                map.put(entry.getKey(), value.asString());
             });
         }
         return map;

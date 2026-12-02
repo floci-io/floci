@@ -1,7 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -10,6 +8,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -169,8 +169,8 @@ public class AssumeRolePolicyEvaluator {
             JsonNode aws = stmt.path("Principal").path("AWS");
             Iterable<JsonNode> awsList = aws.isArray() ? aws : List.of(aws);
             for (JsonNode entry : awsList) {
-                if (entry.isTextual()) {
-                    principals.add(entry.asText());
+                if (entry.isString()) {
+                    principals.add(entry.asString());
                 }
             }
         }
@@ -228,7 +228,7 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return TrustDecision.NEUTRAL;
         }
-        String version = root.path("Version").asText(null);
+        String version = root.path("Version").asString(null);
         String callerArn = caller == null ? null : caller.callerArn();
         String principalArn = caller == null ? null : caller.principalArn();
         Map<String, List<String>> context = new HashMap<>(requestContext);
@@ -320,7 +320,7 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
-        String version = root.path("Version").asText(null);
+        String version = root.path("Version").asString(null);
         Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
                 IamConditionContextResolver.serviceCallContext(servicePrincipal, null, null, sourceArn, sourceAccount),
                 roleTags);
@@ -382,7 +382,7 @@ public class AssumeRolePolicyEvaluator {
     }
 
     private Match effectOf(JsonNode stmt) {
-        return switch (stmt.path("Effect").asText("")) {
+        return switch (stmt.path("Effect").asString("")) {
             case "Allow" -> Match.ALLOW;
             case "Deny" -> Match.DENY;
             default -> Match.NO_MATCH;
@@ -394,8 +394,8 @@ public class AssumeRolePolicyEvaluator {
             return false;
         }
         // "*" and {"AWS": "*"} name every principal, a service among them.
-        if (principalNode.isTextual()) {
-            return "*".equals(principalNode.asText());
+        if (principalNode.isString()) {
+            return "*".equals(principalNode.asString());
         }
         if (!principalNode.isObject()) {
             return false;
@@ -413,12 +413,12 @@ public class AssumeRolePolicyEvaluator {
         if (node == null) {
             return false;
         }
-        if (node.isTextual()) {
-            return matches.test(node.asText());
+        if (node.isString()) {
+            return matches.test(node.asString());
         }
         if (node.isArray()) {
             for (JsonNode entry : node) {
-                if (entry.isTextual() && matches.test(entry.asText())) {
+                if (entry.isString() && matches.test(entry.asString())) {
                     return true;
                 }
             }
@@ -450,12 +450,12 @@ public class AssumeRolePolicyEvaluator {
         if (actionNode == null) {
             return false;
         }
-        if (actionNode.isTextual()) {
-            return IamPolicyEvaluator.globMatches(actionNode.asText(), action);
+        if (actionNode.isString()) {
+            return IamPolicyEvaluator.globMatches(actionNode.asString(), action);
         }
         if (actionNode.isArray()) {
             for (JsonNode a : actionNode) {
-                if (a.isTextual() && IamPolicyEvaluator.globMatches(a.asText(), action)) {
+                if (a.isString() && IamPolicyEvaluator.globMatches(a.asString(), action)) {
                     return true;
                 }
             }
@@ -470,8 +470,8 @@ public class AssumeRolePolicyEvaluator {
             return PrincipalMatch.NONE;
         }
         // Principal: "*"
-        if (principalNode.isTextual()) {
-            return "*".equals(principalNode.asText()) ? PrincipalMatch.CALLER : PrincipalMatch.NONE;
+        if (principalNode.isString()) {
+            return "*".equals(principalNode.asString()) ? PrincipalMatch.CALLER : PrincipalMatch.NONE;
         }
         if (!principalNode.isObject()) {
             return PrincipalMatch.NONE;
@@ -481,14 +481,14 @@ public class AssumeRolePolicyEvaluator {
         if (aws == null) {
             return PrincipalMatch.NONE;
         }
-        if (aws.isTextual()) {
-            return matchAwsPrincipal(aws.asText(), callerArn, principalArn, callerAccount);
+        if (aws.isString()) {
+            return matchAwsPrincipal(aws.asString(), callerArn, principalArn, callerAccount);
         }
         PrincipalMatch match = PrincipalMatch.NONE;
         if (aws.isArray()) {
             for (JsonNode entry : aws) {
-                PrincipalMatch entryMatch = entry.isTextual()
-                        ? matchAwsPrincipal(entry.asText(), callerArn, principalArn, callerAccount)
+                PrincipalMatch entryMatch = entry.isString()
+                        ? matchAwsPrincipal(entry.asString(), callerArn, principalArn, callerAccount)
                         : PrincipalMatch.NONE;
                 if (entryMatch == PrincipalMatch.CALLER) {
                     return PrincipalMatch.CALLER;

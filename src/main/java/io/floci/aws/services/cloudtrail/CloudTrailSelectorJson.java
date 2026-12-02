@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudtrail.model.AdvancedEventSelector;
 import io.floci.aws.services.cloudtrail.model.AdvancedFieldSelector;
 import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,14 +25,14 @@ public final class CloudTrailSelectorJson {
             return result;
         }
         for (JsonNode sel : selectorsNode) {
-            String readWriteType = sel.has("ReadWriteType") ? sel.path("ReadWriteType").asText() : "All";
+            String readWriteType = sel.has("ReadWriteType") ? sel.path("ReadWriteType").asString() : "All";
             Boolean includeManagement = sel.has("IncludeManagementEvents")
                     ? sel.path("IncludeManagementEvents").asBoolean() : null;
             List<String> excludeManagement = extractStringList(sel, "ExcludeManagementEventSources");
             List<DataResource> dataResources = new ArrayList<>();
             if (sel.has("DataResources")) {
                 for (JsonNode dr : sel.path("DataResources")) {
-                    String type = dr.path("Type").asText(null);
+                    String type = dr.path("Type").asString(null);
                     List<String> values = extractStringList(dr, "Values");
                     dataResources.add(new DataResource(type, values));
                 }
@@ -49,12 +49,12 @@ public final class CloudTrailSelectorJson {
             return result;
         }
         for (JsonNode sel : selectorsNode) {
-            String name = sel.has("Name") ? sel.path("Name").asText(null) : null;
+            String name = sel.has("Name") ? sel.path("Name").asString(null) : null;
             List<AdvancedFieldSelector> fieldSelectors = new ArrayList<>();
             if (sel.has("FieldSelectors")) {
                 for (JsonNode fs : sel.path("FieldSelectors")) {
                     fieldSelectors.add(new AdvancedFieldSelector(
-                            fs.path("Field").asText(null),
+                            fs.path("Field").asString(null),
                             extractStringList(fs, "Equals"),
                             extractStringList(fs, "NotEquals"),
                             extractStringList(fs, "StartsWith"),
@@ -71,7 +71,7 @@ public final class CloudTrailSelectorJson {
     private static List<String> extractStringList(JsonNode node, String fieldName) {
         List<String> result = new ArrayList<>();
         if (node != null && node.has(fieldName)) {
-            node.path(fieldName).forEach(n -> result.add(n.asText()));
+            node.path(fieldName).forEach(n -> result.add(n.asString()));
         }
         return result;
     }

@@ -1,12 +1,12 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -45,7 +45,7 @@ class SpectrumKinesisSchemaPreparationTest {
         materializer = mock(ExternalTableMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), new ObjectMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), new JsonMapper());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, materializer,
                 new ExternalStatementParser(), mock(GlueService.class), metadata, new ExternalCatalogLocks(),
                 (accountId, clusterIdentifier) -> null);
@@ -251,7 +251,7 @@ class SpectrumKinesisSchemaPreparationTest {
     void aGlueSchemaCannotTakeTheNameOfAKinesisSchemaAndLeavesGlueUntouched() {
         GlueService glue = mock(GlueService.class);
         SpectrumQueryPreparation withGlue = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, materializer,
-                new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, new ObjectMapper()),
+                new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, new JsonMapper()),
                 new ExternalCatalogLocks(), (accountId, clusterIdentifier) -> null);
         preparation.prepare(CREATE, SESSION, backend);
 

@@ -1,7 +1,5 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
@@ -15,6 +13,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -101,9 +101,9 @@ class AppSyncIntegrationTest {
         String detailsJson = (String) full.get("details");
         assertThat(detailsJson, notNullValue());
         try {
-            return new ObjectMapper()
+            return new JsonMapper()
                     .readValue(detailsJson, Map.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException(e);
         }
     }

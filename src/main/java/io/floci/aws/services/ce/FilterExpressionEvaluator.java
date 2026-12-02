@@ -1,8 +1,8 @@
 package io.floci.aws.services.ce;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.UsageLine;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -66,7 +66,7 @@ final class FilterExpressionEvaluator {
     }
 
     private static boolean matchDimensions(JsonNode node, UsageLine line) {
-        String key = node.path("Key").asText(null);
+        String key = node.path("Key").asString(null);
         if (key == null || key.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Dimensions filter requires a Key.", 400);
@@ -79,7 +79,7 @@ final class FilterExpressionEvaluator {
     }
 
     private static boolean matchTags(JsonNode node, UsageLine line) {
-        String key = node.path("Key").asText(null);
+        String key = node.path("Key").asString(null);
         if (key == null || key.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Tags filter requires a Key.", 400);
@@ -127,8 +127,8 @@ final class FilterExpressionEvaluator {
         Set<String> out = new HashSet<>();
         if (arr.isArray()) {
             for (JsonNode v : arr) {
-                if (!v.isNull() && !v.asText().isEmpty()) {
-                    out.add(v.asText());
+                if (!v.isNull() && !v.asString().isEmpty()) {
+                    out.add(v.asString());
                 }
             }
         }

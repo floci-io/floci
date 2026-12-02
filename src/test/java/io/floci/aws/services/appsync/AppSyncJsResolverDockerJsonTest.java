@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -12,6 +12,6 @@ class AppSyncJsResolverDockerJsonTest {
         String code = AppSyncJsResolverDockerNightlyIntegrationTest.COMMENT_CR_RESOLVER;
         String request = "{\"code\":\"" + AppSyncJsResolverDockerNightlyIntegrationTest.escape(code) + "\"}";
 
-        assertEquals(code, new ObjectMapper().readTree(request).get("code").asText());
+        assertEquals(code, new JsonMapper().readTree(request).get("code").asString());
     }
 }

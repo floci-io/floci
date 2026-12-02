@@ -1,6 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -9,6 +8,7 @@ import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -54,7 +54,7 @@ class StepFunctionsServiceStartExecutionIdempotencyTest {
         // null field is never dereferenced (AslExecutor cannot be class-loaded here: it needs Vert.x).
         eventPublisher = mock(StepFunctionsEventPublisher.class);
         StepFunctionsService svc =
-                new StepFunctionsService(factory, region, null, new ObjectMapper(), mock(SfnMockLoader.class),
+                new StepFunctionsService(factory, region, null, new JsonMapper(), mock(SfnMockLoader.class),
                 eventPublisher);
 
         StateMachine sm = new StateMachine();

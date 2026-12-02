@@ -1,8 +1,9 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.PublicKeys;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -36,7 +37,7 @@ import java.util.function.Function;
  */
 public final class CloudFrontSignatureVerifier {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final Set<String> SIGNED_URL_PARAMETERS =
             Set.of("Expires", "Policy", "Signature", "Key-Pair-Id", "Hash-Algorithm");
 
@@ -164,11 +165,11 @@ public final class CloudFrontSignatureVerifier {
         JsonNode statement = statements.get(0);
         JsonNode resourceNode = statement.get("Resource");
         if (resourceNode != null
-                && (!resourceNode.isTextual()
-                    || (!signedUrl && !hasExplicitHttpProtocol(resourceNode.asText()))
+                && (!resourceNode.isString()
+                    || (!signedUrl && !hasExplicitHttpProtocol(resourceNode.asString()))
                     || !(customPolicy
-                        ? wildcardMatches(resourceNode.asText(), resourceUrl)
-                        : exactResourceMatches(resourceNode.asText(), resourceUrl)))) {
+                        ? wildcardMatches(resourceNode.asString(), resourceUrl)
+                        : exactResourceMatches(resourceNode.asString(), resourceUrl)))) {
             return Result.deny("The policy resource does not match the requested resource");
         }
         JsonNode condition = statement.path("Condition");
@@ -192,10 +193,10 @@ public final class CloudFrontSignatureVerifier {
         JsonNode ipCondition = condition.get("IpAddress");
         if (ipCondition != null) {
             JsonNode ip = ipCondition.path("AWS:SourceIp");
-            if (!ip.isTextual()) {
+            if (!ip.isString()) {
                 return Result.deny("Policy has an invalid IpAddress condition");
             }
-            if (sourceIp == null || !ipInCidr(sourceIp, ip.asText())) {
+            if (sourceIp == null || !ipInCidr(sourceIp, ip.asString())) {
                 return Result.deny("Source IP is not permitted by the policy");
             }
         }

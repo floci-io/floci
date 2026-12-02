@@ -1,9 +1,9 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.StreamReadConstraints;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.quarkus.jackson.ObjectMapperCustomizer;
+import io.quarkus.jackson.JsonFactoryBuilderCustomizer;
 import jakarta.inject.Singleton;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.json.JsonFactoryBuilder;
 
 /**
  * Raises this application's Jackson string-length limit so that large inline payloads
@@ -11,15 +11,14 @@ import jakarta.inject.Singleton;
  * AWS allows 50 MB direct upload; base64 expands that by ~33%.
  */
 @Singleton
-public class JacksonConfig implements ObjectMapperCustomizer {
+public class JacksonConfig implements JsonFactoryBuilderCustomizer {
 
     private static final int MAX_STRING_LENGTH = 100_000_000; // 100 MB
 
     @Override
-    public void customize(ObjectMapper mapper) {
-        mapper.getFactory().setStreamReadConstraints(
-                StreamReadConstraints.builder()
-                        .maxStringLength(MAX_STRING_LENGTH)
-                        .build());
+    public void customize(JsonFactoryBuilder builder) {
+        builder.streamReadConstraints(StreamReadConstraints.builder()
+                .maxStringLength(MAX_STRING_LENGTH)
+                .build());
     }
 }

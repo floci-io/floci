@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudhsmv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
@@ -18,6 +14,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -96,7 +96,7 @@ public class CloudHsmV2JsonHandler {
         BackupRetentionPolicy backupRetentionPolicy = null;
         if (!request.path("BackupRetentionPolicy").isMissingNode()) {
             JsonNode brpNode = request.path("BackupRetentionPolicy");
-            backupRetentionPolicy = new BackupRetentionPolicy(brpNode.path("Type").asText(null), brpNode.path("Value").asText(null));
+            backupRetentionPolicy = new BackupRetentionPolicy(brpNode.path("Type").asString(null), brpNode.path("Value").asString(null));
         }
 
         Cluster cluster = service.createCluster(hsmType, SubnetIds, sourceBackupId, tags, mode, networkType, backupRetentionPolicy, region);
@@ -350,7 +350,7 @@ public class CloudHsmV2JsonHandler {
         BackupRetentionPolicy backupRetentionPolicy = null;
         if (!request.path("BackupRetentionPolicy").isMissingNode()) {
             JsonNode brpNode = request.path("BackupRetentionPolicy");
-            backupRetentionPolicy = new BackupRetentionPolicy(brpNode.path("Type").asText(null), brpNode.path("Value").asText(null));
+            backupRetentionPolicy = new BackupRetentionPolicy(brpNode.path("Type").asString(null), brpNode.path("Value").asString(null));
         }
 
         Cluster cluster = service.modifyCluster(clusterId, hsmType, backupRetentionPolicy, region);
@@ -520,7 +520,7 @@ public class CloudHsmV2JsonHandler {
 
     private String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText(null);
+        return node.isMissingNode() || node.isNull() ? null : node.asString(null);
     }
 
     private int parseMaxResults(JsonNode request, int maxAllowed) {
@@ -528,7 +528,7 @@ public class CloudHsmV2JsonHandler {
             return maxAllowed;
         }
         try {
-            int max = Integer.parseInt(request.path("MaxResults").asText());
+            int max = Integer.parseInt(request.path("MaxResults").asString());
             if (max <= 0 || max > maxAllowed) {
                 throw new AwsException("CloudHsmInvalidRequestException", "MaxResults must be between 1 and " + maxAllowed + ".", 400);
             }
@@ -560,7 +560,7 @@ public class CloudHsmV2JsonHandler {
         }
         List<String> list = new ArrayList<>();
         node.forEach(n -> {
-            String val = n.asText(null);
+            String val = n.asString(null);
             if (val != null) {
                 list.add(val);
             }
@@ -573,10 +573,10 @@ public class CloudHsmV2JsonHandler {
             return null;
         }
         Map<String, String> map = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            map.put(entry.getKey(), entry.getValue().asText());
+            map.put(entry.getKey(), entry.getValue().asString());
         }
         return map.isEmpty() ? null : map;
     }
@@ -587,9 +587,9 @@ public class CloudHsmV2JsonHandler {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : tagsNode) {
-            String key = tag.path("Key").asText(null);
+            String key = tag.path("Key").asString(null);
             if (key != null) {
-                tags.put(key, tag.path("Value").asText(null));
+                tags.put(key, tag.path("Value").asString(null));
             }
         }
         return tags.isEmpty() ? null : tags;

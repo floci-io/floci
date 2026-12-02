@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -14,6 +12,9 @@ import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatcher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,7 @@ import static org.mockito.Mockito.when;
 /** {@code AWS::EC2::VPC}. */
 class Ec2VpcCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String REGION = "us-east-1";
 
     private Ec2Service ec2;
@@ -54,7 +55,7 @@ class Ec2VpcCfnProvisionerTest {
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(ec2.describeSecurityGroups(anyString(), any(), any(), any())).thenReturn(List.of());

@@ -1,7 +1,5 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -10,6 +8,8 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -33,7 +33,7 @@ class SchedulerAddressTest {
         assertEquals(recreated.getArn(), updated.getArn());
         assertEquals(recreated.getCreationDate(), updated.getCreationDate());
         assertEquals("template", service.getSchedule("schedule", "default", REGION).getTarget().getInput());
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper mapper = new JsonMapper();
         Schedule restored = mapper.readValue(mapper.writeValueAsString(updated), Schedule.class);
         assertEquals(updated.getArn(), restored.getArn());
         assertEquals(updated.getCreationDate(), restored.getCreationDate());
@@ -61,7 +61,7 @@ class SchedulerAddressTest {
     @Test
     void aPersistedScheduleCanBeUpdatedAndDeletedByItsAddress() throws Exception {
         InMemoryStorage<String, Schedule> store = new InMemoryStorage<>();
-        Schedule persisted = new ObjectMapper().readValue("""
+        Schedule persisted = new JsonMapper().readValue("""
                 {"name":"persisted","groupName":"default","state":"DISABLED",
                  "arn":"arn:aws:scheduler:us-east-1:000000000000:schedule/default/persisted"}
                 """, Schedule.class);

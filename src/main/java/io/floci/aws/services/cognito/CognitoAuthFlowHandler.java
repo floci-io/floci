@@ -1,9 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -16,10 +12,14 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -59,7 +59,7 @@ import java.util.function.Function;
 final class CognitoAuthFlowHandler {
 
     private static final Logger LOG = Logger.getLogger(CognitoAuthFlowHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String CUSTOM_MESSAGE_CODE_PARAMETER = "{####}";
     private static final String CUSTOM_MESSAGE_USERNAME_PARAMETER = "{username}";
     /** The {@code callerContext.clientId} AWS sends for an admin action, which names no app client. */
@@ -851,7 +851,7 @@ final class CognitoAuthFlowHandler {
         params.put("requiredAttributes", "[]");
         try {
             params.put("userAttributes",
-                    new ObjectMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
+                    new JsonMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
         } catch (Exception e) {
             params.put("userAttributes", "{}");
         }
@@ -1940,7 +1940,7 @@ final class CognitoAuthFlowHandler {
             Map<String, Object> parsed;
             try {
                 parsed = MAPPER.readValue(result.getPayload(), new TypeReference<>() {});
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.debugv(e, "Cognito trigger {0} returned malformed JSON", triggerKey);
                 return TriggerResult.error(TriggerErrorKind.INVALID_RESPONSE,
                         triggerKey + " trigger returned malformed JSON");
@@ -2016,8 +2016,8 @@ final class CognitoAuthFlowHandler {
         }
         try {
             JsonNode errorMessage = MAPPER.readTree(payload).path("errorMessage");
-            if (errorMessage.isTextual() && !errorMessage.asText().isBlank()) {
-                return errorMessage.asText();
+            if (errorMessage.isString() && !errorMessage.asString().isBlank()) {
+                return errorMessage.asString();
             }
         } catch (Exception e) {
             LOG.debugv(e, "Unable to parse Cognito Lambda function error payload");
@@ -2230,7 +2230,7 @@ final class CognitoAuthFlowHandler {
             payload = MAPPER.writeValueAsBytes(
                     triggerEvent(pool, clientId == null ? CLIENT_ID_NOT_APPLICABLE : clientId,
                             user, "CustomEmailSender", triggerSource, req));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot serialize the CustomEmailSender event", e);
         }
         lambdaService.invoke(regionForPool(pool), resolveTriggerArn(pool, "CustomEmailSender"), payload,
@@ -2568,7 +2568,7 @@ final class CognitoAuthFlowHandler {
         parameters.put("USERNAME", user.getUsername());
         try {
             parameters.put("MFAS_CAN_CHOOSE", MAPPER.writeValueAsString(factors));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalErrorException", "Failed to list the MFA choices", 500);
         }
         Map<String, Object> result = new HashMap<>();

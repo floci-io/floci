@@ -1,8 +1,10 @@
 package io.floci.aws.services.redshift.proxy;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 final class JsonLinesToCsvConverter {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String SQLSTATE_INTERNAL = "22P04";
 
     private JsonLinesToCsvConverter() {
@@ -40,12 +42,12 @@ final class JsonLinesToCsvConverter {
                 ? targetColumns.stream().map(String::toLowerCase).toList()
                 : targetColumns;
 
-        try (JsonParser parser = MAPPER.getFactory().createParser(in)) {
+        try (JsonParser parser = MAPPER.createParser(in)) {
             while (parser.nextToken() != null) {
                 JsonNode rootNode;
                 try {
                     rootNode = MAPPER.readTree(parser);
-                } catch (IOException e) {
+                } catch (JacksonException e) {
                     throw new S3CopySimulator.S3TransferException(SQLSTATE_INTERNAL,
                             "JSON parse error in S3 data: " + e.getMessage(), e);
                 }
@@ -64,7 +66,7 @@ final class JsonLinesToCsvConverter {
                 Map<String, JsonNode> fieldMap = null;
                 if (ignoreCase) {
                     fieldMap = new HashMap<>();
-                    Iterator<Map.Entry<String, JsonNode>> fields = rootNode.fields();
+                    Iterator<Map.Entry<String, JsonNode>> fields = rootNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> entry = fields.next();
                         fieldMap.put(entry.getKey().toLowerCase(), entry.getValue());
@@ -83,9 +85,9 @@ final class JsonLinesToCsvConverter {
                         continue;
                     }
                     if (val.isNumber() || val.isBoolean()) {
-                        csvLine.append(val.asText());
-                    } else if (val.isTextual()) {
-                        String text = val.asText();
+                        csvLine.append(val.asString());
+                    } else if (val.isString()) {
+                        String text = val.asString();
                         if (text.isEmpty()) {
                             csvLine.append("\"\"");
                         } else {
@@ -100,7 +102,7 @@ final class JsonLinesToCsvConverter {
                 byte[] bytes = csvLine.toString().getBytes(StandardCharsets.UTF_8);
                 out.write(bytes);
             }
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INTERNAL,
                     "JSON parse error in S3 data: " + cause.getMessage(), cause);

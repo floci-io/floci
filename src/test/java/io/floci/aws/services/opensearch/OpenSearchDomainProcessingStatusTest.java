@@ -1,9 +1,9 @@
 package io.floci.aws.services.opensearch;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.opensearch.model.Domain;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -15,14 +15,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class OpenSearchDomainProcessingStatusTest {
 
     private final OpenSearchController controller = new OpenSearchController(
-            Mockito.mock(OpenSearchService.class), null, new ObjectMapper());
+            Mockito.mock(OpenSearchService.class), null, new JsonMapper());
 
     private String statusOf(boolean processing, boolean deleted) {
         Domain domain = new Domain();
         domain.setDomainName("d");
         domain.setProcessing(processing);
         domain.setDeleted(deleted);
-        return controller.toDomainStatusNode(domain).get("DomainProcessingStatus").asText();
+        return controller.toDomainStatusNode(domain).get("DomainProcessingStatus").asString();
     }
 
     @Test

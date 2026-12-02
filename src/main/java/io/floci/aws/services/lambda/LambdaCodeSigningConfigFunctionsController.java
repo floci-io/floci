@@ -1,7 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -21,6 +19,8 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The code signing configuration resource, all under /2020-04-22/code-signing-configs.
@@ -158,7 +158,7 @@ public class LambdaCodeSigningConfigFunctionsController {
     }
 
     private static String text(ObjectNode body, String field) {
-        return body == null || !body.hasNonNull(field) ? null : body.get(field).asText();
+        return body == null || !body.hasNonNull(field) ? null : body.get(field).asString();
     }
 
     private CodeSigningConfig.AllowedPublishers allowedPublishers(ObjectNode body) {

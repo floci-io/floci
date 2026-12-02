@@ -1,6 +1,5 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
@@ -27,6 +26,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -107,7 +107,7 @@ class RedpandaManagerTest {
 
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         manager = new RedpandaManager(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                config, regionResolver, portAllocator, new ObjectMapper());
+                config, regionResolver, portAllocator, new JsonMapper());
 
         lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
         lenient().when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
@@ -221,7 +221,7 @@ class RedpandaManagerTest {
 
         assertEquals("POST", method.get());
         assertEquals(Map.of("username", "alice", "password", "password", "algorithm", "SCRAM-SHA-512"),
-                new ObjectMapper().readValue(body.get(), Map.class));
+                new JsonMapper().readValue(body.get(), Map.class));
     }
 
     @Test
@@ -248,7 +248,7 @@ class RedpandaManagerTest {
 
         assertEquals("/v1/security/users/alice%20%2F%2B", updatePath.get());
         assertEquals("PUT", updateMethod.get());
-        assertEquals("new-password", new ObjectMapper().readTree(updateBody.get()).get("password").textValue());
+        assertEquals("new-password", new JsonMapper().readTree(updateBody.get()).get("password").stringValue());
     }
 
     @Test

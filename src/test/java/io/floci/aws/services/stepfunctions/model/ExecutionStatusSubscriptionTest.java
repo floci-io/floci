@@ -1,7 +1,8 @@
 package io.floci.aws.services.stepfunctions.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
@@ -136,7 +137,7 @@ class ExecutionStatusSubscriptionTest {
     @Test
     void ephemeralRegistrationsAreAbsentFromPersistedExecution() throws Exception {
         Execution child = new Execution();
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         String before = mapper.writeValueAsString(child);
         try (ExecutionStatusSubscription subscription = new ExecutionStatusSubscription(child, null)) {
             assertEquals(before, mapper.writeValueAsString(child));

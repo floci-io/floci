@@ -1,6 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.lang.reflect.Field;
@@ -485,7 +485,7 @@ class KellnrSidecarClientTest {
     }
 
     private KellnrSidecarClient client(KellnrSidecarManager manager) {
-        return new KellnrSidecarClient(manager, new ObjectMapper(), HttpClient.newHttpClient());
+        return new KellnrSidecarClient(manager, new JsonMapper(), HttpClient.newHttpClient());
     }
 
     private KellnrSidecarManager manager() {

@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RequestResourceMembers.ArnFormat;
 import io.floci.aws.core.common.RequestResourceMembers.Member;
 import io.floci.aws.core.common.RequestResourceMembers.Resource;
@@ -14,6 +12,9 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
  */
 class RequestResourceMembersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
@@ -233,7 +234,7 @@ class RequestResourceMembersTest {
 
     @Test
     void generatedIdTargetsValidateTheirMemberWireNameAndDiscriminators() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         ObjectNode document = (ObjectNode) mapper.readTree("""
                 {"namespaces":{"ec2":["ec2"]},"arnFormats":{"ec2":{
                 "instance":"arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",

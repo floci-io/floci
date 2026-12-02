@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,7 +25,7 @@ final class VendoredShapes {
         Map<String, Pattern> patterns = new HashMap<>();
         for (Map.Entry<String, JsonNode> shape : shapes.properties()) {
             if (shape.getValue().has("pattern")) {
-                patterns.put(shape.getKey(), VendoredPatterns.compile(shape.getValue().get("pattern").asText()));
+                patterns.put(shape.getKey(), VendoredPatterns.compile(shape.getValue().get("pattern").asString()));
             }
         }
         return patterns;
@@ -88,7 +88,7 @@ final class VendoredShapes {
     /** The values a shape's enum admits, in the model's order, or none for a shape without one. */
     static List<String> enumValues(JsonNode shape) {
         List<String> values = new ArrayList<>();
-        shape.path("enum").forEach(choice -> values.add(choice.asText()));
+        shape.path("enum").forEach(choice -> values.add(choice.asString()));
         return values;
     }
 

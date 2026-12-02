@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -23,6 +19,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.floci.aws.services.ses.SesV2Json.cvetNotFound;
 import static io.floci.aws.services.ses.SesV2Json.parseTagsArray;
@@ -146,12 +146,12 @@ public class SesCvetController {
 
     private CustomVerificationEmailTemplate parseCvet(JsonNode request) {
         CustomVerificationEmailTemplate t = new CustomVerificationEmailTemplate();
-        t.setTemplateName(request.path("TemplateName").asText(null));
-        t.setFromEmailAddress(request.path("FromEmailAddress").asText(null));
-        t.setTemplateSubject(request.path("TemplateSubject").asText(null));
-        t.setTemplateContent(request.path("TemplateContent").asText(null));
-        t.setSuccessRedirectionURL(request.path("SuccessRedirectionURL").asText(null));
-        t.setFailureRedirectionURL(request.path("FailureRedirectionURL").asText(null));
+        t.setTemplateName(request.path("TemplateName").asString(null));
+        t.setFromEmailAddress(request.path("FromEmailAddress").asString(null));
+        t.setTemplateSubject(request.path("TemplateSubject").asString(null));
+        t.setTemplateContent(request.path("TemplateContent").asString(null));
+        t.setSuccessRedirectionURL(request.path("SuccessRedirectionURL").asString(null));
+        t.setFailureRedirectionURL(request.path("FailureRedirectionURL").asString(null));
         return t;
     }
 

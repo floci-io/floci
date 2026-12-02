@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.regex.Matcher;
@@ -36,7 +36,7 @@ class ApiGatewayProxyMatchTest {
     void setUp() {
         ctrl = new ApiGatewayExecuteController(apiGatewayService, null, apiGatewayV2Service, lambdaService,
                 new RegionResolver("us-east-1", "000000000000"),
-                new ObjectMapper(), vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, null,
+                new JsonMapper(), vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, null,
                 new ApiGatewayExecuteRouteContext(), null, null, null, null, null, null, new HttpProxyInvoker());
     }
 

@@ -1,8 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -21,8 +18,11 @@ import io.swagger.v3.parser.core.models.SwaggerParseResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -48,7 +48,7 @@ import java.util.stream.Collectors;
 public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
-    private static final ObjectMapper MAP_VALUE_WRITER = new ObjectMapper();
+    private static final ObjectMapper MAP_VALUE_WRITER = new JsonMapper();
 
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
@@ -64,10 +64,10 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     public static String restDefinition(ObjectMapper mapper, String payload) {
         try {
             JsonNode root = mapper.readTree(payload);
-            if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isTextual()) {
-                return root.get("body").asText();
+            if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isString()) {
+                return root.get("body").asString();
             }
-        } catch (IOException expected) {
+        } catch (JacksonException expected) {
             // Not JSON at all: a raw YAML or JSON OpenAPI document, which the import takes as it stands.
         }
         return payload;
@@ -87,10 +87,10 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         definitions.add(restDefinition(MAP_VALUE_WRITER, body));
         try {
             JsonNode root = MAP_VALUE_WRITER.readTree(body);
-            if (root != null && root.path("Body").isTextual()) {
-                definitions.add(root.get("Body").asText());
+            if (root != null && root.path("Body").isString()) {
+                definitions.add(root.get("Body").asString());
             }
-        } catch (IOException expected) {
+        } catch (JacksonException expected) {
             // Not JSON, so no Body member: the REST route's raw definition alone, already added.
         }
         return List.copyOf(definitions);
@@ -835,7 +835,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         }
         try {
             return MAP_VALUE_WRITER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return String.valueOf(value);
         }
     }

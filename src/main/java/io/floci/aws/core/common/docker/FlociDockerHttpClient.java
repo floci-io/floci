@@ -7,8 +7,6 @@
  */
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.github.dockerjava.transport.NamedPipeSocket;
 import com.github.dockerjava.transport.SSLConfig;
@@ -46,6 +44,9 @@ import org.apache.hc.core5.pool.PoolStats;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -82,7 +83,7 @@ import java.util.stream.Stream;
  */
 public final class FlociDockerHttpClient implements DockerHttpClient {
 
-    private static final ObjectMapper EXEC_CONFIG_MAPPER = new ObjectMapper();
+    private static final ObjectMapper EXEC_CONFIG_MAPPER = new JsonMapper();
 
     /**
      * A pooled connection idle this long is checked before it is leased again, so a socket the daemon

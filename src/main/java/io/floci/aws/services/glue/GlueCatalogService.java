@@ -1,8 +1,5 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -25,6 +22,9 @@ import io.floci.aws.services.s3tables.model.TableBucket;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -426,7 +426,7 @@ public class GlueCatalogService {
     private void apply(GlueCatalog catalog, JsonNode input, String region) {
         String allowFullTableExternalDataAccess = null;
         if (input.has("AllowFullTableExternalDataAccess")) {
-            allowFullTableExternalDataAccess = input.get("AllowFullTableExternalDataAccess").asText();
+            allowFullTableExternalDataAccess = input.get("AllowFullTableExternalDataAccess").asString();
             if (!allowFullTableExternalDataAccess.equals("True") && !allowFullTableExternalDataAccess.equals("False")) {
                 throw invalid("AllowFullTableExternalDataAccess must be True or False: "
                         + allowFullTableExternalDataAccess);
@@ -442,7 +442,7 @@ public class GlueCatalogService {
             catalog.setAllowFullTableExternalDataAccess(allowFullTableExternalDataAccess);
         }
         if (input.has("Description")) {
-            catalog.setDescription(input.get("Description").asText(null));
+            catalog.setDescription(input.get("Description").asString(null));
         }
         if (input.has("Parameters")) {
             catalog.setParameters(mapper.convertValue(input.get("Parameters"), new TypeReference<>() {}));

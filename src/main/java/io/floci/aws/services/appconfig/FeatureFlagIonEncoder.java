@@ -1,8 +1,9 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -59,7 +60,7 @@ final class FeatureFlagIonEncoder {
                     return true;
                 }
             }
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return false;
         }
         return false;
@@ -75,7 +76,7 @@ final class FeatureFlagIonEncoder {
             }
             FeatureFlagIonEncoder encoder = new FeatureFlagIonEncoder();
             List<byte[]> flags = new ArrayList<>();
-            Iterator<Map.Entry<String, JsonNode>> fields = values.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = values.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> flag = fields.next();
                 byte[] encoded = encoder.flag(flag.getKey(), flag.getValue(), objectMapper);
@@ -91,7 +92,7 @@ final class FeatureFlagIonEncoder {
                 out.write(flag);
             }
             return out.toByteArray();
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             return null;
         }
     }
@@ -120,7 +121,7 @@ final class FeatureFlagIonEncoder {
                 }
                 items.write(encoded);
             } else {
-                defaultJson = variantJson(variant.path("name").asText("default"), variant.get("enabled"),
+                defaultJson = variantJson(variant.path("name").asString("default"), variant.get("enabled"),
                         variant.get("attributeValues"), objectMapper);
             }
         }
@@ -132,8 +133,8 @@ final class FeatureFlagIonEncoder {
     }
 
     private byte[] variant(JsonNode variant, ObjectMapper objectMapper) throws IOException {
-        String name = variant.path("name").asText(null);
-        Matcher rule = EQ_RULE.matcher(variant.path("rule").asText(""));
+        String name = variant.path("name").asString(null);
+        Matcher rule = EQ_RULE.matcher(variant.path("rule").asString(""));
         if (name == null || !rule.matches()) {
             return null;
         }
@@ -158,7 +159,7 @@ final class FeatureFlagIonEncoder {
         json.set("enabled", enabled);
         // A variant that is off carries no attribute values, as in the JSON retrieval format.
         if (enabled.booleanValue() && attributeValues != null && attributeValues.isObject()) {
-            attributeValues.fields().forEachRemaining(a -> json.set(a.getKey(), a.getValue()));
+            attributeValues.properties().iterator().forEachRemaining(a -> json.set(a.getKey(), a.getValue()));
         }
         return objectMapper.writeValueAsString(json);
     }

@@ -1,7 +1,8 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,7 +50,7 @@ public final class IamActionResources {
 
     static final String RESOURCE_NAME = "aws/iam-action-resources.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private static final class Holder {
         static final Catalog CATALOG = load();
@@ -127,11 +128,11 @@ public final class IamActionResources {
         }
         Set<String> readOnlyActions = new HashSet<>();
         for (JsonNode action : readOnly) {
-            if (!actions.containsKey(action.asText(""))) {
+            if (!actions.containsKey(action.asString(""))) {
                 throw new IllegalStateException(RESOURCE_NAME + " lists " + action
                         + " as read-only, which is not one of its actions");
             }
-            readOnlyActions.add(action.asText());
+            readOnlyActions.add(action.asString());
         }
         return new Catalog(actions, formats, Set.copyOf(readOnlyActions));
     }
@@ -149,7 +150,7 @@ public final class IamActionResources {
             }
             List<String> read = new ArrayList<>(values.size());
             for (JsonNode value : values) {
-                String text = value.asText("");
+                String text = value.asString("");
                 if (text.isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " has a blank entry under "
                             + field + "." + entry.getKey());

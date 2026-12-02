@@ -1,9 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -17,6 +13,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Lambda recursion config endpoints.
@@ -67,12 +67,12 @@ public class LambdaRecursionConfigController {
         JsonNode request;
         try {
             request = objectMapper.readTree(body == null ? "" : body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestContentException",
                     "Could not parse request body into json: " + e.getOriginalMessage(), 400);
         }
         JsonNode value = request == null ? null : request.get(RECURSIVE_LOOP);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private Response response(String recursiveLoop) {

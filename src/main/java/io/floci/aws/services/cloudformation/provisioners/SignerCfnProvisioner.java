@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.signer.SignerPlatforms;
@@ -11,6 +7,11 @@ import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.signer.model.SigningProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,7 +51,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
      * the set already stored removes it.
      */
     private static final String PRIOR_TAGS_ATTR = "FlociSigningProfilePriorTags";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     private final SignerService signerService;
 
@@ -80,7 +81,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         JsonNode period = ctx.engine().resolveNodeOmittingNoValue(props.path("SignatureValidityPeriod"));
         Integer validityValue = validatePeriod(period, ctx);
         String createOnly = platformId + "|" + Objects.toString(explicitName, "") + "|"
-                + period.path("Type").asText() + "|" + period.path("Value").asText();
+                + period.path("Type").asString() + "|" + period.path("Value").asString();
         if (!createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             if (ctx.isUpdate() && explicitName != null && explicitName.equals(r.getAttributes().get("ProfileName"))) {
                 throw new AwsException("ValidationError",
@@ -102,7 +103,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         if (period.isMissingNode()) {
             return null;
         }
-        String type = period.path("Type").asText(null);
+        String type = period.path("Type").asString(null);
         if (type == null || !MAX_VALIDITY.containsKey(type)) {
             throw new AwsException("ValidationError",
                     "Signature validity period type must be one of [DAYS, MONTHS, YEARS]", 400);
@@ -130,7 +131,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         SigningProfile profile = signerService.putSigningProfile(
                 name,
                 platformId,
-                period.isMissingNode() ? null : period.path("Type").asText(null),
+                period.isMissingNode() ? null : period.path("Type").asString(null),
                 validityValue,
                 tags,
                 ctx.region());
@@ -199,7 +200,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         tags.forEach(stored::put);
         try {
             r.getAttributes().put(PRIOR_TAGS_ATTR, MAPPER.writeValueAsString(snapshot));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationError", "Could not record the profile's prior tags: "
                     + e.getMessage(), 400);
         }
@@ -208,15 +209,15 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
     private void restorePriorTags(StackResource r, String snapshotJson) {
         try {
             JsonNode snapshot = MAPPER.readTree(snapshotJson);
-            String region = snapshot.path("region").asText(null);
+            String region = snapshot.path("region").asString(null);
             String name = r.getAttributes().get("ProfileName");
             if (region == null || name == null) {
                 return;
             }
             Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").fields().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asText()));
+            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
             signerService.replaceTags(name, tags, region);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationError", "Could not restore the profile's prior tags: "
                     + e.getMessage(), 400);
         }
@@ -234,11 +235,11 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> resolved = new LinkedHashMap<>();
         for (JsonNode tag : tags) {
-            String key = ctx.engine().resolveNodeOmittingNoValue(tag.path("Key")).asText(null);
+            String key = ctx.engine().resolveNodeOmittingNoValue(tag.path("Key")).asString(null);
             if (key == null || key.isEmpty()) {
                 continue;
             }
-            resolved.put(key, ctx.engine().resolveNodeOmittingNoValue(tag.path("Value")).asText(""));
+            resolved.put(key, ctx.engine().resolveNodeOmittingNoValue(tag.path("Value")).asString(""));
         }
         return resolved;
     }

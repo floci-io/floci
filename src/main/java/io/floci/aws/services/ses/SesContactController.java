@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -28,6 +24,10 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -77,10 +77,10 @@ public class SesContactController {
             SesV2RequestShapes.check("CreateContactList", request);
             // Read leniently; the service surfaces a missing ContactListName as the AWS Smithy
             // validation error rather than a custom "required" message.
-            String name = request.path("ContactListName").asText(null);
+            String name = request.path("ContactListName").asString(null);
             List<Topic> topics = parseTopicsArray(request.path("Topics"));
             List<Tag> tags = parseTagsArray(request.path("Tags"));
-            String description = request.path("Description").asText(null);
+            String description = request.path("Description").asString(null);
             contactService.createContactList(name, description, topics, tags, region);
             LOG.infov("SES V2 CreateContactList: {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
@@ -134,7 +134,7 @@ public class SesContactController {
                     ? null : parseTopicsArray(topicsNode);
             JsonNode descNode = request.path("Description");
             boolean descriptionPresent = !descNode.isMissingNode() && !descNode.isNull();
-            String description = descNode.asText(null);
+            String description = descNode.asString(null);
             contactService.updateContactList(contactListName, description, descriptionPresent,
                     topics, region);
             LOG.infov("SES V2 UpdateContactList: {0}", contactListName);
@@ -161,10 +161,10 @@ public class SesContactController {
         }
         for (JsonNode t : topicsNode) {
             out.add(new Topic(
-                    t.path("TopicName").asText(null),
-                    t.path("DisplayName").asText(null),
-                    t.path("DefaultSubscriptionStatus").asText(null),
-                    t.path("Description").asText(null)));
+                    t.path("TopicName").asString(null),
+                    t.path("DisplayName").asString(null),
+                    t.path("DefaultSubscriptionStatus").asString(null),
+                    t.path("Description").asString(null)));
         }
         return out;
     }
@@ -207,10 +207,10 @@ public class SesContactController {
             }
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("CreateContact", request);
-            String emailAddress = request.path("EmailAddress").asText(null);
+            String emailAddress = request.path("EmailAddress").asString(null);
             List<TopicPreference> prefs = parseTopicPreferences(request.path("TopicPreferences"));
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
-            String attributesData = request.path("AttributesData").asText(null);
+            String attributesData = request.path("AttributesData").asString(null);
             contactService.createContact(contactListName, emailAddress, prefs, unsubscribeAll,
                     attributesData, region);
             LOG.infov("SES V2 CreateContact: {0} in {1}", emailAddress, contactListName);
@@ -229,7 +229,7 @@ public class SesContactController {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("ListContacts", request);
             Integer pageSize = intMemberOrAbsent(request, "PageSize");
-            String nextToken = request.path("NextToken").asText(null);
+            String nextToken = request.path("NextToken").asString(null);
             SesContactService.ContactPage listed = contactService.listContacts(contactListName, region,
                     SesListPaging.V2_LIST_CONTACTS, pageSize, nextToken, parseContactFilter(request));
             ObjectNode result = objectMapper.createObjectNode();
@@ -252,10 +252,10 @@ public class SesContactController {
         JsonNode topicNode = filterNode.path("TopicFilter");
         SesContactService.TopicFilter topicFilter = null;
         if (!topicNode.isMissingNode() && !topicNode.isNull()) {
-            topicFilter = new SesContactService.TopicFilter(topicNode.path("TopicName").asText(null),
+            topicFilter = new SesContactService.TopicFilter(topicNode.path("TopicName").asString(null),
                     coerceBooleanOrFalse(topicNode.path("UseDefaultIfPreferenceUnavailable")));
         }
-        return new SesContactService.ContactFilter(filterNode.path("FilteredStatus").asText(null),
+        return new SesContactService.ContactFilter(filterNode.path("FilteredStatus").asString(null),
                 topicFilter);
     }
 
@@ -283,7 +283,7 @@ public class SesContactController {
             boolean prefsPresent = !prefsNode.isMissingNode() && !prefsNode.isNull();
             List<TopicPreference> prefs = prefsPresent ? parseTopicPreferences(prefsNode) : null;
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
-            String attributesData = request.path("AttributesData").asText(null);
+            String attributesData = request.path("AttributesData").asString(null);
             contactService.updateContact(contactListName, emailAddress, prefs, prefsPresent,
                     unsubscribeAll, attributesData, region);
             LOG.infov("SES V2 UpdateContact: {0} in {1}", emailAddress, contactListName);
@@ -311,8 +311,8 @@ public class SesContactController {
         List<TopicPreference> out = new ArrayList<>();
         for (JsonNode p : node) {
             out.add(new TopicPreference(
-                    p.path("TopicName").asText(null),
-                    p.path("SubscriptionStatus").asText(null)));
+                    p.path("TopicName").asString(null),
+                    p.path("SubscriptionStatus").asString(null)));
         }
         return out;
     }

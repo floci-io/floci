@@ -1,13 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -19,6 +11,13 @@ import io.floci.aws.services.scheduler.model.Target;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -42,7 +41,6 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
     private static final String SNAPSHOT_ATTR = "__FlociSchedulerUpdateSnapshot";
     private static final ObjectMapper MAPPER = JsonMapper.builder()
             .enable(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES)
-            .addModule(new JavaTimeModule())
             .build();
 
     private final SchedulerService schedulerService;
@@ -192,7 +190,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return MAPPER.treeToValue(resolved, type);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw validation("has invalid or unsupported " + property + " properties: " + e.getOriginalMessage());
         }
     }
@@ -205,7 +203,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (!resolved.isValueNode()) {
             throw validation("requires a scalar for " + property);
         }
-        return resolved.asText();
+        return resolved.asString();
     }
 
     private static Instant date(JsonNode props, String property, ProvisionContext ctx) {
@@ -356,7 +354,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (source != null) {
             String currentAddress = cleanupResource(previous).getPhysicalId();
             for (JsonNode entry : source.path("displaced")) {
-                String physicalId = entry.path("physicalId").asText();
+                String physicalId = entry.path("physicalId").asString();
                 if (physicalId.equals(currentAddress)) {
                     continue;
                 }
@@ -386,36 +384,36 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             if (node.has("priorPhysicalId")) {
                 JsonNode priorId = node.path("priorPhysicalId");
                 JsonNode priorAttributes = node.path("priorAttributes");
-                if (!priorId.isTextual() || !priorAttributes.isObject()) {
+                if (!priorId.isString() || !priorAttributes.isObject()) {
                     throw new IllegalStateException("Invalid schedule replacement cleanup");
                 }
                 Map<String, String> priorValues = new HashMap<>();
-                priorAttributes.fields().forEachRemaining(entry -> {
-                    if (entry.getKey().startsWith("__Floci") || !entry.getValue().isTextual()) {
+                priorAttributes.properties().iterator().forEachRemaining(entry -> {
+                    if (entry.getKey().startsWith("__Floci") || !entry.getValue().isString()) {
                         throw new IllegalStateException("Invalid schedule replacement cleanup");
                     }
-                    priorValues.put(entry.getKey(), entry.getValue().textValue());
+                    priorValues.put(entry.getKey(), entry.getValue().stringValue());
                 });
                 String expectedStubArn = CfnResourceDispatcher.STUB_ARN_PREFIX + resource.getLogicalId();
-                boolean priorStub = CfnResourceDispatcher.isStub(priorId.textValue(), priorValues)
+                boolean priorStub = CfnResourceDispatcher.isStub(priorId.stringValue(), priorValues)
                         && expectedStubArn.equals(priorValues.get("Arn"));
-                if (!priorStub && priorId.textValue().startsWith("default/")) {
-                    String candidate = priorId.textValue().substring("default/".length());
+                if (!priorStub && priorId.stringValue().startsWith("default/")) {
+                    String candidate = priorId.stringValue().substring("default/".length());
                     if (CfnResourceDispatcher.isStub(candidate, priorValues)
                             && expectedStubArn.equals(priorValues.get("Arn"))) {
-                        legacyStubAddress = priorId.textValue();
+                        legacyStubAddress = priorId.stringValue();
                         legacyStubId = candidate;
                         priorStub = true;
                     }
                 }
                 if (!priorStub) {
-                    if (!isValidAddress(priorId.textValue())) {
+                    if (!isValidAddress(priorId.stringValue())) {
                         throw new IllegalStateException("Invalid schedule replacement cleanup");
                     }
-                    String priorGroup = priorId.textValue().substring(0, priorId.textValue().indexOf('/'));
+                    String priorGroup = priorId.stringValue().substring(0, priorId.stringValue().indexOf('/'));
                     JsonNode recordedGroup = priorAttributes.path(GROUP_ATTR);
                     if (recordedGroup.isMissingNode() ? !"default".equals(priorGroup)
-                            : !recordedGroup.isTextual() || !priorGroup.equals(recordedGroup.textValue())) {
+                            : !recordedGroup.isString() || !priorGroup.equals(recordedGroup.stringValue())) {
                         throw new IllegalStateException("Invalid schedule replacement cleanup");
                     }
                 }
@@ -427,15 +425,15 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 JsonNode retainable = entry.path("retainable");
                 JsonNode attempts = entry.path("cleanupAttempts");
                 JsonNode failure = entry.path("cleanupFailureReason");
-                boolean legacyStubEntry = id.isTextual() && id.textValue().equals(legacyStubAddress);
-                if (!entry.isObject() || !id.isTextual()
-                        || (!legacyStubEntry && !isValidAddress(id.textValue()))
-                        || (!type.isMissingNode() && (!type.isTextual() || !TYPE.equals(type.textValue())))
-                        || (!region.isMissingNode() && !region.isNull() && !region.isTextual())
+                boolean legacyStubEntry = id.isString() && id.stringValue().equals(legacyStubAddress);
+                if (!entry.isObject() || !id.isString()
+                        || (!legacyStubEntry && !isValidAddress(id.stringValue()))
+                        || (!type.isMissingNode() && (!type.isString() || !TYPE.equals(type.stringValue())))
+                        || (!region.isMissingNode() && !region.isNull() && !region.isString())
                         || (!retainable.isMissingNode() && !retainable.isBoolean())
                         || (!attempts.isMissingNode() && (!attempts.isIntegralNumber()
                         || !attempts.canConvertToInt() || attempts.intValue() < 0))
-                        || (!failure.isMissingNode() && !failure.isNull() && !failure.isTextual())) {
+                        || (!failure.isMissingNode() && !failure.isNull() && !failure.isString())) {
                     throw new IllegalStateException("Invalid schedule replacement cleanup");
                 }
             }
@@ -443,7 +441,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 ((ObjectNode) node).put("priorPhysicalId", legacyStubId);
                 ArrayNode remaining = MAPPER.createArrayNode();
                 for (JsonNode entry : node.path("displaced")) {
-                    if (!legacyStubAddress.equals(entry.path("physicalId").asText())) {
+                    if (!legacyStubAddress.equals(entry.path("physicalId").asString())) {
                         remaining.add(entry);
                     }
                 }
@@ -451,7 +449,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 resource.getAttributes().put(CfnRollback.REPLACEMENT_CLEANUP_ATTR, node.toString());
             }
             return (ObjectNode) node;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read schedule replacement cleanup", e);
         }
     }
@@ -479,7 +477,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         }
         ArrayNode remaining = MAPPER.createArrayNode();
         for (JsonNode entry : cleanup.path("displaced")) {
-            if (!physicalId.equals(entry.path("physicalId").asText())) {
+            if (!physicalId.equals(entry.path("physicalId").asString())) {
                 remaining.add(entry);
             }
         }
@@ -513,9 +511,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             try {
                 ScheduleRequest request = MAPPER.treeToValue(snapshot.get("request"), ScheduleRequest.class);
-                schedulerService.updateSchedule(request, snapshot.path("region").asText());
+                schedulerService.updateSchedule(request, snapshot.path("region").asString());
                 resource.getAttributes().remove(SNAPSHOT_ATTR);
-            } catch (JsonProcessingException | RuntimeException restoreFailure) {
+            } catch (RuntimeException restoreFailure) {
                 if (cleanupFailure != null && cleanupFailure != restoreFailure) {
                     restoreFailure.addSuppressed(cleanupFailure);
                 }
@@ -540,15 +538,15 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read schedule update snapshot", e);
         }
     }
 
     private void pauseDestination(JsonNode snapshot) {
-        String name = snapshot.path("destinationName").asText();
-        String group = snapshot.path("destinationGroup").asText();
-        String region = snapshot.path("region").asText();
+        String name = snapshot.path("destinationName").asString();
+        String group = snapshot.path("destinationGroup").asString();
+        String region = snapshot.path("region").asString();
         try {
             ScheduleRequest request = requestFrom(schedulerService.getSchedule(name, group, region));
             request.setState("DISABLED");

@@ -1,7 +1,5 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -16,6 +14,8 @@ import io.floci.aws.services.athena.model.WorkGroupTag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -53,7 +53,7 @@ public class AthenaJsonHandler {
                 JsonNode ids = request.get("NamedQueryIds");
                 List<String> queryIds = new ArrayList<>();
                 for (JsonNode id : ids) {
-                    queryIds.add(id.textValue());
+                    queryIds.add(id.stringValue());
                 }
                 yield Response.ok(namedQueryService.batchGetNamedQuery(region, queryIds)).build();
             }
@@ -80,7 +80,7 @@ public class AthenaJsonHandler {
                 yield Response.ok().build();
             }
             case "StartQueryExecution" -> {
-                String query = request.get("QueryString").asText();
+                String query = request.get("QueryString").asString();
                 String named = text(request, "WorkGroup");
                 String workGroup = named != null ? named : "primary";
 
@@ -99,12 +99,12 @@ public class AthenaJsonHandler {
                 yield Response.ok(Map.of("QueryExecutionId", id)).build();
             }
             case "GetQueryExecution" -> {
-                String id = request.get("QueryExecutionId").asText();
+                String id = request.get("QueryExecutionId").asString();
                 QueryExecution execution = athenaService.getQueryExecution(region, id);
                 yield Response.ok(Map.of("QueryExecution", execution)).build();
             }
             case "GetQueryResults" -> {
-                String id = request.get("QueryExecutionId").asText();
+                String id = request.get("QueryExecutionId").asString();
                 ResultSet results = athenaService.getQueryResults(region, id);
                 yield Response.ok(Map.of("ResultSet", results)).build();
             }
@@ -112,7 +112,7 @@ public class AthenaJsonHandler {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidRequestException");
                 JsonNode workGroup = request.get("WorkGroup");
-                if (workGroup != null && !workGroup.isNull() && !workGroup.isTextual()) {
+                if (workGroup != null && !workGroup.isNull() && !workGroup.isString()) {
                     throw new AwsException("InvalidRequestException", "WorkGroup must be a string.", 400);
                 }
                 PaginatedResult<QueryExecution> page = athenaService.listQueryExecutionsPage(
@@ -125,7 +125,7 @@ public class AthenaJsonHandler {
                 yield Response.ok(response).build();
             }
             case "StopQueryExecution" -> {
-                athenaService.stopQueryExecution(region, request.get("QueryExecutionId").asText());
+                athenaService.stopQueryExecution(region, request.get("QueryExecutionId").asString());
                 yield Response.ok(Map.of()).build();
             }
             case "GetWorkGroup" -> {
@@ -139,7 +139,7 @@ public class AthenaJsonHandler {
                     throw new AwsException("InvalidRequestException", "Invalid MaxResults", 400);
                 }
                 int pageSize = maxResults == null ? 50 : maxResults.asInt();
-                String nextToken = request.hasNonNull("NextToken") ? request.get("NextToken").asText() : null;
+                String nextToken = request.hasNonNull("NextToken") ? request.get("NextToken").asString() : null;
                 PaginatedResult<Map<String, Object>> page = athenaService.listWorkGroupsPage(region, pageSize, nextToken);
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("WorkGroups", page.items());
@@ -206,18 +206,18 @@ public class AthenaJsonHandler {
             case "ListTableMetadata" -> {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
-                String database = request.path("DatabaseName").asText(request.path("Database").asText(""));
+                String database = request.path("DatabaseName").asString(request.path("Database").asString(""));
                 yield Response.ok(Map.of("TableMetadataList", athenaService.listTableMetadata(catalog, database))).build();
             }
             case "GetTableMetadata" -> {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
-                String database = request.path("DatabaseName").asText(request.path("Database").asText(""));
-                String tableName = request.get("TableName").asText();
+                String database = request.path("DatabaseName").asString(request.path("Database").asString(""));
+                String tableName = request.get("TableName").asString();
                 yield Response.ok(Map.of("TableMetadata", athenaService.getTableMetadata(catalog, database, tableName))).build();
             }
             case "ListTagsForResource" -> {
-                String resourceArn = request.path("ResourceARN").asText(null);
+                String resourceArn = request.path("ResourceARN").asString(null);
                 yield Response.ok(Map.of("Tags", athenaService.listTagsForResource(resourceArn))).build();
             }
             case "DeleteWorkGroup" -> {
@@ -231,7 +231,7 @@ public class AthenaJsonHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request.get(field);
-        return node == null || node.isNull() ? null : node.asText();
+        return node == null || node.isNull() ? null : node.asString();
     }
 
     private static String catalogName(JsonNode request) {
@@ -245,7 +245,7 @@ public class AthenaJsonHandler {
             return Map.of();
         }
         Map<String, String> parameters = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> parameters.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().iterator().forEachRemaining(entry -> parameters.put(entry.getKey(), entry.getValue().asString()));
         return parameters;
     }
 
@@ -269,7 +269,7 @@ public class AthenaJsonHandler {
         }
         List<String> strings = new ArrayList<>();
         for (JsonNode string : node) {
-            strings.add(string.asText());
+            strings.add(string.asString());
         }
         return strings;
     }

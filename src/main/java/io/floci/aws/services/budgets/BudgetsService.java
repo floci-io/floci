@@ -1,10 +1,5 @@
 package io.floci.aws.services.budgets;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -20,6 +15,11 @@ import io.floci.aws.services.budgets.model.BudgetNotification;
 import io.floci.aws.services.budgets.model.BudgetRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -122,7 +122,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         tags.filter(JsonNode::isArray).ifPresent(list -> list.forEach(tag -> {
             String key = text(tag, "Key");
             if (key != null) {
-                held.put(key, tag.path("Value").asText(""));
+                held.put(key, tag.path("Value").asString(""));
             }
         }));
         return held;
@@ -163,9 +163,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         List<JsonNode> items = budgets.scanForAccount(accountId, key -> true).stream()
                 .map(BudgetRecord::getBudget)
                 .filter(node -> node != null)
-                .sorted(Comparator.comparing(node -> node.path("BudgetName").asText()))
+                .sorted(Comparator.comparing(node -> node.path("BudgetName").asString()))
                 .toList();
-        return Pagination.paginate(items, node -> node.path("BudgetName").asText(), readMaxResults(request, 1000, 1000),
+        return Pagination.paginate(items, node -> node.path("BudgetName").asString(), readMaxResults(request, 1000, 1000),
                 text(request, "NextToken"), 1000, "InvalidNextTokenException");
     }
 
@@ -238,7 +238,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         String accountId = requireAccount(request);
         List<JsonNode> items = new ArrayList<>();
         for (BudgetRecord record : budgets.scanForAccount(accountId, key -> true)) {
-            String budgetName = record.getBudget().path("BudgetName").asText();
+            String budgetName = record.getBudget().path("BudgetName").asString();
             for (BudgetNotification notification : record.getNotifications()) {
                 ObjectNode item = objectMapper.createObjectNode();
                 item.put("BudgetName", budgetName);
@@ -246,9 +246,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
                 items.add(item);
             }
         }
-        items.sort(Comparator.comparing(node -> node.path("BudgetName").asText() + "::" + notificationCursor(node.path("Notification"))));
+        items.sort(Comparator.comparing(node -> node.path("BudgetName").asString() + "::" + notificationCursor(node.path("Notification"))));
         return Pagination.paginate(items,
-                node -> node.path("BudgetName").asText() + "::" + notificationCursor(node.path("Notification")),
+                node -> node.path("BudgetName").asString() + "::" + notificationCursor(node.path("Notification")),
                 readMaxResults(request, 50, 1000), text(request, "NextToken"), 1000, "InvalidNextTokenException");
     }
 
@@ -349,10 +349,10 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         }
         Set<String> remove = new HashSet<>();
         keys.forEach(node -> {
-            if (!node.isTextual() || node.textValue().isBlank()) {
+            if (!node.isString() || node.stringValue().isBlank()) {
                 throw invalid("ResourceTagKeys contains an invalid key.");
             }
-            remove.add(node.textValue());
+            remove.add(node.stringValue());
         });
         ArrayNode remaining = objectMapper.createArrayNode();
         JsonNode current = tagsFor(ref);
@@ -410,9 +410,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         String accountId = requireAccount(request);
         List<JsonNode> items = actions.scanForAccount(accountId, key -> true).stream()
                 .map(BudgetActionRecord::getAction)
-                .sorted(Comparator.comparing(node -> node.path("ActionId").asText()))
+                .sorted(Comparator.comparing(node -> node.path("ActionId").asString()))
                 .toList();
-        return Pagination.paginate(items, node -> node.path("ActionId").asText(), readMaxResults(request, 100, 100),
+        return Pagination.paginate(items, node -> node.path("ActionId").asString(), readMaxResults(request, 100, 100),
                 text(request, "NextToken"), 100, "InvalidNextTokenException");
     }
 
@@ -422,9 +422,9 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         requireBudget(accountId, budgetName);
         List<JsonNode> items = actions.scanForAccount(accountId, key -> key.startsWith(budgetName + "::")).stream()
                 .map(BudgetActionRecord::getAction)
-                .sorted(Comparator.comparing(node -> node.path("ActionId").asText()))
+                .sorted(Comparator.comparing(node -> node.path("ActionId").asString()))
                 .toList();
-        return Pagination.paginate(items, node -> node.path("ActionId").asText(), readMaxResults(request, 100, 100),
+        return Pagination.paginate(items, node -> node.path("ActionId").asString(), readMaxResults(request, 100, 100),
                 text(request, "NextToken"), 100, "InvalidNextTokenException");
     }
 
@@ -440,8 +440,8 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         String budgetName = requireBudgetName(request);
         String actionId = requireActionId(request);
         BudgetActionRecord record = requireAction(accountId, budgetName, actionId);
-        validateActionRequest(request, false, record.getAction().path("ActionType").asText());
-        ObjectNode oldAction = record.getAction().deepCopy();
+        validateActionRequest(request, false, record.getAction().path("ActionType").asString());
+        ObjectNode oldAction = (ObjectNode) record.getAction().deepCopy();
         ObjectNode updated = oldAction.deepCopy();
         for (String field : List.of("ActionThreshold", "ApprovalModel", "Definition", "ExecutionRoleArn", "NotificationType", "Subscribers")) {
             if (request.has(field)) {
@@ -449,7 +449,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
             }
         }
         record.setAction(updated);
-        addActionHistory(record, "UPDATE_ACTION", updated.path("Status").asText(), "Budget action updated.", updated);
+        addActionHistory(record, "UPDATE_ACTION", updated.path("Status").asString(), "Budget action updated.", updated);
         actions.putForAccount(accountId, actionKey(budgetName, actionId), record);
         ObjectNode result = objectMapper.createObjectNode();
         result.put("AccountId", accountId);
@@ -477,7 +477,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (!Set.of("APPROVE_BUDGET_ACTION", "RETRY_BUDGET_ACTION", "REVERSE_BUDGET_ACTION", "RESET_BUDGET_ACTION").contains(executionType)) {
             throw invalid("ExecutionType is invalid.");
         }
-        ObjectNode action = record.getAction().deepCopy();
+        ObjectNode action = (ObjectNode) record.getAction().deepCopy();
         String status = switch (executionType) {
             case "REVERSE_BUDGET_ACTION" -> "REVERSE_SUCCESS";
             case "RESET_BUDGET_ACTION" -> "STANDBY";
@@ -651,7 +651,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     }
 
     private ObjectNode withBudgetResponseDefaults(JsonNode input) {
-        ObjectNode result = input.deepCopy();
+        ObjectNode result = (ObjectNode) input.deepCopy();
         result.put("LastUpdatedTime", Instant.now().getEpochSecond());
         if (!result.has("CalculatedSpend")) {
             ObjectNode spend = result.putObject("CalculatedSpend");
@@ -783,7 +783,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
             throw invalid("ScpActionDefinition.TargetIds is invalid.");
         }
         for (JsonNode target : targets) {
-            if (!target.isTextual() || !SCP_TARGET_ID.matcher(target.textValue()).matches()) {
+            if (!target.isString() || !SCP_TARGET_ID.matcher(target.stringValue()).matches()) {
                 throw invalid("ScpActionDefinition.TargetIds is invalid.");
             }
         }
@@ -805,7 +805,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
             throw invalid("SsmActionDefinition.InstanceIds is invalid.");
         }
         for (JsonNode instance : instances) {
-            if (!instance.isTextual() || !SSM_INSTANCE_ID.matcher(instance.textValue()).matches()) {
+            if (!instance.isString() || !SSM_INSTANCE_ID.matcher(instance.stringValue()).matches()) {
                 throw invalid("SsmActionDefinition.InstanceIds is invalid.");
             }
         }
@@ -820,7 +820,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
             throw invalid(field + " is invalid.");
         }
         for (JsonNode value : values) {
-            if (!value.isTextual() || value.textValue().isBlank() || value.textValue().length() > maximumLength) {
+            if (!value.isString() || value.stringValue().isBlank() || value.stringValue().length() > maximumLength) {
                 throw invalid(field + " is invalid.");
             }
         }
@@ -949,7 +949,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value != null && value.isTextual() ? value.textValue() : null;
+        return value != null && value.isString() ? value.stringValue() : null;
     }
 
     private static String key(String accountId, String name) {
@@ -965,7 +965,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     }
 
     private String subscriberCursor(JsonNode node) {
-        return node.path("SubscriptionType").asText() + "::" + node.path("Address").asText();
+        return node.path("SubscriptionType").asString() + "::" + node.path("Address").asString();
     }
 
     private static BudgetNotification findNotification(BudgetRecord record, JsonNode notification) {

@@ -1,8 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +14,10 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeV2TaggingTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String NO_KEY_RULES = "Member must have length less than or equal to 128, "
@@ -175,7 +176,7 @@ class EventBridgeV2TaggingTest {
         assertEquals(subscriberModified, subscriber.getLastModifiedTime());
         assertEquals(sourceModified, source.getLastModifiedTime());
         assertEquals("orders", bus.getName());
-        assertEquals(QUEUE, subscriber.getInvokeConfiguration().get("TargetArn").textValue());
+        assertEquals(QUEUE, subscriber.getInvokeConfiguration().get("TargetArn").stringValue());
         assertEquals("hook", source.getName());
     }
 

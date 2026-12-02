@@ -1,12 +1,12 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.AndExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.CompareExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.Expr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.PathOperand;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.PlaceholderOperand;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -88,7 +88,7 @@ final class DynamoDbKeyConditionParser {
         }
         String segment = path.segments().getFirst();
         if (segment.startsWith("#") && exprAttrNames != null && exprAttrNames.has(segment)) {
-            return exprAttrNames.get(segment).asText();
+            return exprAttrNames.get(segment).asString();
         }
         return segment;
     }
@@ -100,8 +100,8 @@ final class DynamoDbKeyConditionParser {
         }
         for (String type : List.of("S", "N", "B")) {
             JsonNode payload = attributeValue.get(type);
-            if (payload != null && payload.isTextual()) {
-                return payload.asText();
+            if (payload != null && payload.isString()) {
+                return payload.asString();
             }
         }
         return null;

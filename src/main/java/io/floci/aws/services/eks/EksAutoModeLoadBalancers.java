@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -19,6 +18,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -183,14 +183,14 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         List<NlbService> services = new ArrayList<>();
         for (JsonNode item : list.path("items")) {
             JsonNode spec = item.path("spec");
-            String lbClass = spec.path("loadBalancerClass").asText("");
-            if (!"LoadBalancer".equals(spec.path("type").asText())
+            String lbClass = spec.path("loadBalancerClass").asString("");
+            if (!"LoadBalancer".equals(spec.path("type").asString())
                     || !(NLB_CLASS.equals(lbClass) || classless && lbClass.isEmpty())) {
                 continue;
             }
             List<ServicePort> ports = new ArrayList<>();
             for (JsonNode port : spec.path("ports")) {
-                if ("TCP".equals(port.path("protocol").asText("TCP")) && port.path("nodePort").asInt() > 0) {
+                if ("TCP".equals(port.path("protocol").asString("TCP")) && port.path("nodePort").asInt() > 0) {
                     ports.add(new ServicePort("TCP", port.path("port").asInt(), port.path("nodePort").asInt()));
                 }
             }
@@ -198,8 +198,8 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
                 continue;
             }
             JsonNode metadata = item.path("metadata");
-            services.add(new NlbService(metadata.path("namespace").asText(), metadata.path("name").asText(),
-                    metadata.path("uid").asText(""), metadata.path("annotations").path(SCHEME_ANNOTATION).asText("internal"),
+            services.add(new NlbService(metadata.path("namespace").asString(), metadata.path("name").asString(),
+                    metadata.path("uid").asString(""), metadata.path("annotations").path(SCHEME_ANNOTATION).asString("internal"),
                     ports));
         }
         return services;

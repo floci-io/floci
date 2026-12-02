@@ -1,12 +1,5 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -46,6 +39,14 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -294,7 +295,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.lambdaService = lambdaService;
         this.firehoseService = firehoseService;
         this.baseUrl = "http://localhost:4566";
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = new JsonMapper();
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
         this.retryScheduler = RetryScheduler.daemon();
@@ -827,14 +828,14 @@ public class SnsService implements Resettable, ResourceProvider {
         JsonNode document;
         try {
             document = objectMapper.readTree(policy);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // Not JSON: this check only reads the actions of a policy that parses.
             return;
         }
         for (JsonNode statement : PolicyDocument.statementsOf(document)) {
             JsonNode actions = statement.path("Action");
             for (JsonNode action : actions.isArray() ? actions : List.of(actions)) {
-                String name = action.asText("").toLowerCase(Locale.ROOT);
+                String name = action.asString("").toLowerCase(Locale.ROOT);
                 if (name.startsWith("sns:") && !name.contains("*") && !name.contains("?")
                         && !SNS_POLICY_ACTIONS_LOWER_CASE.contains(name.substring(4))) {
                     throw actionOutOfServiceScope();
@@ -887,7 +888,7 @@ public class SnsService implements Resettable, ResourceProvider {
         ObjectNode policy = topicPolicy(topic, topicArn);
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         for (JsonNode existing : statements) {
-            if (label.equals(existing.path("Sid").asText(null))) {
+            if (label.equals(existing.path("Sid").asString(null))) {
                 throw new AwsException("InvalidParameter", "Invalid parameter: Statement already exists", 400);
             }
         }
@@ -918,7 +919,7 @@ public class SnsService implements Resettable, ResourceProvider {
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         boolean removed = false;
         for (int i = statements.size() - 1; i >= 0; i--) {
-            if (label.equals(statements.get(i).path("Sid").asText(null))) {
+            if (label.equals(statements.get(i).path("Sid").asString(null))) {
                 statements.remove(i);
                 removed = true;
             }
@@ -938,7 +939,7 @@ public class SnsService implements Resettable, ResourceProvider {
         JsonNode parsed;
         try {
             parsed = objectMapper.readTree(stored);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             parsed = null;
         }
         if (!(parsed instanceof ObjectNode policy)) {
@@ -1528,12 +1529,12 @@ public class SnsService implements Resettable, ResourceProvider {
         // Real SNS ignores a key whose value isn't a string ("Non-string values will cause the
         // key to be ignored"), falling through to default rather than stringifying it.
         JsonNode protocolValue = root.get(protocol);
-        if (protocolValue != null && protocolValue.isTextual()) {
-            return protocolValue.asText();
+        if (protocolValue != null && protocolValue.isString()) {
+            return protocolValue.asString();
         }
         JsonNode defaultValue = root.get("default");
-        if (defaultValue != null && defaultValue.isTextual()) {
-            return defaultValue.asText();
+        if (defaultValue != null && defaultValue.isString()) {
+            return defaultValue.asString();
         }
         throw new AwsException("InvalidParameter",
                 "Invalid parameter: Message Reason: Messages must have a '" + protocol
@@ -1566,7 +1567,7 @@ public class SnsService implements Resettable, ResourceProvider {
                     "Invalid parameter: Message Structure - JSON message body should be an object.", 400);
         }
         JsonNode defaultValue = root.get("default");
-        if (defaultValue == null || !defaultValue.isTextual()) {
+        if (defaultValue == null || !defaultValue.isString()) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: Message Structure - No default entry in JSON message body", 400);
         }
@@ -1888,10 +1889,10 @@ public class SnsService implements Resettable, ResourceProvider {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return false;
         }
-        if (node.isTextual()) {
-            return !node.asText().isEmpty();
+        if (node.isString()) {
+            return !node.asString().isEmpty();
         }
-        if (node.isContainerNode()) {
+        if (node.isContainer()) {
             return !node.isEmpty();
         }
         return true;
@@ -1954,7 +1955,7 @@ public class SnsService implements Resettable, ResourceProvider {
             }
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
@@ -2016,15 +2017,15 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private boolean matchesSingleBodyRule(JsonNode actual, JsonNode rule) {
-        if (rule.isTextual()) {
-            return actual != null && actual.isTextual() && rule.asText().equals(actual.asText());
+        if (rule.isString()) {
+            return actual != null && actual.isString() && rule.asString().equals(actual.asString());
         }
         if (rule.isNumber()) {
             if (actual == null || !actual.isNumber()) {
                 return false;
             }
             try {
-                return new BigDecimal(actual.asText()).compareTo(rule.decimalValue()) == 0;
+                return new BigDecimal(actual.asString()).compareTo(rule.decimalValue()) == 0;
             } catch (NumberFormatException e) {
                 return false;
             }
@@ -2046,9 +2047,9 @@ public class SnsService implements Resettable, ResourceProvider {
             return rule.get("exists").asBoolean() == isNonEmptyValue(actual);
         }
         boolean present = actual != null && !actual.isMissingNode() && !actual.isNull();
-        String stringValue = present && actual.isTextual() ? actual.asText() : null;
+        String stringValue = present && actual.isString() ? actual.asString() : null;
         if (rule.has("prefix")) {
-            return stringValue != null && stringValue.startsWith(rule.get("prefix").asText());
+            return stringValue != null && stringValue.startsWith(rule.get("prefix").asString());
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), stringValue);
@@ -2084,7 +2085,7 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         if (anythingBut.isArray()) {
             for (JsonNode v : anythingBut) {
-                if (v.isTextual() && stringValue != null && v.asText().equals(stringValue)) {
+                if (v.isString() && stringValue != null && v.asString().equals(stringValue)) {
                     return false;
                 }
                 if (v.isNumber() && actual.isNumber()
@@ -2094,8 +2095,8 @@ public class SnsService implements Resettable, ResourceProvider {
             }
             return true;
         }
-        if (anythingBut.isTextual()) {
-            return stringValue == null || !stringValue.equals(anythingBut.asText());
+        if (anythingBut.isString()) {
+            return stringValue == null || !stringValue.equals(anythingBut.asString());
         }
         return false;
     }
@@ -2108,7 +2109,7 @@ public class SnsService implements Resettable, ResourceProvider {
         if (!policy.isObject()) {
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
@@ -2198,7 +2199,7 @@ public class SnsService implements Resettable, ResourceProvider {
             }
             List<String> elements = new ArrayList<>(parsed.size());
             for (JsonNode element : parsed) {
-                elements.add(element.isNull() ? null : element.asText());
+                elements.add(element.isNull() ? null : element.asString());
             }
             return elements;
         } catch (Exception e) {
@@ -2227,8 +2228,8 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** Evaluates one rule out of a rule array against a single string value. */
     private boolean matchesSingleAttributeRule(String actualValue, JsonNode rule) {
-        if (rule.isTextual()) {
-            return rule.asText().equals(actualValue);
+        if (rule.isString()) {
+            return rule.asString().equals(actualValue);
         }
         if (rule.isNumber() && actualValue != null) {
             try {
@@ -2267,7 +2268,7 @@ public class SnsService implements Resettable, ResourceProvider {
             if (!clause.isObject()) {
                 return false;
             }
-            Iterator<String> names = clause.fieldNames();
+            Iterator<String> names = clause.propertyNames().iterator();
             while (names.hasNext()) {
                 if (RESERVED_POLICY_KEYWORDS.contains(names.next())) {
                     return false;
@@ -2287,7 +2288,7 @@ public class SnsService implements Resettable, ResourceProvider {
             return shouldExist ? actualValue != null : actualValue == null;
         }
         if (rule.has("prefix") && actualValue != null) {
-            return actualValue.startsWith(rule.get("prefix").asText());
+            return actualValue.startsWith(rule.get("prefix").asString());
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), actualValue);
@@ -2323,10 +2324,10 @@ public class SnsService implements Resettable, ResourceProvider {
      * A null value does not match.
      */
     private static boolean matchesStringOperator(String operator, JsonNode operand, String value) {
-        if (value == null || operand == null || !operand.isTextual()) {
+        if (value == null || operand == null || !operand.isString()) {
             return false;
         }
-        String expected = operand.asText();
+        String expected = operand.asString();
         return switch (operator) {
             case "prefix" -> value.startsWith(expected);
             case "suffix" -> value.endsWith(expected);
@@ -2350,11 +2351,11 @@ public class SnsService implements Resettable, ResourceProvider {
         if (operator.size() != 1) {
             return false;
         }
-        String name = operator.fieldNames().next();
+        String name = operator.propertyNames().iterator().next();
         JsonNode operand = operator.get(name);
         if ("prefix".equals(name) || "suffix".equals(name) || "equals-ignore-case".equals(name)
                 || "wildcard".equals(name) || "cidr".equals(name)) {
-            if (operand == null || !operand.isTextual()) {
+            if (operand == null || !operand.isString()) {
                 return false;
             }
             return !matchesStringOperator(name, operand, stringValue);
@@ -2551,12 +2552,12 @@ public class SnsService implements Resettable, ResourceProvider {
     private boolean containsValue(JsonNode node, String value) {
         if (node.isArray()) {
             for (JsonNode element : node) {
-                if (element.asText().equals(value)) return true;
+                if (element.asString().equals(value)) return true;
             }
             return false;
         }
         LOG.warnv("FilterPolicy 'anything-but' expected an array but got a scalar; treating as single-value list");
-        return node.asText().equals(value);
+        return node.asString().equals(value);
     }
 
     /**
@@ -2574,11 +2575,11 @@ public class SnsService implements Resettable, ResourceProvider {
         for (int i = 0; i < conditions.size(); i += 2) {
             JsonNode op = conditions.get(i);
             JsonNode target = conditions.get(i + 1);
-            if (!op.isTextual() || !target.isNumber()) {
+            if (!op.isString() || !target.isNumber()) {
                 return Optional.empty();
             }
             int cmp = value == null ? 0 : value.compareTo(target.decimalValue());
-            Boolean matches = switch (op.asText()) {
+            Boolean matches = switch (op.asString()) {
                 case "=" -> cmp == 0;
                 case ">" -> cmp > 0;
                 case ">=" -> cmp >= 0;
@@ -2920,7 +2921,7 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         try {
             JsonNode policy = objectMapper.readTree(redrivePolicy);
-            String targetArn = policy.path("deadLetterTargetArn").asText(null);
+            String targetArn = policy.path("deadLetterTargetArn").asString(null);
             return AwsArnUtils.isArnFor(targetArn, "sqs") ? targetArn : null;
         } catch (Exception e) {
             LOG.warnv("Ignoring invalid SNS subscription RedrivePolicy for {0}: {1}",
@@ -2967,7 +2968,7 @@ public class SnsService implements Resettable, ResourceProvider {
             ObjectNode root = objectMapper.createObjectNode();
             root.putArray("Records").add(record);
             return objectMapper.writeValueAsString(root);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{\"Records\":[]}";
         }
     }
@@ -3023,7 +3024,7 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
             }
             return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Failed to build SNS envelope for message {0}: {1}", notification.messageId(), e.getMessage());
             return "{}";
         }
@@ -3067,7 +3068,7 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
             }
             return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{}";
         }
     }

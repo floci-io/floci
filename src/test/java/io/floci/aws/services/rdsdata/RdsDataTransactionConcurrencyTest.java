@@ -1,7 +1,5 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.rds.container.RdsBackendGate;
@@ -16,6 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.invocation.InvocationOnMock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -47,7 +48,7 @@ class RdsDataTransactionConcurrencyTest {
     private static final String BLOCKED_QUERY = "select 1";
     private static final String BLOCKED_BATCH = "insert into items(id) values (1)";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final CountDownLatch started = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
     private final ManualClock clock = new ManualClock(Instant.EPOCH);
@@ -207,7 +208,7 @@ class RdsDataTransactionConcurrencyTest {
     }
 
     private String begin() {
-        return service.beginTransaction(request(null, null), REGION).path("transactionId").asText();
+        return service.beginTransaction(request(null, null), REGION).path("transactionId").asString();
     }
 
     private int query(String tx) {

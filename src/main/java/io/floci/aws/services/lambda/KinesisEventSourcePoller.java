@@ -1,10 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -25,6 +20,11 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -462,7 +462,7 @@ public class KinesisEventSourcePoller implements Resettable {
             } else {
                 node.set("data", parsed);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             node.put("data", decoded);
         }
         return node;
@@ -505,11 +505,11 @@ public class KinesisEventSourcePoller implements Resettable {
             int lowestFailedIndex = fetched.size();
             for (JsonNode item : failures) {
                 JsonNode identifier = item.get("itemIdentifier");
-                if (identifier == null || identifier.isNull() || identifier.asText().isEmpty()) {
+                if (identifier == null || identifier.isNull() || identifier.asString().isEmpty()) {
                     return retryWholeBatch(esm, previousCheckpoint,
                             "entry has a missing, null or empty itemIdentifier");
                 }
-                String sequenceNumber = identifier.asText();
+                String sequenceNumber = identifier.asString();
                 Integer index = fetchedIndexes.get(sequenceNumber);
                 if (index == null || !deliveredSequences.contains(sequenceNumber)) {
                     return retryWholeBatch(esm, previousCheckpoint,

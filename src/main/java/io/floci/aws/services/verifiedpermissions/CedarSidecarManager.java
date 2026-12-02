@@ -1,8 +1,5 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -15,6 +12,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -177,9 +177,9 @@ public class CedarSidecarManager {
             }
             return;
         }
-        String contract = health.path("contract").asText();
-        String name = health.path("name").asText("unknown");
-        String version = health.path("version").asText("unknown");
+        String contract = health.path("contract").asString();
+        String name = health.path("name").asString("unknown");
+        String version = health.path("version").asString("unknown");
         if (!REQUIRED_CONTRACT.equals(contract)) {
             throw new IllegalStateException("Cedar sidecar at " + baseUrl + " (" + name + " " + version
                     + ") speaks sidecar contract " + contract + " but this Floci requires contract "
@@ -195,7 +195,7 @@ public class CedarSidecarManager {
     private JsonNode parseHealth(String body) {
         try {
             return objectMapper.readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "Cedar sidecar health body is not JSON: {0}", body);
             return null;
         }

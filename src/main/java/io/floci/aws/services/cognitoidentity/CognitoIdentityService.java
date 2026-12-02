@@ -1,7 +1,5 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +12,8 @@ import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.Comparator;
@@ -291,9 +291,9 @@ public class CognitoIdentityService implements StoredResourceArns {
         if (roleMappings == null || !roleMappings.isObject()) {
             return;
         }
-        roleMappings.fields().forEachRemaining(entry -> {
+        roleMappings.properties().iterator().forEachRemaining(entry -> {
             JsonNode mapping = entry.getValue();
-            String type = mapping.path("Type").asText(null);
+            String type = mapping.path("Type").asString(null);
             if (type == null || !ROLE_MAPPING_TYPES.contains(type)) {
                 throw new AwsException("InvalidParameterException",
                         "RoleMapping Type for '" + entry.getKey() + "' must be one of Token, Rules.", 400);

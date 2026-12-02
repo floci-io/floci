@@ -1,7 +1,5 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -14,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -35,7 +36,7 @@ class CodeBuildListProjectsTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
     private final CodeBuildService service = new CodeBuildService(
             mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
     private final CodeBuildJsonHandler handler = new CodeBuildJsonHandler(service, mapper);

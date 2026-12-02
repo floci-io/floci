@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.model.EventDestination;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Set;
 
@@ -20,7 +21,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     private static final String NAME_MODE_ATTR = "__FlociSesEventDestinationNameMode";
     private static final String UPDATE_ATTR = "__FlociSesEventDestinationUpdate";
     private static final String CLEANUP_ATTR = "__FlociSesEventDestinationCleanup";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private final SesConfigurationSetService configurationSets;
 
     @Inject
@@ -125,7 +126,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
             EventDestination destination = MAPPER.treeToValue(normalized, EventDestination.class);
             destination.setName(name);
             return destination;
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw invalid("Invalid EventDestination: " + failure.getOriginalMessage());
         }
     }
@@ -181,8 +182,8 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     }
 
     private static Address address(JsonNode node) {
-        return new Address(node.path("set").asText(), node.path("name").asText(),
-                node.path("region").asText());
+        return new Address(node.path("set").asString(), node.path("name").asString(),
+                node.path("region").asString());
     }
 
     private void delete(Address address) {
@@ -229,15 +230,15 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
             try {
                 EventDestination previous = MAPPER.treeToValue(snapshot.path("previous"), EventDestination.class);
                 configurationSets.updateEventDestination(prior.set(), prior.name(), previous,
-                        snapshot.path("accountId").asText(), prior.region(), true);
-            } catch (JsonProcessingException failure) {
+                        snapshot.path("accountId").asString(), prior.region(), true);
+            } catch (JacksonException failure) {
                 throw new IllegalStateException("Invalid SES event destination update snapshot", failure);
             }
         }
-        resource.setPhysicalId(snapshot.path("physicalId").asText(null));
+        resource.setPhysicalId(snapshot.path("physicalId").asString(null));
         resource.getAttributes().clear();
-        snapshot.path("attributes").fields().forEachRemaining(entry ->
-                resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
+        snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
+                resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
         return true;
     }
 
@@ -310,10 +311,10 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(key + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private static AwsException invalid(String message) {

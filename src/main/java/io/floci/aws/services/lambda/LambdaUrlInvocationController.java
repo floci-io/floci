@@ -1,9 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CookieHeaders;
@@ -31,6 +27,10 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -204,10 +204,10 @@ public class LambdaUrlInvocationController {
     }
 
     private static void applyHeadersAndCookies(Response.ResponseBuilder builder, JsonNode response) {
-        response.path("headers").fields().forEachRemaining(e -> builder.header(e.getKey(), e.getValue().asText()));
+        response.path("headers").properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), e.getValue().asString()));
         JsonNode cookies = response.path("cookies");
         if (cookies.isArray()) {
-            cookies.forEach(cookie -> builder.header("Set-Cookie", cookie.asText()));
+            cookies.forEach(cookie -> builder.header("Set-Cookie", cookie.asString()));
         }
     }
 
@@ -293,7 +293,7 @@ public class LambdaUrlInvocationController {
                 Response.ResponseBuilder builder = Response.status(status);
                 applyHeadersAndCookies(builder, node);
                 if (node.has("body")) {
-                    String body = node.get("body").asText();
+                    String body = node.get("body").asString();
                     boolean isBase64 = node.path("isBase64Encoded").asBoolean(false);
                     byte[] bytes = isBase64 ? Base64.getDecoder().decode(body) : body.getBytes(StandardCharsets.UTF_8);
                     builder.entity(bytes);

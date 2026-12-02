@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
@@ -23,6 +21,8 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -101,7 +101,7 @@ class RedshiftDataResourceResolver {
             throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
         }
         RedshiftServerlessService.WorkgroupTarget workgroup =
-                serverlessService.getWorkgroupTarget(request.get("WorkgroupName").asText(), region);
+                serverlessService.getWorkgroupTarget(request.get("WorkgroupName").asString(), region);
         String accountId = AwsArnUtils.parse(workgroup.arn()).accountId();
         String backendKey = accountId + ":" + RedshiftServerlessRuntime.backendId(region, workgroup.workgroupName());
         SpectrumSession spectrum = new SpectrumSession(accountId,
@@ -122,7 +122,7 @@ class RedshiftDataResourceResolver {
                     workgroup.masterUsername(), workgroup.masterPassword(), spectrum, null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
         }
-        String secretArn = request.get("SecretArn").asText();
+        String secretArn = request.get("SecretArn").asString();
         DatabaseSecretCredentials creds = secretCredentials(secretArn, region);
         String user = creds.username();
         if (isManagedAdminSecret(secretArn, workgroup.adminPasswordSecretArn(), region)) {
@@ -175,7 +175,7 @@ class RedshiftDataResourceResolver {
     }
 
     private DatabaseTarget resolveViaSecret(JsonNode request, String region, String database, boolean needsProxy) {
-        String secretArn = request.get("SecretArn").asText();
+        String secretArn = request.get("SecretArn").asString();
         validateSecretRegion(secretArn, region);
         String clusterId = requiredText(request, "ClusterIdentifier");
         Cluster cluster = cluster(clusterId);
@@ -235,13 +235,13 @@ class RedshiftDataResourceResolver {
         if (request.has("SessionId") || request.path("SessionKeepAliveSeconds").asInt() > 0) {
             return true;
         }
-        if (hasText(request, "Sql") && isS3CopyOrUnload(request.get("Sql").asText())) {
+        if (hasText(request, "Sql") && isS3CopyOrUnload(request.get("Sql").asString())) {
             return true;
         }
         JsonNode sqls = request.get("Sqls");
         if (sqls != null && sqls.isArray()) {
             for (JsonNode item : sqls) {
-                if (item.isTextual() && isS3CopyOrUnload(item.asText())) {
+                if (item.isString() && isS3CopyOrUnload(item.asString())) {
                     return true;
                 }
             }
@@ -280,7 +280,7 @@ class RedshiftDataResourceResolver {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     record DbIdentity(String role, boolean autoCreate, List<String> dbGroups) {

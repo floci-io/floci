@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -147,7 +147,7 @@ public final class ChoiceOperators {
         }
 
         String operator = dataTestOperatorOf(rule);
-        String variable = rule.path("Variable").asText(null);
+        String variable = rule.path("Variable").asString(null);
         if (variable == null || variable.isEmpty()) {
             throw new ChoiceEvaluationException(
                     "Choice rule with operator '" + operator + "' is missing the required 'Variable' field");
@@ -164,7 +164,7 @@ public final class ChoiceOperators {
     private static void assertRuntimeWellFormed(JsonNode rule) {
         int logical = 0;
         int dataTest = 0;
-        Iterator<String> it = rule.fieldNames();
+        Iterator<String> it = rule.propertyNames().iterator();
         while (it.hasNext()) {
             String field = it.next();
             if (LOGICAL_OPERATORS.contains(field)) {
@@ -190,28 +190,28 @@ public final class ChoiceOperators {
             case "IsNull":
                 return value.isNull() == operand.asBoolean();
             case "IsString":
-                return value.isTextual() == operand.asBoolean();
+                return value.isString() == operand.asBoolean();
             case "IsNumeric":
                 return value.isNumber() == operand.asBoolean();
             case "IsBoolean":
                 return value.isBoolean() == operand.asBoolean();
             case "IsTimestamp":
-                return (value.isTextual() && isRfc3339(value.asText())) == operand.asBoolean();
+                return (value.isString() && isRfc3339(value.asString())) == operand.asBoolean();
             case "StringMatches":
-                return value.isTextual() && Pattern.matches(stringMatchesToRegex(operand.asText()), value.asText());
+                return value.isString() && Pattern.matches(stringMatchesToRegex(operand.asString()), value.asString());
             default:
                 break;
         }
 
         boolean isPath = op.endsWith("Path");
         String core = isPath ? op.substring(0, op.length() - "Path".length()) : op;
-        JsonNode rhs = isPath ? resolveRequired(resolver, operand.asText()) : operand;
+        JsonNode rhs = isPath ? resolveRequired(resolver, operand.asString()) : operand;
 
         if (core.startsWith("String")) {
-            if (!value.isTextual() || !rhs.isTextual()) {
+            if (!value.isString() || !rhs.isString()) {
                 return false;
             }
-            return applyComparison(value.asText().compareTo(rhs.asText()), core.substring("String".length()));
+            return applyComparison(value.asString().compareTo(rhs.asString()), core.substring("String".length()));
         }
         if (core.startsWith("Numeric")) {
             if (!value.isNumber() || !rhs.isNumber()) {
@@ -229,11 +229,11 @@ public final class ChoiceOperators {
             return value.asBoolean() == rhs.asBoolean();
         }
         if (core.startsWith("Timestamp")) {
-            if (!value.isTextual() || !rhs.isTextual()) {
+            if (!value.isString() || !rhs.isString()) {
                 return false;
             }
-            Instant a = parseRfc3339(value.asText());
-            Instant b = parseRfc3339(rhs.asText());
+            Instant a = parseRfc3339(value.asString());
+            Instant b = parseRfc3339(rhs.asString());
             if (a == null || b == null) {
                 return false;
             }
@@ -270,7 +270,7 @@ public final class ChoiceOperators {
     }
 
     private static String dataTestOperatorOf(JsonNode rule) {
-        Iterator<String> it = rule.fieldNames();
+        Iterator<String> it = rule.propertyNames().iterator();
         while (it.hasNext()) {
             String field = it.next();
             if (DATA_TEST_OPERATORS.contains(field)) {
@@ -350,7 +350,7 @@ public final class ChoiceOperators {
 
         int logicalCount = 0;
         int dataTestCount = 0;
-        Iterator<String> names = rule.fieldNames();
+        Iterator<String> names = rule.propertyNames().iterator();
         while (names.hasNext()) {
             String field = names.next();
             if (LOGICAL_OPERATORS.contains(field)) {
@@ -371,7 +371,7 @@ public final class ChoiceOperators {
         }
 
         // Next placement: required at the top level of a Choices entry, forbidden on nested operands.
-        boolean hasNext = rule.path("Next").isTextual();
+        boolean hasNext = rule.path("Next").isString();
         if (topLevel && !hasNext) {
             errors.add("Choice rule must declare a string 'Next' at " + path);
         } else if (!topLevel && rule.has("Next")) {
@@ -405,7 +405,7 @@ public final class ChoiceOperators {
 
         if (dataTestCount == 1) {
             JsonNode variable = rule.path("Variable");
-            if (!variable.isTextual() || !isReferencePath(variable.asText())) {
+            if (!variable.isString() || !isReferencePath(variable.asString())) {
                 errors.add("Choice comparison rule must declare a valid reference-path 'Variable' at " + path);
             }
             String op = dataTestOperatorOf(rule);
@@ -423,17 +423,17 @@ public final class ChoiceOperators {
             return;
         }
         if (op.endsWith("Path")) {
-            if (!operand.isTextual() || !isReferencePath(operand.asText())) {
+            if (!operand.isString() || !isReferencePath(operand.asString())) {
                 errors.add("Operator '" + op + "' requires a reference-path string operand at " + path);
             }
             return;
         }
         if ("StringMatches".equals(op)) {
-            if (!operand.isTextual()) {
+            if (!operand.isString()) {
                 errors.add("Operator 'StringMatches' requires a string operand at " + path);
             } else {
                 try {
-                    stringMatchesToRegex(operand.asText());
+                    stringMatchesToRegex(operand.asString());
                 } catch (ChoiceEvaluationException e) {
                     errors.add(e.getMessage() + " at " + path);
                 }
@@ -441,13 +441,13 @@ public final class ChoiceOperators {
             return;
         }
         if (STRING_OPERATORS.contains(op)) {
-            if (!operand.isTextual()) {
+            if (!operand.isString()) {
                 errors.add("Operator '" + op + "' requires a string operand at " + path);
             }
         } else if (TIMESTAMP_OPERATORS.contains(op)) {
-            if (!operand.isTextual()) {
+            if (!operand.isString()) {
                 errors.add("Operator '" + op + "' requires a string operand at " + path);
-            } else if (!isRfc3339(operand.asText())) {
+            } else if (!isRfc3339(operand.asString())) {
                 errors.add("Operator '" + op + "' requires an RFC3339 timestamp operand at " + path);
             }
         } else if (NUMERIC_OPERATORS.contains(op)) {

@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.PaginatedResult;
@@ -18,6 +16,9 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -100,7 +101,7 @@ class ApiGatewayRootResourceLookupTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         HttpHeaders headers = mock(HttpHeaders.class);
         when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = new JsonMapper();
         ApiGatewayController controller = new ApiGatewayController(mockedService,
                 mock(ApiGatewayV2Service.class), mock(ApiGatewayV2OpenApiImporter.class),
                 regionResolver, objectMapper, null);
@@ -111,7 +112,7 @@ class ApiGatewayRootResourceLookupTest {
         Response response = controller.getRestApis(headers, uriInfo, null, null);
         JsonNode body = objectMapper.readTree((String) response.getEntity());
 
-        assertEquals("root-id", body.path("item").get(0).path("rootResourceId").asText());
+        assertEquals("root-id", body.path("item").get(0).path("rootResourceId").asString());
         verify(mockedService, never()).findRootResourceId(anyString(), anyString());
     }
 }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.signin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,6 +14,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -76,7 +76,7 @@ class SigninServiceTest {
         when(region.buildGlobalArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
                 "arn:aws:" + invocation.getArgument(0) + "::" + invocation.getArgument(1) + ":" + invocation.getArgument(2));
         clock = new MutableClock();
-        service = new SigninService(iam, region, new ObjectMapper(), clock);
+        service = new SigninService(iam, region, new JsonMapper(), clock);
     }
 
     @Test

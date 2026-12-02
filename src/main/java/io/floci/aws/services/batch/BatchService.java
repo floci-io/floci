@@ -1,10 +1,5 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -36,6 +31,11 @@ import io.floci.aws.services.batch.model.BatchTimeout;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -184,12 +184,12 @@ public class BatchService {
     public synchronized ObjectNode updateComputeEnvironment(JsonNode request) {
         BatchComputeEnvironment env = resolveComputeEnvironment(requiredText(request, "computeEnvironment"));
         if (request.hasNonNull("state")) {
-            String state = request.path("state").asText();
+            String state = request.path("state").asString();
             validateComputeEnvironmentState(state);
             env.setState(state);
         }
         if (request.hasNonNull("serviceRole")) {
-            env.setServiceRole(request.path("serviceRole").asText());
+            env.setServiceRole(request.path("serviceRole").asString());
         }
         if (request.hasNonNull("computeResources")) {
             // Partial update: AWS only overwrites the compute-resource fields the caller sends
@@ -270,7 +270,7 @@ public class BatchService {
     public synchronized ObjectNode updateJobQueue(JsonNode request) {
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
         if (request.hasNonNull("state")) {
-            queue.setState(request.path("state").asText());
+            queue.setState(request.path("state").asString());
         }
         if (request.hasNonNull("priority")) {
             queue.setPriority(request.path("priority").asInt());
@@ -2004,7 +2004,7 @@ public class BatchService {
         for (JsonNode item : node) {
             BatchComputeEnvironmentOrder order = new BatchComputeEnvironmentOrder();
             order.setOrder(item.path("order").asInt());
-            order.setComputeEnvironment(item.path("computeEnvironment").asText(null));
+            order.setComputeEnvironment(item.path("computeEnvironment").asString(null));
             orders.add(order);
         }
         return orders;
@@ -2183,7 +2183,7 @@ public class BatchService {
     }
 
     private String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node != null && node.hasNonNull(field) ? node.path(field).asString() : null;
     }
 
     private List<String> stringList(JsonNode node) {
@@ -2191,14 +2191,14 @@ public class BatchService {
             return List.of();
         }
         List<String> out = new ArrayList<>();
-        node.forEach(v -> out.add(v.asText()));
+        node.forEach(v -> out.add(v.asString()));
         return out;
     }
 
     private Map<String, String> stringMap(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asString()));
         }
         return out;
     }

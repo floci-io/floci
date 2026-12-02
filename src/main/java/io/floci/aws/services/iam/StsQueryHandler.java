@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -36,6 +35,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -1118,11 +1118,11 @@ public class StsQueryHandler {
         if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("InvalidIdentityToken", "The token claim " + claim
                     + " must be a string: a session takes a single source identity.", 400);
         }
-        return federatedSourceIdentityValue(List.of(value.asText()), "token claim " + claim);
+        return federatedSourceIdentityValue(List.of(value.asString()), "token claim " + claim);
     }
 
     /**

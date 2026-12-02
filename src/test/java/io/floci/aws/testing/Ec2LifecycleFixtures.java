@@ -1,8 +1,5 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -22,6 +19,10 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -41,7 +42,7 @@ public final class Ec2LifecycleFixtures {
     public static final String ACCOUNT = "000000000000";
     public static final String REGION = "us-east-1";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
 
     private Ec2LifecycleFixtures() {
     }
@@ -103,7 +104,7 @@ public final class Ec2LifecycleFixtures {
     /** The state name stored for instance {@code id}, or null when no such record is stored. */
     public static String persistedState(Path dir, String id) throws IOException {
         JsonNode record = persistedRecord(dir, "ec2-instances.json", id);
-        return record == null ? null : record.path("state").path("name").asText();
+        return record == null ? null : record.path("state").path("name").asString();
     }
 
     /** The {@code terminatedAt} stored for instance {@code id}, or -1 when no such record is stored. */

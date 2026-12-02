@@ -1,9 +1,5 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -15,6 +11,10 @@ import io.floci.aws.services.bedrockagentcorecontrol.model.Harness;
 import io.floci.aws.services.bedrockagentcorecontrol.model.HarnessVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -198,7 +198,7 @@ public class BedrockAgentCoreHarnessRegistry {
         return storage.scan(key -> key.startsWith(keyPrefix(region))).stream()
                 .flatMap(harness -> harness.getVersions().stream())
                 .anyMatch(version -> arn.equals(version.getConfiguration().path("environment")
-                        .path(RUNTIME_ENVIRONMENT).path("agentRuntimeArn").asText(null)));
+                        .path(RUNTIME_ENVIRONMENT).path("agentRuntimeArn").asString(null)));
     }
 
     public PaginatedResult<Harness> list(Integer maxResults, String nextToken, String region) {
@@ -271,7 +271,7 @@ public class BedrockAgentCoreHarnessRegistry {
         ObjectNode runtime = objectMapper.createObjectNode();
         String runtimeName = "harness_" + harnessName;
         String runtimeId = existing != null && existing.hasNonNull("agentRuntimeId")
-                ? existing.get("agentRuntimeId").asText()
+                ? existing.get("agentRuntimeId").asString()
                 : runtimeName + "-" + BedrockAgentCoreControllerSupport.randomAlphanumeric(10);
         runtime.put("agentRuntimeArn", regionResolver.buildArn(ARN_SERVICE, region, "runtime/" + runtimeId));
         runtime.put("agentRuntimeName", runtimeName);

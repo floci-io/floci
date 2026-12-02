@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;

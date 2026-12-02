@@ -1,10 +1,10 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.core.StreamReadConstraints;
-import com.fasterxml.jackson.core.StreamReadFeature;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -131,7 +131,7 @@ final class NpmPublishEnvelopeScanner {
     private void parseEnvelope() throws IOException {
         parser.nextToken();
         requireToken(JsonToken.START_OBJECT);
-        while (parser.nextToken() == JsonToken.FIELD_NAME) {
+        while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
             String key = parser.currentName();
             parser.nextToken();
             switch (key) {
@@ -174,7 +174,7 @@ final class NpmPublishEnvelopeScanner {
                 // plain skipChildren() below; this keeps that same tolerance for this one field
                 // now that it is read instead of skipped.
                 if (parser.currentToken() == JsonToken.VALUE_STRING) {
-                    fields.put("readme", parser.getText());
+                    fields.put("readme", parser.getString());
                 } else {
                     parser.skipChildren();
                 }
@@ -191,7 +191,7 @@ final class NpmPublishEnvelopeScanner {
      */
     private void forEachField(FieldHandler handler) throws IOException {
         requireToken(JsonToken.START_OBJECT);
-        while (parser.nextToken() == JsonToken.FIELD_NAME) {
+        while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
             String fieldName = parser.currentName();
             parser.nextToken();
             handler.accept(fieldName);
@@ -201,7 +201,7 @@ final class NpmPublishEnvelopeScanner {
 
     private String stringValue() throws IOException {
         requireToken(JsonToken.VALUE_STRING);
-        return parser.getText();
+        return parser.getString();
     }
 
     /**

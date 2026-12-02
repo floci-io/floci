@@ -1,9 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.core.exc.StreamConstraintsException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
@@ -17,7 +13,6 @@ import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
-import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.streams.ReadStream;
 import io.vertx.ext.web.Router;
@@ -26,6 +21,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -928,7 +927,7 @@ public class CodeArtifactNpmDataPlane {
         }
         for (Map.Entry<String, String> tag : envelope.distTags().entrySet()) {
             JsonNode storedTag = stored.path("dist-tags").get(tag.getKey());
-            if (storedTag == null || !storedTag.asText("").equals(tag.getValue())) {
+            if (storedTag == null || !storedTag.asString("").equals(tag.getValue())) {
                 return false;
             }
         }
@@ -941,8 +940,8 @@ public class CodeArtifactNpmDataPlane {
             String filename = tarballFilename(sent.tarball());
             JsonNode storedVersion = stored.path("versions").get(entry.getKey());
             if (storedVersion == null
-                    || !filename.equals(tarballFilename(storedVersion.path("dist").path("tarball").asText("")))
-                    || !sent.integrity().equals(storedVersion.path("dist").path("integrity").asText(""))) {
+                    || !filename.equals(tarballFilename(storedVersion.path("dist").path("tarball").asString("")))
+                    || !sent.integrity().equals(storedVersion.path("dist").path("integrity").asString(""))) {
                 return false;
             }
             NpmPublishEnvelopeScanner.Attachment attachment = envelope.attachments().get(filename);

@@ -1,8 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
@@ -28,6 +25,10 @@ import software.amazon.awssdk.services.eventbridge.model.AppSyncParameters;
 import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
 import software.amazon.awssdk.services.eventbridge.model.RuleState;
 import software.amazon.awssdk.services.eventbridge.model.Target;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -179,7 +180,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         putTarget(OPERATION);
         Target original = listedTarget();
         StackResource resource = ruleResource();
-        ObjectNode props = new ObjectMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
+        ObjectNode props = new JsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
         props.putObject("EventPattern");
         props.putArray("Targets");
         RequestScopes.runAs(ACCOUNT, "us-east-1", () -> provisioner.provision(resource, props, updateContext()));
@@ -200,7 +201,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         putTarget(OPERATION);
         Target original = listedTarget();
         StackResource resource = ruleResource();
-        ObjectNode props = new ObjectMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
+        ObjectNode props = new JsonMapper().createObjectNode().put("Name", rule).put("State", "DISABLED");
         props.putObject("EventPattern");
         props.putArray("Targets").addObject().put("Id", "appsync").put("Arn", ENDPOINT).put("RoleArn", ROLE)
                 .putObject("AppSyncParameters").put("GraphQLOperation", "mutation { replacement }");
@@ -229,7 +230,7 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(call -> {
             JsonNode node = call.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : node.asString();
         });
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
@@ -259,14 +260,14 @@ class EventBridgeAppSyncTargetSettingsIntegrationTest {
 
     @Test
     void storedTargetSerializationRetainsTheExactOperation() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = new JsonMapper();
         String stored = "{\"id\":\"appsync\",\"arn\":\"" + ENDPOINT
                 + "\",\"appSyncParameters\":{\"GraphQLOperation\":\"mutation { publish { id } }\"}}";
         // The persisted model and the SDK wire model both have the name Target.
         io.floci.aws.services.eventbridge.model.Target target = mapper.readValue(stored,
                 io.floci.aws.services.eventbridge.model.Target.class);
         JsonNode restored = mapper.readTree(mapper.writeValueAsBytes(target));
-        assertEquals("mutation { publish { id } }", restored.path("appSyncParameters").path("GraphQLOperation").asText());
+        assertEquals("mutation { publish { id } }", restored.path("appSyncParameters").path("GraphQLOperation").asString());
     }
 
     private void putTarget(String operation) {

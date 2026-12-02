@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2.net;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkCmd;
@@ -22,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -1445,7 +1445,7 @@ class VpcNetworkManagerTest {
 
     @Test
     void gatewayPriorityNetworkSerializesGwPriority() throws Exception {
-        String json = new ObjectMapper()
+        String json = new JsonMapper()
                 .writeValueAsString(new VpcNetworkManager.GatewayPriorityNetwork(-1));
         assertTrue(json.contains("\"GwPriority\":-1"), json);
     }

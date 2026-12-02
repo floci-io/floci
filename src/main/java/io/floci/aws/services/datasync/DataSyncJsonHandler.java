@@ -1,9 +1,5 @@
 package io.floci.aws.services.datasync;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
@@ -13,6 +9,10 @@ import io.floci.aws.services.datasync.model.DataSyncTask;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -257,7 +257,7 @@ public class DataSyncJsonHandler {
     }
 
     private static String text(JsonNode request, String member) {
-        return request.hasNonNull(member) ? request.get(member).asText() : null;
+        return request.hasNonNull(member) ? request.get(member).asString() : null;
     }
 
     private static Response ok(ObjectNode body) {

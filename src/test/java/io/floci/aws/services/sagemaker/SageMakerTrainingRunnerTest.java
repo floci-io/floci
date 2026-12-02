@@ -1,6 +1,5 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -9,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -74,7 +74,7 @@ class SageMakerTrainingRunnerTest {
     private static SageMakerTrainingRunner runner() {
         return new SageMakerTrainingRunner(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
                 mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                mock(ContainerDetector.class), mock(S3Service.class), new ObjectMapper(),
+                mock(ContainerDetector.class), mock(S3Service.class), new JsonMapper(),
                 mock(SageMakerGpuResolver.class));
     }
 }

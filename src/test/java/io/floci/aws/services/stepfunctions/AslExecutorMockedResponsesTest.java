@@ -1,7 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.s3.S3Service;
@@ -16,6 +14,9 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,7 @@ class AslExecutorMockedResponsesTest {
     private static final String ACCOUNT = "000000000000";
     private static final String UNSUPPORTED_RESOURCE = "arn:aws:states:::unsupported:invoke";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new JsonMapper();
     private LambdaExecutorService lambdaExecutor;
     private AslExecutor executor;
 
@@ -114,8 +115,8 @@ class AslExecutorMockedResponsesTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("ApiGateway.422", output.path("Error").asText());
-        assertEquals("Unprocessable", output.path("Cause").asText());
+        assertEquals("ApiGateway.422", output.path("Error").asString());
+        assertEquals("Unprocessable", output.path("Cause").asString());
     }
 
     @Test
@@ -204,8 +205,8 @@ class AslExecutorMockedResponsesTest {
         Execution firstExecution = run(definition, mocks, "{}", "first-execution");
         Execution secondExecution = run(definition, mocks, "{}", "second-execution");
 
-        assertEquals("first", objectMapper.readTree(firstExecution.getOutput()).path("value").asText());
-        assertEquals("first", objectMapper.readTree(secondExecution.getOutput()).path("value").asText());
+        assertEquals("first", objectMapper.readTree(firstExecution.getOutput()).path("value").asString());
+        assertEquals("first", objectMapper.readTree(secondExecution.getOutput()).path("value").asString());
     }
 
     @Test

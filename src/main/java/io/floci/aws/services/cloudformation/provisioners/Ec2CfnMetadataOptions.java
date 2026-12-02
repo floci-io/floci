@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -155,6 +155,6 @@ final class Ec2CfnMetadataOptions {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return value.asString();
     }
 }

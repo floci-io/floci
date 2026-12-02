@@ -1,7 +1,5 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +10,8 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -120,7 +120,7 @@ public class SchemaCreationWorker {
         }
         try {
             return objectMapper.writeValueAsString(e.getExtendedData());
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             return e.getMessage();
         }
     }

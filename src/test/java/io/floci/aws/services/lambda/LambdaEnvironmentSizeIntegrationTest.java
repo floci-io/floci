@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
@@ -26,6 +25,7 @@ import software.amazon.awssdk.services.lambda.model.GetFunctionConfigurationResp
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.lambda.model.UpdateFunctionConfigurationRequest;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -212,7 +212,7 @@ class LambdaEnvironmentSizeIntegrationTest {
         if (variables != null) {
             properties.put("Environment", Map.of("Variables", variables));
         }
-        return new ObjectMapper().valueToTree(Map.of("Resources", Map.of("Function", Map.of(
+        return new JsonMapper().valueToTree(Map.of("Resources", Map.of("Function", Map.of(
                 "Type", "AWS::Lambda::Function", "Properties", properties)))).toString();
     }
 
@@ -285,7 +285,7 @@ class LambdaEnvironmentSizeIntegrationTest {
     }
 
     private static void assertMeasuredJson(InvalidParameterValueException error, Map<String, String> variables) {
-        assertEquals(new ObjectMapper().valueToTree(variables).toString(), measuredJson(error));
+        assertEquals(new JsonMapper().valueToTree(variables).toString(), measuredJson(error));
     }
 
     private static String measuredJson(InvalidParameterValueException error) {

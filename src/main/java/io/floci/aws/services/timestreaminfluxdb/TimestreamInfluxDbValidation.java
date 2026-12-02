@@ -1,8 +1,8 @@
 package io.floci.aws.services.timestreaminfluxdb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -102,10 +102,10 @@ final class TimestreamInfluxDbValidation {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw validation(field + " must be a string.");
         }
-        String value = node.asText();
+        String value = node.asString();
         if (value.length() < min || value.length() > max) {
             throw validation(field + " must have length between " + min + " and " + max + ".");
         }
@@ -204,11 +204,11 @@ final class TimestreamInfluxDbValidation {
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : node) {
-            if (!item.isTextual() || item.asText().length() > 64
-                    || (member != null && !member.matcher(item.asText()).matches())) {
+            if (!item.isString() || item.asString().length() > 64
+                    || (member != null && !member.matcher(item.asString()).matches())) {
                 throw validation(field + " contains an invalid value.");
             }
-            values.add(item.asText());
+            values.add(item.asString());
         }
         return values;
     }
@@ -231,10 +231,10 @@ final class TimestreamInfluxDbValidation {
             throw validation(field + " must contain between 1 and 200 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            String value = entry.getValue().isTextual() ? entry.getValue().asText() : null;
+            String value = entry.getValue().isString() ? entry.getValue().asString() : null;
             if (entry.getKey().isEmpty() || entry.getKey().length() > 128 || value == null || value.length() > 256) {
                 throw validation(field + " contains an invalid tag.");
             }
@@ -311,7 +311,7 @@ final class TimestreamInfluxDbValidation {
         if (!parameters.isObject() || parameters.size() > 1) {
             throw validation("parameters must specify exactly one engine parameter set.");
         }
-        Iterator<String> names = parameters.fieldNames();
+        Iterator<String> names = parameters.propertyNames().iterator();
         if (!names.hasNext()) {
             return TimestreamInfluxDbService.ENGINE_V2;
         }
@@ -341,7 +341,7 @@ final class TimestreamInfluxDbValidation {
     }
 
     private static void validateParameterValues(JsonNode values) {
-        Iterator<Map.Entry<String, JsonNode>> fields = values.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = values.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             List<String> allowed = PARAMETER_ENUMS.get(entry.getKey());

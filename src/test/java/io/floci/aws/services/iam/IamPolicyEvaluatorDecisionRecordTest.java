@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecidingStatement;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
@@ -12,6 +11,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationReport;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -42,7 +42,7 @@ class IamPolicyEvaluatorDecisionRecordTest {
                     + "{\"Effect\":\"Deny\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}";
     private static final String MALFORMED = "{\"Version\":\"2012-10-17\",\"Statement\":[";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
 
     private record Row(String name, CallerContext caller, ResourcePolicyDecision resourceDecision,
                        ResourceAccountRelationship relationship, Outcome outcome, PolicyLayer layer) {

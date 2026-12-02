@@ -1,13 +1,13 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition.QueryParameter;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +36,7 @@ class CloudWatchLogsQueryDefinitionHandler {
     private Response put(JsonNode request, String region) {
         List<String> groups = new ArrayList<>();
         for (JsonNode group : request.path("logGroupNames")) {
-            groups.add(group.textValue());
+            groups.add(group.stringValue());
         }
         List<QueryParameter> parameters = new ArrayList<>();
         for (JsonNode parameter : request.path("parameters")) {
@@ -85,6 +85,6 @@ class CloudWatchLogsQueryDefinitionHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.textValue();
+        return value == null || value.isNull() ? null : value.stringValue();
     }
 }

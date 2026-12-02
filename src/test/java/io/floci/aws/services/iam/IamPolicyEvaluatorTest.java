@@ -1,6 +1,4 @@
 package io.floci.aws.services.iam;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -11,6 +9,8 @@ import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -45,7 +45,7 @@ class IamPolicyEvaluatorTest {
 
     private static final String MALFORMED = "{\"Version\":\"2012-10-17\",\"Statement\":[";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new JsonMapper());
 
     @Test
     void globMatchingWithRepeatedWildcardsDoesNotBacktrackExponentially() {
@@ -680,7 +680,7 @@ class IamPolicyEvaluatorTest {
 
     @Test
     void sameDocumentIsParsedOnce() throws Exception {
-        ObjectMapper mapper = spy(new ObjectMapper());
+        ObjectMapper mapper = spy(new JsonMapper());
         IamPolicyEvaluator cachingEvaluator = new IamPolicyEvaluator(mapper);
         CallerContext caller = CallerContext.of(List.of(ALLOW_S3_ONLY));
 
@@ -692,7 +692,7 @@ class IamPolicyEvaluatorTest {
 
     @Test
     void malformedDocumentIsParsedOnceAndStillDeniesScpLevel() throws Exception {
-        ObjectMapper mapper = spy(new ObjectMapper());
+        ObjectMapper mapper = spy(new JsonMapper());
         IamPolicyEvaluator cachingEvaluator = new IamPolicyEvaluator(mapper);
         CallerContext caller = adminWithScps(List.of(List.of(MALFORMED, ALLOW_ALL)));
 
@@ -705,7 +705,7 @@ class IamPolicyEvaluatorTest {
 
     @Test
     void cacheIsClearedWhenBoundIsExceeded() throws Exception {
-        ObjectMapper mapper = spy(new ObjectMapper());
+        ObjectMapper mapper = spy(new JsonMapper());
         IamPolicyEvaluator cachingEvaluator = new IamPolicyEvaluator(mapper);
         String first = sidDocument(0);
         cachingEvaluator.evaluate(CallerContext.of(List.of(first)), null, "s3:GetObject", "*", null);

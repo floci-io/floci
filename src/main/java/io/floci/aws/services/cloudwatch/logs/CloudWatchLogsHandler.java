@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
@@ -19,6 +15,10 @@ import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -128,27 +128,27 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleCreateLogGroup(JsonNode request, String region) {
-        String name = request.path("logGroupName").asText();
+        String name = request.path("logGroupName").asString();
         requireLogGroupName(name);
         Integer retentionInDays = request.has("retentionInDays")
                 ? request.path("retentionInDays").asInt() : null;
         boolean deletionProtectionEnabled = request.path("deletionProtectionEnabled").asBoolean(false);
         Map<String, String> tags = extractTags(request.path("tags"));
-        String kmsKeyId = request.path("kmsKeyId").asText(null);
+        String kmsKeyId = request.path("kmsKeyId").asString(null);
         logsService.createLogGroup(name, retentionInDays, tags, deletionProtectionEnabled, kmsKeyId,
                 logGroupClass(request), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteLogGroup(JsonNode request, String region) {
-        String name = request.path("logGroupName").asText();
+        String name = request.path("logGroupName").asString();
         requireLogGroupName(name);
         logsService.deleteLogGroup(name, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handlePutLogGroupDeletionProtection(JsonNode request, String region) {
-        String identifier = request.path("logGroupIdentifier").asText(null);
+        String identifier = request.path("logGroupIdentifier").asString(null);
         if (identifier == null || identifier.isBlank()) {
             throw new AwsException("InvalidParameterException", "logGroupIdentifier is required.", 400);
         }
@@ -162,7 +162,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleDescribeLogGroups(JsonNode request, String region) {
-        String prefix = request.path("logGroupNamePrefix").asText(null);
+        String prefix = request.path("logGroupNamePrefix").asString(null);
         int limit = 50;
         if (request.hasNonNull("limit")) {
             JsonNode value = request.get("limit");
@@ -171,8 +171,8 @@ public class CloudWatchLogsHandler {
             }
             limit = value.intValue();
         }
-        String nextToken = request.path("nextToken").asText(null);
-        if (request.hasNonNull("nextToken") && !request.get("nextToken").isTextual()) {
+        String nextToken = request.path("nextToken").asString(null);
+        if (request.hasNonNull("nextToken") && !request.get("nextToken").isString()) {
             throw CloudWatchLogsService.invalidNextToken();
         }
         PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, logGroupClass(request), region, limit, nextToken);
@@ -210,18 +210,18 @@ public class CloudWatchLogsHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("InvalidParameterException", "logGroupClass must be a string.", 400);
         }
-        return value.textValue();
+        return value.stringValue();
     }
 
     private Response handlePutResourcePolicy(JsonNode request, String region) {
-        String policyName = request.path("policyName").asText(null);
+        String policyName = request.path("policyName").asString(null);
         if (policyName == null || policyName.isBlank()) {
             throw new AwsException("InvalidParameterException", "policyName is required.", 400);
         }
-        String policyDocument = request.path("policyDocument").asText(null);
+        String policyDocument = request.path("policyDocument").asString(null);
         if (policyDocument == null || policyDocument.isBlank()) {
             throw new AwsException("InvalidParameterException", "policyDocument is required.", 400);
         }
@@ -251,9 +251,9 @@ public class CloudWatchLogsHandler {
 
     private Response handlePutDestination(JsonNode request, String region) {
         LogDestination destination = crossAccountService.putDestination(
-                request.path("destinationName").asText(null),
-                request.path("targetArn").asText(null),
-                request.path("roleArn").asText(null),
+                request.path("destinationName").asString(null),
+                request.path("targetArn").asString(null),
+                request.path("roleArn").asString(null),
                 extractTags(request.path("tags")),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -263,26 +263,26 @@ public class CloudWatchLogsHandler {
 
     private Response handlePutDestinationPolicy(JsonNode request, String region) {
         crossAccountService.putDestinationPolicy(
-                request.path("destinationName").asText(null),
-                request.path("accessPolicy").asText(null), region);
+                request.path("destinationName").asString(null),
+                request.path("accessPolicy").asString(null), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handlePutAccountPolicy(JsonNode request, String region) {
         AccountPolicy policy = crossAccountService.putAccountPolicy(
-                request.path("policyName").asText(null),
-                request.path("policyDocument").asText(null),
-                request.path("policyType").asText(null),
-                request.path("selectionCriteria").asText(null),
-                request.path("scope").asText(null), region);
+                request.path("policyName").asString(null),
+                request.path("policyDocument").asString(null),
+                request.path("policyType").asString(null),
+                request.path("selectionCriteria").asString(null),
+                request.path("scope").asString(null), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("accountPolicy", buildAccountPolicy(policy));
         return Response.ok(response).build();
     }
 
     private Response handleDescribeAccountPolicies(JsonNode request, String region) {
-        String policyType = request.path("policyType").asText(null);
-        String policyName = request.path("policyName").asText(null);
+        String policyType = request.path("policyType").asString(null);
+        String policyName = request.path("policyName").asString(null);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode policies = response.putArray("accountPolicies");
         for (AccountPolicy policy : crossAccountService.describeAccountPolicies(policyType, policyName, region)) {
@@ -319,16 +319,16 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleCreateLogStream(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
-        String streamName = request.path("logStreamName").asText();
+        String groupName = request.path("logGroupName").asString();
+        String streamName = request.path("logStreamName").asString();
         requireLogStreamNames(groupName, streamName);
         logsService.createLogStream(groupName, streamName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteLogStream(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
-        String streamName = request.path("logStreamName").asText();
+        String groupName = request.path("logGroupName").asString();
+        String streamName = request.path("logStreamName").asString();
         requireLogStreamNames(groupName, streamName);
         logsService.deleteLogStream(groupName, streamName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -350,11 +350,11 @@ public class CloudWatchLogsHandler {
 
     private Response handleDescribeLogStreams(JsonNode request, String region) {
         String groupName = resolveLogGroupName(request);
-        String prefix = request.path("logStreamNamePrefix").asText(null);
-        String orderBy = request.path("orderBy").asText(null);
+        String prefix = request.path("logStreamNamePrefix").asString(null);
+        String orderBy = request.path("orderBy").asString(null);
         boolean descending = request.path("descending").asBoolean(false);
         int limit = request.path("limit").asInt(0);
-        String nextToken = request.has("nextToken") ? request.path("nextToken").asText(null) : null;
+        String nextToken = request.has("nextToken") ? request.path("nextToken").asString(null) : null;
         CloudWatchLogsService.DescribeLogStreamsResult result =
                 logsService.describeLogStreams(groupName, prefix, orderBy, descending, limit, nextToken, region);
 
@@ -386,14 +386,14 @@ public class CloudWatchLogsHandler {
 
     private Response handlePutLogEvents(JsonNode request, String region) {
         String groupName = resolveLogGroupName(request);
-        String streamName = request.path("logStreamName").asText();
+        String streamName = request.path("logStreamName").asString();
 
         List<Map<String, Object>> events = new ArrayList<>();
         requireListSize(request.path("logEvents"), "logEvents", 1, 10000);
         request.path("logEvents").forEach(evt -> {
             Map<String, Object> event = new HashMap<>();
             event.put("timestamp", evt.path("timestamp").asLong());
-            event.put("message", evt.path("message").asText());
+            event.put("message", evt.path("message").asString());
             events.add(event);
         });
 
@@ -405,12 +405,12 @@ public class CloudWatchLogsHandler {
 
     private Response handleGetLogEvents(JsonNode request, String region) {
         String groupName = resolveLogGroupName(request);
-        String streamName = resolveLogStreamName(request.path("logStreamName").asText(null));
+        String streamName = resolveLogStreamName(request.path("logStreamName").asString(null));
         Long startTime = request.has("startTime") ? request.path("startTime").asLong() : null;
         Long endTime = request.has("endTime") ? request.path("endTime").asLong() : null;
         int limit = request.path("limit").asInt(0);
         boolean startFromHead = request.path("startFromHead").asBoolean(false);
-        String nextToken = request.has("nextToken") ? request.path("nextToken").asText(null) : null;
+        String nextToken = request.has("nextToken") ? request.path("nextToken").asString(null) : null;
 
         CloudWatchLogsService.LogEventsResult result =
                 logsService.getLogEvents(groupName, streamName, startTime, endTime, limit, startFromHead, nextToken, region);
@@ -426,15 +426,15 @@ public class CloudWatchLogsHandler {
         String groupName = resolveLogGroupName(request);
         Long startTime = request.has("startTime") ? request.path("startTime").asLong() : null;
         Long endTime = request.has("endTime") ? request.path("endTime").asLong() : null;
-        String filterPattern = request.path("filterPattern").asText(null);
+        String filterPattern = request.path("filterPattern").asString(null);
         int limit = request.path("limit").asInt(0);
-        String nextToken = request.has("nextToken") ? request.path("nextToken").asText(null) : null;
+        String nextToken = request.has("nextToken") ? request.path("nextToken").asString(null) : null;
 
         List<String> streamNames = new ArrayList<>();
         if (request.hasNonNull("logStreamNames")) {
             requireListSize(request.path("logStreamNames"), "logStreamNames", 1, 100);
         }
-        request.path("logStreamNames").forEach(n -> streamNames.add(resolveLogStreamName(n.asText(null))));
+        request.path("logStreamNames").forEach(n -> streamNames.add(resolveLogStreamName(n.asString(null))));
         // After the logStreamNames check, so a request that check refuses gets its message rather than this one.
         if (groupName == null || groupName.isBlank()) {
             throw new AwsException("InvalidParameterException",
@@ -466,15 +466,15 @@ public class CloudWatchLogsHandler {
         }
 
         List<String> logGroupNames = new ArrayList<>();
-        request.path("logGroupNames").forEach(n -> logGroupNames.add(extractLogGroupNameFromArn(n.asText())));
+        request.path("logGroupNames").forEach(n -> logGroupNames.add(extractLogGroupNameFromArn(n.asString())));
         if (request.has("logGroupName")) {
-            logGroupNames.add(extractLogGroupNameFromArn(request.path("logGroupName").asText()));
+            logGroupNames.add(extractLogGroupNameFromArn(request.path("logGroupName").asString()));
         }
-        request.path("logGroupIdentifiers").forEach(n -> logGroupNames.add(resolveQueryLogGroupName(n.asText())));
+        request.path("logGroupIdentifiers").forEach(n -> logGroupNames.add(resolveQueryLogGroupName(n.asString())));
 
         long startTime = request.path("startTime").asLong();
         long endTime = request.path("endTime").asLong();
-        String queryString = request.path("queryString").asText("");
+        String queryString = request.path("queryString").asString("");
         Integer limit = request.has("limit") ? request.path("limit").asInt() : null;
 
         String queryId = logsService.startQuery(logGroupNames, startTime, endTime, queryString, limit, region);
@@ -519,7 +519,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleGetQueryResults(JsonNode request, String region) {
-        String queryId = request.path("queryId").asText();
+        String queryId = request.path("queryId").asString();
         CloudWatchLogsService.QueryState state = logsService.getQueryResults(queryId);
 
         ArrayNode results = objectMapper.createArrayNode();
@@ -546,7 +546,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleStopQuery(JsonNode request, String region) {
-        String queryId = request.path("queryId").asText();
+        String queryId = request.path("queryId").asString();
         boolean success = logsService.stopQuery(queryId);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("success", success);
@@ -555,7 +555,7 @@ public class CloudWatchLogsHandler {
 
     private Response handleAssociateKmsKey(JsonNode request, String region) {
         String groupName = resolveKmsTargetLogGroupName(request);
-        String kmsKeyId = request.path("kmsKeyId").asText(null);
+        String kmsKeyId = request.path("kmsKeyId").asString(null);
         logsService.associateKmsKey(groupName, kmsKeyId, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -581,7 +581,7 @@ public class CloudWatchLogsHandler {
             throw new AwsException("InvalidParameterException",
                     "Exactly one of logGroupName or resourceIdentifier is required.", 400);
         }
-        String value = request.path(hasName ? "logGroupName" : "resourceIdentifier").asText();
+        String value = request.path(hasName ? "logGroupName" : "resourceIdentifier").asString();
         if (value.isBlank()) {
             throw new AwsException("InvalidParameterException",
                     (hasName ? "logGroupName" : "resourceIdentifier") + " must not be blank.", 400);
@@ -600,7 +600,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handlePutRetentionPolicy(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
+        String groupName = request.path("logGroupName").asString();
         requireLogGroupName(groupName);
         int days = request.path("retentionInDays").asInt();
         logsService.putRetentionPolicy(groupName, days, region);
@@ -608,29 +608,29 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleDeleteRetentionPolicy(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
+        String groupName = request.path("logGroupName").asString();
         requireLogGroupName(groupName);
         logsService.deleteRetentionPolicy(groupName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleTagLogGroup(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
+        String groupName = request.path("logGroupName").asString();
         Map<String, String> tags = extractTags(request.path("tags"));
         logsService.tagLogGroup(groupName, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagLogGroup(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
+        String groupName = request.path("logGroupName").asString();
         List<String> tagKeys = new ArrayList<>();
-        request.path("tags").forEach(k -> tagKeys.add(k.asText()));
+        request.path("tags").forEach(k -> tagKeys.add(k.asString()));
         logsService.untagLogGroup(groupName, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListTagsLogGroup(JsonNode request, String region) {
-        String groupName = request.path("logGroupName").asText();
+        String groupName = request.path("logGroupName").asString();
         Map<String, String> tags = logsService.listTagsLogGroup(groupName, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -641,7 +641,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        String resourceArn = request.path("resourceArn").asText();
+        String resourceArn = request.path("resourceArn").asString();
         if (deliveryService.isDeliveryArn(resourceArn, region)) {
             ObjectNode response = objectMapper.createObjectNode();
             response.set("tags", objectMapper.valueToTree(deliveryService.listTags(resourceArn, region)));
@@ -663,7 +663,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String resourceArn = request.path("resourceArn").asText();
+        String resourceArn = request.path("resourceArn").asString();
         Map<String, String> tags = extractTags(request.path("tags"));
         if (deliveryService.isDeliveryArn(resourceArn, region)) {
             deliveryService.tag(resourceArn, tags, region);
@@ -679,9 +679,9 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String resourceArn = request.path("resourceArn").asText();
+        String resourceArn = request.path("resourceArn").asString();
         List<String> tagKeys = new ArrayList<>();
-        request.path("tagKeys").forEach(k -> tagKeys.add(k.asText()));
+        request.path("tagKeys").forEach(k -> tagKeys.add(k.asString()));
         if (deliveryService.isDeliveryArn(resourceArn, region)) {
             deliveryService.untag(resourceArn, tagKeys, region);
             return Response.ok(objectMapper.createObjectNode()).build();
@@ -696,11 +696,11 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handlePutSubscriptionFilter(JsonNode request, String region) {
-        String logGroupName = request.path("logGroupName").asText();
-        String filterName = request.path("filterName").asText();
-        String filterPattern = request.path("filterPattern").asText();
-        String destinationArn = request.path("destinationArn").asText();
-        String distribution = request.has("distribution") ? request.path("distribution").asText(null) : null;
+        String logGroupName = request.path("logGroupName").asString();
+        String filterName = request.path("filterName").asString();
+        String filterPattern = request.path("filterPattern").asString();
+        String destinationArn = request.path("destinationArn").asString();
+        String distribution = request.has("distribution") ? request.path("distribution").asString(null) : null;
         if (distribution != null && !"Random".equals(distribution) && !"ByLogStream".equals(distribution)) {
             throw new AwsException("InvalidParameterException",
                     "distribution must be Random or ByLogStream.", 400);
@@ -711,9 +711,9 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleDescribeSubscriptionFilters(JsonNode request, String region) {
-        String logGroupName = request.path("logGroupName").asText();
-        String filterNamePrefix = request.path("filterNamePrefix").asText(null);
-        String nextToken = request.has("nextToken") ? request.path("nextToken").asText(null) : null;
+        String logGroupName = request.path("logGroupName").asString();
+        String filterNamePrefix = request.path("filterNamePrefix").asString(null);
+        String nextToken = request.has("nextToken") ? request.path("nextToken").asString(null) : null;
         int limit = request.path("limit").asInt(0);
 
         CloudWatchLogsService.DescribeSubscriptionFiltersResult result =
@@ -741,8 +741,8 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleDeleteSubscriptionFilter(JsonNode request, String region) {
-        String logGroupName = request.path("logGroupName").asText();
-        String filterName = request.path("filterName").asText();
+        String logGroupName = request.path("logGroupName").asString();
+        String filterName = request.path("filterName").asString();
         logsService.deleteSubscriptionFilter(logGroupName, filterName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -762,9 +762,9 @@ public class CloudWatchLogsHandler {
     }
 
     private String resolveLogGroupName(JsonNode request) {
-        String name = request.path("logGroupName").asText(null);
+        String name = request.path("logGroupName").asString(null);
         if (name == null || name.isBlank()) {
-            name = request.path("logGroupIdentifier").asText(null);
+            name = request.path("logGroupIdentifier").asString(null);
         }
         return extractLogGroupNameFromArn(name);
     }
@@ -825,7 +825,7 @@ public class CloudWatchLogsHandler {
     private Map<String, String> extractTags(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isObject()) {
-            tagsNode.fields().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asText()));
+            tagsNode.properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
         }
         return tags;
     }

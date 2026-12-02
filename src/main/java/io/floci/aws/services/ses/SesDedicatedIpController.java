@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -24,6 +20,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -72,11 +72,11 @@ public class SesDedicatedIpController {
             String scalingMode;
             if (scalingNode.isMissingNode() || scalingNode.isNull()) {
                 scalingMode = null;
-            } else if (!scalingNode.isTextual()) {
+            } else if (!scalingNode.isString()) {
                 throw new AwsException("BadRequestException",
                         "The ScalingMode parameter is invalid.", 400);
             } else {
-                scalingMode = scalingNode.asText();
+                scalingMode = scalingNode.asString();
             }
             List<Tag> tags = parseTagsArray(request.path("Tags"));
             dedicatedIpService.createDedicatedIpPool(poolName, scalingMode, tags, region);

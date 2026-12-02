@@ -1,8 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -30,6 +27,10 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -66,7 +67,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class RedshiftDynamoDbZeroEtlConsumerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
 
     @Inject
     DynamoDbService dynamoDbService;
@@ -605,9 +606,9 @@ class RedshiftDynamoDbZeroEtlConsumerTest {
                 captor.capture());
         assertEquals(100, captor.getValue().size());
         JsonNode written = captor.getValue().get(0);
-        assertEquals("INSERT", written.path("eventName").asText());
-        assertTrue(written.path("eventID").asText().startsWith("backfill#" + integration.getIntegrationArn() + "#"));
-        assertEquals("backfill", written.path("dynamodb").path("SequenceNumber").asText());
+        assertEquals("INSERT", written.path("eventName").asString());
+        assertTrue(written.path("eventID").asString().startsWith("backfill#" + integration.getIntegrationArn() + "#"));
+        assertEquals("backfill", written.path("dynamodb").path("SequenceNumber").asString());
         assertEquals(written.path("dynamodb").path("Keys").path("id"),
                 written.path("dynamodb").path("NewImage").path("id"));
 

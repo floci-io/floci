@@ -1,7 +1,5 @@
 package io.floci.aws.services.mwaa;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -27,6 +25,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -1734,7 +1734,7 @@ class MwaaServiceTest {
         environment.setFernetKey("fernet-secret");
         environment.setAirflowAdminPassword("admin-secret");
 
-        String json = new ObjectMapper().writeValueAsString(environment);
+        String json = new JsonMapper().writeValueAsString(environment);
 
         assertFalse(json.contains("db-secret"), json);
         assertFalse(json.contains("fernet-secret"), json);

@@ -1,9 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
@@ -19,6 +15,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -209,7 +209,7 @@ public class AsyncInvokeDestinationRouter {
             try {
                 JsonNode node = objectMapper.readTree(result.getPayload());
                 if (node.hasNonNull("errorMessage")) {
-                    message = node.get("errorMessage").asText();
+                    message = node.get("errorMessage").asString();
                 }
             } catch (Exception ignored) {
                 // Non-JSON payloads fall back to the function error below.

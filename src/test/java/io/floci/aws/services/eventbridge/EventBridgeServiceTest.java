@@ -1,8 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -33,6 +30,10 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -56,7 +57,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeServiceTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = new JsonMapper();
     private static final String DEFAULT_BUS = "arn:aws:events:us-east-1:000000000000:event-bus/default";
 
     private EventBridgeService service;
@@ -88,7 +89,7 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"),
-                new ObjectMapper(),
+                new JsonMapper(),
                 null,
                 dispatcherMock,
                 replayDispatcherMock,
@@ -1349,11 +1350,11 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> eventJson = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(eq(rule.getArn()), eq(target), eventJson.capture(), eq(REGION), any());
         JsonNode event = OBJECT_MAPPER.readTree(eventJson.getValue());
-        assertEquals("aws.emr", event.path("source").asText());
-        assertEquals("EMR Cluster State Change", event.path("detail-type").asText());
-        assertEquals(REGION, event.path("region").asText());
+        assertEquals("aws.emr", event.path("source").asString());
+        assertEquals("EMR Cluster State Change", event.path("detail-type").asString());
+        assertEquals(REGION, event.path("region").asString());
         assertEquals(0, event.path("resources").size());
-        assertEquals("WAITING", event.path("detail").path("state").asText());
+        assertEquals("WAITING", event.path("detail").path("state").asString());
     }
 
     @Test
@@ -1627,7 +1628,7 @@ class EventBridgeServiceTest {
         JsonNode envelope = OBJECT_MAPPER.readTree(payloadCaptor.getValue());
         assertFalse(envelope.has("event-bus-name"));
         Set<String> fieldNames = new HashSet<>();
-        envelope.fieldNames().forEachRemaining(fieldNames::add);
+        envelope.propertyNames().iterator().forEachRemaining(fieldNames::add);
         assertEquals(Set.of("version", "id", "source", "detail-type", "account", "time", "region", "resources", "detail"),
                 fieldNames);
     }
@@ -2140,9 +2141,9 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("eu-west-1"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("eu-west-1", envelope.path("region").asText(),
+        assertEquals("eu-west-1", envelope.path("region").asString(),
                 "envelope.region should reflect the PutEvents call's region, not the resolver default");
-        assertEquals("000000000000", envelope.path("account").asText());
+        assertEquals("000000000000", envelope.path("account").asString());
     }
 
     @Test
@@ -2168,9 +2169,9 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("us-west-2"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("ap-northeast-1", envelope.path("region").asText(),
+        assertEquals("ap-northeast-1", envelope.path("region").asString(),
                 "entry.Region should win over the PutEvents call region");
-        assertEquals("111111111111", envelope.path("account").asText(),
+        assertEquals("111111111111", envelope.path("account").asString(),
                 "entry.Account should win over the resolver default");
     }
 
@@ -2195,7 +2196,7 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("eu-west-1"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("eu-west-1", envelope.path("region").asText(),
+        assertEquals("eu-west-1", envelope.path("region").asString(),
                 "envelope and pattern matching must agree on the entry's effective region");
     }
 
@@ -2238,8 +2239,8 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals(REGION, envelope.path("region").asText());
-        assertEquals("000000000000", envelope.path("account").asText());
+        assertEquals(REGION, envelope.path("region").asString());
+        assertEquals("000000000000", envelope.path("account").asString());
     }
 
     @Test
@@ -2634,7 +2635,7 @@ class EventBridgeServiceTest {
 
         assertEquals(Map.of("Source", "aws.ssm", "DetailType", "Parameter Store Change",
                 "Detail", "{\"operation\":\"Create\"}",
-                "Resources", new ObjectMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
+                "Resources", new JsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
                 entry);
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", null).get("Resources")).size());
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", " ").get("Resources")).size());

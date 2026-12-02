@@ -1,8 +1,5 @@
 package io.floci.aws.services.resourceexplorer2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.resourceexplorer2.model.*;
@@ -12,6 +9,9 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -53,7 +53,7 @@ public class ResourceExplorer2Controller {
         JsonNode req = parseBody(body);
         String region = regionResolver.resolveRegion(headers);
         String filterString = req.has("Filters") && req.get("Filters").has("FilterString")
-                ? req.get("Filters").get("FilterString").asText(null) : null;
+                ? req.get("Filters").get("FilterString").asString(null) : null;
         Integer maxResults = validatedMaxResults(req, MAX_RESULTS_RESOURCES);
         String nextToken = optString(req, "NextToken");
         String viewArn = optString(req, "ViewArn");
@@ -71,7 +71,7 @@ public class ResourceExplorer2Controller {
         if (!req.has("QueryString")) {
             throw new AwsException("ValidationException", "QueryString is required", 400);
         }
-        String queryString = req.get("QueryString").asText(null);
+        String queryString = req.get("QueryString").asString(null);
         Integer maxResults = validatedMaxResults(req, MAX_RESULTS_RESOURCES);
         String nextToken = optString(req, "NextToken");
         String viewArn = optString(req, "ViewArn");
@@ -161,9 +161,9 @@ public class ResourceExplorer2Controller {
         }
         IndexType type;
         try {
-            type = IndexType.valueOf(req.get("Type").asText());
+            type = IndexType.valueOf(req.get("Type").asString());
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException", "Invalid index type: " + req.get("Type").asText(), 400);
+            throw new AwsException("ValidationException", "Invalid index type: " + req.get("Type").asString(), 400);
         }
         Index index = service.updateIndexType(arn, type);
         ObjectNode result = objectMapper.createObjectNode();
@@ -413,14 +413,14 @@ public class ResourceExplorer2Controller {
         List<String> values = new ArrayList<>();
         if (req.has(field) && req.get(field).isArray()) {
             for (JsonNode value : req.get(field)) {
-                values.add(value.asText());
+                values.add(value.asString());
             }
         }
         return values;
     }
 
     private static String optString(JsonNode req, String field) {
-        return req.has(field) ? req.get(field).asText(null) : null;
+        return req.has(field) ? req.get(field).asString(null) : null;
     }
 
     private JsonNode parseBody(String body) throws IOException {
@@ -430,21 +430,21 @@ public class ResourceExplorer2Controller {
     private Map<String, String> parseTags(JsonNode req) {
         Map<String, String> tags = new HashMap<>();
         if (req.has("Tags") && req.get("Tags").isObject()) {
-            req.get("Tags").fields().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asText()));
+            req.get("Tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), e.getValue().asString()));
         }
         return tags;
     }
 
     private SearchFilter parseFilters(JsonNode req) {
         return req.has("Filters") && req.get("Filters").has("FilterString")
-                ? new SearchFilter(req.get("Filters").get("FilterString").asText()) : null;
+                ? new SearchFilter(req.get("Filters").get("FilterString").asString()) : null;
     }
 
     private List<IncludedProperty> parseIncludedProperties(JsonNode req) {
         List<IncludedProperty> includedProperties = new ArrayList<>();
         if (req.has("IncludedProperties") && req.get("IncludedProperties").isArray()) {
             for (JsonNode p : req.get("IncludedProperties")) {
-                includedProperties.add(new IncludedProperty(p.has("Name") ? p.get("Name").asText() : ""));
+                includedProperties.add(new IncludedProperty(p.has("Name") ? p.get("Name").asString() : ""));
             }
         }
         return includedProperties;

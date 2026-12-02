@@ -1,10 +1,5 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
@@ -16,6 +11,11 @@ import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -209,10 +209,10 @@ public class VerifiedPermissionsJsonHandler {
                 return List.of();
             }
             ArrayList<String> names = new ArrayList<>();
-            parsed.fieldNames().forEachRemaining(names::add);
+            parsed.propertyNames().iterator().forEachRemaining(names::add);
             names.sort(String::compareTo);
             return names;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Stored Verified Permissions schema is not valid JSON", e);
         }
     }
@@ -239,9 +239,9 @@ public class VerifiedPermissionsJsonHandler {
             if (cognito.path("clientIds").isArray()) {
                 cognito.path("clientIds").forEach(clients::add);
             }
-            details.put("discoveryUrl", cognito.path("issuer").asText() + "/.well-known/openid-configuration");
+            details.put("discoveryUrl", cognito.path("issuer").asString() + "/.well-known/openid-configuration");
             details.put("openIdIssuer", "COGNITO");
-            details.put("userPoolArn", cognito.path("userPoolArn").asText());
+            details.put("userPoolArn", cognito.path("userPoolArn").asString());
         }
         return out;
     }
@@ -327,7 +327,7 @@ public class VerifiedPermissionsJsonHandler {
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode results = out.putArray("results");
         for (JsonNode batchRequest : requests) {
-            ObjectNode evaluationRequest = batchRequest.deepCopy();
+            ObjectNode evaluationRequest = (ObjectNode) batchRequest.deepCopy();
             if (request.has("entities")) {
                 evaluationRequest.set("entities", request.get("entities"));
             }
@@ -563,11 +563,11 @@ public class VerifiedPermissionsJsonHandler {
             throw VerifiedPermissionsService.validation("tags is required.");
         }
         Map<String, String> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(e -> {
-            if (!e.getValue().isTextual()) {
+        node.properties().iterator().forEachRemaining(e -> {
+            if (!e.getValue().isString()) {
                 throw VerifiedPermissionsService.validation("Tag values must be strings.");
             }
-            out.put(e.getKey(), e.getValue().asText());
+            out.put(e.getKey(), e.getValue().asString());
         });
         return out;
     }
@@ -578,10 +578,10 @@ public class VerifiedPermissionsJsonHandler {
         }
         ArrayList<String> out = new ArrayList<>();
         node.forEach(v -> {
-            if (!v.isTextual()) {
+            if (!v.isString()) {
                 throw VerifiedPermissionsService.validation("tagKeys must contain strings.");
             }
-            out.add(v.asText());
+            out.add(v.asString());
         });
         return out;
     }

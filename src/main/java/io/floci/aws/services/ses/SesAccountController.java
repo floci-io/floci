@@ -1,9 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -21,6 +17,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -185,10 +185,10 @@ public class SesAccountController {
                 }
                 additionalContacts = new ArrayList<>();
                 for (JsonNode node : contacts) {
-                    if (!node.isTextual()) {
+                    if (!node.isString()) {
                         throw new AwsException("SerializationException", null, 400);
                     }
-                    additionalContacts.add(node.textValue());
+                    additionalContacts.add(node.stringValue());
                 }
             }
             JsonNode productionAccess = request.path("ProductionAccessEnabled");
@@ -253,7 +253,7 @@ public class SesAccountController {
                     throw new AwsException("BadRequestException",
                             "SuppressedReasons entries must be strings.", 400);
                 }
-                reasons.add(r.textValue());
+                reasons.add(r.stringValue());
             }
             suppressionService.putAccountSuppressionAttributes(region, reasons);
             LOG.infov("SES V2 PutAccountSuppressionAttributes: {0}", reasons);
@@ -295,8 +295,8 @@ public class SesAccountController {
             }
             return false;
         }
-        if (node.isTextual()) {
-            String value = node.asText();
+        if (node.isString()) {
+            String value = node.asString();
             if ("ENABLED".equals(value)) {
                 return true;
             }

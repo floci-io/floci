@@ -1,14 +1,14 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.QueryFormDecoder;
 import io.floci.aws.core.common.ResteasyRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
 public final class RequestBodyReader {
 
     private static final Logger LOG = Logger.getLogger(RequestBodyReader.class);
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = new CBORMapper();
     private static final String BUFFERED_BODY_PROPERTY = RequestBodyReader.class.getName() + ".bufferedBody";
 
     private RequestBodyReader() {
@@ -88,7 +88,7 @@ public final class RequestBodyReader {
         }
         try {
             JsonNode value = readTree(body, mt, objectMapper).path(key);
-            return value.isTextual() ? value.asText() : null;
+            return value.isString() ? value.asString() : null;
         } catch (IOException e) {
             LOG.debugv(e, "Failed to parse request document for IAM enforcement");
             return null;

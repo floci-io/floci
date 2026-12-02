@@ -1,11 +1,5 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +20,12 @@ import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -771,7 +771,7 @@ public class BedrockService implements ResourceProvider {
         }
         for (String member : List.of("system", "messages")) {
             JsonNode mode = guarding.get(member);
-            if (mode != null && !mode.isNull() && !SELECTIVE_GUARDING_MODES.contains(mode.asText())) {
+            if (mode != null && !mode.isNull() && !SELECTIVE_GUARDING_MODES.contains(mode.asString())) {
                 throw new AwsException("ValidationException",
                         "selectiveContentGuarding." + member + " must be SELECTIVE or COMPREHENSIVE.", 400);
             }
@@ -796,7 +796,7 @@ public class BedrockService implements ResourceProvider {
         }
         for (JsonNode models : List.of(included, excluded)) {
             for (JsonNode model : models) {
-                if (!model.isTextual()) {
+                if (!model.isString()) {
                     throw new AwsException("ValidationException", "modelEnforcement model lists must contain strings.", 400);
                 }
             }
@@ -983,7 +983,7 @@ public class BedrockService implements ResourceProvider {
         if (identifier == null || identifier.isNull()) {
             return null;
         }
-        String value = identifier.asText();
+        String value = identifier.asString();
         String profileId = AwsArnUtils.looksLikeArn(value)
                 ? value.substring(value.lastIndexOf('/') + 1)
                 : value;
@@ -1136,7 +1136,7 @@ public class BedrockService implements ResourceProvider {
         JsonNode document;
         try {
             document = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidResourcePolicy("resourcePolicy is not a JSON policy document.");
         }
         if (document == null || !document.isObject()) {
@@ -1148,17 +1148,17 @@ public class BedrockService implements ResourceProvider {
         }
         String accountRoot = regionResolver.buildGlobalArn("iam", "root");
         for (JsonNode statement : statements) {
-            if (!"Allow".equals(statement.path("Effect").asText())) {
+            if (!"Allow".equals(statement.path("Effect").asString())) {
                 throw invalidResourcePolicy("Every statement must have Effect Allow.");
             }
             List<JsonNode> resources = elements(statement.path("Resource"));
             if (resources.isEmpty()
-                    || resources.stream().anyMatch(resource -> !resourceArn.equals(resource.asText()))) {
+                    || resources.stream().anyMatch(resource -> !resourceArn.equals(resource.asString()))) {
                 throw invalidResourcePolicy("Every statement's Resource must be " + resourceArn + ".");
             }
             List<JsonNode> actions = elements(statement.path("Action"));
             if (actions.isEmpty()
-                    || actions.stream().anyMatch(action -> !allowedActions.contains(action.asText()))) {
+                    || actions.stream().anyMatch(action -> !allowedActions.contains(action.asString()))) {
                 throw invalidResourcePolicy("Every statement's Action must be among "
                         + String.join(", ", allowedActions.stream().sorted().toList()) + ".");
             }
@@ -1167,7 +1167,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     private static void validatePrincipalAndCondition(JsonNode principal, JsonNode condition, String accountRoot) {
-        if (principal.isTextual() && "*".equals(principal.asText())) {
+        if (principal.isString() && "*".equals(principal.asString())) {
             List<String> organizations = strings(condition.path("StringEquals").path("aws:PrincipalOrgID"));
             if (organizations == null || organizations.size() != 1 || organizations.getFirst().isBlank()
                     || organizations.getFirst().contains("*")) {
@@ -1202,18 +1202,18 @@ public class BedrockService implements ResourceProvider {
 
     /** A string or a non-empty array of strings, as a list; null for any other value, or none. */
     private static List<String> strings(JsonNode node) {
-        if (node.isTextual()) {
-            return List.of(node.asText());
+        if (node.isString()) {
+            return List.of(node.asString());
         }
         if (!node.isArray() || node.isEmpty()) {
             return null;
         }
         List<String> values = new ArrayList<>();
         for (JsonNode value : node) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 return null;
             }
-            values.add(value.asText());
+            values.add(value.asString());
         }
         return values;
     }
@@ -1342,7 +1342,7 @@ public class BedrockService implements ResourceProvider {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return value.asString();
     }
 
     /**
@@ -1359,7 +1359,7 @@ public class BedrockService implements ResourceProvider {
             JsonNode key = tag.get("key");
             JsonNode value = tag.get("value");
             if (key != null && !key.isNull() && value != null && !value.isNull()) {
-                tags.put(key.asText(), value.asText());
+                tags.put(key.asString(), value.asString());
             }
         }
         return tags;

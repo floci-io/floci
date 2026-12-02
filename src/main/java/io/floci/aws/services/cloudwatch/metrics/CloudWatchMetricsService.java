@@ -1,15 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -32,6 +23,15 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigInteger;
 import java.time.Duration;
@@ -80,9 +80,9 @@ public class CloudWatchMetricsService implements Resettable {
     /** The most StateReasonData can hold, in Unicode code points as SetAlarmState's length check counts them. */
     private static final int MAX_STATE_REASON_DATA = 4000;
     private static final int LIST_METRICS_PAGE_SIZE = 500;
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .setSerializationInclusion(JsonInclude.Include.NON_NULL)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+            .changeDefaultPropertyInclusion(incl -> incl.withContentInclusion(JsonInclude.Include.NON_NULL).withValueInclusion(JsonInclude.Include.NON_NULL))
+            .build();
 
     private final StorageBackend<String, MetricDatum> metricStore;
     private final MetricKeyIndex metricKeys = new MetricKeyIndex();
@@ -650,8 +650,8 @@ public class CloudWatchMetricsService implements Resettable {
             data.put("type", "Update").set("updatedAlarm", after);
             ObjectNode original = data.putObject("originalUpdatedFields");
             Set<String> fields = new LinkedHashSet<>();
-            before.fieldNames().forEachRemaining(fields::add);
-            after.fieldNames().forEachRemaining(fields::add);
+            before.propertyNames().iterator().forEachRemaining(fields::add);
+            after.propertyNames().iterator().forEachRemaining(fields::add);
             for (String field : fields) {
                 if (!Objects.equals(before.get(field), after.get(field))) {
                     original.set(field, before.has(field) ? before.get(field) : NullNode.getInstance());
@@ -1155,11 +1155,11 @@ public class CloudWatchMetricsService implements Resettable {
             JsonNode parsed;
             try {
                 parsed = MAPPER.readTree(reasonData);
-            } catch (JsonProcessingException ignored) {
+            } catch (JacksonException ignored) {
                 // SetAlarmState does not require JSON here, so text that is not JSON is kept as a string.
                 parsed = null;
             }
-            node.set("stateReasonData", parsed == null || parsed.isMissingNode() ? TextNode.valueOf(reasonData) : parsed);
+            node.set("stateReasonData", parsed == null || parsed.isMissingNode() ? StringNode.valueOf(reasonData) : parsed);
         }
         return node;
     }

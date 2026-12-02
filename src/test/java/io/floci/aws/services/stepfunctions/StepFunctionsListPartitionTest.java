@@ -1,6 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -10,6 +9,7 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -44,7 +44,7 @@ class StepFunctionsListPartitionTest {
         // aslExecutor stays null: neither CreateStateMachine nor CreateActivity reaches it, and
         // AslExecutor cannot be class-loaded in this sandbox because it needs Vert.x.
         return new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                new ObjectMapper(), mock(SfnMockLoader.class),
+                new JsonMapper(), mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class));
     }
 

@@ -1,6 +1,5 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +16,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -172,7 +172,7 @@ class GlueCustomEntityPersistenceTest {
         StorageFactory storage = new StorageFactory(config, services);
         ResourceGroupsTaggingService tagging = usingStorage(storage);
         GlueCustomEntityService entities = new GlueCustomEntityService(storage, new RegionResolver(REGION, ACCOUNT),
-                new ObjectMapper(), tagging);
+                new JsonMapper(), tagging);
         return new Stores(storage, entities, tagging);
     }
 

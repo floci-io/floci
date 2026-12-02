@@ -1,15 +1,15 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.MissingNode;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -31,7 +31,7 @@ import java.util.regex.Pattern;
  */
 final class WebhookAuthenticator {
     private static final Logger LOG = Logger.getLogger(WebhookAuthenticator.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new JsonMapper();
     private static final Pattern EPOCH_SECONDS = Pattern.compile("[0-9]+");
     private static final String BASIC_SCHEME = "Basic ";
     private static final String MESSAGE_ID_COMPOSITION = "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY";
@@ -58,7 +58,7 @@ final class WebhookAuthenticator {
     }
 
     private static boolean staticToken(JsonNode configuration, String secret, Map<String, String> headers) {
-        String value = headers.get(configuration.path("TokenHttpHeader").asText().toLowerCase(Locale.ROOT));
+        String value = headers.get(configuration.path("TokenHttpHeader").asString().toLowerCase(Locale.ROOT));
         return value != null && equal(value, secret);
     }
 
@@ -82,18 +82,18 @@ final class WebhookAuthenticator {
         JsonNode stored;
         try {
             stored = JSON.readTree(secret);
-        } catch (IOException ignored) {
+        } catch (JacksonException ignored) {
             // Refused below as a secret without the members. The message may quote the secret, so it is not logged.
             stored = MissingNode.getInstance();
         }
         JsonNode storedUsername = stored.path("username");
         JsonNode storedPassword = stored.path("password");
-        if (!storedUsername.isTextual() || !storedPassword.isTextual()) {
+        if (!storedUsername.isString() || !storedPassword.isString()) {
             LOG.warn("The secret of a webhook event source with Basic authentication holds no username and password");
             return false;
         }
-        boolean user = equal(credentials.substring(0, colon), storedUsername.textValue());
-        boolean password = equal(credentials.substring(colon + 1), storedPassword.textValue());
+        boolean user = equal(credentials.substring(0, colon), storedUsername.stringValue());
+        boolean password = equal(credentials.substring(colon + 1), storedPassword.stringValue());
         return user & password;
     }
 
@@ -104,7 +104,7 @@ final class WebhookAuthenticator {
         String delimiter = text(configuration, "Delimiter");
         String signaturePrefix = text(configuration, "SignaturePrefix");
         String timestampPrefix = text(configuration, "TimestampPrefix");
-        String composition = configuration.path("SignedMessageComposition").asText("BODY");
+        String composition = configuration.path("SignedMessageComposition").asString("BODY");
 
         String signatureValue = headers.get(signatureHeader);
         if (signatureValue == null) {
@@ -160,11 +160,11 @@ final class WebhookAuthenticator {
         if (key == null) {
             return false;
         }
-        byte[] expected = mac(configuration.path("Algorithm").asText(), key, message.toByteArray());
+        byte[] expected = mac(configuration.path("Algorithm").asString(), key, message.toByteArray());
         if (expected == null) {
             return false;
         }
-        boolean base64 = "BASE64".equals(configuration.path("Encoding").asText());
+        boolean base64 = "BASE64".equals(configuration.path("Encoding").asString());
         boolean matched = false;
         for (String signature : signatures) {
             byte[] decoded = decode(signature, base64);
@@ -210,7 +210,7 @@ final class WebhookAuthenticator {
     }
 
     private static byte[] key(JsonNode configuration, String secret) {
-        if (!"BASE64".equals(configuration.path("SecretEncoding").asText())) {
+        if (!"BASE64".equals(configuration.path("SecretEncoding").asString())) {
             return secret.getBytes(StandardCharsets.UTF_8);
         }
         try {
@@ -244,7 +244,7 @@ final class WebhookAuthenticator {
     }
 
     private static String text(JsonNode node, String member) {
-        return node.hasNonNull(member) ? node.get(member).asText() : null;
+        return node.hasNonNull(member) ? node.get(member).asString() : null;
     }
 
     private static String lowerCase(String name) {

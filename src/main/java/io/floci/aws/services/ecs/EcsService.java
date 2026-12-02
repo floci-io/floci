@@ -1,8 +1,5 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -85,6 +82,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.UriBuilder;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -132,7 +133,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(EcsService.class);
-    private static final ObjectMapper IDENTITY_DOCUMENT_JSON = new ObjectMapper();
+    private static final ObjectMapper IDENTITY_DOCUMENT_JSON = new JsonMapper();
     private static final String DEFAULT_CLUSTER = "default";
 
     private final RegionResolver regionResolver;
@@ -4306,8 +4307,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         String instanceId;
         try {
-            instanceId = IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId").asText("");
-        } catch (JsonProcessingException e) {
+            instanceId = IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId").asString("");
+        } catch (JacksonException e) {
             throw new AwsException("InvalidParameterException",
                     "instanceIdentityDocument is not a valid instance identity document.", 400);
         }

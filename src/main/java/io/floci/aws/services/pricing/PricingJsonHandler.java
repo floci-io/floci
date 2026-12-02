@@ -1,13 +1,13 @@
 package io.floci.aws.services.pricing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -111,7 +111,7 @@ public class PricingJsonHandler {
                         "Filter entries must include a non-empty 'Value'.", 400);
             }
             out.add(new PricingService.FilterSpec(
-                    entry.path("Type").asText("TERM_MATCH"),
+                    entry.path("Type").asString("TERM_MATCH"),
                     field,
                     value));
         }
@@ -120,7 +120,7 @@ public class PricingJsonHandler {
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
+        return (value != null && !value.isNull()) ? value.asString() : null;
     }
 
     private static String nonBlankOrNull(JsonNode node, String field) {
@@ -128,7 +128,7 @@ public class PricingJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        String text = value.asText();
+        String text = value.asString();
         return (text == null || text.isEmpty()) ? null : text;
     }
 
@@ -154,7 +154,7 @@ public class PricingJsonHandler {
             long nanos = (long) Math.round((seconds - wholeSeconds) * 1_000_000_000L);
             return Instant.ofEpochSecond(wholeSeconds, nanos);
         }
-        String text = value.asText();
+        String text = value.asString();
         if (text == null || text.isEmpty()) {
             return null;
         }

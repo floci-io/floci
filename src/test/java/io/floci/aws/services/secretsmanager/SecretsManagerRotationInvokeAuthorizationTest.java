@@ -1,6 +1,5 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -52,7 +52,7 @@ class SecretsManagerRotationInvokeAuthorizationTest {
         lambda = mock(LambdaService.class);
         when(lambda.getFunctionByArn(anyString())).thenReturn(new LambdaFunction());
         when(lambda.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(new InvokeResult());
-        service = new SecretsManagerService(store, 30, new RegionResolver(REGION, ACCOUNT), lambda, new ObjectMapper());
+        service = new SecretsManagerService(store, 30, new RegionResolver(REGION, ACCOUNT), lambda, new JsonMapper());
         service.createSecret("my-secret", "v1", null, null, null, null, REGION);
     }
 

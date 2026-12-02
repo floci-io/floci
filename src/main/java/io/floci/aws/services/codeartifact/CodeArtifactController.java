@@ -1,10 +1,5 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -45,6 +40,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -653,7 +653,7 @@ public class CodeArtifactController {
         CodeArtifactService.PackageVersionStatusChangeResult result = service.updatePackageVersionsStatus(region,
                 domain, domainOwner, repository, format, namespace, packageName,
                 readStringArray(req.get("versions"), "versions"), readStringMap(req.get("versionRevisions")),
-                req.path("expectedStatus").asText(null), req.path("targetStatus").asText(null));
+                req.path("expectedStatus").asString(null), req.path("targetStatus").asString(null));
         return ok(packageVersionStatusChangeResponse(result));
     }
 
@@ -670,7 +670,7 @@ public class CodeArtifactController {
         CodeArtifactService.PackageVersionStatusChangeResult result = service.disposePackageVersions(region, domain,
                 domainOwner, repository, format, namespace, packageName,
                 readStringArray(req.get("versions"), "versions"), readStringMap(req.get("versionRevisions")),
-                req.path("expectedStatus").asText(null));
+                req.path("expectedStatus").asString(null));
         return ok(packageVersionStatusChangeResponse(result));
     }
 
@@ -692,7 +692,7 @@ public class CodeArtifactController {
         String region = regionResolver.resolveRegion(headers);
         CodeArtifactService.PackageVersionStatusChangeResult result = service.deletePackageVersions(region, domain,
                 domainOwner, repository, format, namespace, packageName,
-                readStringArray(req.get("versions"), "versions"), req.path("expectedStatus").asText(null));
+                readStringArray(req.get("versions"), "versions"), req.path("expectedStatus").asString(null));
         return ok(packageVersionStatusChangeResponse(result));
     }
 
@@ -864,7 +864,7 @@ public class CodeArtifactController {
         JsonNode req = readTree(body);
         List<String> keys = new ArrayList<>();
         if (req.hasNonNull("tagKeys") && req.get("tagKeys").isArray()) {
-            req.get("tagKeys").forEach(n -> keys.add(n.asText()));
+            req.get("tagKeys").forEach(n -> keys.add(n.asString()));
         }
         service.untagResource(resourceArn, keys);
         return ok(objectMapper.createObjectNode());
@@ -1156,12 +1156,12 @@ public class CodeArtifactController {
             throw new AwsException("ValidationException",
                     "restrictions must be an object of restriction type to mode.", 400);
         }
-        restrictionsNode.fields().forEachRemaining(e -> {
-            if (!e.getValue().isTextual()) {
+        restrictionsNode.properties().iterator().forEachRemaining(e -> {
+            if (!e.getValue().isString()) {
                 throw new AwsException("ValidationException",
                         "restrictions['" + e.getKey() + "'] must be a string.", 400);
             }
-            values.put(e.getKey(), e.getValue().textValue());
+            values.put(e.getKey(), e.getValue().stringValue());
         });
         return values;
     }
@@ -1224,10 +1224,10 @@ public class CodeArtifactController {
             throw new AwsException("ValidationException", field + " must be an array of strings.", 400);
         }
         arrayNode.forEach(n -> {
-            if (!n.isTextual()) {
+            if (!n.isString()) {
                 throw new AwsException("ValidationException", field + " must be an array of strings.", 400);
             }
-            values.add(n.textValue());
+            values.add(n.stringValue());
         });
         return values;
     }
@@ -1241,12 +1241,12 @@ public class CodeArtifactController {
             throw new AwsException("ValidationException",
                     "versionRevisions must be an object of string to string.", 400);
         }
-        objectNode.fields().forEachRemaining(e -> {
-            if (!e.getValue().isTextual()) {
+        objectNode.properties().iterator().forEachRemaining(e -> {
+            if (!e.getValue().isString()) {
                 throw new AwsException("ValidationException",
                         "versionRevisions['" + e.getKey() + "'] must be a string.", 400);
             }
-            values.put(e.getKey(), e.getValue().textValue());
+            values.put(e.getKey(), e.getValue().stringValue());
         });
         return values;
     }
@@ -1264,7 +1264,7 @@ public class CodeArtifactController {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value != null && value.isTextual() ? value.textValue() : null;
+        return value != null && value.isString() ? value.stringValue() : null;
     }
 
     private JsonNode readTree(String body) {

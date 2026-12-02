@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.VendoredPatterns;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +23,7 @@ import java.util.List;
 final class CloudWatchLogsRequestShapes {
 
     private static final JsonNode MODEL = VendoredResources.read("aws/logs-delivery-request-shapes.json",
-            "Logs request shapes", input -> new ObjectMapper().readTree(input));
+            "Logs request shapes", input -> new JsonMapper().readTree(input));
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL,
             new RequestConstraintCheck.Messages() {
@@ -87,10 +87,10 @@ final class CloudWatchLogsRequestShapes {
         String operation = path.substring(0, path.indexOf('.'));
         String list = path.substring(path.indexOf('.') + 1, path.length() - 2);
         JsonNode shapes = MODEL.path("shapes");
-        String input = MODEL.path("operations").path(operation).asText();
-        String listShape = shapes.path(input).path("members").path(list).asText();
-        JsonNode element = shapes.path(shapes.path(listShape).path("member").asText());
-        String measure = "integer".equals(element.path("type").asText()) ? "value" : "length";
+        String input = MODEL.path("operations").path(operation).asString();
+        String listShape = shapes.path(input).path("members").path(list).asString();
+        JsonNode element = shapes.path(shapes.path(listShape).path("member").asString());
+        String measure = "integer".equals(element.path("type").asString()) ? "value" : "length";
         List<String> constraints = new ArrayList<>();
         if (element.has("max")) {
             constraints.add("Member must have " + measure + " less than or equal to " + element.get("max").asLong());

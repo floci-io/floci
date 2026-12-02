@@ -1,7 +1,5 @@
 package io.floci.aws.services.appintegrations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -13,6 +11,8 @@ import io.floci.aws.services.appintegrations.model.EventIntegration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,7 +69,7 @@ public class AppIntegrationsService implements TagHandler {
         integration.setEventIntegrationArn(
                 regionResolver.buildArn(SERVICE, region, EVENT_INTEGRATION_RESOURCE + "/" + name));
         integration.setEventBridgeBus(eventBridgeBus);
-        integration.setEventFilterSource(eventFilter.get("Source").asText());
+        integration.setEventFilterSource(eventFilter.get("Source").asString());
         integration.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
         integration.setAccountId(regionResolver.getAccountId());
 

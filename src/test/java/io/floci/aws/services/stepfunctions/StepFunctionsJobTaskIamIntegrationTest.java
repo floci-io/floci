@@ -1,7 +1,5 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -21,6 +19,9 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -54,7 +55,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class StepFunctionsJobTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000471";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new JsonMapper();
     private static final String EMR_SERVERLESS_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
              "Principal":{"Service":"emr-serverless.amazonaws.com"}}]}
@@ -203,7 +204,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         target.reached().check();
         assertEquals(taskRole, eventsOfType(execution, "TaskScheduled").getFirst()
-                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -369,7 +370,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
     }
 
     /** A family is the revision it would run: the grant on that revision is what counts, however it is named. */
@@ -614,7 +615,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 Map.of("Cluster", cluster, "Services", List.of("no-such-service"))), role), "{}"));
         assertEquals("SUCCEEDED", described.jsonPath().getString("status"), described.asString());
         assertEquals("MISSING", MAPPER.readTree(described.jsonPath().getString("output"))
-                .path("Failures").get(0).path("Reason").asText());
+                .path("Failures").get(0).path("Reason").asString());
     }
 
     /** A form or an API the integration does not serve keeps its existing answer, whatever the role may do. */
@@ -776,8 +777,8 @@ class StepFunctionsJobTaskIamIntegrationTest {
         String id = emrCluster(GROUPS);
         return new Target("elasticmapreduce:terminateCluster", "EMR.AccessDeniedException", emrClusterArn(id),
                 Map.of("ClusterId", id),
-                () -> assertTrue(describeCluster(id).path("Status").path("State").asText().startsWith("TERMINAT")),
-                () -> assertEquals("WAITING", describeCluster(id).path("Status").path("State").asText()),
+                () -> assertTrue(describeCluster(id).path("Status").path("State").asString().startsWith("TERMINAT")),
+                () -> assertEquals("WAITING", describeCluster(id).path("Status").path("State").asString()),
                 "elasticmapreduce:TerminateJobFlows");
     }
 
@@ -956,7 +957,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
             emr("SetTerminationProtection", Map.of("JobFlowIds", List.of(id), "TerminationProtected", false));
             emr("TerminateJobFlows", Map.of("JobFlowIds", List.of(id))).then().statusCode(200);
         });
-        awaiting("cluster " + id).until(() -> "WAITING".equals(describeCluster(id).path("Status").path("State").asText()));
+        awaiting("cluster " + id).until(() -> "WAITING".equals(describeCluster(id).path("Status").path("State").asString()));
         return id;
     }
 

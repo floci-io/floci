@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -26,6 +23,8 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -327,7 +326,7 @@ class CloudFormationServiceRollbackTest {
         stack.setRegion(REGION);
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
         stack.replaceTags(Map.of("Environment", "prod"));
-        StackUpdateSnapshot snapshot = new ObjectMapper().readValue("""
+        StackUpdateSnapshot snapshot = new JsonMapper().readValue("""
                 {"templateBody":"{}","originalTemplateBody":"previous-original",
                  "parameters":{},"resolvedParameters":{},"outputs":{},"exports":{},
                  "outputExportNames":{},"resources":{}%s}
@@ -363,7 +362,7 @@ class CloudFormationServiceRollbackTest {
         // What the registry and the real provisioners say of a type: an unregistered Custom:: type
         // goes to the generic custom-resource handler, Custom::DynamoDBReplica has its own, and the
         // provisioners of the types whose ids relate to a parent's say how.
-        CfnResourceDispatcher routing = new CfnResourceDispatcher(new ObjectMapper(),
+        CfnResourceDispatcher routing = new CfnResourceDispatcher(new JsonMapper(),
                 new CloudFormationResourceRegistry(List.of(
                         serving("AWS::CloudFormation::CustomResource"), serving("Custom::DynamoDBReplica"),
                         real(S3CfnProvisioner.class), real(SecretTargetAttachmentCfnProvisioner.class),
@@ -2259,9 +2258,7 @@ class CloudFormationServiceRollbackTest {
 
     /** The stack as {@code PersistentStorage} writes it and reads it back. */
     private static Stack persistedCopy(Stack stack) throws Exception {
-        ObjectMapper mapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        ObjectMapper mapper = new JsonMapper();
         return mapper.readValue(mapper.writeValueAsString(stack), Stack.class);
     }
 

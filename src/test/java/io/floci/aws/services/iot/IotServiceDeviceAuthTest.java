@@ -1,6 +1,5 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 import java.security.cert.X509Certificate;
@@ -362,7 +362,7 @@ class IotServiceDeviceAuthTest {
     @Test
     void thingTypeAndAttributesResolveForTheAttachedThing() {
         RegisteredDevice device = registeredDevice(true);
-        service.createThingType("gateway", new ObjectMapper().createObjectNode(), REGION);
+        service.createThingType("gateway", new JsonMapper().createObjectNode(), REGION);
         service.createThing("gw-prod", Map.of("envType", "prod"), "gateway", REGION);
         service.createThing("gw-test", Map.of("envType", "prod"), "gateway", REGION);
         service.attachThingPrincipal("gw-prod", device.certificate().getCertificateArn(), REGION);

@@ -1,8 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,6 +9,9 @@ import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
@@ -301,7 +301,7 @@ public class CloudWatchLogsCrossAccountService {
                 throw invalid("Metric extraction selectionCriteria must contain between 1 and 50 values.");
             }
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.textValue().isBlank()) {
+                if (!value.isString() || value.stringValue().isBlank()) {
                     throw invalid("Metric extraction selectionCriteria values must be non-empty strings.");
                 }
             }

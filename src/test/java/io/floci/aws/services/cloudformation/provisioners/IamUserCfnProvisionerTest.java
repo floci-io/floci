@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -13,6 +11,9 @@ import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -42,7 +43,7 @@ class IamUserCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
     private final IamUserCfnProvisioner provisioner = new IamUserCfnProvisioner(iam);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new JsonMapper();
 
     @BeforeEach
     void configureInlinePolicyChanges() {
@@ -55,7 +56,7 @@ class IamUserCfnProvisionerTest {
 
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : node.asString();
         });
 
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -66,7 +67,7 @@ class IamUserCfnProvisionerTest {
 
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node != null && node.isTextual() ? node.asText() : node.toString();
+            return node != null && node.isString() ? node.asString() : node.toString();
         });
 
         return new ProvisionContext(engine, "us-east-1", ACCOUNT_ID, "test-stack");
