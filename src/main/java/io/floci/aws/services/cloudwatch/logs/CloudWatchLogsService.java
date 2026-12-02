@@ -1449,7 +1449,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     private static String scopedKey(String resourceArn) {
-        return "arn:" + resourceArn.replaceAll(":\\*$", "");
+        // ":" cannot occur in an account policy name, so the two scopes never share a key
+        return ":" + resourceArn.replaceAll(":\\*$", "");
     }
 
     /** A revision this store never issued is invalid; one it issued and has since superseded is a conflict. */

@@ -114,6 +114,17 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
     }
 
     @Test
+    void aScopedPutReturnsTheRevisionAtTheTopLevelToo() {
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            String top = logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT))
+                    .revisionId();
+            assertEquals(resourcePolicyFor(logs, arn).revisionId(), top);
+            logs.deleteResourcePolicy(request -> request.resourceArn(arn).expectedRevisionId(top));
+        }
+    }
+
+    @Test
     void aNeverIssuedExpectedRevisionIsInvalidOnPutAndDeleteButASupersededOneIsAborted() {
         String arn = "arn:aws:logs:us-east-1:000000000000:log-group:rp-" + UUID.randomUUID();
         try (CloudWatchLogsClient logs = client()) {

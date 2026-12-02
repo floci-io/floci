@@ -233,9 +233,12 @@ public class CloudWatchLogsHandler {
         }
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("resourcePolicy", buildResourcePolicy(
-                logsService.putResourcePolicy(policyName, policyDocument, resourceArn,
-                        request.path("expectedRevisionId").asText(null), region)));
+        ResourcePolicy policy = logsService.putResourcePolicy(policyName, policyDocument, resourceArn,
+                request.path("expectedRevisionId").asText(null), region);
+        response.set("resourcePolicy", buildResourcePolicy(policy));
+        if (resourceArn != null) {
+            response.put("revisionId", policy.getRevisionId());
+        }
         return Response.ok(response).build();
     }
 

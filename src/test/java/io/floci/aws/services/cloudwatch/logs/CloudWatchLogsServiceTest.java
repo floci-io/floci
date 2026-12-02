@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
+import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
@@ -2299,6 +2300,15 @@ class CloudWatchLogsServiceTest {
         service.clear();
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
                 () -> service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION)).getErrorCode());
+    }
+
+    @Test
+    void anAccountPolicyNamedLikeAScopedStorageKeyDoesNotCollideWithTheScopedPolicy() {
+        ResourcePolicy scoped = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION);
+        service.putResourcePolicy("arn:" + POLICY_ARN, DOC, null, null, REGION);
+        assertEquals(scoped.getRevisionId(), service.describeResourcePolicies(true, POLICY_ARN, REGION)
+                .get(0).getRevisionId());
+        assertEquals(1, service.describeResourcePolicies(false, null, REGION).size());
     }
 
     @Test
