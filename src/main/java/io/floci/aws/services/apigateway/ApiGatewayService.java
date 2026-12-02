@@ -1,11 +1,6 @@
 package io.floci.aws.services.apigateway;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -15,6 +10,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -71,6 +67,12 @@ import io.swagger.v3.parser.util.OpenAPIDeserializer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -112,7 +114,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     private static final String UNSOURCED_REGIONAL_HOSTED_ZONE_ID = "Z2FDTNDATAQYL2"; // partition-literal: placeholder kept where no per-region source exists
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /** Documented default page size for the paged list calls. */
     private static final int DEFAULT_PAGE_SIZE = 25;
@@ -944,7 +946,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     getRequestValidators(region, apiId), getGatewayResponses(region, apiId).stream()
                             .filter(response -> !response.isDefaultResponse()).toList()));
             schemas = modelSchemas(JSON.readValue(snapshot, DeploymentExportSnapshot.class).models());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot capture REST API deployment", e);
         }
         Deployment deployment = new Deployment(shortId(10), description, System.currentTimeMillis() / 1000L, snapshot);
@@ -1096,7 +1098,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 document.putArray("servers").addObject().put("url", "https://" + host + "/" + stageName);
             }
             return document;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot read REST API deployment snapshot", e);
         }
     }
@@ -1314,7 +1316,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static ObjectNode readMethodFields(String value) {
         try {
             return JSON.readValue(value, ObjectNode.class);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             throw new IllegalArgumentException("Invalid stack method setting", failure);
         }
     }
@@ -2923,7 +2925,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             if (content == null || !content.isObject()) {
                 throw new AwsException("BadRequestException", "Documentation part properties must be a JSON object", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("BadRequestException", "Invalid documentation part properties", 400);
         }
         return properties;
@@ -3791,12 +3793,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByRegionalHostname(String regionalDomainName) {
-        if (!regionalDomainName.endsWith(".regional.local")) {
-            return null;
-        }
-        String domainName = regionalDomainName.substring(0,
-                regionalDomainName.length() - ".regional.local".length());
-        return findDomainByName(domainName);
+        String domainName = domainNameOfRegional(regionalDomainName);
+        return domainName == null ? null : findDomainByName(domainName);
     }
 
     /**
@@ -3807,12 +3805,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public CustomDomainRoute findDomainByName(String domainName) {
         String keySuffix = "::" + domainName;
-        // Every request of every service gets here, and scanAllAccountEntries copies every key.
-        if (domainStore.scanRaw(rawKey -> rawKey.endsWith(keySuffix)).isEmpty()) {
-            return null;
-        }
         List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches =
-                domainStore.scanAllAccountEntries(key -> key.endsWith(keySuffix));
+                domainEntries(key -> key.endsWith(keySuffix));
         if (matches.size() > 1) {
             throw new AwsException("ConflictException",
                     "Custom domain '" + domainName + "' is ambiguous across accounts or regions", 409);
@@ -3826,6 +3820,38 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new IllegalStateException("Invalid custom domain storage key: " + entry.key());
         }
         return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter), domainName);
+    }
+
+    /**
+     * The custom domains, in any account or region, whose regionalDomainName is this name. DNS
+     * resolves outside any request, so this reads every account rather than the caller's.
+     */
+    public List<CustomDomain> findDomainsByRegionalDomainName(String regionalDomainName) {
+        String normalized = regionalDomainName.toLowerCase(Locale.ROOT);
+        String domainName = domainNameOfRegional(normalized);
+        if (domainName == null) {
+            return List.of();
+        }
+        String keySuffix = "::" + domainName;
+        return domainEntries(key -> key.toLowerCase(Locale.ROOT).endsWith(keySuffix)).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(domain -> normalized.equalsIgnoreCase(domain.getRegionalDomainName()))
+                .toList();
+    }
+
+    private static String domainNameOfRegional(String regionalDomainName) {
+        if (!regionalDomainName.endsWith(".regional.local")) {
+            return null;
+        }
+        return regionalDomainName.substring(0, regionalDomainName.length() - ".regional.local".length());
+    }
+
+    private List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> domainEntries(Predicate<String> matchesKey) {
+        // Every request of every service gets here, and scanAllAccountEntries copies every key.
+        if (domainStore.scanRaw(matchesKey).isEmpty()) {
+            return List.of();
+        }
+        return domainStore.scanAllAccountEntries(matchesKey);
     }
 
     /**
@@ -5233,8 +5259,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private Operation parseAnyMethodOperation(String path, Object anyMethodExt,
                                                OpenAPIDeserializer.ParseResult result) {
-        JsonNode node = Json.mapper().valueToTree(anyMethodExt);
-        if (!(node instanceof ObjectNode operationNode)) {
+        // swagger-parser's deserializer reads Jackson 2 trees, built with its own mapper.
+        com.fasterxml.jackson.databind.JsonNode node = Json.mapper().valueToTree(anyMethodExt);
+        if (!(node instanceof com.fasterxml.jackson.databind.node.ObjectNode operationNode)) {
             throw new AwsException("BadRequestException",
                     "Invalid x-amazon-apigateway-any-method definition for path " + path
                             + ": expected an Operation object",

@@ -1,9 +1,7 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.organizations.model.Organization;
@@ -14,6 +12,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -29,7 +30,7 @@ import static org.mockito.Mockito.verify;
 class OrganizationsPathRenderingTest {
 
     private static final String OWNER = "100623600001";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<Organization> organizations;
     private AccountAwareStorageBackend<OrganizationAccount> accounts;
     private AccountAwareStorageBackend<OrganizationalUnit> units;
@@ -106,11 +107,11 @@ class OrganizationsPathRenderingTest {
             JsonNode body = (JsonNode) response.getEntity();
             String prefix = organization.getId() + "/" + root + "/" + parent.getId() + "/" + child.getId() + "/";
             if (action.equals("ListOrganizationalUnitsForParent")) {
-                assertEquals(prefix, body.path("OrganizationalUnits").get(0).path("Path").asText());
+                assertEquals(prefix, body.path("OrganizationalUnits").get(0).path("Path").asString());
             } else {
                 JsonNode selected = body.path("Accounts").findParents("Id").stream()
-                        .filter(account -> member.equals(account.path("Id").asText())).findFirst().orElseThrow();
-                assertEquals(prefix + member + "/", selected.path("Paths").get(0).asText());
+                        .filter(account -> member.equals(account.path("Id").asString())).findFirst().orElseThrow();
+                assertEquals(prefix + member + "/", selected.path("Paths").get(0).asString());
             }
         }
     }
@@ -145,9 +146,9 @@ class OrganizationsPathRenderingTest {
             assertEquals(200, response.getStatus(), response.getEntity().toString());
             OrganizationAccount account = service.describeAccount(OWNER, member);
             JsonNode selected = ((JsonNode) response.getEntity()).path("Accounts").findParents("Id").stream()
-                    .filter(row -> member.equals(row.path("Id").asText())).findFirst().orElseThrow();
+                    .filter(row -> member.equals(row.path("Id").asString())).findFirst().orElseThrow();
             assertEquals(organization.getId() + "/" + root + "/" + account.getParentId() + "/" + member + "/",
-                    selected.path("Paths").get(0).asText());
+                    selected.path("Paths").get(0).asString());
         }
     }
 
@@ -166,7 +167,7 @@ class OrganizationsPathRenderingTest {
             assertEquals(200, response.getStatus(), response.getEntity().toString());
             JsonNode rows = ((JsonNode) response.getEntity()).path("Accounts");
             assertEquals(1, rows.size());
-            assertEquals(OWNER, rows.get(0).path("Id").asText());
+            assertEquals(OWNER, rows.get(0).path("Id").asString());
         }
     }
 

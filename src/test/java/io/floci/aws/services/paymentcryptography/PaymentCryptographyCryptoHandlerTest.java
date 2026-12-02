@@ -1,14 +1,15 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -25,7 +26,7 @@ class PaymentCryptographyCryptoHandlerTest {
     private PaymentCryptographyService service;
     private PaymentCryptographyCryptoHandler handler;
     private InMemoryStorage<String, PaymentCryptographyKey> keys;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -74,7 +75,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
     /** The MAC attributes of the ISO 9797-1 algorithm 3, the retail MAC. */
     private static JsonNode iso9797() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode attributes = mapper.createObjectNode();
         attributes.put("Algorithm", "ISO9797_ALGORITHM3");
         return attributes;
@@ -257,7 +258,7 @@ class PaymentCryptographyCryptoHandlerTest {
         assertTrue(refused.getMessage().contains("CMAC"), refused.getMessage());
         for (String variant : new String[] {"EmvMac", "DukptCmac"}) {
             ObjectNode variantAttributes = mapper.createObjectNode();
-            variantAttributes.put(variant, mapper.createObjectNode());
+            variantAttributes.set(variant, mapper.createObjectNode());
             AwsException refusedVariant = assertThrows(AwsException.class,
                     () -> handler.generateMac(request(Map.of(
                             "KeyIdentifier", key.getArn(), "MessageData", message,
@@ -597,7 +598,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
     /** The MAC attributes of a DUKPT MAC, derived from a base derivation key. */
     private static JsonNode dukpt(String variant) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode dukpt = mapper.createObjectNode();
         // The model asks for at least sixteen hexadecimal digits, and a KSN is ten bytes.
         dukpt.put("KeySerialNumber", "98765432109876543210");

@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -11,6 +10,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -40,7 +42,7 @@ class BatchCfnProvisionerTest {
 
     private final BatchService batch = mock(BatchService.class);
     private final BatchCfnProvisioner provisioner = new BatchCfnProvisioner(batch);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // The engine is a collaborator; these cases use scalar properties and flat objects, so a
@@ -48,7 +50,7 @@ class BatchCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
@@ -89,8 +91,8 @@ class BatchCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
         verify(batch).createComputeEnvironment(req.capture(), anyString());
-        assertEquals("envy", req.getValue().path("computeEnvironmentName").asText());
-        assertEquals("MANAGED", req.getValue().path("type").asText());
+        assertEquals("envy", req.getValue().path("computeEnvironmentName").asString());
+        assertEquals("MANAGED", req.getValue().path("type").asString());
         // Ref resolves to the physical id, and ComputeEnvironmentArn is the type's only
         // top-level read-only property in the registry schema.
         assertEquals(CE_ARN, r.getPhysicalId());
@@ -115,7 +117,7 @@ class BatchCfnProvisionerTest {
         verify(batch).createJobQueue(req.capture(), anyString());
         assertEquals(7, req.getValue().path("priority").asInt());
         assertEquals(CE_ARN,
-                req.getValue().path("computeEnvironmentOrder").get(0).path("computeEnvironment").asText());
+                req.getValue().path("computeEnvironmentOrder").get(0).path("computeEnvironment").asString());
         assertEquals(JQ_ARN, r.getAttributes().get("JobQueueArn"));
     }
 
@@ -133,8 +135,8 @@ class BatchCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
         verify(batch).registerJobDefinition(req.capture(), anyString());
-        assertEquals("container", req.getValue().path("type").asText());
-        assertEquals("busybox", req.getValue().path("containerProperties").path("image").asText());
+        assertEquals("container", req.getValue().path("type").asString());
+        assertEquals("busybox", req.getValue().path("containerProperties").path("image").asString());
         assertEquals(JD_ARN, r.getAttributes().get("JobDefinitionArn"));
     }
 
@@ -144,7 +146,7 @@ class BatchCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
@@ -166,8 +168,8 @@ class BatchCfnProvisionerTest {
         ArgumentCaptor<JsonNode> update = ArgumentCaptor.forClass(JsonNode.class);
         verify(batch).updateComputeEnvironment(update.capture());
         verify(batch, never()).createComputeEnvironment(any(), anyString());
-        assertEquals(CE_ARN, update.getValue().path("computeEnvironment").asText());
-        assertEquals("DISABLED", update.getValue().path("state").asText());
+        assertEquals(CE_ARN, update.getValue().path("computeEnvironment").asString());
+        assertEquals("DISABLED", update.getValue().path("state").asString());
         assertEquals(CE_ARN, r.getPhysicalId(), "an in-place update keeps the physical id");
     }
 
@@ -281,7 +283,7 @@ class BatchCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
         verify(batch).registerJobDefinition(req.capture(), anyString());
-        assertEquals("def", req.getValue().path("jobDefinitionName").asText());
+        assertEquals("def", req.getValue().path("jobDefinitionName").asString());
     }
 
     // ── required properties ──────────────────────────────────────────────────
@@ -508,9 +510,9 @@ class BatchCfnProvisionerTest {
         ArgumentCaptor<JsonNode> calls = ArgumentCaptor.forClass(JsonNode.class);
         verify(batch, Mockito.times(2)).updateComputeEnvironment(calls.capture());
         JsonNode restore = calls.getAllValues().get(1);
-        assertEquals(CE_ARN, restore.path("computeEnvironment").asText());
-        assertEquals("ENABLED", restore.path("state").asText(), "the state it was found with");
-        assertEquals("role-before", restore.path("serviceRole").asText());
+        assertEquals(CE_ARN, restore.path("computeEnvironment").asString());
+        assertEquals("ENABLED", restore.path("state").asString(), "the state it was found with");
+        assertEquals("role-before", restore.path("serviceRole").asString());
     }
 
     /**
@@ -546,9 +548,9 @@ class BatchCfnProvisionerTest {
         JsonNode failedUpdate = calls.getAllValues().get(0);
         JsonNode restore = calls.getAllValues().get(1);
 
-        assertEquals("role-the-update-added", failedUpdate.path("serviceRole").asText(),
+        assertEquals("role-the-update-added", failedUpdate.path("serviceRole").asString(),
                 "the failed update did set a serviceRole");
-        assertEquals("ENABLED", restore.path("state").asText(),
+        assertEquals("ENABLED", restore.path("state").asString(),
                 "a value the environment already carried is restored exactly");
         assertFalse(restore.has("serviceRole"),
                 "the restore cannot ask for a serviceRole it never saw, so the added one survives");
@@ -572,7 +574,7 @@ class BatchCfnProvisionerTest {
         verify(batch, Mockito.times(2)).updateJobQueue(calls.capture());
         JsonNode restore = calls.getAllValues().get(1);
         assertEquals(3, restore.path("priority").asInt(), "the priority it was found with");
-        assertEquals("ENABLED", restore.path("state").asText());
+        assertEquals("ENABLED", restore.path("state").asString());
     }
 
     @Test

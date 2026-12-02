@@ -1,17 +1,17 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,7 +44,7 @@ class IotDomainConfigurationServiceTest {
     private static final String OTHER_CERTIFICATE_ARN =
             "arn:aws:acm:us-east-1:000000000000:certificate/22222222-2222-2222-2222-222222222222";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** What DescribeEndpoint answers; tests change it to model a restart with another address. */
     private final AtomicReference<String> endpointAddress = new AtomicReference<>("localhost:4566");
     private final IotDomainConfigurationService service = new IotDomainConfigurationService(
@@ -282,7 +282,7 @@ class IotDomainConfigurationServiceTest {
 
         // The same mapper setup PersistentStorage uses: defaults plus java.time, so an unmapped
         // property or an unreadable record would fail the reload of a persisted store.
-        ObjectMapper persistence = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper persistence = JacksonConfig.jsonMapper();
         String json = persistence.writeValueAsString(created);
         IotDomainConfiguration reloaded = persistence.readValue(json, IotDomainConfiguration.class);
 

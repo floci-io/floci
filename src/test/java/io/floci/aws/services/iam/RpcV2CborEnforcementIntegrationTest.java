@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -15,6 +13,9 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcementProfile.class)
 class RpcV2CborEnforcementIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String ACCOUNT_ID = "000000000000";
 
     @TestHTTPResource("/")
@@ -113,7 +114,7 @@ class RpcV2CborEnforcementIntegrationTest {
                 .statusCode(403)
                 .extract().asByteArray();
 
-        assertEquals("MissingAuthenticationTokenException", CBOR_MAPPER.readTree(body).path("__type").asText());
+        assertEquals("MissingAuthenticationTokenException", CBOR_MAPPER.readTree(body).path("__type").asString());
     }
 
     @Test
@@ -208,8 +209,8 @@ class RpcV2CborEnforcementIntegrationTest {
 
     private static void assertAccessDenied(ValidatableResponse response, String action) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains(action), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains(action), error.toString());
     }
 
     private static String sendBatch(String queueUrl) {
@@ -347,8 +348,8 @@ class RpcV2CborEnforcementIntegrationTest {
 
     private static byte[] cbor(String json) {
         try {
-            return CBOR_MAPPER.writeValueAsBytes(new ObjectMapper().readTree(json));
-        } catch (IOException e) {
+            return CBOR_MAPPER.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(json));
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }

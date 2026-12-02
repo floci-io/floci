@@ -1,10 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;

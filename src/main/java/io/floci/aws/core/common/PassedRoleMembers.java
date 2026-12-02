@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +32,7 @@ final class PassedRoleMembers {
 
     static final String RESOURCE_NAME = "aws/iam-passed-roles.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * One step of a member path: a member, then each element of a list, each element of a list whose field holds a
@@ -122,30 +122,30 @@ final class PassedRoleMembers {
         return new Table(Map.copyOf(members), Set.copyOf(byHand), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
-                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNode::asText).toList()));
+                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
     }
 
     private static Member member(String operation, JsonNode role) {
-        String path = role.path("member").asText("");
+        String path = JsonNodes.asText(role.path("member"), "");
         List<Step> steps = steps(path);
         if (steps == null) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + ", which is no member path");
         }
-        String passedTo = role.hasNonNull("passedTo") ? role.get("passedTo").asText() : null;
+        String passedTo = role.hasNonNull("passedTo") ? JsonNodes.asText(role.get("passedTo")) : null;
         JsonNode openApi = role.path("openApi");
         // A form carries no OpenAPI definition.
         return new Member(path, steps, openApi.isObject() ? null : queryKeys(steps), passedTo,
-                role.path("byName").asBoolean(false),
-                role.path("instanceProfile").asBoolean(false), openApi.isObject() ? new OpenApi(
+                JsonNodes.asBoolean(role.path("byName"), false),
+                JsonNodes.asBoolean(role.path("instanceProfile"), false), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
-                        openApi.path("anyMethod").asText(null)) : null,
-                role.path("payload").asBoolean(false));
+                        JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
+                JsonNodes.asBoolean(role.path("payload"), false));
     }
 
     private static Map<String, String> textMap(JsonNode node) {
         Map<String, String> map = new LinkedHashMap<>();
-        node.properties().forEach(entry -> map.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().forEach(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return Map.copyOf(map);
     }
 

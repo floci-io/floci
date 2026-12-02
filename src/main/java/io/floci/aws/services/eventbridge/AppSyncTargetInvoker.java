@@ -1,9 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -25,6 +21,10 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -139,7 +139,7 @@ public class AppSyncTargetInvoker {
                 throw new AwsException("ValidationException", "AppSync target input must be a JSON object of variables.", 400);
             }
             return mapper.convertValue(node, new TypeReference<Map<String, Object>>() { });
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException", "AppSync target input must be valid JSON.", 400);
         }
     }

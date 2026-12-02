@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SparkConnectEndpoint;
@@ -13,6 +12,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Duration;
 import java.time.Instant;

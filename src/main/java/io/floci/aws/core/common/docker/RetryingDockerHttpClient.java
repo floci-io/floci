@@ -1,9 +1,12 @@
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.transport.DockerHttpClient;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -55,7 +58,7 @@ import java.util.function.Predicate;
 public final class RetryingDockerHttpClient implements DockerHttpClient {
 
     private static final Logger LOG = Logger.getLogger(RetryingDockerHttpClient.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     /**
      * Mirrors the per-call-site policy this decorator replaces: six attempts at 500ms
@@ -203,8 +206,8 @@ public final class RetryingDockerHttpClient implements DockerHttpClient {
         }
         try {
             JsonNode name = JSON.readTree(body).get("Name");
-            return name != null && name.isTextual() && !name.asText().isBlank();
-        } catch (IOException e) {
+            return name != null && name.isString() && !JsonNodes.asText(name).isBlank();
+        } catch (JacksonException e) {
             LOG.debugv(e, "Not replaying a volume create whose body is not JSON");
             return false;
         }

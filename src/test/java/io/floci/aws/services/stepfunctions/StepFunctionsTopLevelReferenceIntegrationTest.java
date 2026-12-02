@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -8,6 +8,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -28,7 +29,7 @@ class StepFunctionsTopLevelReferenceIntegrationTest {
     private static final String VALIDATE_TARGET = "AWSStepFunctions.ValidateStateMachineDefinition";
     private static final String CREATE_TARGET = "AWSStepFunctions.CreateStateMachine";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/service-role/sfn";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configure() {

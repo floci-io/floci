@@ -113,6 +113,32 @@ class ServerCertificateIamEnforcementIntegrationTest {
     }
 
     /**
+     * An {@code aws:ResourceTag} condition reads the tags IAM holds on the certificate the request names: an allow on
+     * one team's tag reads that team's certificate and not another's.
+     */
+    @Test
+    void aResourceTagConditionReadsTheCertificatesTags() {
+        String suffix = suffix();
+        String blue = "blue-" + suffix;
+        String red = "red-" + suffix;
+        upload(blue, null);
+        upload(red, null);
+        for (String[] tagged : new String[][] {{blue, "blue"}, {red, "red"}}) {
+            adminIam("TagServerCertificate", Map.of("ServerCertificateName", tagged[0],
+                    "Tags.member.1.Key", "team", "Tags.member.1.Value", tagged[1])).statusCode(200);
+        }
+
+        String akid = userWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"iam:GetServerCertificate","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:ResourceTag/team":"blue"}}}]}""");
+
+        userIam(akid, "GetServerCertificate", Map.of("ServerCertificateName", blue)).statusCode(200);
+        userIam(akid, "GetServerCertificate", Map.of("ServerCertificateName", red))
+                .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /**
      * An upload has no stored path to read, so its ARN comes from the request's own {@code Path}.
      * The same name at a different path is a different resource and stays allowed.
      */

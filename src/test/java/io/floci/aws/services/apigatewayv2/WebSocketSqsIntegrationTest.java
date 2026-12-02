@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -9,6 +8,8 @@ import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.WebSocket;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class WebSocketSqsIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
@@ -172,7 +173,7 @@ class WebSocketSqsIntegrationTest {
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
         assertNotNull(reply, "no error frame on the connection");
         JsonNode error = MAPPER.readTree(reply);
-        assertEquals("Internal server error", error.path("message").asText());
+        assertEquals("Internal server error", error.path("message").asString());
     }
 
     private WebSocket connect() throws Exception {

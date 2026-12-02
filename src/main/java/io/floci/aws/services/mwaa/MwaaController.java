@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
@@ -28,7 +29,7 @@ import java.util.Map;
  * {@code POST}, and {@code UpdateEnvironment} is a {@code PATCH}.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class MwaaController {
 

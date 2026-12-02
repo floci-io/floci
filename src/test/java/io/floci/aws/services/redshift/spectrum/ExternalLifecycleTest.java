@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
@@ -37,7 +37,7 @@ class ExternalLifecycleTest {
     private final ExternalTableMaterializer materializer = mock(ExternalTableMaterializer.class);
     private final GlueService glue = mock(GlueService.class);
     private final BackendSql backend = mock(BackendSql.class);
-    private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(glue, new ObjectMapper()));
+    private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()));
     private final ExternalCatalogLocks catalogLocks = new ExternalCatalogLocks();
     private final SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
             new ExternalStatementParser(), glue, metadata, catalogLocks);

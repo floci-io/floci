@@ -118,6 +118,25 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * Each pass sets the cluster node's control plane taint by the NodePools it read, so a pool changed since the last
+     * pass moves it: the amd64 pool first, then the same pool allowing arm64.
+     */
+    @Test
+    void eachPassSetsTheControlPlaneTaintByTheNodePoolsItRead() {
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+        lists.put("nodepools", POOLS.replace("[\"amd64\"]", "[\"amd64\", \"arm64\"]"));
+        compute.reconcile(cluster, REGION);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EksAutoModeNodes.NodePool>> pools = ArgumentCaptor.forClass(List.class);
+        verify(clusterManager, times(2)).applyControlPlaneTaint(eq(cluster), eq("k3s-1"), pools.capture(), any());
+        assertEquals(List.of(List.of("amd64"), List.of("amd64", "arm64")), pools.getAllValues().stream()
+                .map(read -> read.getFirst().requirements().getFirst().values()).toList());
+    }
+
+    /**
      * The instance joins the API server at its address in the cluster's VPC, where the endpoint published on the
      * host isn't reachable, as an EKS private endpoint answers inside the VPC.
      */

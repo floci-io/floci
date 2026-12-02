@@ -1,13 +1,12 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.PullImageResultCallback;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.PushResponseItem;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PartitionCleanup;
@@ -28,6 +27,8 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.UUID;
@@ -83,7 +84,7 @@ class EmrServerlessCustomImageNightlyIntegrationTest {
     private static final String TAG = "7.5.0";
     // The release's EMR Serverless image, which the runner's default template names and a custom image is built on.
     private static final String BASE_IMAGE = "public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();

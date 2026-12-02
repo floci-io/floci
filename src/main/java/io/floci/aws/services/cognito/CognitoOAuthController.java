@@ -1,12 +1,9 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -29,8 +26,11 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +45,7 @@ import java.util.regex.Pattern;
 
 @ApplicationScoped
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class CognitoOAuthController {
 
     /** What the hosted sign-in form shows for a wrong password; not the IDP API's wording, which ends in a period. */
@@ -148,7 +148,7 @@ public class CognitoOAuthController {
 
     @GET
     @Path("/cognito-idp/login")
-    @Produces({MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
     public Response loginPage(@Context ContainerRequestContext requestContext,
                               @QueryParam("client_id") String clientId,
                               @QueryParam("redirect_uri") String redirectUri,
@@ -177,7 +177,7 @@ public class CognitoOAuthController {
     @POST
     @Path("/cognito-idp/login")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
-    @Produces({MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
     public Response login(@Context ContainerRequestContext requestContext,
                           @CookieParam(CSRF_COOKIE) String csrfCookie,
                           MultivaluedMap<String, String> formParams) {
@@ -489,8 +489,8 @@ public class CognitoOAuthController {
             return false;
         }
         try {
-            return objectMapper.readTree(Base64.getUrlDecoder().decode(parts[0])).path("alg").isTextual();
-        } catch (IllegalArgumentException | IOException expected) {
+            return objectMapper.readTree(Base64.getUrlDecoder().decode(parts[0])).path("alg").isString();
+        } catch (IllegalArgumentException | JacksonException expected) {
             // A header that is not Base64url JSON is not a JWT's, so AWS takes the token as not valid.
             return false;
         }
@@ -598,7 +598,7 @@ public class CognitoOAuthController {
         JsonNode root;
         try {
             root = objectMapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "Rejecting malformed aws_client_metadata");
             return Optional.empty();
         }
@@ -610,10 +610,10 @@ public class CognitoOAuthController {
         }
         Map<String, String> metadata = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> member : root.properties()) {
-            if (!member.getValue().isTextual()) {
+            if (!member.getValue().isString()) {
                 return Optional.empty();
             }
-            metadata.put(member.getKey(), member.getValue().textValue());
+            metadata.put(member.getKey(), member.getValue().stringValue(null));
         }
         return Optional.of(metadata);
     }

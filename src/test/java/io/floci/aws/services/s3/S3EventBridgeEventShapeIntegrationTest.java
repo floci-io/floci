@@ -1,7 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EventRuleQueue;
@@ -19,6 +17,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -122,10 +122,10 @@ class S3EventBridgeEventShapeIntegrationTest {
             String consumerPattern = "{\"source\":[\"aws.s3\"],\"resources\":[\"" + bucketArn
                     + "\"],\"detail\":{\"reason\":[\"" + reason + "\"]}}";
             assertAll(
-                    () -> assertEquals(detailType, event.path("detail-type").asText()),
-                    () -> assertEquals(regionId, event.path("region").asText()),
-                    () -> assertEquals("created", event.path("detail").path("object").path("key").asText()),
-                    () -> assertEquals(reason, event.path("detail").path("reason").asText()),
+                    () -> assertEquals(detailType, event.path("detail-type").asString()),
+                    () -> assertEquals(regionId, event.path("region").asString()),
+                    () -> assertEquals("created", event.path("detail").path("object").path("key").asString()),
+                    () -> assertEquals(reason, event.path("detail").path("reason").asString()),
                     () -> assertEquals(objectMapper.valueToTree(List.of(bucketArn)), event.path("resources")),
                     () -> assertTrue(events.testEventPattern(request -> request.eventPattern(consumerPattern)
                             .event(event.toString())).result(), "Consumers must be able to filter on the API reason and bucket ARN"));

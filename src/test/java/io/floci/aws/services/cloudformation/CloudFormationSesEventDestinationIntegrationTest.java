@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.model.EventDestination;
 import io.floci.aws.testing.AwsTestClients;
@@ -16,6 +14,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationSesEventDestinationIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private CloudFormationClient cfn;
     private String stackName;
     private boolean deleted;
@@ -151,7 +151,7 @@ class CloudFormationSesEventDestinationIntegrationTest {
     }
 
     @Test
-    void dependentFailureRestoresAnInPlaceUpdate() throws JsonProcessingException {
+    void dependentFailureRestoresAnInPlaceUpdate() {
         String setName = stackName + "-set";
         String destinationName = stackName + "-events";
         CfnStackWaits.createStack(cfn, stackName,
@@ -169,7 +169,7 @@ class CloudFormationSesEventDestinationIntegrationTest {
     }
 
     @Test
-    void dependentFailureRemovesAReplacementAndKeepsThePriorDestination() throws JsonProcessingException {
+    void dependentFailureRemovesAReplacementAndKeepsThePriorDestination() {
         String setName = stackName + "-set";
         String destinationName = stackName + "-events";
         CfnStackWaits.createStack(cfn, stackName,
@@ -245,7 +245,7 @@ class CloudFormationSesEventDestinationIntegrationTest {
         }
     }
 
-    private String withBadDependent(String template) throws JsonProcessingException {
+    private String withBadDependent(String template) {
         ObjectNode root = (ObjectNode) MAPPER.readTree(template);
         ObjectNode badSecret = ((ObjectNode) root.path("Resources")).putObject("BadSecret");
         badSecret.put("Type", "AWS::SecretsManager::Secret");

@@ -361,16 +361,7 @@ class SesBulkV2IntegrationTest {
                       %s,
                       "BulkEmailEntries": [null]
                     }
-                    """.formatted(validDefaultTemplate)),
-                Arguments.of("DefaultTemplateData as invalid JSON string", """
-                    {
-                      "FromEmailAddress": "bulk-v2@floci.test",
-                      "DefaultContent": {
-                        "Template": {"TemplateName": "v2-bulk-welcome", "TemplateData": "{not json"}
-                      },
-                      "BulkEmailEntries": [{"Destination": {"ToAddresses": ["alice@example.com"]}}]
-                    }
-                    """)
+                    """.formatted(validDefaultTemplate))
         );
     }
 

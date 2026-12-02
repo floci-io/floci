@@ -1,10 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -20,7 +21,7 @@ class LambdaResourcePolicyProviderTest {
     private static final String OWNER = "111122223333";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:" + OWNER + ":function:my-function";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private LambdaService lambdaService;
     private LambdaLayerPolicyService layerPolicies;
     private LambdaResourcePolicyProvider provider;
@@ -51,7 +52,7 @@ class LambdaResourcePolicyProviderTest {
         List<ResourcePolicy> policies = provider.getResourcePolicies("lambda", layerVersion);
 
         JsonNode statements = objectMapper.readTree(policies.getFirst().policyDocument()).get("Statement");
-        assertEquals("share", statements.get(0).get("Sid").asText());
+        assertEquals("share", statements.get(0).get("Sid").asString());
         assertEquals(OWNER, policies.getFirst().ownerAccountId());
         List<ResourcePolicy> unshared = provider.getResourcePolicies("lambda",
                 "arn:aws:lambda:us-east-1:" + OWNER + ":layer:shared:4");
@@ -83,8 +84,8 @@ class LambdaResourcePolicyProviderTest {
 
         JsonNode statements = objectMapper.readTree(policies.getFirst().policyDocument()).get("Statement");
         assertEquals(2, statements.size());
-        assertEquals(FUNCTION_ARN, statements.get(0).get("Resource").asText());
-        assertEquals(FUNCTION_ARN + ":live", statements.get(1).get("Resource").asText());
+        assertEquals(FUNCTION_ARN, statements.get(0).get("Resource").asString());
+        assertEquals(FUNCTION_ARN + ":live", statements.get(1).get("Resource").asString());
         assertEquals(OWNER, policies.getFirst().ownerAccountId());
     }
 

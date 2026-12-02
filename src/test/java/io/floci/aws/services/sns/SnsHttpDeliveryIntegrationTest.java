@@ -1,12 +1,13 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -33,7 +35,8 @@ class SnsHttpDeliveryIntegrationTest {
     private static HttpServer httpServer;
     private static int httpPort;
     private static final List<ReceivedRequest> receivedRequests = new CopyOnWriteArrayList<>();
-    private static final ObjectMapper objectMapper = new ObjectMapper();
+    private static final AtomicInteger flakyFailuresLeft = new AtomicInteger();
+    private static final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private static final Logger LOG =
             Logger.getLogger(SnsHttpDeliveryIntegrationTest.class.getName());
     record ReceivedRequest(String body, Map<String, List<String>> headers) {}
@@ -76,6 +79,26 @@ class SnsHttpDeliveryIntegrationTest {
                 exchange.close();
             }
         });
+        httpServer.createContext("/flaky-webhook", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            Map<String, List<String>> headers = exchange.getRequestHeaders();
+            ReceivedRequest received = new ReceivedRequest(body, headers);
+            int status = 200;
+            try {
+                if ("SubscriptionConfirmation".equals(firstHeader(headers, "X-amz-sns-message-type"))) {
+                    confirmSubscription(received);
+                } else if (flakyFailuresLeft.getAndDecrement() > 0) {
+                    status = 500;
+                }
+            } catch (Exception e) {
+                LOG.log(Level.SEVERE, "flaky-webhook: subscription confirmation failed", e);
+                status = 500;
+            } finally {
+                receivedRequests.add(received);
+                exchange.sendResponseHeaders(status, -1);
+                exchange.close();
+            }
+        });
         httpServer.start();
     }
 
@@ -107,9 +130,9 @@ class SnsHttpDeliveryIntegrationTest {
      */
     private static void confirmSubscription(ReceivedRequest confirmationRequest) throws Exception {
         JsonNode node = objectMapper.readTree(confirmationRequest.body());
-        assertEquals("SubscriptionConfirmation", node.get("Type").asText());
-        String token = node.get("Token").asText();
-        String topicArn = node.get("TopicArn").asText();
+        assertEquals("SubscriptionConfirmation", node.get("Type").asString());
+        String token = node.get("Token").asString();
+        String topicArn = node.get("TopicArn").asString();
         assertNotNull(token);
         assertNotNull(topicArn);
 
@@ -200,23 +223,23 @@ class SnsHttpDeliveryIntegrationTest {
 
         // Verify body is a proper SNS notification envelope
         JsonNode envelope = objectMapper.readTree(req.body());
-        assertEquals("Notification", envelope.get("Type").asText());
-        assertEquals(topicArn, envelope.get("TopicArn").asText());
-        assertEquals("Hello HTTP endpoint!", envelope.get("Message").asText());
-        assertEquals("Test Subject", envelope.get("Subject").asText());
-        assertEquals("1", envelope.get("SignatureVersion").asText());
-        assertFalse(envelope.get("Signature").asText().isEmpty());
-        assertTrue(envelope.get("SigningCertURL").asText().endsWith(".pem"));
-        assertTrue(envelope.get("UnsubscribeURL").asText().contains("Action=Unsubscribe"));
-        assertNotNull(envelope.get("MessageId").asText());
-        assertNotNull(envelope.get("Timestamp").asText());
+        assertEquals("Notification", envelope.get("Type").asString());
+        assertEquals(topicArn, envelope.get("TopicArn").asString());
+        assertEquals("Hello HTTP endpoint!", envelope.get("Message").asString());
+        assertEquals("Test Subject", envelope.get("Subject").asString());
+        assertEquals("1", envelope.get("SignatureVersion").asString());
+        assertFalse(envelope.get("Signature").asString().isEmpty());
+        assertTrue(envelope.get("SigningCertURL").asString().endsWith(".pem"));
+        assertTrue(envelope.get("UnsubscribeURL").asString().contains("Action=Unsubscribe"));
+        assertNotNull(envelope.get("MessageId").asString());
+        assertNotNull(envelope.get("Timestamp").asString());
 
         // Verify message attributes in envelope
         JsonNode msgAttrs = envelope.get("MessageAttributes");
         assertNotNull(msgAttrs);
         assertTrue(msgAttrs.has("env"));
-        assertEquals("String", msgAttrs.get("env").get("Type").asText());
-        assertEquals("production", msgAttrs.get("env").get("Value").asText());
+        assertEquals("String", msgAttrs.get("env").get("Type").asString());
+        assertEquals("production", msgAttrs.get("env").get("Value").asString());
     }
 
     @Test
@@ -267,8 +290,60 @@ class SnsHttpDeliveryIntegrationTest {
         ReceivedRequest req = receivedRequests.get(0);
         assertEquals("Notification", firstHeader(req.headers(), "X-amz-sns-message-type"));
         JsonNode envelope = objectMapper.readTree(req.body());
-        assertEquals("Notification", envelope.get("Type").asText());
-        assertEquals("delivered after inline confirm", envelope.get("Message").asText());
+        assertEquals("Notification", envelope.get("Type").asString());
+        assertEquals("delivered after inline confirm", envelope.get("Message").asString());
+    }
+
+    @Test
+    void publish_toHttpSubscriberAnsweringServerErrors_retriesByTheSubscriptionDeliveryPolicy() throws Exception {
+        receivedRequests.clear();
+        String endpoint = "http://localhost:" + httpPort + "/flaky-webhook";
+
+        String topicArn = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateTopic")
+            .formParam("Name", "http-retry-test")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "Subscribe")
+            .formParam("TopicArn", topicArn)
+            .formParam("Protocol", "http")
+            .formParam("Endpoint", endpoint)
+            .formParam("Attributes.entry.1.key", "DeliveryPolicy")
+            .formParam("Attributes.entry.1.value",
+                    "{\"healthyRetryPolicy\":{\"numRetries\":3,\"numNoDelayRetries\":3}}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        awaitRequests(1);
+        assertEquals(1, receivedRequests.size());
+        receivedRequests.clear();
+        flakyFailuresLeft.set(2);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "Publish")
+            .formParam("TopicArn", topicArn)
+            .formParam("Message", "delivered on the third attempt")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        awaitRequests(3);
+        assertEquals(3, receivedRequests.size(), "two answers of 500 and then a 200");
+        for (ReceivedRequest attempt : receivedRequests) {
+            assertEquals("delivered on the third attempt",
+                    objectMapper.readTree(attempt.body()).get("Message").asString());
+        }
     }
 
     @Test
@@ -304,8 +379,8 @@ class SnsHttpDeliveryIntegrationTest {
 
         given()
             .queryParam("Action", "ConfirmSubscription")
-            .queryParam("TopicArn", confirmation.get("TopicArn").asText())
-            .queryParam("Token", confirmation.get("Token").asText())
+            .queryParam("TopicArn", confirmation.get("TopicArn").asString())
+            .queryParam("Token", confirmation.get("Token").asString())
         .when()
             .get("/")
         .then()
@@ -372,8 +447,8 @@ class SnsHttpDeliveryIntegrationTest {
         // Region is recovered from the TopicArn, so the pending sub in us-west-2 is found.
         String subscriptionArn = given()
             .queryParam("Action", "ConfirmSubscription")
-            .queryParam("TopicArn", confirmation.get("TopicArn").asText())
-            .queryParam("Token", confirmation.get("Token").asText())
+            .queryParam("TopicArn", confirmation.get("TopicArn").asString())
+            .queryParam("Token", confirmation.get("Token").asString())
         .when()
             .get("/")
         .then()
@@ -559,15 +634,15 @@ class SnsHttpDeliveryIntegrationTest {
         assertEquals(1, receivedRequests.size());
         ReceivedRequest req = receivedRequests.get(0);
         JsonNode body = objectMapper.readTree(req.body());
-        assertEquals("SubscriptionConfirmation", body.get("Type").asText());
-        assertEquals(topicArn, body.get("TopicArn").asText());
-        assertNotNull(body.get("Token").asText());
-        assertFalse(body.get("Token").asText().isBlank());
-        assertTrue(body.get("SubscribeURL").asText().contains("Action=ConfirmSubscription"));
-        assertTrue(body.get("SubscribeURL").asText().contains("Token="));
-        assertEquals("1", body.get("SignatureVersion").asText());
-        assertNotNull(body.get("MessageId").asText());
-        assertNotNull(body.get("Timestamp").asText());
+        assertEquals("SubscriptionConfirmation", body.get("Type").asString());
+        assertEquals(topicArn, body.get("TopicArn").asString());
+        assertNotNull(body.get("Token").asString());
+        assertFalse(body.get("Token").asString().isBlank());
+        assertTrue(body.get("SubscribeURL").asString().contains("Action=ConfirmSubscription"));
+        assertTrue(body.get("SubscribeURL").asString().contains("Token="));
+        assertEquals("1", body.get("SignatureVersion").asString());
+        assertNotNull(body.get("MessageId").asString());
+        assertNotNull(body.get("Timestamp").asString());
 
         // Subscription ARN header must be "PendingConfirmation" for confirmation requests
         assertNotNull(req.headers().get("X-amz-sns-subscription-arn"));

@@ -1,10 +1,11 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.net.URI;
@@ -210,7 +211,7 @@ public class BagetterSidecarClient implements RepositorySidecarManager {
         for (JsonNode page : index.get().path("items")) {
             JsonNode items = page.path("items");
             if (!items.isArray()) {
-                String pageId = page.path("@id").asText("");
+                String pageId = JsonNodes.asText(page.path("@id"), "");
                 items = pageId.isEmpty() ? null : getJsonAbsolute(pageId).map(p -> p.path("items")).orElse(null);
                 if (items == null) {
                     continue;
@@ -218,8 +219,8 @@ public class BagetterSidecarClient implements RepositorySidecarManager {
             }
             for (JsonNode entry : items) {
                 JsonNode catalogEntry = entry.path("catalogEntry");
-                String version = catalogEntry.path("version").asText("");
-                String publishedText = catalogEntry.path("published").asText("");
+                String version = JsonNodes.asText(catalogEntry.path("version"), "");
+                String publishedText = JsonNodes.asText(catalogEntry.path("published"), "");
                 if (version.isEmpty() || publishedText.isEmpty()) {
                     continue;
                 }
@@ -277,7 +278,7 @@ public class BagetterSidecarClient implements RepositorySidecarManager {
                 return result;
             }
             for (JsonNode entry : data) {
-                result.add(new PackageIdentifier(null, entry.path("id").asText("").toLowerCase(Locale.ROOT)));
+                result.add(new PackageIdentifier(null, JsonNodes.asText(entry.path("id"), "").toLowerCase(Locale.ROOT)));
             }
             skip += data.size();
         }
@@ -610,7 +611,7 @@ public class BagetterSidecarClient implements RepositorySidecarManager {
             throw new IllegalStateException("Could not parse BaGetter's version listing for " + lowerId, e);
         }
         return versions.isArray()
-                ? versions.valueStream().map(JsonNode::asText).toList()
+                ? versions.valueStream().map(JsonNodes::asText).toList()
                 : List.of();
     }
 

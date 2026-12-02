@@ -1,13 +1,8 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -20,6 +15,12 @@ import io.floci.aws.services.iot.model.IotThingGroup;
 import io.floci.aws.services.iot.model.Thing;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -155,6 +156,29 @@ public class IotFleetIndexingService {
         return store.get(key(region)).orElse(IotIndexingConfiguration.OFF);
     }
 
+    public ObjectNode getThingConnectivityData(String thingName, JsonNode request, String accountId, String region) {
+        requireObject(request);
+        JsonNode socketInformation = request.path("includeSocketInformation");
+        if (present(socketInformation) && !socketInformation.isBoolean()) {
+            throw serializationError("includeSocketInformation", JsonNodeType.BOOLEAN);
+        }
+        if (!"STATUS".equals(getIndexingConfiguration(region).thing().thingConnectivityIndexingMode())) {
+            throw invalid("connectivity indexing has not been enabled on AWS_Things index. "
+                    + "Please update your indexing configuration and wait for the index to become active.");
+        }
+        iotService.describeThing(thingName, region);
+        ObjectNode response = JsonNodeFactory.instance.objectNode().put("thingName", thingName).put("connected", false);
+        mqttBrokerService.connectivity(accountId, region, thingName).ifPresent(state -> {
+            response.setAll(connectivity(state, thingName));
+            // The REST timestamp is epoch seconds. SearchIndex uses milliseconds.
+            response.put("timestamp", state.timestamp() / 1000.0);
+            if (state.connected()) {
+                response.put("disconnectReason", "NONE");
+            }
+        });
+        return response;
+    }
+
     /** The schema of an enabled index. */
     public String describeIndex(String indexName, String region) {
         String schema = schema(indexName, getIndexingConfiguration(region));
@@ -180,7 +204,7 @@ public class IotFleetIndexingService {
             throw serializationError("maxResults", JsonNodeType.NUMBER);
         }
         // AWS truncates maxResults toward zero and saturates it at the int range, as this cast does.
-        int pageSize = present(maxResults) ? (int) maxResults.asDouble() : Integer.MAX_VALUE;
+        int pageSize = present(maxResults) ? (int) JsonNodes.asDouble(maxResults, 0.0) : Integer.MAX_VALUE;
         String requestedIndexName = text(request.path("indexName"), "indexName");
         String queryVersion = text(request.path("queryVersion"), "queryVersion");
         String nextToken = text(request.path("nextToken"), "nextToken");
@@ -245,7 +269,7 @@ public class IotFleetIndexingService {
             return new IotService.Page<>(matches, null);
         }
         matches.removeLast();
-        return new IotService.Page<>(matches, pageToken(parameters, matches.getLast().path("thingName").asText()));
+        return new IotService.Page<>(matches, pageToken(parameters, JsonNodes.asText(matches.getLast().path("thingName"))));
     }
 
     /**
@@ -519,7 +543,7 @@ public class IotFleetIndexingService {
     private static List<String> texts(JsonNode node, String path) {
         List<String> values = new ArrayList<>();
         for (JsonNode value : list(node, path, JsonNodeType.STRING)) {
-            values.add(value.asText());
+            values.add(JsonNodes.asText(value));
         }
         return values;
     }

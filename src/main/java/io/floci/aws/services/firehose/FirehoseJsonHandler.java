@@ -1,8 +1,7 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
@@ -11,6 +10,8 @@ import io.floci.aws.services.firehose.model.RedshiftDestination;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,7 +35,7 @@ public class FirehoseJsonHandler {
         if (request == null || !request.has("DeliveryStreamName") || request.get("DeliveryStreamName").isNull()) {
             throw new AwsException("InvalidArgumentException", "Delivery stream name must not be null or empty.", 400);
         }
-        String name = request.get("DeliveryStreamName").asText();
+        String name = JsonNodes.asText(request.get("DeliveryStreamName"));
         if (name.isEmpty() || name.length() > 64 || !name.matches("[a-zA-Z0-9_.-]+")) {
             throw new AwsException("InvalidArgumentException",
                     "Delivery stream name must be between 1 and 64 characters and contain only letters, numbers, underscores, hyphens, or periods.", 400);
@@ -75,7 +76,7 @@ public class FirehoseJsonHandler {
                     }
                 }
                 String deliveryStreamType = request.has("DeliveryStreamType")
-                        ? request.get("DeliveryStreamType").asText() : null;
+                        ? JsonNodes.asText(request.get("DeliveryStreamType")) : null;
                 if (deliveryStreamType != null && !DELIVERY_STREAM_TYPES.contains(deliveryStreamType)) {
                     throw new AwsException("InvalidArgumentException",
                             "DeliveryStreamType must be one of " + DELIVERY_STREAM_TYPES + ".", 400);
@@ -89,8 +90,8 @@ public class FirehoseJsonHandler {
             }
             case "UpdateDestination" -> {
                 String name = getDeliveryStreamName(request);
-                String currentVersionId = request.has("CurrentDeliveryStreamVersionId") ? request.get("CurrentDeliveryStreamVersionId").asText() : "";
-                String destinationId = request.has("DestinationId") ? request.get("DestinationId").asText() : "";
+                String currentVersionId = request.has("CurrentDeliveryStreamVersionId") ? JsonNodes.asText(request.get("CurrentDeliveryStreamVersionId")) : "";
+                String destinationId = request.has("DestinationId") ? JsonNodes.asText(request.get("DestinationId")) : "";
                 S3Destination update = null;
                 if (request.has("ExtendedS3DestinationUpdate")) {
                     update = mapper.treeToValue(request.get("ExtendedS3DestinationUpdate"), S3Destination.class);
@@ -127,9 +128,9 @@ public class FirehoseJsonHandler {
                 String keyArn = null;
                 if (input != null && !input.isNull()) {
                     keyType = input.has("KeyType") && !input.get("KeyType").isNull()
-                            ? input.get("KeyType").asText() : null;
+                            ? JsonNodes.asText(input.get("KeyType")) : null;
                     keyArn = input.has("KeyARN") && !input.get("KeyARN").isNull()
-                            ? input.get("KeyARN").asText() : null;
+                            ? JsonNodes.asText(input.get("KeyARN")) : null;
                     if (keyType == null || keyType.isBlank()) {
                         throw new AwsException("InvalidArgumentException", "KeyType is required.", 400);
                     }
@@ -148,16 +149,16 @@ public class FirehoseJsonHandler {
             }
             case "ListDeliveryStreams" -> {
                 JsonNode limitNode = request.get("Limit");
-                int limit = limitNode == null || limitNode.isNull() ? 10 : limitNode.asInt();
+                int limit = limitNode == null || limitNode.isNull() ? 10 : JsonNodes.asInt(limitNode, 0);
                 if (limitNode != null && !limitNode.isNull()
-                        && (!limitNode.isIntegralNumber() || !limitNode.canConvertToInt()
+                        && (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
                         || limit < 1 || limit > 10000)) {
                     throw new AwsException("ValidationException", "Limit must be between 1 and 10000.", 400);
                 }
                 JsonNode startNode = request.get("ExclusiveStartDeliveryStreamName");
-                String startName = startNode == null || startNode.isNull() ? null : startNode.asText();
+                String startName = startNode == null || startNode.isNull() ? null : JsonNodes.asText(startNode);
                 if (startNode != null && !startNode.isNull()
-                        && (!startNode.isTextual() || startName.length() < 1 || startName.length() > 64
+                        && (!startNode.isString() || startName.length() < 1 || startName.length() > 64
                         || !startName.matches("[a-zA-Z0-9_.-]+"))) {
                     throw new AwsException("ValidationException",
                             "ExclusiveStartDeliveryStreamName must be a valid delivery stream name.", 400);
@@ -206,15 +207,15 @@ public class FirehoseJsonHandler {
                 List<String> keys = new ArrayList<>();
                 requireListSize(request.get("TagKeys"), "TagKeys", 1, 50);
                 for (JsonNode kNode : request.get("TagKeys")) {
-                    keys.add(kNode.asText());
+                    keys.add(JsonNodes.asText(kNode));
                 }
                 firehoseService.untagDeliveryStream(name, keys);
                 yield Response.ok(Map.of()).build();
             }
             case "ListTagsForDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
-                String exclusiveStartTagKey = request.has("ExclusiveStartTagKey") ? request.get("ExclusiveStartTagKey").asText() : null;
-                Integer limit = request.has("Limit") ? request.get("Limit").asInt() : null;
+                String exclusiveStartTagKey = request.has("ExclusiveStartTagKey") ? JsonNodes.asText(request.get("ExclusiveStartTagKey")) : null;
+                Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
 
                 List<DeliveryStreamDescription.Tag> tags = firehoseService.listTagsForDeliveryStream(name, exclusiveStartTagKey, limit);
                 boolean hasMore = false;

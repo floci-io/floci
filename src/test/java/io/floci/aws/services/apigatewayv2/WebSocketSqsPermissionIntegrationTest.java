@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +11,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.WebSocket;
@@ -35,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestProfile(IamEnforcementProfile.class)
 class WebSocketSqsPermissionIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String SEND = "Action=SendMessage&MessageBody=$context.eventType";
@@ -152,7 +153,7 @@ class WebSocketSqsPermissionIntegrationTest {
         send();
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
         assertNotNull(reply, "no error frame on the connection");
-        assertEquals("Internal server error", MAPPER.readTree(reply).path("message").asText());
+        assertEquals("Internal server error", MAPPER.readTree(reply).path("message").asString());
     }
 
     private void send() throws Exception {

@@ -1,11 +1,8 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.DeploymentExportSnapshot;
@@ -16,6 +13,11 @@ import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodResponse;
 import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Comparator;
 import java.util.HashMap;
@@ -25,7 +27,7 @@ import java.util.TreeMap;
 
 /** Serializes the supported REST configuration retained by a deployment. */
 final class RestApiOpenApiExporter {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private RestApiOpenApiExporter() {
     }
@@ -50,7 +52,7 @@ final class RestApiOpenApiExporter {
                     throw new AwsException("BadRequestException", "Invalid JSON body model: " + model.getName(), 400);
                 }
                 schemas.set(model.getName(), schema);
-            } catch (JsonProcessingException | IllegalArgumentException e) {
+            } catch (JacksonException | IllegalArgumentException e) {
                 throw new AwsException("BadRequestException", "Invalid JSON body model: " + model.getName(), 400);
             }
         }
@@ -145,7 +147,7 @@ final class RestApiOpenApiExporter {
             if (snapshot.api().getPolicy() != null) {
                 try {
                     document.set("x-amazon-apigateway-policy", JSON.readTree(snapshot.api().getPolicy()));
-                } catch (JsonProcessingException e) {
+                } catch (JacksonException e) {
                     throw new AwsException("BadRequestException", "Invalid JSON API policy", 400);
                 }
             }
@@ -273,8 +275,8 @@ final class RestApiOpenApiExporter {
             JsonNode ref = object.get("$ref");
             String source = swagger ? "#/components/schemas/" : "#/definitions/";
             String target = swagger ? "#/definitions/" : "#/components/schemas/";
-            if (ref != null && ref.isTextual() && ref.asText().startsWith(source)) {
-                object.put("$ref", ref.asText().replace(source, target));
+            if (ref != null && ref.isString() && JsonNodes.asText(ref).startsWith(source)) {
+                object.put("$ref", JsonNodes.asText(ref).replace(source, target));
             }
         }
         for (JsonNode child : node) {

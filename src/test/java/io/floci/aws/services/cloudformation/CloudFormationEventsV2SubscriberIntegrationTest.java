@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.testing.AwsTestClients;
@@ -18,6 +17,8 @@ import software.amazon.awssdk.services.eventbridgev2.model.PutEventsRequestEntry
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -48,7 +49,7 @@ import static org.mockito.Mockito.doAnswer;
 @QuarkusTest
 class CloudFormationEventsV2SubscriberIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String LARGE = "{\"detail\":{\"total\":[{\"numeric\":[\">\",500]}]}}";
     private static final String SMALL = "{\"detail\":{\"total\":[{\"numeric\":[\"<\",100]}]}}";

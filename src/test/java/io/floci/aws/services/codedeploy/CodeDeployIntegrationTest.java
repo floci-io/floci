@@ -1,5 +1,6 @@
 package io.floci.aws.services.codedeploy;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -7,9 +8,22 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigAlreadyExistsException;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotExistException;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
+import software.amazon.awssdk.services.codedeploy.model.InvalidTrafficRoutingConfigurationException;
+import software.amazon.awssdk.services.codedeploy.model.TrafficRoutingConfig;
+
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -20,6 +34,70 @@ class CodeDeployIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void duplicateDeploymentConfigKeepsTheOriginalIdAndTrafficSettings() {
+        String name = "existing-config-" + UUID.randomUUID();
+        TrafficRoutingConfig original = trafficStep("Canary", 25, 5);
+        try (CodeDeployClient client = AwsTestClients.create(
+                CodeDeployClient.builder(), "000000000000", Region.US_EAST_1)) {
+            String id = client.createDeploymentConfig(request -> request.deploymentConfigName(name)
+                    .computePlatform("Lambda").trafficRoutingConfig(original)).deploymentConfigId();
+            try {
+                assertThrows(DeploymentConfigAlreadyExistsException.class,
+                        () -> client.createDeploymentConfig(request -> request.deploymentConfigName(name)
+                                .computePlatform("Lambda").trafficRoutingConfig(trafficStep("Linear", 50, 2))));
+                DeploymentConfigInfo stored = client.getDeploymentConfig(request -> request.deploymentConfigName(name))
+                        .deploymentConfigInfo();
+                assertEquals(id, stored.deploymentConfigId());
+                assertEquals(original, stored.trafficRoutingConfig());
+            } finally {
+                client.deleteDeploymentConfig(request -> request.deploymentConfigName(name));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Canary,0,1", "Canary,100,1", "Linear,0,1", "Linear,100,1", "Canary,25,-1", "Linear,25,-1"})
+    void invalidTrafficStepsAreRejectedByCreateDeploymentConfig(String mode, int percentage, int interval) {
+        String name = "invalid-steps-" + UUID.randomUUID();
+        try (CodeDeployClient client = AwsTestClients.create(
+                CodeDeployClient.builder(), "000000000000", Region.US_EAST_1)) {
+            assertThrows(InvalidTrafficRoutingConfigurationException.class,
+                    () -> client.createDeploymentConfig(request -> request.deploymentConfigName(name)
+                            .computePlatform("Lambda").trafficRoutingConfig(trafficStep(mode, percentage, interval))));
+            assertThrows(DeploymentConfigDoesNotExistException.class,
+                    () -> client.getDeploymentConfig(request -> request.deploymentConfigName(name)));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Canary,1", "Canary,99", "Linear,1", "Linear,99"})
+    void createDeploymentConfigAcceptsBothPercentageLimits(String mode, int percentage) {
+        String name = "valid-steps-" + UUID.randomUUID();
+        TrafficRoutingConfig traffic = trafficStep(mode, percentage, 0);
+        try (CodeDeployClient client = AwsTestClients.create(
+                CodeDeployClient.builder(), "000000000000", Region.US_EAST_1)) {
+            client.createDeploymentConfig(request -> request.deploymentConfigName(name)
+                    .computePlatform("Lambda").trafficRoutingConfig(traffic));
+            try {
+                assertEquals(traffic, client.getDeploymentConfig(request -> request.deploymentConfigName(name))
+                        .deploymentConfigInfo().trafficRoutingConfig());
+            } finally {
+                client.deleteDeploymentConfig(request -> request.deploymentConfigName(name));
+            }
+        }
+    }
+
+    private static TrafficRoutingConfig trafficStep(String mode, int percentage, int interval) {
+        TrafficRoutingConfig.Builder traffic = TrafficRoutingConfig.builder().type("TimeBased" + mode);
+        if ("Canary".equals(mode)) {
+            traffic.timeBasedCanary(step -> step.canaryPercentage(percentage).canaryInterval(interval));
+        } else {
+            traffic.timeBasedLinear(step -> step.linearPercentage(percentage).linearInterval(interval));
+        }
+        return traffic.build();
     }
 
     @Test

@@ -1,11 +1,8 @@
 package io.floci.aws.services.quicksight;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
@@ -20,10 +17,15 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ObjectNode;
 
 @Path("/accounts/{account}")
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class QuickSightController {
     private final QuickSightService service;
     private final ObjectReader reader;
@@ -69,7 +71,7 @@ public class QuickSightController {
     public Response createDataSet(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "dataset", request.path("DataSetId").asText(), request));
+        return response(service.create(account, "dataset", JsonNodes.asText(request.path("DataSetId")), request));
     }
 
     @GET
@@ -91,7 +93,7 @@ public class QuickSightController {
     public Response createDataSource(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(service.create(account, "datasource", request.path("DataSourceId").asText(), request));
+        return response(service.create(account, "datasource", JsonNodes.asText(request.path("DataSourceId")), request));
     }
 
     @GET
@@ -121,6 +123,23 @@ public class QuickSightController {
                                  @PathParam("name") String name) {
         requireCallerMayActOnAccount(account);
         return response(service.describeUser(account, namespace, name));
+    }
+
+    @GET
+    @Path("/namespaces/{namespace}/users")
+    public Response listUsers(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                              @QueryParam("max-results") String maximum, @QueryParam("next-token") String token) {
+        requireCallerMayActOnAccount(account);
+        Integer limit = Pagination.parseMaxResults(maximum, "InvalidParameterValueException");
+        return response(service.listUsers(account, namespace, limit == null ? 100 : limit, token));
+    }
+
+    @DELETE
+    @Path("/namespaces/{namespace}/users/{name}")
+    public Response deleteUser(@PathParam("account") String account, @PathParam("namespace") String namespace,
+                               @PathParam("name") String name) {
+        requireCallerMayActOnAccount(account);
+        return response(service.deleteUser(account, namespace, name));
     }
 
     @PUT
@@ -177,6 +196,6 @@ public class QuickSightController {
     }
 
     private Response response(ObjectNode body) {
-        return Response.status(body.path("Status").asInt(200)).header("x-amzn-RequestId", body.path("RequestId").asText()).entity(body).build();
+        return Response.status(JsonNodes.asInt(body.path("Status"), 200)).header("x-amzn-RequestId", JsonNodes.asText(body.path("RequestId"))).entity(body).build();
     }
 }

@@ -1,11 +1,9 @@
 package io.floci.aws.services.inspector2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.inspector2.model.InspectorState;
@@ -19,13 +17,17 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class Inspector2Controller {
     private final Inspector2Service service;
@@ -48,11 +50,11 @@ public class Inspector2Controller {
         JsonNode request = parse(body);
         if (request.has("maxResults")) {
             JsonNode maxResults = request.get("maxResults");
-            if (!maxResults.canConvertToInt() || maxResults.intValue() < 1 || maxResults.intValue() > 5) {
+            if (!JsonNodes.canConvertToInt(maxResults) || JsonNodes.intValue(maxResults) < 1 || JsonNodes.intValue(maxResults) > 5) {
                 throw new AwsException("ValidationException", "maxResults must be between 1 and 5.", 400);
             }
         }
-        if (request.hasNonNull("nextToken") && !request.path("nextToken").asText().isBlank()) {
+        if (request.hasNonNull("nextToken") && !JsonNodes.asText(request.path("nextToken")).isBlank()) {
             throw new AwsException("ValidationException", "nextToken is invalid.", 400);
         }
         InspectorState state = service.delegatedAdminState(region(headers), requestContext.getAccountId());
@@ -68,7 +70,7 @@ public class Inspector2Controller {
     @Path("/delegatedadminaccounts/enable")
     public Response enableDelegatedAdminAccount(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
-        String accountId = request.path("delegatedAdminAccountId").asText(null);
+        String accountId = JsonNodes.asText(request.path("delegatedAdminAccountId"), null);
         service.enableDelegatedAdmin(region(headers), requestContext.getAccountId(), accountId);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("delegatedAdminAccountId", accountId);
@@ -79,7 +81,7 @@ public class Inspector2Controller {
     @Path("/delegatedadminaccounts/disable")
     public Response disableDelegatedAdminAccount(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
-        String accountId = request.path("delegatedAdminAccountId").asText(null);
+        String accountId = JsonNodes.asText(request.path("delegatedAdminAccountId"), null);
         service.disableDelegatedAdmin(region(headers), requestContext.getAccountId(), accountId);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("delegatedAdminAccountId", accountId);
@@ -172,8 +174,8 @@ public class Inspector2Controller {
         }
         List<String> result = new ArrayList<>(accountIds.size());
         for (JsonNode accountId : accountIds) {
-            Inspector2Service.requireAccountId(accountId.asText(null));
-            result.add(accountId.asText());
+            Inspector2Service.requireAccountId(JsonNodes.asText(accountId, null));
+            result.add(JsonNodes.asText(accountId));
         }
         return result;
     }

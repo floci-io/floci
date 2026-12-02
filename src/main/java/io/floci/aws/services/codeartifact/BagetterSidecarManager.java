@@ -21,7 +21,7 @@ import java.util.UUID;
  * Starts and stops one BaGetter container per CodeArtifact repository backing the {@code nuget}
  * format, the same per-repository shape as Verdaccio (npm) and pypiserver (pypi) rather than
  * Reposilite's one shared instance. The HTTP protocol lives in {@link BagetterSidecarClient}.
- * Implements {@link ContainerTeardown} so reset, nuke, and shutdown stop every container this
+ * Implements {@link ContainerTeardown} so reset and shutdown stop every container this
  * manager started.
  *
  * <p>Configured with {@code ApiKey} left empty, matching the image's own shipped default: BaGetter

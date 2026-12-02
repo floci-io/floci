@@ -1,9 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.s3.S3Service;
@@ -17,6 +16,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -44,7 +45,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class StreamBatchFailuresTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STREAM_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/2026-08-01T00:00:00.000";
     private static final String EVENT = "{\"Records\":[{\"eventSource\":\"aws:dynamodb\"}]}";
     /** Whole seconds: {@code ISO_INSTANT} would drop the fraction that AWS always writes. */
@@ -151,16 +152,16 @@ class StreamBatchFailuresTest {
         verify(sqsService, times(1)).sendMessage(eq("http://localhost:4566/000000000000/dlq"), body.capture(),
                 eq(0), eq("us-east-1"));
         JsonNode record = MAPPER.readTree(body.getValue());
-        assertEquals("", record.at("/requestContext/requestId").asText(), record.toString());
-        assertEquals("", record.at("/requestContext/functionArn").asText());
+        assertEquals("", record.at("/requestContext/requestId").asString(), record.toString());
+        assertEquals("", record.at("/requestContext/functionArn").asString());
         assertEquals(List.of("statusCode", "executedVersion"), fieldNames(record.path("responseContext")),
                 "no functionError without a function error: " + record);
         assertEquals(200, record.at("/responseContext/statusCode").asInt());
-        assertEquals("$LATEST", record.at("/responseContext/executedVersion").asText());
-        assertEquals("2023-11-14T22:13:20Z", record.at("/DDBStreamBatchInfo/approximateArrivalOfFirstRecord").asText(),
+        assertEquals("$LATEST", record.at("/responseContext/executedVersion").asString());
+        assertEquals("2023-11-14T22:13:20Z", record.at("/DDBStreamBatchInfo/approximateArrivalOfFirstRecord").asString(),
                 "the arrival times are written as the source gives them");
-        assertEquals("2023-11-14T22:13:21Z", record.at("/DDBStreamBatchInfo/approximateArrivalOfLastRecord").asText());
-        assertTrue(record.path("timestamp").asText().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
+        assertEquals("2023-11-14T22:13:21Z", record.at("/DDBStreamBatchInfo/approximateArrivalOfLastRecord").asString());
+        assertTrue(record.path("timestamp").asString().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
                 "timestamp must be ISO-8601 with exactly three fraction digits: " + record.path("timestamp"));
     }
 
@@ -192,9 +193,9 @@ class StreamBatchFailuresTest {
         JsonNode record = MAPPER.readTree(new String(body.getValue(), StandardCharsets.UTF_8));
         assertEquals(List.of("requestContext", "responseContext", "version", "payload", "timestamp", "DDBStreamBatchInfo"),
                 fieldNames(record));
-        assertEquals(EVENT, record.path("payload").asText());
-        assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asText());
-        assertEquals("Unhandled", record.at("/responseContext/functionError").asText());
+        assertEquals(EVENT, record.path("payload").asString());
+        assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asString());
+        assertEquals("Unhandled", record.at("/responseContext/functionError").asString());
         verifyNoInteractions(sqsService, snsService);
     }
 
@@ -263,7 +264,7 @@ class StreamBatchFailuresTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 }

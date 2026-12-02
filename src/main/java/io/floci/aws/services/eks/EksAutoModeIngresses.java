@@ -1,7 +1,6 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -13,6 +12,8 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -120,7 +121,7 @@ final class EksAutoModeIngresses {
         JsonNode classes = kubectl.list(cluster, "ingressclasses");
         boolean anyAlbClass = false;
         for (JsonNode item : classes.path("items")) {
-            anyAlbClass |= ALB_CONTROLLER.equals(item.path("spec").path("controller").asText());
+            anyAlbClass |= ALB_CONTROLLER.equals(JsonNodes.asText(item.path("spec").path("controller")));
         }
         // Without an ALB class no Ingress gets a load balancer, so the other lists aren't read.
         List<AlbIngress> ingresses = !anyAlbClass ? List.of() : albIngresses(kubectl.list(cluster, "ingresses"),
@@ -185,25 +186,25 @@ final class EksAutoModeIngresses {
         Map<String, JsonNode> albClasses = new HashMap<>();
         String defaultClass = null;
         for (JsonNode item : classes.path("items")) {
-            if (ALB_CONTROLLER.equals(item.path("spec").path("controller").asText())) {
-                String name = item.path("metadata").path("name").asText();
+            if (ALB_CONTROLLER.equals(JsonNodes.asText(item.path("spec").path("controller")))) {
+                String name = JsonNodes.asText(item.path("metadata").path("name"));
                 albClasses.put(name, item);
-                if ("true".equals(item.path("metadata").path("annotations").path(DEFAULT_CLASS_ANNOTATION).asText())) {
+                if ("true".equals(JsonNodes.asText(item.path("metadata").path("annotations").path(DEFAULT_CLASS_ANNOTATION)))) {
                     defaultClass = name;
                 }
             }
         }
         Map<String, JsonNode> paramsByName = new HashMap<>();
-        params.path("items").forEach(item -> paramsByName.put(item.path("metadata").path("name").asText(), item));
+        params.path("items").forEach(item -> paramsByName.put(JsonNodes.asText(item.path("metadata").path("name")), item));
         Map<String, JsonNode> servicesByStack = new HashMap<>();
-        services.path("items").forEach(item -> servicesByStack.put(item.path("metadata").path("namespace").asText()
-                + "/" + item.path("metadata").path("name").asText(), item));
+        services.path("items").forEach(item -> servicesByStack.put(JsonNodes.asText(item.path("metadata").path("namespace"))
+                + "/" + JsonNodes.asText(item.path("metadata").path("name")), item));
 
         List<AlbIngress> found = new ArrayList<>();
         for (JsonNode item : ingresses.path("items")) {
             JsonNode metadata = item.path("metadata");
             JsonNode spec = item.path("spec");
-            String className = spec.path("ingressClassName").asText(defaultClass == null ? "" : defaultClass);
+            String className = JsonNodes.asText(spec.path("ingressClassName"), defaultClass == null ? "" : defaultClass);
             JsonNode ingressClass = albClasses.get(className);
             if (ingressClass == null) {
                 continue;
@@ -213,23 +214,22 @@ final class EksAutoModeIngresses {
                 // As the Load Balancer Controller fails such an Ingress: the annotations don't stand in for the
                 // class's settings, so its load balancer keeps the ones it has.
                 LOG.warnv("Ingress {0}/{1} is left as it is: its IngressClass {2} names IngressClassParams {3}, "
-                        + "which aren't there", metadata.path("namespace").asText(), metadata.path("name").asText(),
-                        className, ingressClass.path("spec").path("parameters").path("name").asText());
-                found.add(AlbIngress.held(metadata.path("namespace").asText(), metadata.path("name").asText(),
-                        metadata.path("uid").asText("")));
+                        + "which aren't there", JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
+                        className, JsonNodes.asText(ingressClass.path("spec").path("parameters").path("name")));
+                found.add(AlbIngress.held(JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
+                        JsonNodes.asText(metadata.path("uid"), "")));
                 continue;
             }
             JsonNode annotations = metadata.path("annotations");
-            String targetType = classParams.path("targetType").asText(annotations.path(TARGET_TYPE_ANNOTATION)
-                    .asText("instance"));
+            String targetType = JsonNodes.asText(classParams.path("targetType"), JsonNodes.asText(annotations.path(TARGET_TYPE_ANNOTATION), "instance"));
             if ("ip".equals(targetType)) {
                 LOG.warnv("Ingress {0}/{1} gets no load balancer: Floci reaches the node, not its pods, so it serves "
-                        + "target type instance only", metadata.path("namespace").asText(), metadata.path("name").asText());
+                        + "target type instance only", JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")));
                 continue;
             }
-            String namespace = metadata.path("namespace").asText();
+            String namespace = JsonNodes.asText(metadata.path("namespace"));
             List<String> subnets = new ArrayList<>();
-            classParams.path("subnets").path("ids").forEach(id -> subnets.add(id.asText()));
+            classParams.path("subnets").path("ids").forEach(id -> subnets.add(JsonNodes.asText(id)));
             List<Route> routes = new ArrayList<>();
             // As the Load Balancer Controller builds them: the rules in the order the Ingress lists them, and each
             // rule's paths in their precedence.
@@ -239,13 +239,13 @@ final class EksAutoModeIngresses {
                 for (int i : precedence(paths)) {
                     Backend backend = backend(paths.get(i).path("backend"), namespace, servicesByStack);
                     if (backend != null) {
-                        routes.add(new Route(rule.path("host").asText(null), pathPatterns(paths.get(i)), backend));
+                        routes.add(new Route(JsonNodes.asText(rule.path("host"), null), pathPatterns(paths.get(i)), backend));
                     }
                 }
             }
-            found.add(new AlbIngress(namespace, metadata.path("name").asText(), metadata.path("uid").asText(""),
-                    classParams.path("scheme").asText(annotations.path(SCHEME_ANNOTATION).asText("internal")),
-                    List.copyOf(subnets), annotations.path(HEALTH_CHECK_PATH_ANNOTATION).asText("/"),
+            found.add(new AlbIngress(namespace, JsonNodes.asText(metadata.path("name")), JsonNodes.asText(metadata.path("uid"), ""),
+                    JsonNodes.asText(classParams.path("scheme"), JsonNodes.asText(annotations.path(SCHEME_ANNOTATION), "internal")),
+                    List.copyOf(subnets), JsonNodes.asText(annotations.path(HEALTH_CHECK_PATH_ANNOTATION), "/"),
                     List.copyOf(routes), backend(spec.path("defaultBackend"), namespace, servicesByStack)));
         }
         return found;
@@ -263,7 +263,7 @@ final class EksAutoModeIngresses {
         }
         order.sort(Comparator.comparingInt((Integer i) -> pathRank(paths.get(i)))
                 .thenComparingInt(i -> "Prefix".equals(pathType(paths.get(i)))
-                        ? -paths.get(i).path("path").asText("/").length() : 0));
+                        ? -JsonNodes.asText(paths.get(i).path("path"), "/").length() : 0));
         return order;
     }
 
@@ -276,7 +276,7 @@ final class EksAutoModeIngresses {
     }
 
     private static String pathType(JsonNode path) {
-        return path.path("pathType").asText("ImplementationSpecific");
+        return JsonNodes.asText(path.path("pathType"), "ImplementationSpecific");
     }
 
     /**
@@ -285,30 +285,30 @@ final class EksAutoModeIngresses {
      */
     private static JsonNode paramsOf(JsonNode ingressClass, Map<String, JsonNode> paramsByName) {
         JsonNode reference = ingressClass.path("spec").path("parameters");
-        if (!"IngressClassParams".equals(reference.path("kind").asText())
-                || !PARAMS_GROUP.equals(reference.path("apiGroup").asText())) {
+        if (!"IngressClassParams".equals(JsonNodes.asText(reference.path("kind")))
+                || !PARAMS_GROUP.equals(JsonNodes.asText(reference.path("apiGroup")))) {
             return MissingNode.getInstance();
         }
-        JsonNode found = paramsByName.get(reference.path("name").asText());
+        JsonNode found = paramsByName.get(JsonNodes.asText(reference.path("name")));
         return found == null ? null : found.path("spec");
     }
 
     /** The Service port a backend names, by number or name, and its NodePort; null without one. */
     private static Backend backend(JsonNode backend, String namespace, Map<String, JsonNode> servicesByStack) {
         JsonNode service = backend.path("service");
-        String name = service.path("name").asText(null);
+        String name = JsonNodes.asText(service.path("name"), null);
         JsonNode found = name == null ? null : servicesByStack.get(namespace + "/" + name);
         if (found == null) {
             return null;
         }
         JsonNode wanted = service.path("port");
         for (JsonNode port : found.path("spec").path("ports")) {
-            boolean matches = (wanted.has("number") ? wanted.path("number").asInt() == port.path("port").asInt()
-                    : wanted.path("name").asText().equals(port.path("name").asText()))
+            boolean matches = (wanted.has("number") ? JsonNodes.asInt(wanted.path("number"), 0) == JsonNodes.asInt(port.path("port"), 0)
+                    : JsonNodes.asText(wanted.path("name")).equals(JsonNodes.asText(port.path("name"))))
                     // A port number a Service also serves over UDP takes its TCP NodePort.
-                    && "TCP".equals(port.path("protocol").asText("TCP"));
-            if (matches && port.path("nodePort").asInt() > 0) {
-                return new Backend(name, port.path("port").asInt(), port.path("nodePort").asInt());
+                    && "TCP".equals(JsonNodes.asText(port.path("protocol"), "TCP"));
+            if (matches && JsonNodes.asInt(port.path("nodePort"), 0) > 0) {
+                return new Backend(name, JsonNodes.asInt(port.path("port"), 0), JsonNodes.asInt(port.path("nodePort"), 0));
             }
         }
         return null;
@@ -316,8 +316,8 @@ final class EksAutoModeIngresses {
 
     /** The ALB path patterns of an Ingress path: {@code Prefix /} is {@code /*}, as AWS makes it (measured). */
     static List<String> pathPatterns(JsonNode path) {
-        String value = path.path("path").asText("/");
-        String type = path.path("pathType").asText("ImplementationSpecific");
+        String value = JsonNodes.asText(path.path("path"), "/");
+        String type = JsonNodes.asText(path.path("pathType"), "ImplementationSpecific");
         if (!"Prefix".equals(type)) {
             return List.of(value);
         }

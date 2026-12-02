@@ -1,15 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.ec2.model.FlowLog;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -34,7 +36,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     /** The defaults createFlowLog applies when the template omits these, kept in step with it. */
     private static final String DEFAULT_RESOURCE_TYPE = "VPC";
     private static final String DEFAULT_TRAFFIC_TYPE = "ALL";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.FLOW_LOG_UPDATE_SNAPSHOT_ATTR;
 
     /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
@@ -97,7 +99,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"),
                 ctx.resolveOptional(props, "LogFormat"),
                 props != null && props.hasNonNull("MaxAggregationInterval")
-                        ? props.get("MaxAggregationInterval").asInt()
+                        ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
                         : DEFAULT_MAX_AGGREGATION_INTERVAL);
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
@@ -170,7 +172,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null) {
             return;
         }
-        Ec2Tags.restoreOwned(ec2Service, prior.path("region").asText(), prior.path("flowLogId").asText(), r,
+        Ec2Tags.restoreOwned(ec2Service, JsonNodes.asText(prior.path("region")), JsonNodes.asText(prior.path("flowLogId")), r,
                 TAG_KEYS_ATTR, prior);
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
@@ -205,7 +207,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
-                ? props.get("MaxAggregationInterval").asInt()
+                ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
                 : DEFAULT_MAX_AGGREGATION_INTERVAL;
         if (requestedInterval != existing.getMaxAggregationInterval()) {
             throw new AwsException("ValidationError",

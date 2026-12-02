@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
 /**
- * Services with runtime state cleared by emulator reset/nuke. Storage is wiped before clear(),
+ * Services with runtime state cleared by emulator reset. Storage is wiped before clear(),
  * allowing clear() to recreate bootstrap data. Background publishers may additionally quiesce
  * before the wipe and resume afterwards. Hooks must release their locks before returning: the
  * controller never holds StorageFactory's monitor while invoking them.

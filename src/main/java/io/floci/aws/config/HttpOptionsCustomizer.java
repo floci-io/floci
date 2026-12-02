@@ -1,7 +1,10 @@
 package io.floci.aws.config;
 
-import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
-import io.vertx.core.http.HttpServerOptions;
+import io.quarkus.vertx.http.HttpServerConfigCustomizer;
+import io.vertx.core.http.FormDecoderConfig;
+import io.vertx.core.http.HttpServerConfig;
+import io.vertx.core.http.WebSocketServerConfig;
+import io.vertx.core.net.ServerSSLOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.util.List;
@@ -11,7 +14,7 @@ import java.util.List;
  *
  * <ul>
  *   <li>Removes the 8 KB per-attribute limit imposed by Vert.x's default
- *       {@code HttpServerOptions.maxFormAttributeSize}. Without this, any request
+ *       form decoder attribute size limit. Without this, any request
  *       with {@code Content-Type: application/x-www-form-urlencoded} and a single
  *       attribute value larger than ~8 KB is rejected by Netty's form decoder.
  *       This hits real AWS APIs that use the Query Protocol: CloudFormation templates,
@@ -29,7 +32,7 @@ import java.util.List;
  * {@code quarkus.http.limits.max-body-size} (default 2048 MB).
  */
 @ApplicationScoped
-public class HttpOptionsCustomizer implements HttpServerOptionsCustomizer {
+public class HttpOptionsCustomizer implements HttpServerConfigCustomizer {
 
     /**
      * Maximum WebSocket frame size: 256 KB.
@@ -55,19 +58,24 @@ public class HttpOptionsCustomizer implements HttpServerOptionsCustomizer {
     static final List<String> MQTT_WEBSOCKET_SUBPROTOCOLS = List.of("mqtt", "mqttv3.1", "mqttv3.1.1");
 
     @Override
-    public void customizeHttpServer(HttpServerOptions options) {
-        customize(options);
+    public void customizeHttpServer(HttpServerConfig config) {
+        customize(config);
     }
 
     @Override
-    public void customizeHttpsServer(HttpServerOptions options) {
-        customize(options);
+    public void customizeHttpsServer(HttpServerConfig config, ServerSSLOptions sslOptions) {
+        customize(config);
     }
 
-    private static void customize(HttpServerOptions options) {
-        options.setMaxFormAttributeSize(-1);
-        options.setMaxWebSocketFrameSize(MAX_WS_FRAME_SIZE);
-        options.setMaxWebSocketMessageSize(MAX_WS_MESSAGE_SIZE);
-        options.setWebSocketSubProtocols(MQTT_WEBSOCKET_SUBPROTOCOLS);
+    static void customize(HttpServerConfig config) {
+        FormDecoderConfig form = config.getFormDecoderConfig() == null
+                ? new FormDecoderConfig() : config.getFormDecoderConfig();
+        config.setFormDecoderConfig(form.setMaxAttributeSize(-1));
+        WebSocketServerConfig webSocket = config.getWebSocketConfig() == null
+                ? new WebSocketServerConfig() : config.getWebSocketConfig();
+        config.setWebSocketConfig(webSocket
+                .setMaxFrameSize(MAX_WS_FRAME_SIZE)
+                .setMaxMessageSize(MAX_WS_MESSAGE_SIZE)
+                .setSubProtocols(MQTT_WEBSOCKET_SUBPROTOCOLS));
     }
 }

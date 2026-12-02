@@ -119,6 +119,10 @@ Status: configuration and a bounded SearchIndex subset.
 - A member of the wrong JSON type, or content after the JSON body, fails with `SerializationException`.
 - `DescribeIndex` reports `AWS_Things` and `AWS_ThingGroups` with the schema the modes select. The index is `ACTIVE` as soon as it is enabled: Floci has no `BUILDING` or `REBUILDING` window. A disabled index is `ResourceNotFoundException`, any other index name `InvalidRequestException`.
 
+### GetThingConnectivityData
+
+With connectivity indexing set to `STATUS`, `POST /things/{thingName}/connectivity-data` reads the registered thing's MQTT session in the caller's account and region. A thing that has never connected returns its name and `connected: false`. After a connection, the response includes the latest event timestamp in epoch seconds, the client ID, keep-alive duration, clean-session flag and disconnect reason. Requests with `includeSocketInformation: true` return the same connectivity data. Floci omits socket fields it does not track.
+
 ### SearchIndex
 
 `SearchIndex` (`POST /indices/search`) searches the things of the caller's account and region in the `AWS_Things` index, the default index name. Floci evaluates this part of the query language:

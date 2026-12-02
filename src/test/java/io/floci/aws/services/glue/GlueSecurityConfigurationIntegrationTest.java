@@ -1,6 +1,5 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.glue.model.SecurityConfiguration;
 import io.floci.aws.testing.GlueRequests;
@@ -12,6 +11,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

@@ -1,11 +1,12 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.restassured.http.ContentType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -22,7 +23,7 @@ final class LambdaAuthorizerApiFixtures {
     static final String REGION = "us-east-1";
     static final String AUTHORIZER = "arn:aws:lambda:us-east-1:000000000000:function:fixture-authorizer";
     static final String BACKEND = "arn:aws:lambda:us-east-1:000000000000:function:fixture-backend";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private LambdaAuthorizerApiFixtures() {}
 

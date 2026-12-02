@@ -1,13 +1,15 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.core.common.XmlParser;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -41,7 +43,7 @@ final class IamCloudTrailShapes {
 
     static final String RESOURCE_NAME = "aws/iam-cloudtrail-shapes.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern INTEGER = Pattern.compile("[+-]?\\d+");
 
     /**
@@ -82,7 +84,7 @@ final class IamCloudTrailShapes {
      * an operation the model does not carry and for a request that carries none of its members.
      */
     ObjectNode requestParameters(String operation, MultivaluedMap<String, String> params) {
-        JsonNode input = shapes.path(operations.path(operation).asText(""));
+        JsonNode input = shapes.path(JsonNodes.asText(operations.path(operation), ""));
         if (!input.has("members")) {
             return null;
         }
@@ -96,7 +98,7 @@ final class IamCloudTrailShapes {
      */
     ObjectNode result(String operation, String xml) {
         JsonNode entry = results.path(operation);
-        String wrapper = entry.path("resultWrapper").asText("");
+        String wrapper = JsonNodes.asText(entry.path("resultWrapper"), "");
         if (wrapper.isEmpty()) {
             return null;
         }
@@ -104,19 +106,19 @@ final class IamCloudTrailShapes {
         if (result == null) {
             return null;
         }
-        JsonNode read = readElement(entry.path("shape").asText(), result);
+        JsonNode read = readElement(JsonNodes.asText(entry.path("shape")), result);
         return read instanceof ObjectNode object && !object.isEmpty() ? object : null;
     }
 
     /** The name of the error shape that answers {@code code}; a code IAM does not model is kept. */
     String recordedErrorCode(String code) {
-        return code == null ? null : errors.path(code).asText(code);
+        return code == null ? null : JsonNodes.asText(errors.path(code), code);
     }
 
     private ObjectNode readStructure(JsonNode structure, String prefix, MultivaluedMap<String, String> params) {
         ObjectNode read = MAPPER.createObjectNode();
         for (Map.Entry<String, JsonNode> member : structure.path("members").properties()) {
-            JsonNode value = readParameter(member.getValue().asText(), prefix + member.getKey(), params);
+            JsonNode value = readParameter(JsonNodes.asText(member.getValue()), prefix + member.getKey(), params);
             if (value != null) {
                 read.set(lowerFirst(member.getKey()), value);
             }
@@ -126,10 +128,10 @@ final class IamCloudTrailShapes {
 
     private JsonNode readParameter(String shapeName, String param, MultivaluedMap<String, String> params) {
         JsonNode shape = shapes.path(shapeName);
-        if (shape.path("sensitive").asBoolean()) {
+        if (JsonNodes.asBoolean(shape.path("sensitive"), false)) {
             return null;
         }
-        return switch (shape.path("type").asText()) {
+        return switch (JsonNodes.asText(shape.path("type"))) {
             case "structure" -> {
                 if (params.keySet().stream().noneMatch(key -> key.startsWith(param + "."))) {
                     yield null;
@@ -144,7 +146,7 @@ final class IamCloudTrailShapes {
                 }
                 ArrayNode read = MAPPER.createArrayNode();
                 for (AwsQueryLists.IndexedMember member : members) {
-                    JsonNode value = readParameter(shape.path("member").asText(), member.prefix(), params);
+                    JsonNode value = readParameter(JsonNodes.asText(shape.path("member")), member.prefix(), params);
                     if (value != null) {
                         read.add(value);
                     }
@@ -160,28 +162,28 @@ final class IamCloudTrailShapes {
                 for (AwsQueryLists.IndexedMember entry : entries) {
                     String key = params.getFirst(entry.prefix() + ".key");
                     if (key != null) {
-                        JsonNode value = readParameter(shape.path("value").asText(), entry.prefix() + ".value", params);
+                        JsonNode value = readParameter(JsonNodes.asText(shape.path("value")), entry.prefix() + ".value", params);
                         read.set(key, value == null ? MAPPER.nullNode() : value);
                     }
                 }
                 yield read;
             }
-            default -> scalar(shape.path("type").asText(), params.getFirst(param), false);
+            default -> scalar(JsonNodes.asText(shape.path("type")), params.getFirst(param), false);
         };
     }
 
     private JsonNode readElement(String shapeName, XmlParser.XmlElement element) {
         JsonNode shape = shapes.path(shapeName);
-        if (shape.path("sensitive").asBoolean()) {
+        if (JsonNodes.asBoolean(shape.path("sensitive"), false)) {
             return null;
         }
-        return switch (shape.path("type").asText()) {
+        return switch (JsonNodes.asText(shape.path("type"))) {
             case "structure" -> {
                 ObjectNode read = MAPPER.createObjectNode();
                 JsonNode members = shape.path("members");
                 for (XmlParser.XmlElement child : element.children()) {
                     JsonNode member = members.path(child.name());
-                    JsonNode value = member.isTextual() ? readElement(member.asText(), child) : null;
+                    JsonNode value = member.isString() ? readElement(JsonNodes.asText(member), child) : null;
                     if (value != null) {
                         read.set(lowerFirst(child.name()), value);
                     }
@@ -191,7 +193,7 @@ final class IamCloudTrailShapes {
             case "list" -> {
                 ArrayNode read = MAPPER.createArrayNode();
                 for (XmlParser.XmlElement child : element.children()) {
-                    JsonNode value = readElement(shape.path("member").asText(), child);
+                    JsonNode value = readElement(JsonNodes.asText(shape.path("member")), child);
                     if (value != null) {
                         read.add(value);
                     }
@@ -204,13 +206,13 @@ final class IamCloudTrailShapes {
                     XmlParser.XmlElement key = entry.child("key");
                     XmlParser.XmlElement value = entry.child("value");
                     if (key != null) {
-                        JsonNode entryValue = value == null ? null : readElement(shape.path("value").asText(), value);
+                        JsonNode entryValue = value == null ? null : readElement(JsonNodes.asText(shape.path("value")), value);
                         read.set(key.text(), entryValue == null ? MAPPER.nullNode() : entryValue);
                     }
                 }
                 yield read;
             }
-            default -> element.text().isEmpty() ? null : scalar(shape.path("type").asText(), element.rawText(), true);
+            default -> element.text().isEmpty() ? null : scalar(JsonNodes.asText(shape.path("type")), element.rawText(), true);
         };
     }
 

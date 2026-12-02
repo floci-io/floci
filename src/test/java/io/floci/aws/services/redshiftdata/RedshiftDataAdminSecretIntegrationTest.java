@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -25,9 +24,10 @@ import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 import software.amazon.awssdk.services.redshiftserverless.model.Namespace;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.sql.DriverManager;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,7 +72,7 @@ class RedshiftDataAdminSecretIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
         when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
                 any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
@@ -105,7 +105,7 @@ class RedshiftDataAdminSecretIntegrationTest {
         JsonNode value = mapper.readTree(secrets.getSecretValue(request -> request
                 .secretId(namespace.adminPasswordSecretArn())).secretString());
         assertEquals(serverlessService.getNamespace(namespaceName, "us-east-1").getAdminUserPassword(),
-                value.path("password").asText());
+                value.path("password").asString());
 
         ExecuteStatementResponse executed = data.executeStatement(request -> request.workgroupName(workgroup)
                 .secretArn(namespace.adminPasswordSecretArn()).database("analytics")
@@ -118,9 +118,9 @@ class RedshiftDataAdminSecretIntegrationTest {
                 ArgumentCaptor.forClass(RedshiftDataResourceResolver.DatabaseTarget.class);
         verify(factory).open(target.capture());
         assertEquals("warehouse_admin", target.getValue().user());
-        assertEquals(value.path("username").asText(), target.getValue().user());
+        assertEquals(value.path("username").asString(), target.getValue().user());
         assertEquals(GENERATED_PASSWORD, target.getValue().password());
-        assertEquals(value.path("password").asText(), target.getValue().password());
+        assertEquals(value.path("password").asString(), target.getValue().password());
         assertEquals("analytics", target.getValue().database());
     }
 
@@ -139,7 +139,7 @@ class RedshiftDataAdminSecretIntegrationTest {
 
         JsonNode value = mapper.readTree(secrets.getSecretValue(request -> request
                 .secretId(namespace.adminPasswordSecretArn())).secretString());
-        assertEquals("renamed_admin", value.path("username").asText());
+        assertEquals("renamed_admin", value.path("username").asString());
         String partialSecretArn = namespace.adminPasswordSecretArn().substring(0,
                 namespace.adminPasswordSecretArn().length() - 7);
 
@@ -173,7 +173,7 @@ class RedshiftDataAdminSecretIntegrationTest {
 
         JsonNode value = mapper.readTree(secrets.getSecretValue(request -> request
                 .secretId(managed.adminPasswordSecretArn())).secretString());
-        assertEquals("earlier_renamed_admin", value.path("username").asText());
+        assertEquals("earlier_renamed_admin", value.path("username").asString());
 
         ExecuteStatementResponse executed = data.executeStatement(request -> request.workgroupName(workgroup)
                 .secretArn(managed.adminPasswordSecretArn()).database("analytics")

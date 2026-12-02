@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -165,10 +166,10 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                     item.put("capacityProvider", provider);
                 }
                 if (entry.hasNonNull("Weight")) {
-                    item.put("weight", entry.get("Weight").asInt());
+                    item.put("weight", JsonNodes.asInt(entry.get("Weight"), 0));
                 }
                 if (entry.hasNonNull("Base")) {
-                    item.put("base", entry.get("Base").asInt());
+                    item.put("base", JsonNodes.asInt(entry.get("Base"), 0));
                 }
                 strategy.add(item);
             }
@@ -203,9 +204,9 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
+            String key = JsonNodes.asText(resolved.path("Key"), null);
             if (key != null) {
-                out.put(key, resolved.path("Value").asText(""));
+                out.put(key, JsonNodes.asText(resolved.path("Value"), ""));
             }
         }
         return out;

@@ -1,8 +1,7 @@
 package io.floci.aws.services.rds.export;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
@@ -85,7 +85,7 @@ class PostgresSnapshotExporterTest {
         s3Service = mock(S3Service.class);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().rds().exportStagingBucket()).thenReturn(STAGING);
-        exporter = new PostgresSnapshotExporter(containerManager, duckClient, s3Service, new ObjectMapper(),
+        exporter = new PostgresSnapshotExporter(containerManager, duckClient, s3Service, JacksonConfig.jsonMapper(),
                 Clock.fixed(FINISHED, ZoneOffset.UTC), config);
 
         when(containerManager.startForExport(any(), any(), any(), any(), any(), any()))
@@ -161,8 +161,8 @@ class PostgresSnapshotExporterTest {
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service).putObject(eq("exports"), eq("search/rds/appdb-export/export_info_appdb-export.json"),
                 body.capture(), anyString(), any());
-        JsonNode info = new ObjectMapper().readTree(body.getValue());
-        assertThat(info.get("taskEndTime").asText(), equalTo("2026-10-13T09:05:00Z"));
+        JsonNode info = JacksonConfig.jsonMapper().readTree(body.getValue());
+        assertThat(info.get("taskEndTime").asString(), equalTo("2026-10-13T09:05:00Z"));
     }
 
     @Test

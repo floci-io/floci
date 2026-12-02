@@ -30,7 +30,7 @@ final class SidecarRepositoryLease {
 
     /**
      * Makes the next {@link #stopManagedContainers()} stop every container, even one with uses still
-     * active. A reset or nuke keeps waiting for those uses (they can still finish), but once the process
+     * active. A reset keeps waiting for those uses (they can still finish), but once the process
      * exits nothing can end them, so a container left running then would outlive Floci. For the same
      * reason the pool starts no container from then on, not even for a use admitted before.
      */

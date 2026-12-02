@@ -1,8 +1,8 @@
 package io.floci.aws.services.rds.proxy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -29,7 +29,7 @@ public class RdsSigV4Validator {
 
     private static final Logger LOG = Logger.getLogger(RdsSigV4Validator.class);
 
-    private static final IamPolicyEvaluator POLICY_EVALUATOR = new IamPolicyEvaluator(new ObjectMapper());
+    private static final IamPolicyEvaluator POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     private final IamService iamService;
     private final SigV4RequestValidator requestValidator;

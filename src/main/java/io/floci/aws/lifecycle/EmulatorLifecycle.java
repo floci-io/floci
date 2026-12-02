@@ -422,7 +422,7 @@ public class EmulatorLifecycle {
         // Compare against quarkus.http.port, not floci.port: it can be overridden alone, and
         // under TLS it is the internal backend while TlsProxyServer serves floci.port. A
         // hardcoded 4566 here made start/ready hooks never run on a non-default port (#2437).
-        if (event.options().getPort() != httpPort) {
+        if (event.config().getTcpPort() != httpPort) {
             return;
         }
         boolean hasStart = initializationHooksRunner.hasHooks(InitializationHook.START);

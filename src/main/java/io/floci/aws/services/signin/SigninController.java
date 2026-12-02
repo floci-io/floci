@@ -1,9 +1,7 @@
 package io.floci.aws.services.signin;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.signin.model.AuthorizationRequest;
 import io.floci.aws.services.signin.model.TokenResult;
@@ -21,8 +19,12 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
-import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -30,7 +32,7 @@ import java.util.Map;
 
 /** AWS Sign-In data-plane endpoints used by the CLI login credentials provider. */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SigninController {
 
     private final SigninService signinService;
@@ -231,14 +233,14 @@ public class SigninController {
             }
             Map<String, String> values = new LinkedHashMap<>();
             if (root != null && root.isObject()) {
-                root.fields().forEachRemaining(entry -> {
+                root.properties().iterator().forEachRemaining(entry -> {
                     if (entry.getValue().isValueNode()) {
-                        values.put(entry.getKey(), entry.getValue().asText());
+                        values.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
                     }
                 });
             }
             return values;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw SigninTokenException.unsupportedGrant();
         }
     }

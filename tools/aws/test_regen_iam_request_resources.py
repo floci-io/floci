@@ -2996,6 +2996,52 @@ def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
 
 
+def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
+    # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
+    # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
+    # and in no bucket's; a key of another namespace, or naming no type, is not read.
+    formats = {"s3": {
+        "bucket": "arn:${Partition}:s3:::${BucketName}",
+        "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+        "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+        "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/"
+                             "${ObjectName}"}}
+    tagged = ["aws:ResourceTag/${TagKey}", "s3:BucketTag/${TagKey}"]
+    documents = [{"Name": "s3", "Resources": [
+        {"Name": "bucket", "ConditionKeys": tagged + ["s3:WidgetTag/${TagKey}", "other:BucketTag/${TagKey}"]},
+        {"Name": "object", "ConditionKeys": tagged},
+        {"Name": "accesspoint", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "s3:AccessPointTag/tag-key"]},
+        {"Name": "accesspointobject", "ConditionKeys": tagged + ["s3:AccessPointTag/${TagKey}"]}]}]
+    assert r.resource_tag_keys(documents, formats) == {"s3": {
+        "accesspoint": ["aws:ResourceTag/", "s3:AccessPointTag/"], "accesspointobject": ["aws:ResourceTag/"],
+        "bucket": ["aws:ResourceTag/", "s3:BucketTag/"], "object": ["aws:ResourceTag/"]}}
+    assert r.container_tag_keys(documents, formats) == {"s3": {
+        "accesspointobject": {"s3:AccessPointTag/": {
+            "type": "accesspoint", "arn": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}},
+        "object": {"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}}}
+
+
+def test_the_vendored_table_reads_the_bucket_tag_keys_of_s3_s3_tables_and_s3_vectors():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["resourceTagKeys"]["s3"]["bucket"] == ["aws:ResourceTag/", "s3:BucketTag/"]
+    assert table["containerTagKeys"]["s3"]["object"] == {
+        "s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}
+    assert table["containerTagKeys"]["s3tables"]["Table"]["s3tables:TableBucketTag/"]["type"] == "TableBucket"
+    assert table["containerTagKeys"]["s3vectors"]["Index"]["s3vectors:VectorBucketTag/"]["type"] == "VectorBucket"
+
+
+def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = "containerTagKeys is not the prefixes of keys naming a type a supported type lies in"
+    assert refused not in r.validate(table)
+    for wrong in ({"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::other"}},
+                  {"s3:ObjectTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}},
+                  {"s3:ObjectTag/": {"type": "object", "arn": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"}}):
+        changed = json.loads(json.dumps(table))
+        changed["containerTagKeys"]["s3"]["object"] = wrong
+        assert refused in r.validate(changed)
+
+
 def test_distinct_qualified_parameter_groups_do_not_collapse_to_one_ambiguous_member():
     formats = {"cluster-pg": "arn:${Partition}:rds:${Region}:${Account}:cluster-pg:${ClusterParameterGroupName}",
                "pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${ParameterGroupName}"}
@@ -4367,6 +4413,20 @@ def test_the_types_under_a_parent_the_source_names_inherit_its_tags(tmp_path, mo
         r.tag_parents(formats, {})
 
 
+def test_an_s3_object_is_under_the_bucket_the_s3_source_names(tmp_path, monkeypatch):
+    """The S3 source names the bucket, and an object's path continues its bucket's, so the object has its bucket as
+    its tag parent; no other type is under it."""
+    source = tmp_path / "s3-tag-inheritance.json"
+    source.write_text(json.dumps({"_source": {"fetcher": "tools/aws/fetch_s3_tag_inheritance.py"},
+                                  "parents": [{"type": "bucket"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"s3": source})
+    formats = {"s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
+                      "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+                      "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}}
+    assert r.tag_parents(formats, {}) == {"s3": {"object": {"type": "bucket",
+                                                            "arn": "arn:${Partition}:s3:::${BucketName}"}}}
+
+
 def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_again(isolated, tmp_path):
     """The table gives each type the types whose formats lie within its own, and the check derives them again from
     the formats, reporting a file that gives others."""
@@ -4498,3 +4558,23 @@ def test_a_create_aws_answers_with_a_minted_arn_leaves_what_it_makes_open(tmp_pa
     assert r.with_recorded_mints([made], "elasticache:CreateReplicationInstance") == [made]
     r._recorded_creates.cache_clear()
 
+
+
+def test_a_fixed_format_within_another_types_is_that_types_resource_and_named_only_by_naming_it():
+    # A pool of a fixed name, as Redshift Serverless's Express workgroup is a workgroup: beside the pool the request
+    # names, it is not the account's one, which every request would name.
+    formats = dict(FORMATS, **{"default-pool": "arn:${Partition}:svc:${Region}:${Account}:pool/default/main"})
+    assert r.resources_for("svc:GetPoolCredentials", ["default-pool", "pool"], formats, members("PoolId")) == [
+        {"type": "pool", "fill": {"PoolId": "PoolId"}}]
+    # Alone, it is what the action acts on, as the account's one is.
+    assert r.resources_for("svc:GetDefaultPool", ["default-pool"], formats, {}) == [
+        {"type": "default-pool", "fill": {}}]
+    # A fixed format within none of the action's other types is still the account's one.
+    assert {"type": "catalog", "fill": {}} in r.resources_for("svc:CreatePool", ["catalog", "pool"], FORMATS,
+                                                              members("Description"))
+
+
+def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_names_alone():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
+        {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]

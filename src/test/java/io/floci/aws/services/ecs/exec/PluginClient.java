@@ -3,8 +3,8 @@ package io.floci.aws.services.ecs.exec;
 import io.floci.aws.services.ssmmessages.AgentMessage;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -24,7 +24,7 @@ final class PluginClient {
     private final URI streamUrl;
     private final BlockingQueue<AgentMessage> received = new LinkedBlockingQueue<>();
 
-    private HttpClient httpClient;
+    private WebSocketClient httpClient;
     private WebSocket webSocket;
     private long sequence;
 
@@ -35,8 +35,8 @@ final class PluginClient {
     }
 
     void open() throws Exception {
-        httpClient = vertx.createHttpClient();
-        webSocket = httpClient.webSocket(streamUrl.getPort(), streamUrl.getHost(), streamUrl.getRawPath())
+        httpClient = vertx.createWebSocketClient();
+        webSocket = httpClient.connect(streamUrl.getPort(), streamUrl.getHost(), streamUrl.getRawPath())
                 .toCompletionStage().toCompletableFuture().get(20, TimeUnit.SECONDS);
         webSocket.binaryMessageHandler(buffer -> received.add(AgentMessage.decode(buffer.getBytes())));
         webSocket.writeTextMessage("{\"MessageSchemaVersion\":\"1.0\",\"RequestId\":\""

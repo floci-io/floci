@@ -1,18 +1,20 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.BooleanNode;
-import com.fasterxml.jackson.databind.node.DoubleNode;
-import com.fasterxml.jackson.databind.node.LongNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.signer.model.SigningProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.DoubleNode;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -43,7 +45,7 @@ class SignerCfnProvisionerTest {
 
     private final SignerService signerService = mock(SignerService.class);
     private final SignerCfnProvisioner provisioner = new SignerCfnProvisioner(signerService);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /**
      * A stand-in for the service's own upsert: it answers the identifiers the Signer API would, so the
@@ -73,7 +75,7 @@ class SignerCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() ? null : node.asText();
+            return node == null || node.isMissingNode() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "eu-west-1", "000000000000", "my-stack", priorPhysicalId);
@@ -444,12 +446,12 @@ class SignerCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() ? null : node.asText();
+            return node == null || node.isMissingNode() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             if (node != null && node.isObject() && node.has("Fn::Sub")) {
-                return mapper.getNodeFactory().textNode("resolved-" + node.path("Fn::Sub").asText());
+                return mapper.getNodeFactory().textNode("resolved-" + node.path("Fn::Sub").asString());
             }
             return node;
         });

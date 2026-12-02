@@ -1,7 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.GraphqlSidecarClient;
@@ -12,6 +11,8 @@ import io.floci.aws.services.appsync.graphql.resolver.AppSyncResolverExecutor;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.appsync.model.Resolver;
 import io.floci.aws.services.eventbridge.model.Target;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,7 @@ import static org.mockito.Mockito.when;
 
 final class EventBridgeAppSyncFixtures {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private EventBridgeAppSyncFixtures() {}
 

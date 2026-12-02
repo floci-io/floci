@@ -131,18 +131,6 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    @DisplayName("nuke should stop managed containers just like reset")
-    void nuke_alsoStopsManagedContainers() {
-        when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
-        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
-
-        controller.nuke();
-
-        verify(sageMakerTeardown).stopManagedContainers();
-        verify(storageFactory).clearAll();
-    }
-
-    @Test
     @DisplayName("Should call beforeReset on every service before the wipe and afterReset after every clear")
     void reset_bracketsTheWipeWithBeforeAndAfterHooks() {
         Resettable second = mock(Resettable.class);
