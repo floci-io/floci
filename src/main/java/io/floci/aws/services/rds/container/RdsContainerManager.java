@@ -1073,6 +1073,107 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 """;
     }
 
+    /**
+     * Lets a member of {@code rds_replication}, directly or through another role, call the SQL replication slot
+     * functions for logical slots, as on RDS, where stock PostgreSQL allows them only to a superuser or a role with
+     * {@code REPLICATION}. Each built-in that runs PostgreSQL's own slot permission check is renamed with a
+     * {@code floci_} prefix, and a {@code SECURITY DEFINER} SQL function owned by the superuser that runs this takes
+     * its name, signature, argument names and defaults, as this server's catalog has them. It lets a superuser, a
+     * role with {@code REPLICATION} and, for a logical slot, a member of {@code rds_replication} through, judged on
+     * {@code session_user}, and otherwise raises the error the built-in would. Creating, copying, dropping or
+     * advancing a physical slot is refused to a member. A renamed built-in called directly still runs PostgreSQL's
+     * own check against its caller.
+     *
+     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
+     * in one database at once are serialized by a transaction-level advisory lock.
+     */
+    public static String postgresSlotFunctionsSql() {
+        return """
+                BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
+                SET LOCAL search_path = pg_catalog, pg_temp;
+                DO $floci$
+                DECLARE
+                    builtin record;
+                    arguments text;
+                    physical text;
+                BEGIN
+                    PERFORM pg_advisory_xact_lock(7380442993616419);
+                    IF NOT EXISTS (SELECT FROM pg_proc WHERE proname = 'pg_create_logical_replication_slot'
+                            AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12) THEN
+                        RETURN;
+                    END IF;
+                    CREATE OR REPLACE FUNCTION floci_check_slot_permissions(physical boolean) RETURNS void
+                    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $check$
+                    BEGIN
+                        IF EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND (rolsuper OR rolreplication))
+                                OR (NOT physical AND pg_has_role(session_user, 'rds_replication', 'MEMBER')) THEN
+                            RETURN;
+                        END IF;
+                        IF current_setting('server_version_num')::int >= 160000 THEN
+                            RAISE EXCEPTION 'permission denied to use replication slots'
+                                USING ERRCODE = 'insufficient_privilege',
+                                DETAIL = 'Only roles with the REPLICATION attribute may use replication slots.';
+                        END IF;
+                        RAISE EXCEPTION 'must be superuser or replication role to use replication slots'
+                            USING ERRCODE = 'insufficient_privilege';
+                    END
+                    $check$;
+                    FOR builtin IN
+                        SELECT p.proname, p.pronargs, p.provariadic, p.proisstrict,
+                               pg_get_function_arguments(p.oid) AS signature,
+                               pg_get_function_identity_arguments(p.oid) AS identity,
+                               pg_get_function_result(p.oid) AS result
+                        FROM pg_proc p
+                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12
+                          AND p.proname = ANY (ARRAY['pg_create_physical_replication_slot',
+                              'pg_create_logical_replication_slot', 'pg_drop_replication_slot',
+                              'pg_replication_slot_advance', 'pg_copy_physical_replication_slot',
+                              'pg_copy_logical_replication_slot', 'pg_logical_slot_get_changes',
+                              'pg_logical_slot_peek_changes', 'pg_logical_slot_get_binary_changes',
+                              'pg_logical_slot_peek_binary_changes', 'pg_sync_replication_slots']::name[])
+                    LOOP
+                        SELECT string_agg(CASE WHEN builtin.provariadic <> 0 AND n = builtin.pronargs
+                                   THEN 'VARIADIC $' ELSE '$' END || n, ', ' ORDER BY n)
+                            INTO arguments FROM generate_series(1, builtin.pronargs) n;
+                        physical := CASE
+                            WHEN builtin.proname IN ('pg_create_physical_replication_slot',
+                                    'pg_copy_physical_replication_slot') THEN 'true'
+                            WHEN builtin.proname IN ('pg_drop_replication_slot', 'pg_replication_slot_advance')
+                                THEN 'EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = $1'
+                                    || ' AND slot_type = ''physical'')'
+                            ELSE 'false' END;
+                        EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
+                            builtin.proname, builtin.identity, 'floci_' || builtin.proname);
+                        -- PL/pgSQL rejects an input and an output parameter of the same name, as slot_name is.
+                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s SECURITY DEFINER'
+                                || ' SET search_path = pg_catalog, pg_temp AS %L',
+                            builtin.proname, builtin.signature, builtin.result,
+                            CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
+                            format('SELECT floci_check_slot_permissions(%s); SELECT * FROM %I(%s)',
+                                physical, 'floci_' || builtin.proname, arguments));
+                    END LOOP;
+                END
+                $floci$;
+                COMMIT;
+                """;
+    }
+
+    /**
+     * A shell script that runs {@link #postgresSlotFunctionsSql} as the superuser named by its first argument in
+     * every database that accepts connections, {@code template1} included, so a database created from it has the
+     * functions too.
+     */
+    static String postgresSlotFunctionsScript() {
+        return """
+                set -e
+                databases=$(psql -h 127.0.0.1 -X -A -t -v ON_ERROR_STOP=1 -U "$1" -d postgres \\
+                  -c "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn")
+                printf '%s\\n' "$databases" | while read -r database; do
+                  [ -z "$database" ] && continue
+                  PGDATABASE="$database" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$1" <<'SQL'
+                """ + postgresSlotFunctionsSql() + "SQL\ndone\n";
+    }
+
     static final class PostgresStartupSignal implements Consumer<String> {
         final Semaphore signal = new Semaphore(0);
         private boolean tcpListener;
@@ -1095,6 +1196,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * Connects over TCP loopback on purpose. The official image runs first-boot init against a
      * temporary server that listens only on the Unix socket, so a socket connection can succeed
      * before the final server is up. Loopback is trusted by the generated pg_hba.conf.
+     *
+     * <p>Runs on every start, so a data volume an earlier Floci initialized also gets the replication slot
+     * functions of {@link #postgresSlotFunctionsSql} in each of its databases.
      */
     private RdsContainerHandle.PostgresSuperuser initializePostgres(String containerName, String containerId,
                                                                     String masterUsername) {
@@ -1135,6 +1239,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 "-c", sql
         };
         execUntilSuccess(containerName, containerId, cmd, "PostgreSQL IAM role");
+        execUntilSuccess(containerName, containerId, postgresSlotFunctionsCommand(superuser),
+                "PostgreSQL replication slot functions");
         return new RdsContainerHandle.PostgresSuperuser(superuser, password);
     }
 
@@ -1479,7 +1585,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * Replays a {@link #createPostgresSnapshot} dump as the backend's superuser. In a backend initialized as
      * {@link #POSTGRES_ADMIN_ROLE}, the roles and ownership RDS gives an instance are applied again afterwards,
      * so a dump of an older backend, whose master user was the bootstrap superuser, restores with the master
-     * as RDS has it, and that role gets back the password of this start, which the dump replaced.
+     * as RDS has it, and that role gets back the password of this start, which the dump replaced. The dump
+     * recreates its databases from {@code template0}, so the replication slot functions of
+     * {@link #postgresSlotFunctionsSql} are installed in every database again.
      */
     public void restorePostgresSnapshot(String containerId, String masterUsername, String sqlDump) {
         String master = effectivePostgresMaster(masterUsername);
@@ -1501,6 +1609,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 execUntilSuccess(containerId, containerId, cmd, "PostgreSQL superuser password");
             }
         }
+        try (Lease _ = holdContainer(containerId)) {
+            execUntilSuccess(containerId, containerId, postgresSlotFunctionsCommand(superuser),
+                    "PostgreSQL replication slot functions");
+        }
+    }
+
+    private static String[] postgresSlotFunctionsCommand(String superuser) {
+        return new String[]{"sh", "-c", postgresSlotFunctionsScript(), "sh", superuser};
     }
 
     /**

@@ -61,6 +61,12 @@ fi
 if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest; then
     pull postgres:16-alpine
 fi
+# RdsPostgresReplicationSlotsDockerNightlyIntegrationTest starts an instance of each PostgreSQL major from 13 to 18.
+if starts RdsPostgresReplicationSlotsDockerNightlyIntegrationTest; then
+    for major in 13 14 15 16 17 18; do
+        pull "postgres:$major-alpine"
+    done
+fi
 if starts Ec2PublishedConnectionNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine/socat:1.8.1.3
