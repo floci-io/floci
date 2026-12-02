@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -314,6 +315,30 @@ class EksAutoModeNodesTest {
                 Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), zones);
 
         assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * Spreading pods count on the type of the node their zone's group gets, as it grows: two 1000m pods in zone a need
+     * a c7a.xlarge, so a pod kept to that type counts both there and goes to zone b, keeping the spread.
+     */
+    @Test
+    void aGroupsPodsCountOnTheTypeThatHoldsTheGroup() throws Exception {
+        List<PendingPod> pods = List.of(oneCpuSpreadingPod("web-1", Map.of()), oneCpuSpreadingPod("web-2", Map.of()),
+                oneCpuSpreadingPod("web-3", Map.of()),
+                oneCpuSpreadingPod("web-4", Map.of("node.kubernetes.io/instance-type", "c7a.xlarge")));
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), pods, TYPES, Map.of("default", List.of("eu-a", "eu-b")),
+                List.of(), null, Map.of(), EksAutoModeNodes.Zones.none());
+
+        assertEquals(Map.of("eu-a", List.of("web-1", "web-3"), "eu-b", List.of("web-2", "web-4")),
+                launches.stream().collect(Collectors.toMap(Launch::zone,
+                        launch -> launch.pods().stream().map(PendingPod::name).toList())));
+    }
+
+    private static PendingPod oneCpuSpreadingPod(String name, Map<String, String> nodeSelector) {
+        PendingPod small = spreadingPod(name, nodeSelector, Map.of("app", "web"));
+        return new PendingPod(small.namespace(), name, 1000, small.memoryBytes(), small.nodeSelector(),
+                small.affinityTerms(), small.tolerations(), small.labels(), small.antiAffinity(), small.zoneSpread());
     }
 
     /** A pod its own spread's selector doesn't name doesn't count in a zone, as Kubernetes counts it: zone a has room. */

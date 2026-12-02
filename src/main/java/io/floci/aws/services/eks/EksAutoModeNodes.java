@@ -579,6 +579,9 @@ final class EksAutoModeNodes {
                 .toList();
         // By pool, then by the zone a spreading pod was given (null for the pool's others), each group one node.
         Map<String, Map<String, List<PendingPod>>> byPool = new LinkedHashMap<>();
+        // By pool, then zone: the labels of the node a spreading group gets, which its counted pods share, so they
+        // count on the type that holds the whole group as it grows.
+        Map<String, Map<String, Map<String, String>>> groupNodeLabels = new HashMap<>();
         for (PendingPod pod : pods) {
             for (NodePool pool : ordered) {
                 List<String> placesIn = placed.preferred(pod, zonesOf(pool, zonesByNodeClass));
@@ -591,14 +594,21 @@ final class EksAutoModeNodes {
                     String zone = pod.zoneSpread().isEmpty() ? null : placement.get().zone();
                     List<PendingPod> group = byPool.computeIfAbsent(pool.name(), k -> new LinkedHashMap<>())
                             .computeIfAbsent(zone, k -> new ArrayList<>());
-                    // A spreading pod joins its zone's node only while one node holds them all: counted there, a pod
-                    // the node couldn't take would send the next one to another zone for nothing. It waits for the
-                    // next pass, which counts the pods placed by then.
-                    if (zone != null && !group.isEmpty()
-                            && !oneNodeHolds(pool, append(group, pod), zone, sized, daemons, region, used)) {
-                        break;
+                    if (zone != null) {
+                        // A spreading pod joins its zone's node only while one node holds them all: counted there, a
+                        // pod the node couldn't take would send the next one to another zone for nothing. It waits
+                        // for the next pass, which counts the pods placed by then.
+                        Optional<Placement> whole = placeAll(pool, append(group, pod), List.of(zone), sized, daemons,
+                                region, used);
+                        if (!group.isEmpty() && whole.isEmpty()) {
+                            break;
+                        }
+                        Map<String, String> nodeLabels = groupNodeLabels.computeIfAbsent(pool.name(),
+                                k -> new HashMap<>()).computeIfAbsent(zone, k -> new HashMap<>());
+                        nodeLabels.clear();
+                        nodeLabels.putAll(labels(whole.orElse(placement.get()).type(), pool, zone));
+                        placed.add(zone, pod, nodeLabels);
                     }
-                    placed.add(zone, pod, labels(placement.get().type(), pool, zone));
                     group.add(pod);
                     break;
                 }
@@ -617,16 +627,6 @@ final class EksAutoModeNodes {
             }
         }
         return launches;
-    }
-
-    /**
-     * Whether one node of a type {@code pool} allows, in {@code zone}, holds all of {@code group}, as {@link #launch}
-     * picks it first.
-     */
-    private static boolean oneNodeHolds(NodePool pool, List<PendingPod> group, String zone,
-                                        List<CatalogInstanceType> sized, List<PendingPod> daemons, String region,
-                                        Map<String, Capacity> used) {
-        return placeAll(pool, group, List.of(zone), sized, daemons, region, used).isPresent();
     }
 
     /**
