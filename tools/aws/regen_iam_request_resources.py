@@ -405,7 +405,8 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "sqs", "sns", "kinesis", "pipes", "dsql", "sts", "eks", "resource-groups", "logs", "ses", "cloudwatch",
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
-              "dynamodb", "iam", "rds-data", "batch", "appsync", "backup")
+              "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
+              "kafka")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -756,7 +757,6 @@ NOT_COVERED: dict[str, str] = {
                         "or EnvironmentId alone, so reading it needs the stored environment those find",
     "execute-api": _REST,
     "iot": _LATER,
-    "kafka": _REST,
     "lightsail": _LATER,
     "mq": _REST,
     "network-firewall": _LATER,
@@ -1899,8 +1899,9 @@ def _reading(model: dict) -> str | None:
 def request_members(models: dict[str, dict], operation: str) -> dict[str, str]:
     """The top-level members of the operation's request that hold a string (`Name`) or a list of
     strings (`Name[]`), by name, and the ARN members one level inside one (`Name.FieldArn`,
-    `Name[].FieldArn`), by that path, as the vendored path reads them; empty for a request this file
-    does not read."""
+    `Name[].FieldArn`), or two inside a structure (`Name.Field.FieldArn`, Glue's
+    `CatalogInput.TargetRedshiftCatalog.CatalogArn`), by that path, as the vendored path reads them;
+    empty for a request this file does not read."""
     found: dict[str, str] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -2169,9 +2170,11 @@ def _documented_arn(member: dict, shape: dict) -> bool:
 
 def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
     """The members ending in `Arn` or `Arns`, or documented as holding an ARN (`_documented_arn`), of a structure, or of
-    a list's structures, holding a string or a list of strings, as `Name.Field` or `Name[].Field`; and those ending in
-    `Arn` or `Arns` of the structures of each value of a map, or of a structure inside them, as `Name{}.Field` or
-    `Name{}.Structure.Field` (a QuickSight data set's `PhysicalTableMap{}.S3Source.DataSourceArn`)."""
+    a list's structures, holding a string or a list of strings, as `Name.Field` or `Name[].Field`, and those ending in
+    `Arn` or `Arns` holding a string of a structure's structures, as `Name.Structure.Field` (MSK's
+    `Provisioned.ConfigurationInfo.Arn`); and those ending in `Arn` or `Arns` of the structures of each value of a map,
+    or of a structure inside them, as `Name{}.Field` or `Name{}.Structure.Field` (a QuickSight data set's
+    `PhysicalTableMap{}.S3Source.DataSourceArn`)."""
     if shape["type"] == "map":
         value = model["shapes"][shape["value"]["shape"]]
         if value["type"] != "structure":
@@ -2189,10 +2192,19 @@ def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
     if element["type"] != "structure":
         return []
     prefix = name + ("[]." if shape["type"] == "list" else ".")
-    return [prefix + field + _strings(model, model["shapes"][member["shape"]])
-            for field, member in element.get("members", {}).items()
-            if (re.search(r"arns?$", field, re.IGNORECASE) or _documented_arn(member, model["shapes"][member["shape"]]))
-            and _strings(model, model["shapes"][member["shape"]]) is not None]
+    found = [prefix + field + _strings(model, model["shapes"][member["shape"]])
+             for field, member in element.get("members", {}).items()
+             if (re.search(r"arns?$", field, re.IGNORECASE)
+                 or _documented_arn(member, model["shapes"][member["shape"]]))
+             and _strings(model, model["shapes"][member["shape"]]) is not None]
+    if shape["type"] == "structure":
+        for field, member in element.get("members", {}).items():
+            inner = model["shapes"][member["shape"]]
+            if inner["type"] == "structure":
+                found += [f"{name}.{field}.{sub}" for sub, nested in inner.get("members", {}).items()
+                          if re.search(r"arns?$", sub, re.IGNORECASE)
+                          and _strings(model, model["shapes"][nested["shape"]]) == ""]
+    return found
 
 
 def account_members(models: dict[str, dict], operation: str) -> list[str]:
@@ -2942,22 +2954,40 @@ def without_passed_roles(resources: list[dict], operation: str) -> list[dict]:
 
 
 def with_made(resources: list[dict], operation: str, formats: dict[str, str]) -> list[dict]:
-    """The resources, those a create makes marked `made` when it names others too (the pipeline a webhook connects
-    to, the namespace a service is created in), so that its tags are checked on what it makes alone: of a type, or
-    with an ARN format's leading resource word, related to the operation's name past its verb, or with its sole
-    resource variable named after that operation's subject (`db:${DbInstanceName}`). A member that may hold
-    an ARN of several types is made only when every one of them is: one that may name the parent too (a subscriber's
-    `EventBusArn`) names a resource the create does not make. Where the namespace has a type named as the operation is
-    past its verb, that type, and any type whose format's leading resource word is that name, is what it makes:
+    """The resources, those a create makes marked `made` when it names others too (the pipeline a webhook connects to,
+    the namespace a service is created in), so that its tags are checked on what it makes alone: of a type, or with an
+    ARN format's leading resource word, related to the operation's name past its verb, or with its sole resource
+    variable named after that operation's subject (`db:${DbInstanceName}`). A member that may hold an ARN of several
+    types is made only when every one of them is: one that may name the parent too (a subscriber's `EventBusArn`) names
+    a resource the create does not make, and a resource the request names by its ARN, or the service's default a row
+    stands for, exists already, so it makes none of those (a passed role's row, which `without_passed_roles` drops
+    later, is judged by its types as before): Glue's CreateCatalog does not make the Redshift catalog its
+    `CatalogInput.TargetRedshiftCatalog.CatalogArn` links it to. Where the namespace has a type named as the operation
+    is past its verb, that type, and any type whose format's leading resource word is that name, is what it makes:
     MemoryDB's CreateCluster makes a `cluster`, not the `multiregioncluster` it may join, whose name merely ends in the
-    same word."""
+    same word. An operation named with a version past its subject that names no type so is read without it: MSK's
+    CreateClusterV2 makes a `cluster`, as CreateCluster does."""
     name = operation.split(":", 1)[1]
     if not CREATING_RE.match(name):
         return resources
-    created = stem(CREATING_RE.sub("", name))
+    subject = CREATING_RE.sub("", name)
+    # A role the request passes is no resource of the operation's (`without_passed_roles` drops its row later): its row
+    # is judged by its types, as any row was, so what a create beside a passed role marks is unchanged.
+    roles = _passed_role_members(str(PASSED_ROLES)).get(operation, frozenset())
+    marked = _with_made(resources, subject, formats, roles)
+    unversioned = re.sub(r"(?<=[a-z])V[0-9]+$", "", subject)
+    if marked is resources and unversioned != subject:
+        return _with_made(resources, unversioned, formats, roles)
+    return marked
+
+
+def _with_made(resources: list[dict], subject: str, formats: dict[str, str], roles: frozenset[str]) -> list[dict]:
+    """`with_made` for the operation's subject, what its name gives past its verb; the resources themselves where none
+    or all of them are made."""
+    created = stem(subject)
     # A type's whole name says what it is before its stem does, which drops a trailing word: SageMaker's CreateEndpoint
     # makes an `endpoint`, not the `endpoint-config` whose stem is `endpoint` too.
-    named = re.sub(r"[^a-z0-9]", "", CREATING_RE.sub("", name).lower())
+    named = re.sub(r"[^a-z0-9]", "", subject.lower())
     whole = {kind for kind in formats if re.sub(r"[^a-z0-9]", "", kind.lower()) == named}
     exact = whole or {kind for kind in formats if stem(kind) == created}
 
@@ -2973,6 +3003,8 @@ def with_made(resources: list[dict], operation: str, formats: dict[str, str]) ->
                 or len(variables) == 1 and stem(variables[0]) == created)
 
     def makes(resource: dict) -> bool:
+        if "default" in resource or "arn" in resource and resource["arn"] not in roles:
+            return False
         return all(is_created(kind) for kind in _kinds(resource))
 
     made = [makes(resource) for resource in resources]
@@ -3640,6 +3672,80 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         entry["locatedApart"] = located_apart
     if operation in measured_actions():
         entry["forwarded"] = forwarded_for(operation, types, models, forwarded or {})
+    return wire_named(entry, models, operation.split(":", 1)[1])
+
+
+JSON_PROTOCOLS = frozenset({"json", "rest-json"})
+_PATH_STEP_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)((?:\[]|\{})?)$")
+
+
+def wire_path(path: str, models: dict[str, dict], operation: str) -> str:
+    """The body member path as a JSON request carries it, each member by its botocore `locationName` where one renames
+    it (MSK's `Name` is `name` on the wire, `ConfigurationInfo.Arn` is `configurationInfo.arn`), which is what its
+    handler reads; unchanged where any client of the operation is not JSON, the clients disagree, or the path is not
+    one of body members (a member its path or query locates keeps its botocore name, as `located` names it)."""
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec:
+            continue
+        protocols = set(model["metadata"].get("protocols") or [model["metadata"].get("protocol")])
+        if not protocols <= JSON_PROTOCOLS:
+            return path
+        shape = model["shapes"][spec["input"]["shape"]]
+        steps = []
+        for index, step in enumerate(path.split(".")):
+            matched = _PATH_STEP_RE.match(step)
+            member = shape.get("members", {}).get(matched.group(1)) if matched and shape.get("type") == "structure" \
+                else None
+            if member is None or index == 0 and member.get("location") is not None:
+                return path
+            steps.append(member.get("locationName", matched.group(1)) + matched.group(2))
+            shape = model["shapes"][member["shape"]]
+            if matched.group(2) == "[]" and shape.get("type") == "list":
+                shape = model["shapes"][shape["member"]["shape"]]
+            elif matched.group(2) == "{}" and shape.get("type") == "map":
+                shape = model["shapes"][shape["value"]["shape"]]
+            elif matched.group(2):
+                return path
+        found.add(".".join(steps))
+    return found.pop() if len(found) == 1 else path
+
+
+def wire_named(entry: dict, models: dict[str, dict], operation: str) -> dict:
+    """The entry with each body member path it reads named as a JSON request carries it (`wire_path`): a resource's ARN,
+    `through`, account, statement, path, fills and finds, the members its conditions, defaults and `arnOf` name (not
+    `fixed`, which names ARN variables), and the entry's creates, makes, forwarded uses and unread members. A
+    request is read as it is sent, so a member read by its botocore name where the wire renames it would never be
+    found, and a body naming both would be checked on one and handled on the other."""
+    def wire(path):
+        return wire_path(path, models, operation) if isinstance(path, str) else path
+
+    def keyed(names):
+        return {wire(key): value for key, value in names.items()} if isinstance(names, dict) else names
+
+    def resource(row: dict) -> dict:
+        row = dict(row)
+        for key in ("arn", "through", "account", "statement", "path"):
+            if key in row:
+                row[key] = wire(row[key])
+        if isinstance(row.get("fill"), dict):
+            row["fill"] = {variable: wire(member) for variable, member in row["fill"].items()}
+        if isinstance(row.get("find"), list):
+            row["find"] = [wire(member) for member in row["find"]]
+        for key in ("when", "unless", "whenDefault", "unlessDefault", "arnOf", "defaults"):
+            if key in row:
+                row[key] = keyed(row[key])
+        return row
+
+    entry = dict(entry, resources=[resource(row) for row in entry["resources"]])
+    for key in ("creates", "makes"):
+        if key in entry:
+            entry[key] = [resource(row) for row in entry[key]]
+    if "forwarded" in entry:
+        entry["forwarded"] = [dict(use, member=wire(use["member"])) for use in entry["forwarded"]]
+    if "unread" in entry:
+        entry["unread"] = [wire(member) for member in entry["unread"]]
     return entry
 
 

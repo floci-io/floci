@@ -3192,6 +3192,36 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** A Glue database is checked on the catalog and {@code database/<name>}, and a job on {@code job/<name>}. */
+    /**
+     * A request is checked on an ARN two structures deep in it too, of a type the Service Reference lists for its
+     * action: Glue's CreateCatalog on the Redshift catalog its {@code CatalogInput.TargetRedshiftCatalog} names, so a
+     * deny on that catalog refuses the create.
+     */
+    @Test
+    void aGlueCatalogCreateIsCheckedOnTheRedshiftCatalogItTargets() {
+        String glueArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":";
+        String target = glueArn + "catalog/res-target-" + suffix();
+        String name = "res-catalog-" + suffix();
+        String create = "{\"Name\":\"" + name + "\",\"CatalogInput\":{\"TargetRedshiftCatalog\":{\"CatalogArn\":\""
+                + target + "\"}}}";
+
+        User user = user("res-glue-catalog");
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + denyOn("glue:CreateCatalog", target));
+        refusedJson(send(user, "glue", "AWSGlue.CreateCatalog", "1.1", create), "glue:CreateCatalog");
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + denyOn("glue:CreateCatalog", target + "-other"));
+        send(user, "glue", "AWSGlue.CreateCatalog", "1.1", create).statusCode(200);
+        cleanup.register(() -> glue("DeleteCatalog", "{\"CatalogId\":\"" + name + "\"}"));
+
+        // Tagged, it is tagging the catalog it makes, not the one it targets, which a deny on tagging leaves alone.
+        String tagged = "res-catalog-tagged-" + suffix();
+        String createTagged = "{\"Name\":\"" + tagged + "\",\"Tags\":{\"team\":\"data\"},\"CatalogInput\":{"
+                + "\"TargetRedshiftCatalog\":{\"CatalogArn\":\"" + target + "\"}}}";
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + allowOn("glue:TagResource", "*") + ","
+                + denyOn("glue:TagResource", target));
+        send(user, "glue", "AWSGlue.CreateCatalog", "1.1", createTagged).statusCode(200);
+        cleanup.register(() -> glue("DeleteCatalog", "{\"CatalogId\":\"" + tagged + "\"}"));
+    }
+
     @Test
     void aGlueDatabaseAndAJobAreCheckedOnTheArnsGlueGivesThem() {
         String database = "res_db_" + suffix();

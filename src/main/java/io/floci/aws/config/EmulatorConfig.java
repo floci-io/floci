@@ -1933,6 +1933,15 @@ public interface EmulatorConfig {
          * Env: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME
          */
         Optional<String> bootstrapHostname();
+
+        /**
+         * Whether TagResource, UntagResource and ListTagsForResource act on a configuration as well as a cluster, as
+         * Floci did before following AWS, kept for state and scripts that rely on it. AWS tags no MSK configuration: it
+         * refuses a configuration's ARN on those operations ("Invalid input resource arn"), which Floci does when this
+         * is off, the default. Env: FLOCI_SERVICES_MSK_CONFIGURATION_TAGS
+         */
+        @WithDefault("false")
+        boolean configurationTags();
     }
 
     interface AmazonMqServiceConfig {

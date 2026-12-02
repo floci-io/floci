@@ -914,18 +914,35 @@ class MskServiceTest {
     // ── Tags ─────────────────────────────────────────────────────────────────────────────
 
     @Test
-    void tagAndUntagResourceWorkOnClustersAndConfigurations() {
+    void tagAndUntagResourceWorkOnClusters() {
         MskCluster cluster = mskService.createCluster("tagged-cluster");
         mskService.tagResource(cluster.getClusterArn(), Map.of("Environment", "example"));
         assertEquals("example", mskService.listTagsForResource(cluster.getClusterArn()).get("Environment"));
 
-        MskConfiguration configuration = mskService.createConfiguration(
-                "tagged-config", "d", List.of("3.6.0"), "auto.create.topics.enable=true");
-        mskService.tagResource(configuration.getArn(), Map.of("Owner", "platform"));
-        assertEquals("platform", mskService.listTagsForResource(configuration.getArn()).get("Owner"));
-
         mskService.untagResource(cluster.getClusterArn(), List.of("Environment"));
         assertTrue(mskService.listTagsForResource(cluster.getClusterArn()).isEmpty());
+    }
+
+    // AWS tags no MSK configuration and refuses its ARN on the tag operations; configuration-tags keeps Floci's
+    // earlier tagging of them.
+    @Test
+    void configurationTagsAreRefusedUnlessOptedIn() {
+        MskConfiguration configuration = mskService.createConfiguration(
+                "tagged-config", "d", List.of("3.6.0"), "auto.create.topics.enable=true");
+        String arn = configuration.getArn();
+        for (Runnable call : List.<Runnable>of(() -> mskService.tagResource(arn, Map.of("Owner", "platform")),
+                () -> mskService.untagResource(arn, List.of("Owner")), () -> mskService.listTagsForResource(arn))) {
+            AwsException refused = assertThrows(AwsException.class, call::run);
+            assertEquals("BadRequestException", refused.getErrorCode());
+            assertEquals("Invalid input resource arn", refused.getMessage());
+            assertEquals(400, refused.getHttpStatus());
+        }
+
+        when(config.services().msk().configurationTags()).thenReturn(true);
+        mskService.tagResource(arn, Map.of("Owner", "platform"));
+        assertEquals("platform", mskService.listTagsForResource(arn).get("Owner"));
+        mskService.untagResource(arn, List.of("Owner"));
+        assertTrue(mskService.listTagsForResource(arn).isEmpty());
     }
 
     // createCluster stores whatever map the request carried, which for an immutable Map.of would
@@ -954,6 +971,7 @@ class MskServiceTest {
 
     @Test
     void configurationKeepsTagsAndAccountIdAcrossTheStorageMapperRoundTrip() throws Exception {
+        when(config.services().msk().configurationTags()).thenReturn(true);
         MskConfiguration configuration = mskService.createConfiguration(
                 "persisted-config", "d", List.of("3.6.0"), "auto.create.topics.enable=true");
         mskService.tagResource(configuration.getArn(), Map.of("Owner", "platform"));
