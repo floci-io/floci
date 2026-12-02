@@ -14,10 +14,13 @@ import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -35,6 +38,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -829,7 +833,7 @@ class SesCfnProvisionerTest {
         live.setTags(List.of(new Tag("team", "mail")));
         when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
         doThrow(new AwsException("BadRequestException", "Invalid tag key", 400))
-                .when(ses).tagResource(anyString(), eq("us-east-1"), any());
+                .when(ses).checkTagChange(any(), any(), any());
         StackResource resource = configurationSetResource("delivery");
         resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
         JsonNode previous = props("{\"Name\":\"delivery\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"mail\"}]}");
@@ -839,7 +843,49 @@ class SesCfnProvisionerTest {
                 """), configurationSetUpdateContext("delivery", previous)));
 
         verify(ses, never()).untagResource(any(), any(), any());
+        verify(ses, never()).tagResource(any(), any(), any());
         verify(configurationSets, never()).setSendingEnabled(any(), any(Boolean.class), any());
+        verify(configurationSets, never()).save(any(), any());
+    }
+
+    @Test
+    void swappingATagKeyAtTheFiftyTagCeilingUntagsBeforeTaggingAndRollsBackToTheOriginalSet()
+            throws Exception {
+        List<Tag> fifty = new ArrayList<>();
+        StringBuilder declared = new StringBuilder();
+        StringBuilder owned = new StringBuilder();
+        for (int index = 0; index < 50; index++) {
+            fifty.add(new Tag("k" + index, "v"));
+            declared.append(index == 0 ? "" : ",").append("{\"Key\":\"k").append(index).append("\",\"Value\":\"v\"}");
+            owned.append(index == 0 ? "" : ",").append("\"k").append(index).append('"');
+        }
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setTags(new ArrayList<>(fifty));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[" + owned + "]");
+        JsonNode previous = props("{\"Name\":\"delivery\",\"Tags\":[" + declared + "]}");
+        String swapped = declared.toString().replace("\"k0\"", "\"replacement\"");
+
+        provisioner.provision(resource, props("{\"Name\":\"delivery\",\"Tags\":[" + swapped + "]}"),
+                configurationSetUpdateContext("delivery", previous));
+
+        String arn = "arn:aws:ses:us-east-1:000000000000:configuration-set/delivery";
+        verify(ses).checkTagChange(fifty, List.of("k0"), List.of(new Tag("replacement", "v")));
+        InOrder order = inOrder(ses);
+        order.verify(ses).untagResource(arn, "us-east-1", List.of("k0"));
+        order.verify(ses).tagResource(arn, "us-east-1", List.of(new Tag("replacement", "v")));
+
+        // What the update wrote, then the rollback.
+        List<Tag> afterUpdate = new ArrayList<>(fifty.subList(1, 50));
+        afterUpdate.add(new Tag("replacement", "v"));
+        live.setTags(afterUpdate);
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<ConfigurationSet> restored = ArgumentCaptor.forClass(ConfigurationSet.class);
+        verify(configurationSets).save(restored.capture(), eq("us-east-1"));
+        assertEquals(50, restored.getValue().getTags().size());
+        assertEquals(new HashSet<>(fifty), new HashSet<>(restored.getValue().getTags()));
     }
 
     @Test

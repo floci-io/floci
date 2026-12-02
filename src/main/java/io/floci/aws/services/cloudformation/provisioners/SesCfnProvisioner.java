@@ -208,9 +208,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
      *
      * <p>The writes are worked out first and the snapshot records only what they change: the prior
      * value of each option field written and of each tag key added, changed or removed. A rollback
-     * then leaves every other option and tag as it finds it. Tags go through SES's own
-     * {@code TagResource} check before anything is written, so a tag that check refuses fails the
-     * update with nothing changed.
+     * then leaves every other option and tag as it finds it. The tag change is checked as SES's
+     * {@code TagResource} checks it, against the resulting set, before anything is written, so a tag
+     * that check refuses fails the update with nothing changed.
      */
     private void updateConfigurationSet(StackResource resource, String name, ConfigurationSetProperties desired,
                                         Set<String> dropped, ProvisionContext ctx) {
@@ -291,6 +291,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
+        // Checked before anything is written, and against the final set: the untag runs first, so a
+        // set at the 50-tag ceiling can swap a key without passing through 51 tags.
+        sesService.checkTagChange(current.getTags(), staleTagKeys, changedTags);
+
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", name);
         snapshot.put("region", region);
@@ -300,11 +304,11 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put(UPDATE_SNAPSHOT_ATTR, snapshot.toString());
 
         String arn = configurationSetArn(name, region, ctx.accountId());
-        if (!changedTags.isEmpty()) {
-            sesService.tagResource(arn, region, changedTags);
-        }
         if (!staleTagKeys.isEmpty()) {
             sesService.untagResource(arn, region, staleTagKeys);
+        }
+        if (!changedTags.isEmpty()) {
+            sesService.tagResource(arn, region, changedTags);
         }
         optionWrites.forEach(Runnable::run);
     }
@@ -379,10 +383,15 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         for (Tag tag : live.getTags()) {
             tags.put(tag.key(), tag.value());
         }
+        // Keys the update added go first, then removed and changed keys get their values back, so
+        // the set never holds more tags than before the update, whichever step failed.
         snapshot.path("tags").properties().forEach(entry -> {
             if (entry.getValue().isNull()) {
                 tags.remove(entry.getKey());
-            } else {
+            }
+        });
+        snapshot.path("tags").properties().forEach(entry -> {
+            if (!entry.getValue().isNull()) {
                 tags.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
             }
         });

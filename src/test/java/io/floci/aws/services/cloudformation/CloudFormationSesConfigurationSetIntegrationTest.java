@@ -23,6 +23,8 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -293,6 +295,63 @@ class CloudFormationSesConfigurationSetIntegrationTest {
         } finally {
             cfn.deleteStack(request -> request.stackName(otherStack));
         }
+    }
+
+    @Test
+    void anUpdateSwapsATagKeyOnASetAtTheFiftyTagCeiling() {
+        String setName = stackName + "-ceiling";
+        cfn.createStack(request -> request.stackName(stackName)
+                .templateBody(fiftyTagTemplate(setName, "k0", false)));
+        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+
+        cfn.updateStack(request -> request.stackName(stackName)
+                .templateBody(fiftyTagTemplate(setName, "replacement", false)));
+        CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+
+        listTags(setName).body("Tags.size()", equalTo(50))
+                .body("Tags.Key", hasItem("replacement"))
+                .body("Tags.Key", not(hasItem("k0")));
+    }
+
+    @Test
+    void aTagKeySwapAtTheFiftyTagCeilingRollsBackToTheOriginalTags() {
+        String setName = stackName + "-ceilingrb";
+        cfn.createStack(request -> request.stackName(stackName)
+                .templateBody(fiftyTagTemplate(setName, "k0", false)));
+        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+
+        cfn.updateStack(request -> request.stackName(stackName)
+                .templateBody(fiftyTagTemplate(setName, "replacement", true)));
+        CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+        listTags(setName).body("Tags.size()", equalTo(50))
+                .body("Tags.Key", hasItem("k0"))
+                .body("Tags.Key", not(hasItem("replacement")));
+    }
+
+    private String fiftyTagTemplate(String setName, String firstKey, boolean failingDependent) {
+        StringBuilder tags = new StringBuilder("{\"Key\": \"" + firstKey + "\", \"Value\": \"v\"}");
+        for (int index = 1; index < 50; index++) {
+            tags.append(", {\"Key\": \"k").append(index).append("\", \"Value\": \"v\"}");
+        }
+        String dependent = failingDependent ? """
+                ,
+                    "BadSecret": {
+                      "Type": "AWS::SecretsManager::Secret",
+                      "DependsOn": "ConfigurationSet",
+                      "Properties": {"SecretString": "x", "GenerateSecretString": {"PasswordLength": 8}}
+                    }
+                """ : "";
+        return """
+                {
+                  "Resources": {
+                    "ConfigurationSet": {
+                      "Type": "AWS::SES::ConfigurationSet",
+                      "Properties": {"Name": "%s", "Tags": [%s]}
+                    }%s
+                  }
+                }
+                """.formatted(setName, tags, dependent);
     }
 
     /** A CDK app tagging its stack with {@code Tags.of(...)}, plus a suppression setting Floci does not emulate. */

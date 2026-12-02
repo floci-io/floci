@@ -1449,6 +1449,25 @@ public class SesService {
         domain.tag(ref.name(), region, tags);
     }
 
+    /**
+     * Checks, without writing, a tag change made as {@code UntagResource} of {@code removedKeys}
+     * followed by {@code TagResource} of {@code added}: the incoming tags pass the checks
+     * {@code TagResource} applies, and the resulting set stays within the 50-tag ceiling. Lets a
+     * caller refuse the change before any of it is applied.
+     */
+    public void checkTagChange(List<Tag> existing, List<String> removedKeys, List<Tag> added) {
+        SesTags.validate(added);
+        Map<String, String> result = new LinkedHashMap<>();
+        for (Tag tag : existing) {
+            result.put(tag.key(), tag.value());
+        }
+        removedKeys.forEach(result::remove);
+        for (Tag tag : added) {
+            result.put(tag.key(), tag.value());
+        }
+        SesTags.validateMergedCount(result.size());
+    }
+
     public void untagResource(String arn, String region, List<String> tagKeys) {
         ResourceRef ref = parseSesArn(requireResourceArnMember(arn));
         requireCallerAccount(ref);
