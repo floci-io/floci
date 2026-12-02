@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
@@ -13,11 +14,6 @@ import software.amazon.awssdk.services.s3.model.Bucket;
 import software.amazon.awssdk.services.s3.model.ListBucketsResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -50,9 +46,6 @@ class S3ListBucketsFilterIntegrationTest {
     /** Signatures are not validated in the default test profile; the account it names selects the list. */
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261116/us-east-1/s3/aws4_request";
-    /** {@code X-Amz-Date} and the date segment of {@code X-Amz-Credential} are cut from the same stamp. */
-    private static final DateTimeFormatter AMZ_DATE_FMT =
-            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
     private static final String PREFIX = "s3-filter-" + UUID.randomUUID().toString().substring(0, 8);
     /** All three start with {@link #PREFIX} and none records a region, so they are listed in this order. */
     private static final String MATCHED_B = PREFIX + "-bz-matched";
@@ -215,31 +208,20 @@ class S3ListBucketsFilterIntegrationTest {
     @Test
     @Order(8)
     void presignedBucketRegionIsCheckedAgainstTheRegionItsCredentialNames() {
+        String presigned = "/?" + EnforcementFixtures.presignedQuery(ACCOUNT, "s3", "eu-central-1");
         List<String> listed = given().urlEncodingEnabled(false)
-                .when().get(presignedRootQuery("eu-central-1") + "&bucket-region=eu-central-1")
+                .when().get(presigned + "&bucket-region=eu-central-1")
                 .then().statusCode(200)
                 .extract().xmlPath().getList("ListAllMyBucketsResult.Buckets.Bucket.Name", String.class);
         assertEquals(List.of(MATCHED_EU), listed);
 
         given().urlEncodingEnabled(false)
-                .when().get(presignedRootQuery("eu-central-1") + "&bucket-region=us-east-1")
+                .when().get(presigned + "&bucket-region=us-east-1")
                 .then().statusCode(400)
                 .body(containsString("<Code>InvalidArgument</Code>"))
                 .body(containsString("Requests with bucket-region specified must be made to"
                         + " the corresponding regional endpoint"))
                 .body(not(containsString("<Name>" + MATCHED_B + "</Name>")));
-    }
-
-    /** A presigned {@code ListBuckets} signed for {@code region}, with no bucket filter attached yet. */
-    private static String presignedRootQuery(String region) {
-        String amzDate = AMZ_DATE_FMT.format(Instant.now());
-        String credential = ACCOUNT + "/" + amzDate.substring(0, 8) + "/" + region + "/s3/aws4_request";
-        return "/?X-Amz-Algorithm=AWS4-HMAC-SHA256"
-                + "&X-Amz-Credential=" + URLEncoder.encode(credential, StandardCharsets.UTF_8)
-                + "&X-Amz-Date=" + amzDate
-                + "&X-Amz-Expires=3600"
-                + "&X-Amz-SignedHeaders=host"
-                + "&X-Amz-Signature=fakesig";
     }
 
     @Test
