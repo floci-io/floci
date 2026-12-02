@@ -34,6 +34,7 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -147,6 +148,8 @@ public class S3Service implements Resettable, ResourceProvider {
             "BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter");
     private static final Set<String> SUPPORTED_SERVER_SIDE_ENCRYPTION_VALUES = Set.of("AES256", "aws:kms", "aws:kms:dsse", "aws:fsx");
     private static final String SSE_C_ALGORITHM = "AES256";
+    private static final String PUBLIC_POLICY_BLOCKED =
+            "because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.";
     private static final int SSE_C_KEY_BYTES = 32;
     private static final int DELETE_PREFIX_PAGE_SIZE = 1000;
 
@@ -6187,12 +6190,32 @@ public class S3Service implements Resettable, ResourceProvider {
      * leaves an already-stored public policy alone: the setting blocks the write, not the read.
      */
     public void putBucketPolicy(String bucketName, String policy) {
+        putBucketPolicy(bucketName, policy, null);
+    }
+
+    /**
+     * As {@link #putBucketPolicy(String, String)}, naming the caller of {@code callerAccessKeyId} in the
+     * refusal as AWS does. Without a key there is no caller to name, and the refusal stays the bare
+     * {@code Access Denied}.
+     */
+    public void putBucketPolicy(String bucketName, String policy, String callerAccessKeyId) {
         if (effectiveBlockPublicAccess(bucketName).blockPublicPolicy()
                 && S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {
             LOG.debugv("BlockPublicPolicy rejected a public bucket policy on bucket {0}", bucketName);
-            throw accessDeniedException(bucketName, null);
+            throw publicPolicyBlocked(bucketName, callerAccessKeyId);
         }
         mutateBucket(bucketName, bucket -> bucket.setPolicy(policy));
+    }
+
+    private AwsException publicPolicyBlocked(String bucketName, String callerAccessKeyId) {
+        CallerArns caller = resolveCaller(callerAccessKeyId).orElse(null);
+        if (caller == null) {
+            return accessDeniedException(bucketName, null);
+        }
+        String bucketArn = S3ResourceArns.bucket(bucketPartition(bucketName), bucketName);
+        return new AwsException("AccessDenied", AccessDeniedMessages.notAuthorized(caller.callerArn(),
+                "s3:PutBucketPolicy", "\"" + bucketArn + "\"", PUBLIC_POLICY_BLOCKED), 403,
+                Map.of("Resource", "/" + bucketName));
     }
 
     public void deleteBucketPolicy(String bucketName) {
