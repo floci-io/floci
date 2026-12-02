@@ -307,7 +307,7 @@ public class EventBridgeV2Delivery {
             String body = deadLetterBody(batch, failure, condition, retries, targetArn);
             boolean fifo = queue.resource().endsWith(".fifo");
             JsonNode first = batch.published().get(0).systemMetadata();
-            String groupId = fifo ? JsonNodes.asText(first.path("EventGroupId"), UUID.randomUUID().toString()) : null;
+            String groupId = fifo ? JsonNodes.asText(first.path("EventGroupId")) : null;
             String deduplicationId = fifo ? JsonNodes.asText(first.path("aws:EventId"), null) : null;
             RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
                     AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, 0, groupId, deduplicationId, attributes,
