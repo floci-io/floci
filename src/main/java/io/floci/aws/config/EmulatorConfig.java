@@ -4355,6 +4355,14 @@ public interface EmulatorConfig {
 
         /** A region entry takes precedence over the global rule, including an explicit AWS reset. */
         Map<String, AlbZoneRule> albZoneRuleByRegion();
+
+        /**
+         * When true, an Application or Network Load Balancer gets its own address in each of its subnets, where
+         * it serves every listener, and Floci's DNS server answers its DNS name with those addresses, so two load
+         * balancers can listen on one port. Off, every load balancer shares Floci's address and its listener ports.
+         */
+        @WithDefault("false")
+        boolean addressesInVpc();
     }
 
     enum AlbZoneRule {

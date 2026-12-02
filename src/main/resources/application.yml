@@ -1039,6 +1039,7 @@ floci:
       mock: false
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
+      # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
 
       alb-zone-rule: ${FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE:aws}
       # Per-region entries override this global setting, including an explicit aws reset.
