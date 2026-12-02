@@ -181,10 +181,9 @@ When a notification fails permanently or runs out of retries and the subscriptio
 `RedrivePolicy` naming an SQS queue, Floci sends the notification body to that queue, as AWS does.
 Otherwise it is dropped with a warning in the log. The `SubscriptionConfirmation` is posted once.
 
-Pending retries are held in memory and bounded: once 10,000 retries are waiting across all
-subscriptions, a further failed notification is treated as out of retries (sent to its
-dead-letter queue, if any) instead of being scheduled. Deleting the subscription or its topic stops
-its pending retries, and a state reset (`POST /_floci/state/reset`) or shutdown cancels them all.
+Pending retries are held in memory and, as on AWS, bounded only per message by the delivery policy.
+Deleting the subscription or its topic cancels its pending retries, and a state reset
+(`POST /_floci/state/reset`) or shutdown cancels them all.
 
 ```bash
 aws sns set-subscription-attributes --subscription-arn "$SUB_ARN" \
