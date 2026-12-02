@@ -4088,7 +4088,7 @@ floci populates:
   groups, cache clusters, snapshots, subnet groups, parameter groups and serverless caches, DMS for its endpoints,
   replication instances, replication tasks and replication subnet groups, SageMaker for its models, endpoint
   configurations, endpoints and training jobs, BCM Data Exports for its exports, Rekognition for its collections,
-  Macie for its member accounts, API Gateway for its REST APIs,
+  Macie for its member accounts, X-Ray for its sampling rules, API Gateway for its REST APIs,
   stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs and their stages,
   S3 for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3 evaluating the key "only
   after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus for its workspaces and rule

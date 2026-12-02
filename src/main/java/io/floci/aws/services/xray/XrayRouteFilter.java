@@ -30,7 +30,8 @@ public class XrayRouteFilter implements ContainerRequestFilter {
     private static final Set<String> SERVED_PATHS = Set.of("/TraceSegments", "/Traces",
             "/TraceSummaries", "/ServiceGraph", "/TraceGraph", "/GetSamplingRules",
             "/CreateSamplingRule", "/UpdateSamplingRule", "/DeleteSamplingRule",
-            "/SamplingTargets", "/TelemetryRecords");
+            "/SamplingTargets", "/TelemetryRecords", "/TagResource", "/UntagResource",
+            "/ListTagsForResource");
 
     private static final Predicate<String> PUBLIC_PATHS = SERVED_PATHS::contains;
 
