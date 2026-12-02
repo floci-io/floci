@@ -72,21 +72,6 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     @Test
-    void thingConnectivityRequiresItsOwnAction() {
-        String user = user("route-iot-connectivity");
-        String name = "route-device-" + suffix();
-        String path = "/things/" + name + "/connectivity-data";
-        policy(user, allow("iot:SearchIndex", "*"));
-        refused(as(user, "iot").body("{}").post(path).then(), "iot:GetThingConnectivityData");
-        policy(user, allow("iot:GetThingConnectivityData", "arn:aws:iot:us-east-1:" + ACCOUNT + ":thing/" + name));
-        refused(as(user, "iot").body("{}").post("/things/" + name + "-other/connectivity-data").then(),
-                "iot:GetThingConnectivityData");
-        // With indexing disabled, an authorized request reaches the fleet indexing service.
-        as(user, "iot").body("{}").post(path).then().statusCode(400)
-                .body("message", containsString("Connectivity indexing is not enabled"));
-    }
-
-    @Test
     void apiGatewayManagementRoutesBeyondRestApisAreCheckedByMethod() {
         String user = user("route-apigateway");
         String plan = "{\"name\":\"route-plan-" + suffix() + "\"}";

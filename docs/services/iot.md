@@ -121,7 +121,7 @@ Status: configuration and a bounded SearchIndex subset.
 
 ### GetThingConnectivityData
 
-With connectivity indexing set to `STATUS`, `POST /things/{thingName}/connectivity-data` reads the registered thing's MQTT session in the caller's account and region. A thing that has never connected returns its name and `connected: false`. After a connection, the response includes the latest event timestamp in epoch seconds, the client ID, keep-alive duration, clean-session flag and disconnect reason. Socket information is unsupported.
+With connectivity indexing set to `STATUS`, `POST /things/{thingName}/connectivity-data` reads the registered thing's MQTT session in the caller's account and region. A thing that has never connected returns its name and `connected: false`. After a connection, the response includes the latest event timestamp in epoch seconds, the client ID, keep-alive duration, clean-session flag and disconnect reason. Requests with `includeSocketInformation: true` return the same connectivity data. Floci omits socket fields it does not track.
 
 ### SearchIndex
 

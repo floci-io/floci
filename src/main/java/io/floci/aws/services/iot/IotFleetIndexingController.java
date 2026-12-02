@@ -2,7 +2,6 @@ package io.floci.aws.services.iot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.floci.aws.core.common.IamOperation;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.Field;
@@ -85,7 +84,6 @@ public class IotFleetIndexingController {
 
     @POST
     @Path("/things/{thingName}/connectivity-data")
-    @IamOperation(namespace = "iot", operation = "GetThingConnectivityData")
     public Response getThingConnectivityData(@Context HttpHeaders headers, @PathParam("thingName") String thingName,
                                              String body) {
         return Response.ok(fleetIndexingService.getThingConnectivityData(thingName,

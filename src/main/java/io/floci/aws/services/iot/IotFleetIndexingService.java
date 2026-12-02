@@ -162,10 +162,8 @@ public class IotFleetIndexingService {
             throw serializationError("includeSocketInformation", JsonNodeType.BOOLEAN);
         }
         if (!"STATUS".equals(getIndexingConfiguration(region).thing().thingConnectivityIndexingMode())) {
-            throw invalid("Connectivity indexing is not enabled for AWS_Things");
-        }
-        if (socketInformation.asBoolean(false)) {
-            throw invalid("Socket information is not supported");
+            throw invalid("connectivity indexing has not been enabled on AWS_Things index. "
+                    + "Please update your indexing configuration and wait for the index to become active.");
         }
         iotService.describeThing(thingName, region);
         ObjectNode response = JsonNodeFactory.instance.objectNode().put("thingName", thingName).put("connected", false);

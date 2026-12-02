@@ -23,7 +23,9 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -48,6 +50,16 @@ class IotFleetIndexingConnectivityIntegrationTest {
         """;
 
     @Test
+    void disabledConnectivityIndexReportsHowToEnableIt() {
+        String account = "AWS4-HMAC-SHA256 Credential=111100000013/20260215/us-east-1/iot/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        given().header("Authorization", account).contentType("application/json").body("{}")
+                .post("/things/index-disabled/connectivity-data").then().statusCode(400)
+                .body("message", equalTo("connectivity indexing has not been enabled on AWS_Things index. "
+                        + "Please update your indexing configuration and wait for the index to become active."));
+    }
+
+    @Test
     void searchReportsTheMqttSessionOfTheThingsClientId() throws Exception {
         String thingName = "fleet-connectivity-" + System.nanoTime();
         given().contentType("application/json").body(INDEXING).when().post("/indexing/config").then().statusCode(200);
@@ -65,7 +77,13 @@ class IotFleetIndexingConnectivityIntegrationTest {
         try (IotClient iot = IotClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build()) {
-            GetThingConnectivityDataResponse device = iot.getThingConnectivityData(r -> r.thingName(thingName));
+            GetThingConnectivityDataResponse device = iot.getThingConnectivityData(r -> r.thingName(thingName)
+                    .includeSocketInformation(true));
+            assertNull(device.sourceIp());
+            assertNull(device.sourcePort());
+            assertNull(device.targetIp());
+            assertNull(device.targetPort());
+            assertNull(device.vpcEndpointId());
             assertEquals(thingName, device.thingName());
             assertTrue(device.connected());
             assertEquals("NONE", device.disconnectReasonAsString());

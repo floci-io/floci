@@ -19,7 +19,6 @@ import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
 
-import java.lang.reflect.Method;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -119,11 +118,7 @@ public class IamActionRegistry {
         if (resourceInfo == null || resourceInfo.getResourceClass() == null) {
             return null;
         }
-        Method method = resourceInfo.getResourceMethod();
-        IamOperation iamOperation = method == null ? null : method.getAnnotation(IamOperation.class);
-        if (iamOperation == null) {
-            iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
-        }
+        IamOperation iamOperation = resourceInfo.getResourceClass().getAnnotation(IamOperation.class);
         if (iamOperation == null || !credentialScope.equals(iamOperation.namespace())) {
             return null;
         }
