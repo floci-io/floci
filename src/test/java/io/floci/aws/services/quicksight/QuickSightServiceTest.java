@@ -292,6 +292,18 @@ class QuickSightServiceTest {
     }
 
     @Test
+    void deleteUserSparesMembershipsWhoseNameMerelyEndsTheSame() {
+        register("alice", "tail", "READER");
+        register("team/alice", "tail", "READER");
+        service.createGroup(ACCOUNT, "tail", group("leads", null));
+        service.createGroupMembership(ACCOUNT, "tail", "leads", "alice");
+        service.createGroupMembership(ACCOUNT, "tail", "leads", "team/alice");
+        service.deleteUser(ACCOUNT, "tail", "alice");
+        assertEquals(List.of("team/alice"), memberNames(service.listGroupMemberships(ACCOUNT, "tail", "leads", 100, null)));
+        assertEquals("team/alice", service.describeUser(ACCOUNT, "tail", "team/alice").path("User").path("UserName").asString());
+    }
+
+    @Test
     void groupAndMembershipPagesRefuseForeignTokens() {
         for (String name : List.of("charlie", "alpha", "bravo")) {
             service.createGroup(ACCOUNT, "paged", group(name, null));

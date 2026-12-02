@@ -23,7 +23,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -187,11 +189,10 @@ public class QuickSightService implements Resettable, StoredResourceArns {
 
     public synchronized ObjectNode deleteUser(String account, String namespace, String name) {
         String id = namespace + "/" + name;
-        get(account, "user", id);
-        resources.deleteForAccount(account, key(account, "user", id));
-        String prefix = key(account, "membership", namespace + "/");
-        resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix) && value.endsWith("/" + name))
-                .forEach(value -> resources.deleteForAccount(account, value));
+        String arn = JsonNodes.asText(get(account, "user", id).path("Arn"));
+        Set<String> doomed = new LinkedHashSet<>(List.of(key(account, "user", id)));
+        doomed.addAll(membershipsOf(account, namespace, arn));
+        resources.deleteAllAtomicallyForAccounts(Map.of(account, doomed));
         return response();
     }
 
@@ -226,8 +227,9 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     public synchronized ObjectNode deleteGroup(String account, String namespace, String name) {
         String id = namespace + "/" + name;
         get(account, "group", id);
-        resources.deleteForAccount(account, key(account, "group", id));
-        membershipKeys(account, id).forEach(value -> resources.deleteForAccount(account, value));
+        Set<String> doomed = new LinkedHashSet<>(membershipKeys(account, id));
+        doomed.add(key(account, "group", id));
+        resources.deleteAllAtomicallyForAccounts(Map.of(account, doomed));
         return response();
     }
 
@@ -271,6 +273,20 @@ public class QuickSightService implements Resettable, StoredResourceArns {
     private List<String> membershipKeys(String account, String groupId) {
         String prefix = key(account, "membership", groupId + "/");
         return resources.keysForAccount(account).stream().filter(value -> value.startsWith(prefix)).toList();
+    }
+
+    /**
+     * Memberships of a namespace that record this user ARN. Comparing ARNs instead of the trailing name keeps a
+     * user whose name is the tail of another one, such as {@code alice} next to {@code team/alice}, intact.
+     */
+    private Set<String> membershipsOf(String account, String namespace, String arn) {
+        Set<String> found = new LinkedHashSet<>();
+        for (String value : membershipKeys(account, namespace)) {
+            resources.getForAccount(account, value)
+                    .filter(member -> arn.equals(JsonNodes.asText(member.document().path("Arn"))))
+                    .ifPresent(member -> found.add(value));
+        }
+        return found;
     }
 
     /** Namespaces are implicit in Floci, so a namespace is listed once it holds a user or a group. */
