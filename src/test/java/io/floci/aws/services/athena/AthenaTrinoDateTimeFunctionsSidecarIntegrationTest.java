@@ -126,7 +126,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     }
 
     @Test
-    void fromIso8601TimestampIsTypedAsAthenaTypesIt() {
+    void fromIso8601TimestampIsTypedTimestampWithTimeZone() {
         List<String> types = duck.query("DESCRIBE " + TrinoSqlCompatibility.translate(
                         "SELECT from_iso8601_timestamp('2026-12-02T08:22:50Z') AS t"), TrinoSqlCompatibility.FUNCTION_MACROS)
                 .stream()
