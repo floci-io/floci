@@ -1,9 +1,9 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.testing.S3EnforceAuthProfile;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.restassured.common.mapper.TypeRef;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.paho.client.mqttv3.MqttClient;
