@@ -39,6 +39,8 @@ import java.util.function.IntFunction;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -447,6 +449,41 @@ class EventBridgeV2LambdaRetryTest {
         service.waitingInvocations(subscriber.getArn()).drain(batch -> { });
 
         verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void deadLetterQueueWithASlashedName_isNeverSentTo() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
+        ((ObjectNode) subscriber.getOnFailureConfiguration()).put("Arn",
+                "arn:aws:sqs:us-east-1:000000000000:x/111111111111/victim");
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 1);
+
+        service.waitingInvocations(subscriber.getArn()).drain(batch -> { });
+
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void clear_closesTheQueuePresentAndALaterBatchLandsInANewOpenOne() {
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", false, null);
+        put(entry("one", null));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 1);
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> before = service.waitingInvocations(subscriber.getArn());
+
+        service.clear();
+
+        assertTrue(before.isClosed());
+        assertNull(service.waitingInvocations(subscriber.getArn()));
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        SubscriberV2 later = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", false, null);
+        put(entry("two", null));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 2);
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> after = service.waitingInvocations(later.getArn());
+        assertNotNull(after);
+        assertFalse(after.isClosed());
     }
 
     @Test

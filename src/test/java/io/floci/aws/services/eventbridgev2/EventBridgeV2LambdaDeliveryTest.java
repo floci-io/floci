@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -157,6 +158,50 @@ class EventBridgeV2LambdaDeliveryTest {
                 + "'000000000000'", "arn:aws:sqs:us-east-1:123456789012:dead");
         assertDeadLetterRefused("OnFailureConfiguration.Arn region 'eu-west-1' must match the caller's region "
                 + "'us-east-1'", "arn:aws:sqs:eu-west-1:123456789012:dead");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim",
+            "arn:aws:sns:us-east-1:000000000000:topic",
+            "arn:aws:sqs:us-east-1:000000000000:",
+            "dead",
+    })
+    void createSubscriber_deadLetterArnBreakingTheModelPattern_refusedWithThePatternAndNothingStored(String arn) {
+        assertDeadLetterRefused(patternMessage(arn), arn);
+
+        assertTrue(service.listSubscribers(json("{}"), REGION).items().isEmpty());
+    }
+
+    @Test
+    void updateSubscriber_slashedDeadLetterArn_refusedWithThePatternAndNothingChanges() {
+        SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
+                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION);
+        String slashed = "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim";
+
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
+                + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":\"" + slashed + "\"}}"), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(patternMessage(slashed), e.getMessage());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
+                service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
+                        .getOnFailureConfiguration().path("Arn").asText());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {81, 76})
+    void createSubscriber_deadLetterQueueNameOverTheLimit_refused(int length) {
+        String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 76 ? ".fifo" : "");
+        assertDeadLetterRefused(patternMessage(arn), arn);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {80, 75})
+    void createSubscriber_deadLetterQueueNameAtTheLimit_accepted(int length) {
+        String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 75 ? ".fifo" : "");
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""), arn)), REGION);
+        assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asText());
     }
 
     @Test
@@ -622,6 +667,13 @@ class EventBridgeV2LambdaDeliveryTest {
                 () -> service.createSubscriber(json(request("s", invoke(target, extra))), REGION));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
+    }
+
+    private static String patternMessage(String arn) {
+        return "1 validation error detected: Value '" + arn + "' at 'onFailureConfiguration.arn' failed to satisfy "
+                + "constraint: Member must satisfy regular expression pattern: arn:aws(-[a-z0-9]+)*:sqs:"
+                + "[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)"
+                + "(?![\\s\\S]).*";
     }
 
     private void assertDeadLetterRefused(String message, String queueArn) {

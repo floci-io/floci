@@ -281,6 +281,11 @@ public class EventBridgeV2Delivery {
         if (queueArn == null) {
             return;
         }
+        if (!ServiceEventsConfigurations.isQueueArn(queueArn)) {
+            LOG.warnv("EventBridge V2 subscriber {0} has a dead-letter queue {1} that is not a plain SQS queue ARN, "
+                    + "so nothing was sent", subscriber.getArn(), queueArn);
+            return;
+        }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
         if (!owner.region().equals(queue.region()) || !owner.accountId().equals(queue.accountId())) {

@@ -14,6 +14,7 @@ import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.services.eventbridgev2.EventBridgeV2Service.invalidInput;
 
@@ -28,11 +29,19 @@ final class ServiceEventsConfigurations {
     static final String AWS_SERVICE_TYPE = "AWS_SERVICE_EVENTS";
 
     private static final List<String> RESERVED_PATTERN_KEYS = List.of("source", "account", "region");
+    static final String QUEUE_ARN_PATTERN = "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*"; // partition-literal: the model pattern AWS prints in its refusal
+    private static final Pattern QUEUE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX
+            + ":sqs:[a-z][a-z0-9]*(?:-[a-z0-9]+)*:[0-9]{12}:(?:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)");
     private static final ObjectMapper STRICT = JsonMapper.builder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
     private ServiceEventsConfigurations() {
+    }
+
+    /** True when {@code arn} names an SQS queue by a plain queue name, the form AWS's model pattern allows. */
+    static boolean isQueueArn(String arn) {
+        return QUEUE_ARN.matcher(arn).matches();
     }
 
     /** The {@code Type} of the source in a listing, from the one configuration member it holds. */

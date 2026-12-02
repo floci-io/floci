@@ -98,6 +98,7 @@ public class EventBridgeV2Service implements Resettable {
             new ConcurrentHashMap<>();
     private final ConcurrentMap<String, OrderedQueue<EventBridgeV2Delivery.LambdaBatch>> invocationsBySubscriber =
             new ConcurrentHashMap<>();
+    private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
 
     @Inject
@@ -427,9 +428,11 @@ public class EventBridgeV2Service implements Resettable {
     public synchronized void deleteSubscriber(String subscriberArn, String region) {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
         subscribers.delete(keyOf(subscriber, region));
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.remove(subscriberArn);
-        if (invocations != null) {
-            invocations.close();
+        synchronized (invocationsLock) {
+            OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.remove(subscriberArn);
+            if (invocations != null) {
+                invocations.close();
+            }
         }
     }
 
@@ -874,9 +877,11 @@ public class EventBridgeV2Service implements Resettable {
         if (batches.isEmpty()) {
             return;
         }
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.computeIfAbsent(
-                subscriber.getArn(), arn -> new OrderedQueue<>());
-        invocations.addAll(batches);
+        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations;
+        synchronized (invocationsLock) {
+            invocations = invocationsBySubscriber.computeIfAbsent(subscriber.getArn(), arn -> new OrderedQueue<>());
+            invocations.addAll(batches);
+        }
         invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), "eventbridgev2-lambda-delivery");
     }
 
@@ -941,8 +946,10 @@ public class EventBridgeV2Service implements Resettable {
         subscribers.clear();
         deliveriesByBus.values().forEach(OrderedQueue::clear);
         deliveriesByBus.clear();
-        invocationsBySubscriber.values().forEach(OrderedQueue::close);
-        invocationsBySubscriber.clear();
+        synchronized (invocationsLock) {
+            invocationsBySubscriber.values().forEach(OrderedQueue::close);
+            invocationsBySubscriber.clear();
+        }
         serviceEventDeduplication.clear();
     }
 
@@ -1114,8 +1121,9 @@ public class EventBridgeV2Service implements Resettable {
         JsonNode configuration = optionalStructure(request, "OnFailureConfiguration");
         if (configuration != null) {
             String arn = text(configuration, "Arn");
-            if (arn != null && !AwsArnUtils.isArnFor(arn, "sqs")) {
-                throw invalidInput("OnFailureConfiguration.Arn must be the ARN of an Amazon SQS queue.");
+            if (arn != null && !ServiceEventsConfigurations.isQueueArn(arn)) {
+                throw SmithyValidationErrors.exception("InvalidInputException", SmithyValidationErrors.pattern(
+                        "onFailureConfiguration.arn", arn, ServiceEventsConfigurations.QUEUE_ARN_PATTERN));
             }
             if (arn != null) {
                 ServiceEventsConfigurations.checkQueueScope(arn, region, regionResolver.getAccountId());

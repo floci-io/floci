@@ -349,6 +349,30 @@ class EventBridgeV2SubscriberIntegrationTest {
         }
     }
 
+    @Test
+    void aDeadLetterArnWithASlashedQueueNameIsRefusedWithTheModelPattern() {
+        String suffix = suffix();
+        String slashed = "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim";
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-dlq-slashed-" + suffix)).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                    request -> request.name("refused").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke
+                                    .targetArn("arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix)
+                                    .roleArn(ROLE))
+                            .onFailureConfiguration(failure -> failure.arn(slashed))));
+            assertEquals(400, e.statusCode());
+            assertEquals("1 validation error detected: Value '" + slashed + "' at 'onFailureConfiguration.arn' "
+                    + "failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                    + "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:"
+                    + "([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*",
+                    e.awsErrorDetails().errorMessage());
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
     private static String refused(EventBridgeV2Client events, String bus, String target,
                                   Consumer<InvokeConfiguration.Builder> parameters) {
         InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
