@@ -142,6 +142,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
         applyLambdaReservedConcurrency(region, func, desired);
         applyLambdaCodeSigningConfig(ctx, func, desired);
+        applyLambdaRecursionConfig(ctx, func, desired.recursiveLoop());
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
@@ -286,6 +287,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (codeSigningConfigArn != null) {
             createRequest.put("CodeSigningConfigArn", codeSigningConfigArn);
         }
+        JsonNode recursiveLoopNode = types.readProperty(FUNCTION, props, "RecursiveLoop");
+        String recursiveLoop = recursiveLoopNode == null ? null : recursiveLoopNode.textValue();
+        if (recursiveLoop != null) {
+            LambdaService.validateRecursiveLoop(recursiveLoop);
+        }
         Integer reservedConcurrentExecutions = null;
         String reserved = ctx.resolveOptional(props, "ReservedConcurrentExecutions");
         if (reserved != null) {
@@ -300,7 +306,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         types.finish();
         return new LambdaDesiredState(functionName, hasExplicitName, packageType, durableReplacement,
                 createRequest, code, configRequest, tags, props != null && props.has("ReservedConcurrentExecutions"),
-                reservedConcurrentExecutions);
+                reservedConcurrentExecutions, recursiveLoop);
     }
 
     /**
@@ -481,6 +487,16 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         } else if (!codeSigningConfigArn.equals(fn.getCodeSigningConfigArn())) {
             lambdaService.attachFunctionCodeSigningConfig(ctx.region(), fn.getFunctionName(),
                     codeSigningConfigArn.toString());
+        }
+    }
+
+    private void applyLambdaRecursionConfig(ProvisionContext ctx, LambdaFunction function, String recursiveLoop) {
+        if (recursiveLoop == null && ctx.previouslyDeclared("RecursiveLoop")) {
+            recursiveLoop = LambdaService.DEFAULT_RECURSIVE_LOOP;
+        }
+        String current = Objects.requireNonNullElse(function.getRecursiveLoop(), LambdaService.DEFAULT_RECURSIVE_LOOP);
+        if (recursiveLoop != null && !recursiveLoop.equals(current)) {
+            lambdaService.putFunctionRecursionConfig(ctx.region(), function.getFunctionName(), recursiveLoop);
         }
     }
 
@@ -1020,7 +1036,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                                       Map<String, Object> configRequest,
                                       Map<String, String> tags,
                                       boolean reservedConcurrentExecutionsPresent,
-                                      Integer reservedConcurrentExecutions) {}
+                                      Integer reservedConcurrentExecutions,
+                                      String recursiveLoop) {}
 
     private record LambdaCodeSpec(Map<String, Object> request, String identity) {}
 }

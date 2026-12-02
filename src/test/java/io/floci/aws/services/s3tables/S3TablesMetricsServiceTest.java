@@ -56,9 +56,11 @@ class S3TablesMetricsServiceTest {
         service.createTable(arn, "analytics", "events", "ICEBERG", null, null, null, Map.of(), REGION);
         service.putTableBucketPolicy(arn, "{\"Statement\":[]}", REGION);
         service.putTableBucketMaintenance(arn, "icebergUnreferencedFileRemoval", Map.of("status", "enabled"), REGION);
+        String bucketId = service.getTableBucket(arn, REGION).getTableBucketId();
         service.putTableBucketMetricsConfiguration(arn, REGION);
         service.deleteTableBucketMetricsConfiguration(arn, REGION);
         TableBucket after = service.getTableBucket(arn, REGION);
+        assertEquals(bucketId, after.getTableBucketId());
         assertEquals(encryption, after.getEncryptionConfiguration());
         assertEquals(storageClass, after.getStorageClassConfiguration());
         assertEquals(Map.of("owner", "audit"), after.getTags());

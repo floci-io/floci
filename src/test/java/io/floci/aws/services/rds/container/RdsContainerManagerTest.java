@@ -112,7 +112,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.MARIADB, "mariadb:11").isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-latest").isEmpty());
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04").isEmpty());
     }
 
     @Test
@@ -191,7 +191,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.POSTGRES, "postgres:18", Map.of("max_connections", "500")).isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-latest",
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04",
                 Map.of("max_connections", "500")).isEmpty());
     }
 
@@ -266,7 +266,7 @@ class RdsContainerManagerTest {
     void sqlServerUsesPersistentDataDirectory() {
         assertEquals("/var/opt/mssql",
                 RdsContainerManager.engineDefaultDataPath(DatabaseEngine.SQLSERVER,
-                        "mcr.microsoft.com/mssql/server:2022-latest"));
+                        "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"));
     }
 
     @Test
@@ -287,11 +287,11 @@ class RdsContainerManagerTest {
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
 
         manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
-                "mcr.microsoft.com/mssql/server:2022-latest", "sa", "Password123!", null);
+                "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04", "sa", "Password123!", null);
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(spec.capture());
-        assertEquals("mcr.microsoft.com/mssql/server:2022-latest", spec.getValue().image());
+        assertEquals("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04", spec.getValue().image());
         assertTrue(spec.getValue().env().contains("ACCEPT_EULA=Y"));
         assertTrue(spec.getValue().env().contains("MSSQL_SA_PASSWORD=Password123!"));
         assertEquals(1433, spec.getValue().portBindings().keySet().iterator().next());
@@ -361,7 +361,7 @@ class RdsContainerManagerTest {
         assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD 'it''s';\n"));
         assertTrue(sql.contains("ALTER ROLE \"ad\"\"min\" WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE"
                 + " NOREPLICATION NOBYPASSRLS VALID UNTIL 'infinity';"));
-        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\";"));
+        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\" WITH ADMIN OPTION;"));
         assertTrue(sql.contains("ALTER DATABASE postgres OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.contains("ALTER DATABASE template1 OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.endsWith("ALTER DATABASE \"appdb\" OWNER TO \"ad\"\"min\";\n"));

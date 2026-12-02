@@ -3261,6 +3261,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .filter(profile -> nameOrArn.equals(profile.getArn()));
     }
 
+    /**
+     * The tags IAM holds on the customer managed policy, instance profile, OpenID Connect provider, server certificate
+     * or virtual MFA device the ARN names, read in place in the ARN's account, a pre-multi-account entry of the default
+     * account included, so reading them leaves the store as it is; an instance profile or a server certificate, stored
+     * by its name, only when its ARN, path included, is the one named. Empty for any other resource, or one IAM does
+     * not hold.
+     */
+    public Map<String, String> heldTags(String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String resource = parsed.resource();
+        String name = resource.substring(resource.lastIndexOf('/') + 1);
+        Optional<Map<String, String>> tags;
+        if (resource.startsWith("policy/")) {
+            tags = AccountAwareStorageBackend.readInAccount(policies, account, arn).map(IamPolicy::getTags);
+        } else if (resource.startsWith("instance-profile/")) {
+            tags = AccountAwareStorageBackend.readInAccount(instanceProfiles, account, name)
+                    .filter(profile -> arn.equals(profile.getArn())).map(InstanceProfile::getTags);
+        } else if (resource.startsWith("oidc-provider/")) {
+            tags = AccountAwareStorageBackend.readInAccount(oidcProviders, account, arn)
+                    .map(OpenIDConnectProvider::getTags);
+        } else if (resource.startsWith("server-certificate/")) {
+            tags = AccountAwareStorageBackend.readInAccount(serverCertificates, account, name)
+                    .filter(certificate -> arn.equals(certificate.getArn())).map(ServerCertificate::getTags);
+        } else if (resource.startsWith("mfa/")) {
+            tags = AccountAwareStorageBackend.readInAccount(virtualMfaDevices, account, arn)
+                    .map(VirtualMfaDevice::getTags);
+        } else {
+            tags = Optional.empty();
+        }
+        return tags.map(Map::copyOf).orElse(Map.of());
+    }
+
     public Optional<InstanceProfile> findInstanceProfile(String accountId, String profileName) {
         if (instanceProfiles instanceof AccountAwareStorageBackend<InstanceProfile> aware) {
             return aware.getForAccount(accountId, profileName);

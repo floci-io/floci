@@ -80,7 +80,7 @@ class KarapaceManagerTest {
         lenient().when(services.pipes()).thenReturn(pipes);
         lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
         lenient().when(pipes.kafkaRestBridge()).thenReturn(bridge);
-        lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:latest");
+        lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:6.2.4");
         lenient().when(bridge.hostPortBase()).thenReturn(9500);
         lenient().when(bridge.hostPortMax()).thenReturn(9599);
         lenient().when(config.docker()).thenReturn(docker);

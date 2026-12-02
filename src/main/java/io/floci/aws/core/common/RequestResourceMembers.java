@@ -418,9 +418,9 @@ final class RequestResourceMembers {
      * DynamoDB transaction's items and PartiQL statements), and none in {@code operations}.
      */
     /**
-     * The resource whose tags a type's resources inherit ({@code tagParents}): its type, and its ARN format in the
-     * variables of the type's, which an ARN of the type fills (an API Gateway method's REST API,
-     * {@code arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}}).
+     * A resource of another type whose tags a type's resources have ({@code tagParents}, {@code containerTagKeys}): its
+     * type, and its ARN format in the variables of the type's, which an ARN of the type fills (an API Gateway method's
+     * REST API, {@code arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}}).
      */
     record TagParent(String type, String arn) {
     }
@@ -435,7 +435,8 @@ final class RequestResourceMembers {
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
-                 Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents) {
+                 Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
+                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -455,6 +456,34 @@ final class RequestResourceMembers {
                             .map(values -> filled(child.getValue().arn(), values)))
                     .findFirst();
         }
+
+        /**
+         * The ARN of the resource whose tags each resource-tag key named after another type reads for the resource
+         * {@code arn} names ({@code containerTagKeys}), by the key's prefix: the resource of that type it lies in, the
+         * type's format filled with the values the ARN gives the variables of its own (an S3 Tables table's
+         * {@code s3tables:TableBucketTag/} reads its table bucket's tags); empty for an ARN of no type the table gives
+         * such a key.
+         */
+        Map<String, String> containerTagKeys(String arn) {
+            if (!AwsArnUtils.isArn(arn)) {
+                return Map.of();
+            }
+            String namespace = AwsArnUtils.parse(arn).service();
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace, Map.of());
+            return containerTagKeys.getOrDefault(namespace, Map.of()).entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .flatMap(inner -> variables(kinds.get(inner.getKey()).format(), arn).stream()
+                            .map(values -> filledEach(inner.getValue(), values)))
+                    .findFirst()
+                    .orElse(Map.of());
+        }
+    }
+
+    /** Each key's container ARN, its format filled with {@code values}. */
+    private static Map<String, String> filledEach(Map<String, TagParent> keys, Map<String, String> values) {
+        Map<String, String> arns = new LinkedHashMap<>();
+        keys.forEach((prefix, container) -> arns.put(prefix, filled(container.arn(), values)));
+        return arns;
     }
 
     /** The values an ARN gives a format's variables, each as short as the ARN allows; empty when it fits no format. */
@@ -605,7 +634,8 @@ final class RequestResourceMembers {
                 type.getValue().forEach(key -> {
                     String prefix = key.asText("");
                     if ((!prefix.matches("[a-z0-9-]+:(?i:ResourceTag)/")
-                            && !prefix.equals(namespace.getKey() + ":" + type.getKey() + "-tag/"))
+                            && !prefix.equals(namespace.getKey() + ":" + type.getKey() + "-tag/")
+                            && !prefix.equalsIgnoreCase(namespace.getKey() + ":" + type.getKey() + "Tag/"))
                             || keys.contains(prefix)) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource tag keys");
                     }
@@ -785,7 +815,8 @@ final class RequestResourceMembers {
                 Map.copyOf(resourceTagKeys), resourceKeys, namespaces,
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
-                Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats));
+                Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
+                containerTagKeys(document, formats));
     }
 
     /**
@@ -815,6 +846,41 @@ final class RequestResourceMembers {
             parents.put(namespace.getKey(), Map.copyOf(children));
         });
         return Map.copyOf(parents);
+    }
+
+    /**
+     * The table's {@code containerTagKeys}: each type of a namespace with the resource-tag key prefixes named after
+     * another type of its namespace, each with the resource of that type it lies in, refused when the type or the
+     * container has no ARN format, the prefix does not name the container, or the container's format names a variable
+     * the type's does not give.
+     */
+    private static Map<String, Map<String, Map<String, TagParent>>> containerTagKeys(
+            JsonNode document, Map<String, Map<String, ArnFormat>> formats) {
+        Map<String, Map<String, Map<String, TagParent>>> containers = new LinkedHashMap<>();
+        document.path("containerTagKeys").properties().forEach(namespace -> {
+            Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
+            Map<String, Map<String, TagParent>> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                ArnFormat inner = kinds.get(type.getKey());
+                Map<String, TagParent> keys = new LinkedHashMap<>();
+                type.getValue().properties().forEach(key -> {
+                    String container = key.getValue().path("type").asText("");
+                    String arn = key.getValue().path("arn").asText("");
+                    if (inner == null || !kinds.containsKey(container) || container.equals(type.getKey())
+                            || !key.getKey().equalsIgnoreCase(namespace.getKey() + ":" + container + "Tag/")
+                            || !arn.startsWith("arn:${Partition}:")
+                            || !variableNames(inner.format()).containsAll(variableNames(arn))) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
+                                + type.getKey() + " the container tag key " + key.getKey() + " " + key.getValue()
+                                + ", no other type of its namespace whose format its own fills");
+                    }
+                    keys.put(key.getKey(), new TagParent(container, arn));
+                });
+                types.put(type.getKey(), Map.copyOf(keys));
+            });
+            containers.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(containers);
     }
 
     private static Set<String> variableNames(String format) {

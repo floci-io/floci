@@ -39,6 +39,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -226,6 +227,9 @@ public class EksClusterManager
     private static final String ENDPOINT_MODE_NETWORK = "network";
     public static final String DEFAULT_POD_CIDR = "10.42.0.0/16";
 
+    /** The k3s image a cluster without an explicit version runs when no default image is configured. */
+    static final String DEFAULT_K3S_IMAGE = "rancher/k3s:v1.36.0-k3s1";
+
     public static final Map<String, String> SUPPORTED_K8S_VERSIONS = Map.of(
             "1.28", "rancher/k3s:v1.28.15-k3s1",
             "1.29", "rancher/k3s:v1.29.14-k3s1",
@@ -375,6 +379,12 @@ public class EksClusterManager
         String vpcId = vpcConfig.getVpcId();
         List<String> subnetIds = vpcConfig.getSubnetIds();
         String subnetId = (subnetIds != null && !subnetIds.isEmpty()) ? subnetIds.getFirst() : null;
+        // The leased address belongs to the subnet it came from, whatever the editable list now starts with.
+        String leasedIp = cluster.getNodePrivateIp();
+        if (leasedIp != null && !leasedIp.isBlank() && cluster.getNodeSubnetId() != null
+                && !cluster.getNodeSubnetId().isBlank()) {
+            subnetId = cluster.getNodeSubnetId();
+        }
         if (vpcId == null || vpcId.isBlank() || subnetId == null || subnetId.isBlank()) {
             return null;
         }
@@ -461,6 +471,7 @@ public class EksClusterManager
         if (existing != null) {
             if (cluster.getNodePrivateIp() == null || cluster.getNodePrivateIp().isBlank()) {
                 cluster.setNodePrivateIp(existing.address());
+                cluster.setNodeSubnetId(existing.subnetId());
             }
             return existing;
         }
@@ -470,6 +481,7 @@ public class EksClusterManager
             if (reserved) {
                 VpcLease lease = new VpcLease(accountId, region, vpcId, subnetId, persistedIp);
                 clusterVpcLeases.put(resourceName, lease);
+                cluster.setNodeSubnetId(subnetId);
                 return lease;
             }
             cluster.setNodePrivateIp(null);
@@ -486,6 +498,7 @@ public class EksClusterManager
         }
         String address = allocated.get();
         cluster.setNodePrivateIp(address);
+        cluster.setNodeSubnetId(subnetId);
         VpcLease lease = new VpcLease(accountId, region, vpcId, subnetId, address);
         clusterVpcLeases.put(resourceName, lease);
         return lease;
@@ -2121,7 +2134,7 @@ public class EksClusterManager
         }
         return configuredDefault != null && !configuredDefault.isBlank()
                 ? configuredDefault
-                : "rancher/k3s:latest";
+                : DEFAULT_K3S_IMAGE;
     }
 
     /**
@@ -2181,8 +2194,7 @@ public class EksClusterManager
      * node plugin or an external CNI, will fail later in a much more confusing way.
      */
     static final List<String> RSHARE_ENTRYPOINT = List.of("sh", "-c",
-            "mount --make-rshared / || echo 'floci: WARN: mount --make-rshared / failed; "
-                    + "CSI drivers and an external CNI may not work' >&2; exec /bin/k3s \"$@\"");
+            SharedMounts.thenExec("/bin/k3s", "CSI drivers and an external CNI may not work"));
 
     /**
      * {@link #RSHARE_ENTRYPOINT}, preceded by the node's side of the VPC pod network, from what

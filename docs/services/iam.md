@@ -3962,8 +3962,15 @@ floci populates:
   IAM's stored lookup answers the same tags for the user or role ARN a request is checked on,
   in the account the ARN names, so `sts:AssumeRole`, which this table does not cover, sees the
   role's tags too; on an IAM action both routes give the same values.
-  Creation of the target, unsupported target types, and ARN/task-ID-based lookups are
-  recorded in `notRead`. `PassRole` is a reasoned generator exception: the
+  A resource-tag pair no `RoleName` or `UserName` names is in the table's `fromResourceTags`
+  when `iam-request-resources.json` resolves the action's request to a resource of one of the
+  pair's types it gives the key's prefix (`resourceTagKeys`): the condition resolver reads the key
+  from the tags IAM holds on the resource that request names, a customer managed policy's,
+  an instance profile's, an OpenID Connect or SAML provider's, a server certificate's or a
+  virtual MFA device's as a role's or a user's, read in place in the ARN's account. A create the
+  generated tag-on-create table lists (`iam-tag-on-create.json`) acts on a resource that does not
+  exist yet and stays in `notRead`, as a role's or a user's create does; so does a pair the
+  request-resources table resolves to no such resource. `PassRole` is a reasoned generator exception: the
   [IAM guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_tags.html) warns that
   ResourceTag conditions with this action do not have reliable results. Caller principal
   tags are not read here.
@@ -4004,12 +4011,12 @@ floci populates:
   tag-on-create check above.
 - `aws:ResourceTag/<key>`: the target resource's current tags, for `ec2:CreateTags`,
   `ec2:DeleteTags`, `ec2:TerminateInstances` and `ec2:DescribeInstances` (the first
-  `ResourceId.N` or `InstanceId.N`), and for `s3:GetBucketTagging`, `s3:DeleteBucket` and the
-  `s3:PutBucketTagging` that `DeleteBucketTagging` is checked as (the bucket). A request naming several EC2 resources is evaluated
+  `ResourceId.N` or `InstanceId.N`). A request naming several EC2 resources is evaluated
   once per resource and denied when any of them fails the condition, as on AWS.
   Any other ARN a request is checked on
   takes the resource-tag keys the generated `resourceTagKeys` table in `iam-request-resources.json` gives
-  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`), which `regen_iam_request_resources.py`
+  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, and a key named after the type itself, RDS's
+  `rds:pg-tag/` or S3's `s3:BucketTag/` on a bucket), which `regen_iam_request_resources.py`
   reads from the Service Reference for every namespace it reads, valued from the tags the type's service
   holds on that resource (`StoredResourceArns.storedTags`); a service that holds none leaves them absent.
   Secrets Manager answers for its secrets, S3 Tables for its table buckets and tables, EventBridge Scheduler for
@@ -4053,11 +4060,21 @@ floci populates:
   configurations, endpoints and training jobs, BCM Data Exports for its exports, Rekognition for its collections,
   Macie for its member accounts, API Gateway for its REST APIs,
   stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs and their stages,
-  and Amazon Managed Service for Prometheus for its workspaces and rule groups namespaces. Tag keys
+  S3 for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3 evaluating the key "only
+  after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus for its workspaces and rule
+  groups namespaces. Tag keys
   differing only in case are one condition key holding every value. A V1 API Gateway resource has its REST API's,
   custom domain name's or usage plan's tags too, under its own, as the API Gateway Developer Guide says child
   resources inherit them: `tagParents` in `iam-request-resources.json` gives each type whose resource path continues
   one of those parents' its parent, from the guide's page vendored by `tools/aws/fetch_apigateway_tag_inheritance.py`.
+  An S3 object likewise has its bucket's tags, the S3 User Guide controlling access to S3 resources "based on the
+  bucket's tags", vendored by `tools/aws/fetch_s3_tag_inheritance.py`. A key the Service Reference names after
+  another type, `<namespace>:<Type>Tag/`, reads the resource of that type whose resource path the resource's
+  continues (`containerTagKeys`): an S3 object's `s3:BucketTag/<key>` holds its bucket's tags, an S3 Tables
+  table's `s3tables:TableBucketTag/<key>` its table bucket's and an S3 Vectors index's
+  `s3vectors:VectorBucketTag/<key>` its vector bucket's, while their `aws:ResourceTag/<key>` holds the table's and
+  the index's own, as the S3 User Guide says of each. `s3:BucketTag/<key>` on an access point's object, whose ARN
+  names no bucket, is not read.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in

@@ -1661,6 +1661,59 @@ class ElbV2ServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 4, 301, Integer.MAX_VALUE})
+    void createRejectsInvalidHealthIntervalBeforePublishing(int interval) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(
+                REGION, "invalid-interval", "HTTP", "HTTP1", 80, "vpc-a", "ip",
+                "HTTP", "traffic-port", true, "/", interval, 5, 5, 2, "200", "ipv4", Map.of()));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("healthCheckIntervalSeconds"));
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+        verifyNoInteractions(healthChecker);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 4, 301, Integer.MAX_VALUE})
+    void modifyRejectsInvalidHealthIntervalBeforeAnyMutation(int interval) {
+        String arn = createTargetGroup("interval-state");
+        TargetGroup group = service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
+        clearInvocations(healthChecker, dataPlane);
+
+        AwsException error = assertThrows(AwsException.class, () -> service.modifyTargetGroup(
+                REGION, arn, "HTTPS", "443", false, "/changed", interval, 10, 3, 4, "204"));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("healthCheckIntervalSeconds"));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("HTTP", group.getHealthCheckProtocol());
+        assertEquals("traffic-port", group.getHealthCheckPort());
+        assertTrue(group.getHealthCheckEnabled());
+        assertEquals("/v1/ready", group.getHealthCheckPath());
+        assertEquals(30, group.getHealthCheckIntervalSeconds());
+        assertEquals(5, group.getHealthCheckTimeoutSeconds());
+        assertEquals(5, group.getHealthyThresholdCount());
+        assertEquals(2, group.getUnhealthyThresholdCount());
+        assertEquals("200", group.getMatcher());
+        verifyNoInteractions(healthChecker, dataPlane);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {5, 300})
+    void healthIntervalBoundariesAndOmittedUpdateRemainValid(int interval) {
+        TargetGroup group = service.createTargetGroup(REGION, "interval-boundary", "HTTP", "HTTP1", 80,
+                "vpc-a", "ip", "HTTP", "traffic-port", true, "/", interval, 5, 5, 2,
+                "200", "ipv4", Map.of());
+        assertEquals(interval, group.getHealthCheckIntervalSeconds());
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,
+                "/changed", null, null, null, null, null);
+        assertEquals(interval, group.getHealthCheckIntervalSeconds());
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,
+                null, interval == 5 ? 300 : 5, null, null, null, null);
+        assertEquals(interval == 5 ? 300 : 5, group.getHealthCheckIntervalSeconds());
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {2, 120})
     void healthTimeoutBoundariesAndOmittedUpdateRemainValid(int timeout) {
         TargetGroup group = service.createTargetGroup(REGION, "timeout-boundary", "HTTP", "HTTP1", 80,
@@ -1815,6 +1868,37 @@ class ElbV2ServiceTest {
         assertEquals("HTTPS", storedGroup(arn).getHealthCheckProtocol());
         assertEquals("/live", storedGroup(arn).getHealthCheckPath());
         assertEquals("204", storedGroup(arn).getMatcher());
+    }
+
+    @Test
+    void restoreReplaysIntervalSavedBeforeRangeWasValidated() {
+        String arn = healthCheckedGroup("legacy-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("HTTP");
+        saved.setHealthCheckPort("traffic-port");
+        saved.setHealthCheckEnabled(true);
+        saved.setHealthCheckPath("/");
+        saved.setHealthCheckIntervalSeconds(1);
+        saved.setHealthCheckTimeoutSeconds(6);
+        saved.setHealthyThresholdCount(3);
+        saved.setUnhealthyThresholdCount(4);
+        saved.setMatcher("200");
+
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        assertEquals(1, storedGroup(arn).getHealthCheckIntervalSeconds());
+    }
+
+    @Test
+    void modifyStillRejectsIntervalBelowRangeWhenRestoreWouldAccept() {
+        String arn = healthCheckedGroup("strict-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
+        Integer before = storedGroup(arn).getHealthCheckIntervalSeconds();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.modifyTargetGroup(REGION, arn, null, null, null, null, 1, null, null, null, null));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(before, storedGroup(arn).getHealthCheckIntervalSeconds());
     }
 
     private TargetGroup healthCheckedGroup(String name, String protocol, String targetType,

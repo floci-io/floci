@@ -17,6 +17,7 @@ import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.OidcIdentity;
+import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -33,10 +34,12 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -138,6 +141,95 @@ class EksCfnProvisionerTest {
                 new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("EXTENDED"), null));
         assertTrue(provisioner.rollbackUpdate(r));
         verify(eks).restoreClusterConfig("prod", null, null, null, new UpgradePolicy("STANDARD"));
+    }
+
+    @Test
+    void aRollbackRestoresTheSubnetsAndSecurityGroupsTheUpdateChanged() throws Exception {
+        Cluster created = new Cluster();
+        created.setName("prod");
+        created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setSubnetIds(List.of("subnet-a", "subnet-b"));
+        vpc.setSecurityGroupIds(List.of("sg-1"));
+        vpc.setEndpointPublicAccess(true);
+        vpc.setEndpointPrivateAccess(false);
+        vpc.setPublicAccessCidrs(List.of("0.0.0.0/0"));
+        created.setResourcesVpcConfig(vpc);
+        created.setLogging(new Logging());
+        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\", \"subnet-b\"], "
+                + "\"SecurityGroupIds\": [\"sg-1\"]}}");
+        provisioner.provision(r, before, ctx());
+        when(eks.describeCluster("prod")).thenReturn(created);
+        JsonNode after = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-b\", \"subnet-c\"], "
+                + "\"SecurityGroupIds\": [\"sg-2\"]}}");
+        ProvisionContext update = new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "my-stack",
+                "prod", event -> { }, before, PropertyChanges.between("AWS::EKS::Cluster", true, before, after));
+        provisioner.provision(r, after, update);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        ArgumentCaptor<ResourcesVpcConfig> restored = ArgumentCaptor.forClass(ResourcesVpcConfig.class);
+        verify(eks).restoreClusterConfig(eq("prod"), restored.capture(), any(), any(), any());
+        assertEquals(List.of("subnet-a", "subnet-b"), restored.getValue().getSubnetIds());
+        assertEquals(List.of("sg-1"), restored.getValue().getSecurityGroupIds());
+    }
+
+    /** A cluster with subnets, groups and endpoint access as {@code vpc}, created and ready to be updated. */
+    private StackResource clusterWithVpc(ResourcesVpcConfig vpc, JsonNode before) throws Exception {
+        Cluster created = new Cluster();
+        created.setName("prod");
+        created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        created.setResourcesVpcConfig(vpc);
+        created.setLogging(new Logging());
+        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        provisioner.provision(r, before, ctx());
+        when(eks.describeCluster("prod")).thenReturn(created);
+        return r;
+    }
+
+    private static ResourcesVpcConfig openVpc() {
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setSubnetIds(List.of("subnet-a"));
+        vpc.setSecurityGroupIds(List.of("sg-1"));
+        vpc.setEndpointPublicAccess(true);
+        vpc.setEndpointPrivateAccess(false);
+        vpc.setPublicAccessCidrs(List.of("0.0.0.0/0"));
+        return vpc;
+    }
+
+    @Test
+    void aListOnlyUpdateNamesNoEndpointMemberAndABothKindsUpdateIsTwoRequests() throws Exception {
+        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"]}}");
+        StackResource r = clusterWithVpc(openVpc(), before);
+        JsonNode listsOnly = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-b\"], \"SecurityGroupIds\": [\"sg-1\"]}}");
+        provisioner.provision(r, listsOnly, update(before, listsOnly));
+
+        ArgumentCaptor<UpdateClusterConfigRequest> sent = ArgumentCaptor.forClass(UpdateClusterConfigRequest.class);
+        verify(eks).updateClusterConfig(eq("prod"), sent.capture());
+        ResourcesVpcConfig vpc = sent.getValue().resourcesVpcConfig();
+        assertEquals(List.of("subnet-b"), vpc.getSubnetIds());
+        assertNull(vpc.getEndpointPublicAccess());
+        assertNull(vpc.getEndpointPrivateAccess());
+        assertNull(vpc.getPublicAccessCidrs());
+
+        clearInvocations(eks);
+        JsonNode both = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-b\"], \"SecurityGroupIds\": [\"sg-1\"], "
+                + "\"EndpointPrivateAccess\": true}}");
+        provisioner.provision(r, both, update(before, both));
+
+        verify(eks, times(2)).updateClusterConfig(eq("prod"), sent.capture());
+        List<UpdateClusterConfigRequest> requests = sent.getAllValues().subList(1, 3);
+        assertEquals(Boolean.TRUE, requests.get(0).resourcesVpcConfig().getEndpointPrivateAccess());
+        assertNull(requests.get(0).resourcesVpcConfig().getSubnetIds());
+        assertEquals(List.of("subnet-b"), requests.get(1).resourcesVpcConfig().getSubnetIds());
+        assertNull(requests.get(1).resourcesVpcConfig().getEndpointPublicAccess());
     }
 
     @Test

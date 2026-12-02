@@ -959,8 +959,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      *
      * <ul>
      *   <li>The master user is {@code LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION VALID UNTIL
-     *       'infinity'} and a member of {@code rds_superuser} (RDS User Guide, "Understanding the rds_superuser
-     *       role"), and owns the {@code postgres} and {@code template1} databases.</li>
+     *       'infinity'} and a member of {@code rds_superuser} with ADMIN OPTION, so it can grant the role to other
+     *       users (RDS User Guide, "Understanding the rds_superuser role"), which PostgreSQL 16 and later refuse to a
+     *       {@code CREATEROLE} role without it. It owns the {@code postgres} and {@code template1} databases.</li>
      *   <li>{@code rds_superuser} holds, with ADMIN OPTION, the predefined roles an RDS instance grants it, where
      *       the server has them, and {@code rds_password} and {@code rds_replication}, which the master can
      *       therefore grant to other users. {@code rds_iam} is granted to it with ADMIN OPTION alone on
@@ -998,7 +999,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 """
                 + "ALTER ROLE " + master + " WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION"
                 + " NOBYPASSRLS VALID UNTIL 'infinity';\n"
-                + "GRANT rds_superuser TO " + master + ";\n"
+                + "GRANT rds_superuser TO " + master + " WITH ADMIN OPTION;\n"
                 + "ALTER DATABASE postgres OWNER TO " + master + ";\n"
                 + "ALTER DATABASE template1 OWNER TO " + master + ";\n"
                 + "SELECT 'CREATE DATABASE " + POSTGRES_ADMIN_ROLE + "' WHERE NOT EXISTS "

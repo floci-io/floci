@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -181,7 +182,8 @@ public class SesSendController {
                 }
                 selector.requireNameAlignsWithArn(region);
                 String storedTemplateName = selector.namesStoredTemplate() ? selector.storedName(region) : null;
-                JsonNode templateData = requireTemplateData(template, "Template data cannot be empty");
+                JsonNode templateData =
+                        parseTemplateData(requireTemplateData(template, "Template data cannot be empty"));
                 List<MessageHeader> additionalHeaders =
                         parseHeadersArray(template.path("Headers"), "content.template.headers");
                 if (storedTemplateName != null) {
@@ -290,7 +292,7 @@ public class SesSendController {
             }
 
             JsonNode defaultTemplateData =
-                    requireTemplateData(template, "The default template data does not exist");
+                    templateDataObject(requireTemplateData(template, "The default template data does not exist"));
             List<MessageTag> defaultEmailTags = parseEmailTagsArray(request.path("DefaultEmailTags"), "DefaultEmailTags");
             List<MessageHeader> defaultHeaders =
                     parseHeadersArray(template.path("Headers"), "defaultContent.template.headers");
@@ -307,12 +309,23 @@ public class SesSendController {
                 List<String> cc = addressList(dest, "CcAddresses");
                 List<String> bcc = addressList(dest, "BccAddresses");
                 JsonNode replacementTemplate = node.path("ReplacementEmailContent").path("ReplacementTemplate");
-                JsonNode replacementData = parseTemplateData(replacementTemplate, "ReplacementTemplateData");
+                JsonNode replacementData =
+                        templateDataObject(replacementTemplate.path("ReplacementTemplateData").asText(null));
                 List<MessageTag> replacementTags = parseEmailTagsArray(node.path("ReplacementTags"), "ReplacementTags");
                 List<MessageHeader> entryReplacementHeaders = parseHeadersArray(node.path("ReplacementHeaders"),
                         "bulkEmailEntries." + entryIndex + ".replacementHeaders");
-                entries.add(new BulkEmailEntry(to, cc, bcc, replacementData, replacementTags, entryReplacementHeaders));
+                // Default or replacement data that is not a JSON object leaves the call to answer a
+                // request with no recipient, then an unverified sender (probe-confirmed). What a
+                // verified sender gets is unprobed: the entry fails as on SendBulkTemplatedEmail.
+                String rejection = defaultTemplateData == null || replacementData == null
+                        ? "The template data is invalid" : null;
+                entries.add(new BulkEmailEntry(to, cc, bcc,
+                        replacementData == null ? objectMapper.createObjectNode() : replacementData,
+                        replacementTags, entryReplacementHeaders, rejection));
                 entryIndex++;
+            }
+            if (defaultTemplateData == null) {
+                defaultTemplateData = objectMapper.createObjectNode();
             }
 
             // The send looks the tenant up, so only after every part of the request has been parsed
@@ -472,36 +485,50 @@ public class SesSendController {
     // sender verification, whether the template is inline, stored or missing, and SendBulkEmail
     // also ahead of the answer it gives when no entry names a recipient. SendBulkEmail refuses an
     // empty string the same way and accepts "{}" (probe-confirmed). SendEmail was probed for an
-    // absent value and against the sender verification only: the rest follows SendBulkEmail. Both
+    // absent value and against the sender verification only: an empty string and the order
+    // against the configuration set follow SendBulkEmail. Both
     // run the TemplateArn checks first, which is a choice.
-    private JsonNode requireTemplateData(JsonNode template, String missingMessage) {
+    private String requireTemplateData(JsonNode template, String missingMessage) {
         String raw = template.path("TemplateData").asText(null);
         if (raw == null || raw.isEmpty()) {
             throw new AwsException("BadRequestException", missingMessage, 400);
         }
-        return parseTemplateData(raw);
+        return raw;
     }
 
-    private JsonNode parseTemplateData(JsonNode parent, String fieldName) {
-        return parseTemplateData(parent.path(fieldName).asText(null));
-    }
-
+    // SendEmail refuses template data that does not parse ahead of the sender verification
+    // (probe-confirmed). AWS lets a JSON value that is not an object through to that verification
+    // (probe-confirmed) and what a verified sender gets is unprobed, so Floci still refuses it here.
     private JsonNode parseTemplateData(String raw) {
-        if (raw == null || raw.isBlank()) {
+        if (raw.isBlank()) {
             return objectMapper.createObjectNode();
         }
         JsonNode node;
         try {
             node = objectMapper.readTree(raw);
-        } catch (Exception e) {
-            throw new AwsException("BadRequestException",
-                    "Invalid TemplateData JSON: " + e.getMessage(), 400);
+        } catch (JsonProcessingException expected) {
+            // AWS names no detail of the parse failure either.
+            throw new AwsException("BadRequestException", "Unable to parse template data (invalid JSON).", 400);
         }
         if (!node.isObject()) {
             throw new AwsException("BadRequestException",
                     "TemplateData must be a JSON object.", 400);
         }
         return node;
+    }
+
+    // null for data that is not a JSON object, which a bulk send answers per entry.
+    private JsonNode templateDataObject(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            JsonNode node = objectMapper.readTree(raw);
+            return node.isObject() ? node : null;
+        } catch (JsonProcessingException expected) {
+            // Malformed JSON is the same per-entry failure as a non-object value.
+            return null;
+        }
     }
 
     /**

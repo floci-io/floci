@@ -67,6 +67,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -82,6 +83,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final int MAX_LIST_LIMIT = 100;
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
+    private static final List<String> ANYTHING_BUT_OPERATORS =
+            List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
@@ -1680,8 +1683,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     }
                     return actual != null && !actual.isNull();
                 }
-                if (anythingBut.isObject() && anythingBut.has("prefix")) {
-                    return value != null && !value.startsWith(anythingBut.get("prefix").asText());
+                if (anythingBut.isObject() && ANYTHING_BUT_OPERATORS.stream().anyMatch(anythingBut::has)) {
+                    return value != null && !matchesAnythingButOperator(anythingBut, value);
                 }
             }
             if (element.has("exists")) {
@@ -1693,6 +1696,38 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         // Exact literal match (string, null, boolean, number)
         return matchesExactValue(element, actual);
+    }
+
+    /**
+     * Whether {@code value} is one that an {@code anything-but} object excludes. Amazon EventBridge User Guide,
+     * Comparison operators for use in event patterns: {@code anything-but} takes {@code prefix}, {@code suffix},
+     * {@code equals-ignore-case} and {@code wildcard}, each as a single string or a list of strings, and a value
+     * is excluded when any listed string matches.
+     */
+    private static boolean matchesAnythingButOperator(JsonNode anythingBut, String value) {
+        if (anythingBut.has("prefix")) {
+            return matchesAnyOperand(anythingBut.get("prefix"), value, (operand, text) -> text.startsWith(operand));
+        }
+        if (anythingBut.has("suffix")) {
+            return matchesAnyOperand(anythingBut.get("suffix"), value, (operand, text) -> text.endsWith(operand));
+        }
+        if (anythingBut.has("equals-ignore-case")) {
+            return matchesAnyOperand(anythingBut.get("equals-ignore-case"), value,
+                    (operand, text) -> text.equalsIgnoreCase(operand));
+        }
+        return matchesAnyOperand(anythingBut.get("wildcard"), value, StarWildcard::matchesEscaped);
+    }
+
+    private static boolean matchesAnyOperand(JsonNode operands, String value, BiPredicate<String, String> matcher) {
+        if (operands.isArray()) {
+            for (JsonNode operand : operands) {
+                if (matcher.test(operand.asText(), value)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return matcher.test(operands.asText(), value);
     }
 
     private boolean containsLeafValue(JsonNode actual) {
