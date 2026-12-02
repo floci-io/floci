@@ -1363,6 +1363,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             versionCounters.remove(versionCounterKey(region, fn));
             versionCounters.remove(legacyVersionCounterKey(region, functionName));
             failedReactiveSyncs.remove(arn);
+            String eventInvokePrefix = region + ":" + arn + ":";
+            List<String> eventInvokeKeys = new ArrayList<>();
+            for (Map.Entry<String, FunctionEventInvokeConfig> entry : eventInvokeConfigs.entrySet()) {
+                if (entry.getKey().startsWith(eventInvokePrefix)) {
+                    eventInvokeKeys.add(entry.getKey());
+                }
+            }
+            eventInvokeKeys.forEach(eventInvokeConfigs::remove);
             if (aliasStore != null) {
                 for (LambdaAlias alias : aliasStore.list(region, functionName)) {
                     aliasStore.delete(region, functionName, alias.getName());

@@ -167,4 +167,31 @@ class LambdaEventInvokeConfigTest {
         assertEquals(versionDestination, service.findEventInvokeConfig(executedVersion)
                 .orElseThrow().getDestinationConfig().getOnSuccess().getDestination());
     }
+
+    @Test
+    void deletingTheFunctionRemovesItsEventInvokeConfigsForEveryQualifier() {
+        service.putEventInvokeConfig(REGION, "test-fn", null, Map.of("MaximumRetryAttempts", 0));
+        service.putEventInvokeConfig(REGION, "test-fn", "prod", Map.of("MaximumRetryAttempts", 1));
+        service.createFunction(REGION, Map.of(
+                "FunctionName", "test-fn-sibling",
+                "PackageType", "Image",
+                "Role", "arn:aws:iam::000000000000:role/test-role",
+                "Code", Map.of("ImageUri", "public.ecr.aws/lambda/nodejs:20")
+        ));
+        service.putEventInvokeConfig(REGION, "test-fn-sibling", null, Map.of("MaximumRetryAttempts", 2));
+
+        service.deleteFunction(REGION, "test-fn");
+        service.createFunction(REGION, Map.of(
+                "FunctionName", "test-fn",
+                "PackageType", "Image",
+                "Role", "arn:aws:iam::000000000000:role/test-role",
+                "Code", Map.of("ImageUri", "public.ecr.aws/lambda/nodejs:20")
+        ));
+
+        assertTrue(service.listEventInvokeConfigs(REGION, "test-fn").isEmpty());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.getEventInvokeConfig(REGION, "test-fn", null));
+        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals(2, service.getEventInvokeConfig(REGION, "test-fn-sibling", null).getMaximumRetryAttempts());
+    }
 }
