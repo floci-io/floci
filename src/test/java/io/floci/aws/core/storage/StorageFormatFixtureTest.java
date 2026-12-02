@@ -288,9 +288,9 @@ class StorageFormatFixtureTest {
 
     /**
      * A JSON file's lines without trailing commas, sorted. This pins the formatting (indentation, how each value is
-     * written), which {@link #jsonTree} does not; the tree check pins which object each line belongs to. Jackson writes the properties a class has no field for
-     * (S3Object's {@code etag}, from {@code getETag()}) in the order the JVM lists the class's methods, which
-     * changes from one JVM to the next; every line, its indentation and every value still have to match.
+     * written), which {@link #jsonTree} does not; the tree check pins which object each line belongs to.
+     * Jackson writes the properties a class has no field for (S3Object's {@code etag}, from {@code getETag()}) in
+     * the order the JVM lists the class's methods, which changes from one JVM to the next.
      */
     private static List<String> jsonLines(byte[] json) {
         return new String(json, StandardCharsets.UTF_8).lines()
