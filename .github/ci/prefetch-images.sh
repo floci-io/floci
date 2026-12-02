@@ -63,7 +63,7 @@ if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest; then
 fi
 if starts Ec2PublishedConnectionNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
-    pull alpine/socat
+    pull alpine/socat:1.8.1.3
 fi
 # Ec2GuestShutdownDockerNightlyIntegrationTest launches ami-alpine and attaches a volume through the
 # volume helper (floci.services.ec2.volume-helper-image).

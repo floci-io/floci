@@ -369,7 +369,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
       volume-helper-image: alpine:3.21
       mock: true

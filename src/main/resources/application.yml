@@ -825,7 +825,7 @@ floci:
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:latest"
+      default-image: "floci/floci-duck:0.4.3"
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
@@ -881,7 +881,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: true
       volume-helper-image: alpine:3.21
       mock: false
@@ -1264,7 +1264,7 @@ floci:
     pipes:
       enabled: true
       kafka-rest-bridge:
-        default-image: "ghcr.io/aiven-open/karapace:latest"
+        default-image: "ghcr.io/aiven-open/karapace:6.2.4"
         host-port-base: 9500
         host-port-max: 9599
     configservice:
