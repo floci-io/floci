@@ -101,7 +101,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
     }
 
     @Test
-    void membershipThroughAnotherRoleCountsAndOtherRolesKeepPostgresqlsOwnCheck() throws Exception {
+    void membershipThroughAnotherRoleCountsWhileItMayExecuteTheFunctionAndOtherRolesKeepPostgresqlsOwnCheck() throws Exception {
         String id = uniqueId();
         try {
             int port = createInstance(id, "16");
@@ -142,6 +142,20 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
                 sql.execute("SET ROLE physical_replicator");
                 assertEquals("switcher_physical", row(sql, "SELECT slot_name FROM "
                         + "pg_create_physical_replication_slot('switcher_physical', false, true)"));
+            }
+
+            asSuperuser(id, "appdb", "REVOKE EXECUTE ON FUNCTION "
+                    + "pg_create_logical_replication_slot(name, name, boolean, boolean) FROM PUBLIC");
+            try (Connection connection = connect(port, "appdb", login("indirect", APP_PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                SQLException refusal = assertThrows(SQLException.class, () -> sql.execute(
+                        "SELECT pg_create_logical_replication_slot('revoked', 'pgoutput')"));
+                assertEquals("42501", refusal.getSQLState(), refusal.getMessage());
+                assertTrue(refusal.getMessage().startsWith(
+                        "ERROR: permission denied for function pg_create_logical_replication_slot"),
+                        refusal.getMessage());
+                refusedToUseSlots(sql,
+                        "SELECT floci_member_pg_create_logical_replication_slot('revoked', 'pgoutput')", "16");
             }
         } finally {
             deleteInstance(id);

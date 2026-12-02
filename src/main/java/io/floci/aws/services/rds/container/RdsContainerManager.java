@@ -1081,9 +1081,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * server's catalog has them. Where the current role is a superuser or has {@code REPLICATION}, it calls the
      * built-in with the caller's own privileges, so PostgreSQL decides as it would without it. Otherwise it calls a
      * {@code SECURITY DEFINER} function owned by the superuser that runs this, which lets a {@code session_user}
-     * that is no superuser and a member of {@code rds_replication} use a logical slot, and otherwise raises the
-     * error the built-in would. Creating, copying, dropping or advancing a physical slot is refused there. A
-     * renamed built-in called directly still runs PostgreSQL's own check against its caller.
+     * that is no superuser, is a member of {@code rds_replication} and may execute the function under its own name
+     * use a logical slot, and otherwise raises the error the built-in would. Creating, copying, dropping or
+     * advancing a physical slot is refused there. A renamed built-in called directly still runs PostgreSQL's own
+     * check against its caller.
      *
      * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
      * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
@@ -1108,11 +1109,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $native$
                         SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolreplication))
                     $native$;
-                    CREATE OR REPLACE FUNCTION floci_check_slot_permissions(physical boolean) RETURNS void
-                    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $check$
+                    CREATE OR REPLACE FUNCTION floci_check_slot_permissions(physical boolean, wrapper text)
+                    RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $check$
                     BEGIN
                         IF NOT physical AND EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND NOT rolsuper)
-                                AND pg_has_role(session_user, 'rds_replication', 'MEMBER') THEN
+                                AND pg_has_role(session_user, 'rds_replication', 'MEMBER')
+                                AND has_function_privilege(session_user, wrapper, 'EXECUTE') THEN
                             RETURN;
                         END IF;
                         IF current_setting('server_version_num')::int >= 160000 THEN
@@ -1128,7 +1130,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         SELECT p.proname, p.pronargs, p.provariadic, p.proisstrict,
                                pg_get_function_arguments(p.oid) AS signature,
                                pg_get_function_identity_arguments(p.oid) AS identity,
-                               pg_get_function_result(p.oid) AS result
+                               pg_get_function_result(p.oid) AS result,
+                               format('pg_catalog.%I(%s)', p.proname, oidvectortypes(p.proargtypes)) AS wrapper
                         FROM pg_proc p
                         WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12
                           AND p.proname = ANY (ARRAY['pg_create_physical_replication_slot',
@@ -1150,12 +1153,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                             ELSE 'false' END;
                         EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
                             builtin.proname, builtin.identity, 'floci_' || builtin.proname);
+                        -- PL/pgSQL rejects an input and an output parameter of the same name, as slot_name is.
                         EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s SECURITY DEFINER'
                                 || ' SET search_path = pg_catalog, pg_temp AS %L',
                             'floci_member_' || builtin.proname, builtin.signature, builtin.result,
                             CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
-                            format('SELECT floci_check_slot_permissions(%s); SELECT * FROM %I(%s)',
-                                physical, 'floci_' || builtin.proname, arguments));
+                            format('SELECT floci_check_slot_permissions(%s, %L); SELECT * FROM %I(%s)',
+                                physical, builtin.wrapper, 'floci_' || builtin.proname, arguments));
                         EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
                                 || ' SET search_path = pg_catalog, pg_temp AS %L',
                             builtin.proname, builtin.signature, builtin.result,
