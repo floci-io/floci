@@ -605,7 +605,7 @@ floci:
       enabled: true
       mock: false
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
       # bootstrap-hostname: unset by default, so GetBootstrapBrokers returns the broker's
@@ -679,7 +679,7 @@ floci:
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
       export-staging-bucket: floci-rds-export-staging  # Where snapshot exports stage rows and Parquet before writing to the export bucket
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000       # Max time a client has to complete the startup/auth handshake
       proxy-backend-connect-timeout-millis: 5000  # Max time to wait for the backend TCP connect
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
@@ -825,7 +825,7 @@ floci:
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:latest"
+      default-image: "floci/floci-duck:0.4.3"
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
@@ -881,7 +881,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: true
       volume-helper-image: alpine:3.21
       mock: false
@@ -997,7 +997,7 @@ floci:
       max-vcpus: 0             # optional k3s container CPU ceiling; 0 follows the node type
       # node-instance-type: t2.2xlarge # optional catalog type to size the k3s node from; the API keeps the node group's type
       provider: k3s
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.36.0-k3s1"
       # image-template: "myregistry.io/k3s:v%s" # optional custom image format template taking cluster version
       api-server-base-port: 6500
       api-server-max-port: 6599
@@ -1265,7 +1265,7 @@ floci:
     pipes:
       enabled: true
       kafka-rest-bridge:
-        default-image: "ghcr.io/aiven-open/karapace:latest"
+        default-image: "ghcr.io/aiven-open/karapace:6.2.4"
         host-port-base: 9500
         host-port-max: 9599
     configservice:

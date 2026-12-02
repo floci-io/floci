@@ -4269,7 +4269,7 @@ class EksClusterManagerTest {
             eks = Mockito.mock(EmulatorConfig.EksServiceConfig.class);
             when(config.services()).thenReturn(services);
             when(services.eks()).thenReturn(eks);
-            when(eks.defaultImage()).thenReturn("rancher/k3s:latest");
+            when(eks.defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
             when(eks.imageTemplate()).thenReturn(Optional.empty());
             when(eks.apiServerBasePort()).thenReturn(6500);
             when(eks.apiServerMaxPort()).thenReturn(6599);
@@ -4501,14 +4501,24 @@ class EksClusterManagerTest {
             Cluster cluster = new Cluster();
             cluster.setName("test-cluster");
             cluster.setVersion(null);
-            assertEquals("rancher/k3s:latest", manager.resolveClusterImage(cluster));
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.29");
             cluster.setExplicitVersion(false);
-            assertEquals("rancher/k3s:latest", manager.resolveClusterImage(cluster));
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setExplicitVersion(true);
             assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
+        }
+
+        @Test
+        void resolveClusterImageFallsBackToThePinnedK3sImageWhenNoDefaultIsConfigured() {
+            when(eks.defaultImage()).thenReturn(" ");
+            Cluster cluster = new Cluster();
+            cluster.setName("test-cluster");
+
+            assertEquals(EksClusterManager.DEFAULT_K3S_IMAGE, manager.resolveClusterImage(cluster));
+            assertTrue(EksClusterManager.SUPPORTED_K8S_VERSIONS.containsValue(EksClusterManager.DEFAULT_K3S_IMAGE));
         }
 
         @Test
@@ -4539,7 +4549,7 @@ class EksClusterManagerTest {
 
             Cluster reloadedUnversioned = mapper.readValue(jsonUnversioned, Cluster.class);
             assertFalse(reloadedUnversioned.isExplicitVersion());
-            assertEquals("rancher/k3s:latest", manager.resolveClusterImage(reloadedUnversioned));
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(reloadedUnversioned));
         }
 
         @Test

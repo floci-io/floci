@@ -227,6 +227,9 @@ public class EksClusterManager
     private static final String ENDPOINT_MODE_NETWORK = "network";
     public static final String DEFAULT_POD_CIDR = "10.42.0.0/16";
 
+    /** The k3s image a cluster without an explicit version runs when no default image is configured. */
+    static final String DEFAULT_K3S_IMAGE = "rancher/k3s:v1.36.0-k3s1";
+
     public static final Map<String, String> SUPPORTED_K8S_VERSIONS = Map.of(
             "1.28", "rancher/k3s:v1.28.15-k3s1",
             "1.29", "rancher/k3s:v1.29.14-k3s1",
@@ -2131,7 +2134,7 @@ public class EksClusterManager
         }
         return configuredDefault != null && !configuredDefault.isBlank()
                 ? configuredDefault
-                : "rancher/k3s:latest";
+                : DEFAULT_K3S_IMAGE;
     }
 
     /**

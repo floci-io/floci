@@ -356,15 +356,17 @@ jobs:
           if [ -z "$NEPTUNE_IMAGE" ]; then
             echo "::warning::Cannot read Neptune default-image from application.yml; skipping Neptune pre-pull"
           fi
+          MSK_IMAGE="$(bash .github/ci/service-image.sh msk default-image)"
+          EKS_IMAGE="$(bash .github/ci/service-image.sh eks default-image)"
           for image in \
             opensearchproject/opensearch:2.19.5 opensearchproject/opensearch:2.11.1 \
             mysql:8.0 postgres:16.3-alpine postgres:16-alpine postgres:15-alpine \
-            apache/flink:2.3 rabbitmq:3-management redpandadata/redpanda:latest \
+            apache/flink:2.3 rabbitmq:3-management "$MSK_IMAGE" \
             "$NEPTUNE_IMAGE" influxdb:2.7 valkey/valkey:8 \
-            rancher/k3s:latest rancher/k3s:v1.29.14-k3s1 registry:2 \
+            "$EKS_IMAGE" rancher/k3s:v1.29.14-k3s1 registry:2 \
             public.ecr.aws/lambda/python:3.12 public.ecr.aws/lambda/python:3.14 \
             public.ecr.aws/lambda/nodejs:20 public.ecr.aws/lambda/provided:al2023 \
-            floci/floci-duck:latest floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.0 \
+            floci/floci-duck:0.4.3 floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.0 \
             nginx:alpine nginx:latest alpine:3 alpine:latest busybox:stable busybox:latest; do
             [ -n "$image" ] || continue
             nohup bash -c '
