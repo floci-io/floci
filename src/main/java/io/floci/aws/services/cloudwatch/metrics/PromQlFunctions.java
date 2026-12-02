@@ -9,8 +9,9 @@ import java.util.Optional;
 
 /**
  * The PromQL functions Floci evaluates, with the argument and return types Prometheus 3.0 gives them
- * ({@code promql/parser/functions.go}): every function that is neither experimental, which Prometheus serves only
- * behind {@code --enable-feature=promql-experimental-functions}, nor one of native histograms.
+ * ({@code promql/parser/functions.go}): every function that is not experimental, which Prometheus serves only behind
+ * {@code --enable-feature=promql-experimental-functions}, and of the native histogram functions
+ * {@code histogram_count}, {@code histogram_sum} and {@code histogram_avg}.
  */
 final class PromQlFunctions {
 
@@ -25,8 +26,8 @@ final class PromQlFunctions {
 
     static {
         for (String name : List.of("abs", "absent", "acos", "acosh", "asin", "asinh", "atan", "atanh", "ceil", "cos",
-                "cosh", "deg", "exp", "floor", "ln", "log10", "log2", "rad", "sgn", "sin", "sinh", "sort", "sort_desc",
-                "sqrt", "tan", "tanh", "timestamp")) {
+                "cosh", "deg", "exp", "floor", "histogram_avg", "histogram_count", "histogram_sum", "ln", "log10",
+                "log2", "rad", "sgn", "sin", "sinh", "sort", "sort_desc", "sqrt", "tan", "tanh", "timestamp")) {
             add(name, List.of(Type.INSTANT_VECTOR), 0, false, Type.INSTANT_VECTOR);
         }
         for (String name : List.of("absent_over_time", "avg_over_time", "changes", "count_over_time", "delta",

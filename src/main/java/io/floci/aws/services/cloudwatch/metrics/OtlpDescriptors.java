@@ -57,6 +57,16 @@ final class OtlpDescriptors {
     static final FieldDescriptor HISTOGRAM_POINT_ATTRIBUTES;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_ATTRIBUTES;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_COUNT;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_SUM;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_SCALE;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_ZERO_COUNT;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_POSITIVE;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_NEGATIVE;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_FLAGS;
+    static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_OFFSET;
+    static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_COUNTS;
+    static final FieldDescriptor EXP_HISTOGRAM_TEMPORALITY;
     static final FieldDescriptor SUMMARY_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor SUMMARY_POINT_ATTRIBUTES;
 
@@ -159,6 +169,18 @@ final class OtlpDescriptors {
             HISTOGRAM_POINT_ATTRIBUTES = histPointDesc.findFieldByName("attributes");
             EXP_HISTOGRAM_POINT_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("time_unix_nano");
             EXP_HISTOGRAM_POINT_ATTRIBUTES = expHistPointDesc.findFieldByName("attributes");
+            EXP_HISTOGRAM_POINT_COUNT = expHistPointDesc.findFieldByName("count");
+            EXP_HISTOGRAM_POINT_SUM = expHistPointDesc.findFieldByName("sum");
+            EXP_HISTOGRAM_POINT_SCALE = expHistPointDesc.findFieldByName("scale");
+            EXP_HISTOGRAM_POINT_ZERO_COUNT = expHistPointDesc.findFieldByName("zero_count");
+            EXP_HISTOGRAM_POINT_POSITIVE = expHistPointDesc.findFieldByName("positive");
+            EXP_HISTOGRAM_POINT_NEGATIVE = expHistPointDesc.findFieldByName("negative");
+            EXP_HISTOGRAM_POINT_FLAGS = expHistPointDesc.findFieldByName("flags");
+            Descriptor expHistBucketsDesc = expHistPointDesc.findNestedTypeByName("Buckets");
+            EXP_HISTOGRAM_BUCKETS_OFFSET = expHistBucketsDesc.findFieldByName("offset");
+            EXP_HISTOGRAM_BUCKETS_COUNTS = expHistBucketsDesc.findFieldByName("bucket_counts");
+            EXP_HISTOGRAM_TEMPORALITY = metricsFile.findMessageTypeByName("ExponentialHistogram")
+                    .findFieldByName("aggregation_temporality");
             SUMMARY_POINT_TIME_UNIX_NANO = summaryPointDesc.findFieldByName("time_unix_nano");
             SUMMARY_POINT_ATTRIBUTES = summaryPointDesc.findFieldByName("attributes");
 

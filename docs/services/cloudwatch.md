@@ -622,7 +622,8 @@ stored batch. Every answer uses the Prometheus JSON envelope, `{"status":"succes
 `QueryMetrics` evaluates its `query` at `time`, the current time when the request gives none, and
 answers its `resultType` (`vector`, `scalar`, `string`, or `matrix` for a range selector or subquery)
 and `result`, each sample's time in seconds with three decimals as the guide's sample response writes
-it (`[1780000000.000, "42"]`), and its value as Prometheus writes one. Each series selector of the
+it (`[1780000000.000, "42"]`), and its value as Prometheus writes one, with an exponent below 1e-6
+and from 1e21 on (`1e-07`). Each series selector of the
 query has to match the metric name exactly ("Selecting series only by labels, without a metric name,
 is not supported").
 
@@ -644,8 +645,9 @@ samples in its range, left-open, and a subquery without a step steps every minut
 `group_left` and `group_right`), the aggregations (`sum`, `avg`, `min`, `max`, `count`, `group`,
 `stddev`, `stdvar`, `topk`, `bottomk`, `quantile`, `count_values`), the `offset` and `@` modifiers, and
 every function Prometheus 3.0 has that is neither experimental nor of native histograms are served,
-each dropping the metric name where Prometheus does. Histogram functions, and the experimental
-functions and aggregations Prometheus serves only behind
+each dropping the metric name where Prometheus does, and of the native histogram functions
+`histogram_count`, `histogram_sum` and `histogram_avg`. The other histogram functions, and the
+experimental functions and aggregations Prometheus serves only behind
 `--enable-feature=promql-experimental-functions`, are refused as unknown.
 
 A series carries the labels the user guide's "PromQL querying" page gives an OTLP data point:
@@ -657,9 +659,30 @@ attribute as `@datapoint.<attribute>` and the metric name as `@datapoint.@name`.
 empty value is no label. A data point attribute whose key starts with `@` or `__` is not kept, as
 it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
 the OpenTelemetry Collector renders one: `true` or `false`, a decimal integer, a double as
-JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON. Only gauge and
-sum data points become series so far; histograms, exponential histograms and summaries are not
-queryable yet, and a data point flagged as having no recorded value carries no sample.
+JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON. Gauge and sum
+data points become float samples, and exponential histogram data points histogram samples; explicit
+bucket histograms and summaries are not queryable yet, and a data point flagged as having no recorded
+value carries no sample.
+
+An exponential histogram becomes a native histogram as Prometheus's OTLP translator converts one: a
+scale above 8 is lowered to 8, merging the buckets it joins, a scale below -4 carries no sample, as
+does a data point whose buckets lie past the indexes a native histogram has, and the zero bucket's
+threshold is Prometheus's `1e-128`, a bucket wholly within it counted in the zero bucket. Its series is labelled `__type__="histogram"`
+and `__temporality__` `cumulative` or `delta`, the labels the guide's "Querying histogram metrics"
+reads; float series carry neither. `__type__` is dropped with the metric name, as Prometheus drops
+it. A histogram sample comes back under `histogram` (`value` for a float), and a range's under
+`histograms` beside its floats' `values`, as Prometheus writes them: `{"count": ..., "sum": ...,
+"buckets": [[rule, lower, upper, count], ...]}`, the buckets with a count lowest first. As
+Prometheus's documentation says, a function that does not mention native histograms ignores histogram
+samples: `count`, `group`, `count_values`, `count_over_time`, `present_over_time`, `last_over_time`,
+`timestamp`, `label_replace` and `label_join` take them, `histogram_count`, `histogram_sum` and
+`histogram_avg` read them, and `min`, `max`, `stddev`, `stdvar`, `quantile`, `topk` and `bottomk` skip
+them with Prometheus's informational annotation (`PromQL info: ignored histogram in min aggregation
+(1:5)`) in the response's `infos`, as do the float-only range functions for a range holding both
+kinds. Histogram arithmetic, `sum` and `avg` of histograms, `rate` and the other functions over a
+histogram's range, and `histogram_quantile` come in a later part; until then they leave histogram
+samples out. Where Prometheus 3.0 has no behavior for histograms that the guide describes, such as
+the `ignored histogram` annotation, Floci follows Prometheus's latest release, 3.16.
 
 Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
 to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is
@@ -703,7 +726,11 @@ keeps two five-minute windows, not the day between them. What a request holds is
   of the subquery step they are computed in, the subquery then counting the samples and label sets it
   keeps;
 - the signatures a vector matching or set operator keeps while it runs, and the copy of the values
-  `quantile_over_time` sorts while it sorts it.
+  `quantile_over_time` sorts while it sorts it;
+- a stored histogram as about 32 bytes a bucket while it is converted, which happens only once a
+  query keeps it, and its buckets as 8 bytes each after, each histogram counted once in a result
+  however many samples share it; the text `count_values` labels a histogram with, before it is
+  written; and each informational annotation kept.
 
 A range's samples are given back once the function reading them has reduced them. Once a query is
 evaluated it gives back all it holds but its result, which counts until its response has been

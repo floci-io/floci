@@ -5,6 +5,9 @@ import io.floci.aws.testing.StorageFactories;
 import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest;
 import io.opentelemetry.proto.common.v1.AnyValue;
 import io.opentelemetry.proto.common.v1.KeyValue;
+import io.opentelemetry.proto.metrics.v1.AggregationTemporality;
+import io.opentelemetry.proto.metrics.v1.ExponentialHistogram;
+import io.opentelemetry.proto.metrics.v1.ExponentialHistogramDataPoint;
 import io.opentelemetry.proto.metrics.v1.Gauge;
 import io.opentelemetry.proto.metrics.v1.Metric;
 import io.opentelemetry.proto.metrics.v1.NumberDataPoint;
@@ -26,6 +29,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -547,6 +551,144 @@ class PromQlEngineTest {
     }
 
     @Test
+    void aHistogramIsSelectedReadByTheHistogramFunctionsAndIgnoredByTheOthers() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
+        PromQlValue.Sample selected = ((PromQlValue.Vector) queries.instant("{\"latency\"}", t, null).value())
+                .samples().getFirst();
+        assertEquals("histogram", selected.labels().get("__type__"));
+        assertEquals("cumulative", selected.labels().get("__temporality__"));
+        assertEquals("{count:4, sum:6, (1,2]:1, (2,4]:3}", selected.histogram().toString());
+
+        // The histogram functions drop the name and __type__, and keep __temporality__.
+        assertEquals(Map.of("{__temporality__=cumulative}", 4.0), vector("histogram_count({\"latency\"})", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 6.0), vector("histogram_sum({\"latency\"})", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.5), vector("histogram_avg({\"latency\"})", t));
+        assertEquals(Map.of(), vector("histogram_count({\"requests\"})", t));
+        // A function that does not mention native histograms ignores them; counting counts them.
+        assertEquals(Map.of(), vector("abs({\"latency\"})", t));
+        assertEquals(Map.of("{}", 1.0), vector("count({\"latency\"})", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.0), vector("count without () ({\"latency\"})", t));
+        assertEquals(Map.of("{v={count:4, sum:6, (1,2]:1, (2,4]:3}}", 1.0),
+                vector("count_values(\"v\", {\"latency\"})", t));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.0), vector("count_over_time({\"latency\"}[5m])", t));
+        assertEquals("{count:4, sum:6, (1,2]:1, (2,4]:3}", ((PromQlValue.Vector) queries.instant(
+                "last_over_time({\"latency\"}[5m])", t, null).value()).samples().getFirst().histogram().toString());
+        PromQlValue.Sample relabelled = ((PromQlValue.Vector) queries.instant(
+                "label_replace({\"latency\"}, \"a\", \"b\", \"\", \"\")", t, null).value()).samples().getFirst();
+        assertEquals("b", relabelled.labels().get("a"));
+        assertEquals(4, relabelled.histogram().count());
+    }
+
+    @Test
+    void anAggregationThatIgnoresAHistogramSaysSoWhereTheQueryNamesIt() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
+        PromQlQueries.Result min = queries.instant("min({\"latency\"})", t, null);
+        assertEquals(List.of(), ((PromQlValue.Vector) min.value()).samples());
+        // About the aggregated expression for min, about the aggregation for topk, as Prometheus places them.
+        assertEquals(List.of("PromQL info: ignored histogram in min aggregation (1:5)"), min.infos());
+        assertEquals(List.of("PromQL info: ignored histogram in topk aggregation (1:1)"),
+                queries.instant("topk(1, {\"latency\"})", t, null).infos());
+        assertEquals(List.of(), queries.instant("count({\"latency\"})", t, null).infos());
+    }
+
+    @Test
+    void aHistogramSubqueryGivesBackItsSamplesOnceReduced() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries few = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), 300, 0, new AtomicLong()));
+        // 31 steps each reduce a subquery of 61 histogram samples: together past 300, one at a time within it.
+        assertEquals(31, ((PromQlValue.Matrix) few.range("count_over_time({\"latency\"}[1m:1s])", t, t + 30_000,
+                1_000, null).value()).series().getFirst().size());
+    }
+
+    @Test
+    void aStoredHistogramIsConvertedOnlyOnceKeptAndCountedAsItIs() {
+        long t = T0 + 60_000;
+        long[] counts = new long[100_000];
+        Arrays.fill(counts, 1);
+        metrics.ingest(REGION, request(exponential("wide", t, counts)).toByteArray());
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        AtomicLong pool = new AtomicLong();
+        PromQlScan.Limits small = new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 1_000_000, pool);
+        // Converting 100,000 bucket counts takes about 3.2 MB, past a 1 MB budget.
+        assertEquals(422, assertThrows(PromQlException.class,
+                () -> queries(small).instant("{\"wide\"}", t, null)).status());
+        // Other queries and discovery read past it without converting it.
+        try (PromQlQueries.Result result = queries(small).instant("{\"requests\", job=\"a\"}", t, null)) {
+            assertEquals(1, ((PromQlValue.Vector) result.value()).samples().size());
+        }
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        context.setRegion(REGION);
+        assertTrue(new PromQlDiscovery(metrics, context, small).labels(List.of(), null, null, null).data()
+                .contains("__type__"));
+        assertEquals(0, pool.get());
+    }
+
+    @Test
+    void countValuesCountsAHistogramsTextBeforeWritingIt() {
+        long t = T0 + 60_000;
+        long[] counts = new long[2_000];
+        Arrays.fill(counts, 1);
+        metrics.ingest(REGION, request(exponential("wide", t, counts)).toByteArray());
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        PromQlQueries small = queries(new PromQlScan.Limits(guide.maxSeriesPerWindow(), guide.maxSamplesPerWindow(),
+                guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(), 250_000, new AtomicLong()));
+        assertEquals(1, ((PromQlValue.Vector) small.instant("count({\"wide\"})", t, null).value()).samples().size());
+        // Its text, about 160,000 characters, takes about 320 kB.
+        assertThrows(PromQlException.class, () -> small.instant("count_values(\"v\", {\"wide\"})", t, null));
+    }
+
+    @Test
+    void aResultCountsAHistogramItsStepsShareOnce() {
+        PromQlHistogram histogram = PromQlHistogram.fromOtlpExponential(0, 0, 3, 1, 0, new long[] {1, 2}, 0,
+                new long[0]);
+        long[] millis = new long[100];
+        PromQlHistogram[] shared = new PromQlHistogram[100];
+        Arrays.fill(shared, histogram);
+        PromQlValue.Series series = new PromQlValue.Series(new TreeMap<>(), new long[0], new double[0], millis,
+                shared);
+        assertEquals(PromQlScan.SERIES_BYTES + PromQlScan.labelBytes(new TreeMap<>()) + 100 * PromQlScan.SAMPLE_BYTES
+                + histogram.bytes(), PromQlScan.bytes(new PromQlValue.Matrix(List.of(series))));
+    }
+
+    @Test
+    void anInfoKeptIsCountedAgainstTheQuerysBudget() {
+        PromQlScan.Limits guide = PromQlScan.Limits.GUIDE;
+        AtomicLong pool = new AtomicLong();
+        PromQlAnnotations annotations = PromQlAnnotations.none();
+        try (PromQlScan scan = new PromQlScan(new PromQlScan.Limits(guide.maxSeriesPerWindow(),
+                guide.maxSamplesPerWindow(), guide.executionTimeout(), guide.nanoTime(), guide.maxSamplesInMemory(),
+                10_000, pool))) {
+            annotations.chargeTo(scan);
+            annotations.info("x".repeat(1_000), null);
+            annotations.info("x".repeat(1_000), null);
+            assertEquals(PromQlScan.ENTRY_BYTES + 2_000, pool.get());
+            assertThrows(PromQlException.class, () -> {
+                for (int i = 0; i < 10; i++) {
+                    annotations.info(i + "x".repeat(1_000), null);
+                }
+            });
+        }
+        assertEquals(0, pool.get());
+    }
+
+    @Test
+    void aRangeQueryKeepsHistogramSamplesApartFromFloats() {
+        long t = T0 + 60_000;
+        metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
+        PromQlValue.Series series = queriesRange("{\"latency\"}", t, t + 30_000, STEP).getFirst();
+        assertEquals(0, series.size());
+        assertEquals(3, series.histograms().length);
+        assertArrayEquals(new long[] {t, t + 15_000, t + 30_000}, series.histogramMillis());
+    }
+
+    @Test
     void labelFunctionsCheckTheirLabelNamesAsPrometheusDoes() {
         long t = T0 + 60_000;
         PromQlException replace = assertThrows(PromQlException.class, () -> queries.instant(
@@ -623,6 +765,24 @@ class PromQlEngineTest {
     private static ExportMetricsServiceRequest request(Metric... metrics) {
         return ExportMetricsServiceRequest.newBuilder().addResourceMetrics(ResourceMetrics.newBuilder()
                 .addScopeMetrics(ScopeMetrics.newBuilder().addAllMetrics(List.of(metrics)))).build();
+    }
+
+    /** An exponential histogram of one cumulative data point: 4 observations summing to 6, 3 of them in (2, 4]. */
+    private static Metric exponential(String name, long millis) {
+        return exponential(name, millis, new long[] {1, 3});
+    }
+
+    private static Metric exponential(String name, long millis, long[] counts) {
+        ExponentialHistogramDataPoint.Buckets.Builder buckets = ExponentialHistogramDataPoint.Buckets.newBuilder();
+        long count = 0;
+        for (long bucket : counts) {
+            buckets.addBucketCounts(bucket);
+            count += bucket;
+        }
+        return Metric.newBuilder().setName(name).setExponentialHistogram(ExponentialHistogram.newBuilder()
+                .setAggregationTemporality(AggregationTemporality.AGGREGATION_TEMPORALITY_CUMULATIVE)
+                .addDataPoints(ExponentialHistogramDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L)
+                        .setScale(0).setCount(count).setSum(6).setPositive(buckets))).build();
     }
 
     private static Metric gauge(String name, List<NumberDataPoint> points) {

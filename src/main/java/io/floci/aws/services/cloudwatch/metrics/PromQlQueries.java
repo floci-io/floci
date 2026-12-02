@@ -32,11 +32,11 @@ public class PromQlQueries {
     private final PromQlScan.Limits limits;
 
     /**
-     * A query's result at its evaluation time, the warnings its envelope carries, and the memory charge of what it
-     * holds, kept until the response holding it has been written ({@link #close}).
+     * A query's result at its evaluation time, the warnings and informational annotations its envelope carries, and
+     * the memory charge of what it holds, kept until the response holding it has been written ({@link #close}).
      */
-    record Result(PromQlValue value, long millis, List<String> warnings, PromQlScan.Charge charge)
-            implements AutoCloseable {
+    record Result(PromQlValue value, long millis, List<String> warnings, List<String> infos,
+                  PromQlScan.Charge charge) implements AutoCloseable {
 
         @Override
         public void close() {
@@ -62,11 +62,14 @@ public class PromQlQueries {
     Result instant(String query, long millis, Integer limit) {
         // The selectors' regular expressions and label_replace's share the request's one budget.
         PromQlRegex.Budget regexes = new PromQlRegex.Budget();
-        PromQlExpr expr = parse(query, regexes, false);
+        PromQlParser.Parsed parsed = parse(query, regexes, false);
+        PromQlExpr expr = parsed.expr();
+        PromQlAnnotations annotations = parsed.annotations();
         try (PromQlScan scan = new PromQlScan(limits, regexes)) {
+            annotations.chargeTo(scan);
             PromQlData data = load(scan, PromQlEngine.reads(expr, millis, millis, millis, millis));
-            PromQlValue value = new PromQlEngine(data, scan, millis, millis).eval(expr, millis);
-            return capped(value, millis, limit == null ? MAX_SERIES : limit, scan);
+            PromQlValue value = new PromQlEngine(data, scan, millis, millis, annotations).eval(expr, millis);
+            return capped(value, millis, limit == null ? MAX_SERIES : limit, scan, annotations);
         }
     }
 
@@ -78,13 +81,16 @@ public class PromQlQueries {
      */
     Result range(String query, long start, long end, long step, Integer limit) {
         PromQlRegex.Budget regexes = new PromQlRegex.Budget();
-        PromQlExpr expr = parse(query, regexes, true);
+        PromQlParser.Parsed parsed = parse(query, regexes, true);
+        PromQlExpr expr = parsed.expr();
+        PromQlAnnotations annotations = parsed.annotations();
         try (PromQlScan scan = new PromQlScan(limits, regexes)) {
+            annotations.chargeTo(scan);
             PromQlData data = load(scan, PromQlEngine.reads(expr, start, end, start, end));
-            List<Series> series = new ArrayList<>(new PromQlEngine(data, scan, start, end).steps(expr, start, end,
-                    step));
+            List<Series> series = new ArrayList<>(new PromQlEngine(data, scan, start, end, annotations).steps(expr,
+                    start, end, step));
             series.sort(Comparator.comparing(Series::labels, PromQlSeries.ORDER));
-            return capped(new Matrix(series), end, limit == null ? MAX_SERIES : limit, scan);
+            return capped(new Matrix(series), end, limit == null ? MAX_SERIES : limit, scan, annotations);
         }
     }
 
@@ -95,20 +101,22 @@ public class PromQlQueries {
 
     /** A query's expression, refused unless each of its series selectors names a metric. */
     static PromQlExpr parse(String query) {
-        return parse(query, new PromQlRegex.Budget(), false);
+        return parse(query, new PromQlRegex.Budget(), false).expr();
     }
 
     /**
      * A query's expression, a {@code range} query's of a scalar or an instant vector. What Prometheus refuses in it is
      * refused as Prometheus's API refuses it, as an invalid {@code query} parameter.
      */
-    private static PromQlExpr parse(String query, PromQlRegex.Budget regexes, boolean range) {
+    private static PromQlParser.Parsed parse(String query, PromQlRegex.Budget regexes, boolean range) {
+        PromQlParser.Parsed parsed;
         PromQlExpr expr;
         try {
             if (query == null || query.isBlank()) {
                 throw PromQlException.badData("1:1: parse error: no expression found in input");
             }
-            expr = PromQlParser.parse(query, regexes);
+            parsed = PromQlParser.parsed(query, regexes);
+            expr = parsed.expr();
             PromQlExpr.Type type = expr.type();
             if (range && type != PromQlExpr.Type.SCALAR && type != PromQlExpr.Type.INSTANT_VECTOR) {
                 throw PromQlException.badData("invalid expression type " + PromQlParameters.quote(type.text())
@@ -123,14 +131,15 @@ public class PromQlQueries {
                         + "labels, without a metric name, is not supported");
             }
         }
-        return expr;
+        return parsed;
     }
 
     /**
      * The result of a value, cut to {@code cap} series, a copy of those kept so the others can go, and its charge,
      * given out before the scan is closed.
      */
-    private static Result capped(PromQlValue value, long millis, int cap, PromQlScan scan) {
+    private static Result capped(PromQlValue value, long millis, int cap, PromQlScan scan,
+                                 PromQlAnnotations annotations) {
         String warning = "result truncated to the maximum of " + cap
                 + " series; refine the query or use the limit parameter";
         PromQlValue kept = switch (value) {
@@ -141,6 +150,6 @@ public class PromQlQueries {
             default -> value;
         };
         List<String> warnings = kept == value ? List.of() : List.of(warning);
-        return new Result(kept, millis, warnings, scan.keep(PromQlScan.bytes(kept)));
+        return new Result(kept, millis, warnings, annotations.infos(), scan.keep(PromQlScan.bytes(kept)));
     }
 }

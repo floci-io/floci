@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -68,6 +69,16 @@ final class PromQlParser {
     private int depth;
 
     private final PromQlRegex.Budget regexes;
+    /** Where each expression starts in the text, which an annotation about it names. */
+    private final Map<PromQlExpr, Integer> starts = new IdentityHashMap<>();
+
+    /** A query parsed, with the text it was parsed from and where each of its expressions starts. */
+    record Parsed(PromQlExpr expr, String text, Map<PromQlExpr, Integer> starts) {
+
+        PromQlAnnotations annotations() {
+            return new PromQlAnnotations(text, starts);
+        }
+    }
 
     private PromQlParser(String text, PromQlRegex.Budget regexes) {
         this.text = text;
@@ -81,12 +92,23 @@ final class PromQlParser {
 
     /** A query, its selectors' regular expressions compiled within the request's {@code regexes}. */
     static PromQlExpr parse(String text, PromQlRegex.Budget regexes) {
+        return parsed(text, regexes).expr();
+    }
+
+    /** A query and where each of its expressions starts. */
+    static Parsed parsed(String text, PromQlRegex.Budget regexes) {
         PromQlParser parser = new PromQlParser(text, regexes);
         PromQlExpr expr = parser.expression(0);
         parser.skipSpace();
         if (!parser.atEnd()) {
             throw parser.error("unexpected " + parser.describeNext());
         }
+        return new Parsed(expr, text, parser.starts);
+    }
+
+    /** {@code expr}, recorded as starting at {@code start} unless a place is recorded for it already. */
+    private PromQlExpr started(int start, PromQlExpr expr) {
+        starts.putIfAbsent(expr, start);
         return expr;
     }
 
@@ -138,6 +160,8 @@ final class PromQlParser {
     private PromQlExpr binaryExpression(int minPrecedence) {
         int chained = 0;
         try {
+            skipSpace();
+            int lhsStart = position;
             PromQlExpr lhs = unary();
             while (true) {
                 skipSpace();
@@ -155,7 +179,7 @@ final class PromQlParser {
                 if (++depth > MAX_DEPTH) {
                     throw errorAt(start, "the expression is nested more than " + MAX_DEPTH + " levels deep");
                 }
-                lhs = operation(op, lhs, precedence, start);
+                lhs = started(lhsStart, operation(op, lhs, precedence, start));
             }
         } finally {
             depth -= chained;
@@ -179,6 +203,7 @@ final class PromQlParser {
 
     private PromQlExpr unary() {
         skipSpace();
+        int unaryStart = position;
         if (!atEnd() && (peek() == '-' || peek() == '+')) {
             boolean negate = peek() == '-';
             int start = position;
@@ -190,11 +215,11 @@ final class PromQlParser {
                         + operand.type().text());
             }
             if (operand instanceof NumberLiteral number) {
-                return new NumberLiteral(negate ? -number.value() : number.value());
+                return started(unaryStart, new NumberLiteral(negate ? -number.value() : number.value()));
             }
-            return new Unary(negate, operand);
+            return started(unaryStart, new Unary(negate, operand));
         }
-        return postfix(primary());
+        return started(unaryStart, postfix(primary()));
     }
 
     private PromQlExpr primary() {

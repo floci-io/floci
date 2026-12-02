@@ -40,25 +40,35 @@ final class PromQlData {
                 from = Math.min(from, read.from());
                 to = Math.max(to, read.to());
             }
-            scan.run(requests, account, region, selectors, from, to, (set, fingerprint, first, millis, value) -> {
-                long[] times = first ? windows(scan, reads, set) : windows.get(fingerprint);
-                if (first) {
-                    windows.put(fingerprint, times);
-                }
-                if (!covers(times, millis)) {
-                    return;
-                }
-                PromQlPoints points = samples.get(fingerprint);
-                if (points == null) {
-                    labels.put(fingerprint, set);
-                    points = new PromQlPoints();
-                    samples.put(fingerprint, points);
-                    scan.hold(0, PromQlScan.SERIES_BYTES);
-                    scan.labels(set);
-                }
-                points.add(millis, value);
-                scan.gather();
-            });
+            scan.run(requests, account, region, selectors, from, to,
+                    (set, fingerprint, first, millis, value, histogram) -> {
+                        long[] times = first ? windows(scan, reads, set) : windows.get(fingerprint);
+                        if (first) {
+                            windows.put(fingerprint, times);
+                        }
+                        if (!covers(times, millis)) {
+                            return;
+                        }
+                        // A stored histogram is converted only once the query keeps it.
+                        PromQlHistogram converted = histogram == null ? null : scan.convert(histogram);
+                        if (histogram != null && converted == null) {
+                            return;
+                        }
+                        PromQlPoints points = samples.get(fingerprint);
+                        if (points == null) {
+                            labels.put(fingerprint, set);
+                            points = new PromQlPoints();
+                            samples.put(fingerprint, points);
+                            scan.hold(0, PromQlScan.SERIES_BYTES);
+                            scan.labels(set);
+                        }
+                        points.add(millis, value, converted);
+                        scan.gather();
+                        if (converted != null) {
+                            // A histogram's buckets beside its sample, held as the query's own.
+                            scan.hold(0, converted.bytes());
+                        }
+                    });
         }
         List<Series> loaded = new ArrayList<>(labels.size());
         labels.forEach((fingerprint, set) -> {

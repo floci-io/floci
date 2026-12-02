@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 
@@ -22,6 +23,12 @@ final class PromQlAggregations {
 
     private PromQlAggregations() {
     }
+
+    /** The aggregations that count a histogram sample as they count a float one. */
+    private static final Set<String> COUNTING = Set.of("count", "group", "count_values");
+    /** The aggregations that ignore a histogram sample with an informational annotation, as Prometheus does. */
+    private static final Set<String> IGNORING_HISTOGRAMS =
+            Set.of("min", "max", "stddev", "stdvar", "quantile", "topk", "bottomk");
 
     static List<Sample> aggregate(PromQlEngine engine, Aggregate aggregate, long t) {
         List<Sample> samples = engine.vector(aggregate.expr(), t).samples();
@@ -39,11 +46,26 @@ final class PromQlAggregations {
         Map<SortedMap<String, String>, List<Sample>> groups = new LinkedHashMap<>();
         for (Sample sample : samples) {
             engine.scan().work();
+            if (sample.histogram() != null && !COUNTING.contains(op)) {
+                if (IGNORING_HISTOGRAMS.contains(op)) {
+                    // As Prometheus notes it: about the aggregated expression, or for topk and bottomk about the
+                    // aggregation.
+                    engine.annotations().info("ignored histogram in " + op + " aggregation",
+                            "topk".equals(op) || "bottomk".equals(op) ? aggregate : aggregate.expr());
+                }
+                continue;
+            }
             SortedMap<String, String> labels = sample.labels();
             if (valueLabel != null) {
-                // The value's label is set before grouping, as Prometheus sets it: without drops it, by keeps it.
+                // The value's label is set before grouping, as Prometheus sets it: without drops it, by keeps it. A
+                // histogram's value is its text, as Prometheus writes a histogram.
                 labels = new TreeMap<>(labels);
-                labels.put(valueLabel, PromQlCalls.format(sample.value()));
+                if (sample.histogram() != null) {
+                    // The text is counted at its length before it is built, as label_replace counts what it writes.
+                    engine.scan().write(PromQlScan.ENTRY_BYTES + 2L * sample.histogram().textLength());
+                }
+                labels.put(valueLabel, sample.histogram() != null ? sample.histogram().toString()
+                        : PromQlCalls.format(sample.value()));
             }
             SortedMap<String, String> key = groupLabels(labels, aggregate, valueLabel);
             groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(sample);
@@ -65,7 +87,9 @@ final class PromQlAggregations {
         SortedMap<String, String> key = new TreeMap<>();
         if (aggregate.without()) {
             key.putAll(labels);
+            // Without the metric name and __type__, as Prometheus removes both.
             key.remove(PromQlSeries.NAME);
+            key.remove(PromQlSeries.TYPE);
             aggregate.grouping().forEach(key::remove);
         } else {
             for (String label : aggregate.grouping()) {

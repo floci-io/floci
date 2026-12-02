@@ -57,15 +57,26 @@ final class PromQlEngine {
     /** The samples each range a selector or subquery built holds, until {@link #release}. */
     private final Map<List<Series>, Long> held = new IdentityHashMap<>();
 
+    private final PromQlAnnotations annotations;
+
     PromQlEngine(PromQlData data, PromQlScan scan, long queryStart, long queryEnd) {
+        this(data, scan, queryStart, queryEnd, PromQlAnnotations.none());
+    }
+
+    PromQlEngine(PromQlData data, PromQlScan scan, long queryStart, long queryEnd, PromQlAnnotations annotations) {
         this.data = data;
         this.scan = scan;
         this.queryStart = queryStart;
         this.queryEnd = queryEnd;
+        this.annotations = annotations;
     }
 
     PromQlScan scan() {
         return scan;
+    }
+
+    PromQlAnnotations annotations() {
+        return annotations;
     }
 
     PromQlValue eval(PromQlExpr expr, long t) {
@@ -123,10 +134,16 @@ final class PromQlEngine {
         List<Sample> samples = new ArrayList<>();
         for (Series series : data.select(vector.selector(), scan::work)) {
             int last = PromQlData.after(series.millis(), at) - 1;
+            int lastHistogram = PromQlData.after(series.histogramMillis(), at) - 1;
+            long floatTime = last >= 0 ? series.millis()[last] : Long.MIN_VALUE;
+            long histogramTime = lastHistogram >= 0 ? series.histogramMillis()[lastHistogram] : Long.MIN_VALUE;
             // "Time series are only returned if their most recent sample is less than the lookback period ago":
-            // left-open in Prometheus 3, a sample exactly the lookback period old is stale.
-            if (last >= 0 && series.millis()[last] > at - LOOKBACK_MILLIS) {
-                samples.add(new Sample(series.labels(), series.millis()[last], series.values()[last]));
+            // left-open in Prometheus 3, a sample exactly the lookback period old is stale. The latest sample is a
+            // float or a histogram, whichever is later.
+            if (histogramTime > floatTime && histogramTime > at - LOOKBACK_MILLIS) {
+                samples.add(new Sample(series.labels(), histogramTime, 0, series.histograms()[lastHistogram]));
+            } else if (last >= 0 && floatTime > at - LOOKBACK_MILLIS) {
+                samples.add(new Sample(series.labels(), floatTime, series.values()[last]));
             }
         }
         return samples;
@@ -144,11 +161,17 @@ final class PromQlEngine {
         for (Series series : data.select(matrix.vector().selector(), scan::work)) {
             int from = PromQlData.after(series.millis(), start);
             int to = PromQlData.after(series.millis(), end);
-            if (from < to) {
-                scan.hold(to - from, 0);
-                samples += to - from;
+            int histogramFrom = PromQlData.after(series.histogramMillis(), start);
+            int histogramTo = PromQlData.after(series.histogramMillis(), end);
+            int count = (to - from) + (histogramTo - histogramFrom);
+            if (count > 0) {
+                // A range shares its histograms with the loaded series, so only its sample arrays are its own.
+                scan.hold(count, 0);
+                samples += count;
                 result.add(new Series(series.labels(), Arrays.copyOfRange(series.millis(), from, to),
-                        Arrays.copyOfRange(series.values(), from, to)));
+                        Arrays.copyOfRange(series.values(), from, to),
+                        Arrays.copyOfRange(series.histogramMillis(), histogramFrom, histogramTo),
+                        Arrays.copyOfRange(series.histograms(), histogramFrom, histogramTo)));
             }
         }
         held.put(result, samples);
@@ -181,7 +204,8 @@ final class PromQlEngine {
         List<Series> result = steps(subquery.expr(), first, end, step);
         long samples = 0;
         for (Series series : result) {
-            samples += series.size();
+            // Histogram samples too, which the steps gathered as they did floats.
+            samples += series.samples();
         }
         held.put(result, samples);
         return result;
@@ -216,7 +240,7 @@ final class PromQlEngine {
                     series = new PromQlPoints();
                     points.put(sample.labels(), series);
                 }
-                series.add(time, sample.value());
+                series.add(time, sample.value(), sample.histogram());
             }
             if (time > Long.MAX_VALUE - step) {
                 break;
@@ -242,7 +266,10 @@ final class PromQlEngine {
         }
         List<Sample> negated = new ArrayList<>();
         for (Sample sample : ((Vector) operand).samples()) {
-            negated.add(new Sample(withoutName(sample.labels()), sample.millis(), -sample.value()));
+            if (sample.histogram() == null) {
+                // A histogram sample takes no part in arithmetic here.
+                negated.add(new Sample(withoutName(sample.labels()), sample.millis(), -sample.value()));
+            }
         }
         return new Vector(unique(negated));
     }
@@ -313,6 +340,10 @@ final class PromQlEngine {
         List<Sample> result = new ArrayList<>();
         for (Sample sample : vector.samples()) {
             scan.work();
+            if (sample.histogram() != null) {
+                // A histogram sample takes no part in arithmetic or comparisons here.
+                continue;
+            }
             double left = swap ? scalar : sample.value();
             double right = swap ? sample.value() : scalar;
             Double value = apply(op, left, right);
@@ -372,7 +403,8 @@ final class PromQlEngine {
             scan.work();
             SortedMap<String, String> signature = signature(sample.labels(), matching);
             Sample other = ones.get(signature);
-            if (other == null) {
+            if (other == null || sample.histogram() != null || other.histogram() != null) {
+                // A histogram sample takes no part in arithmetic or comparisons here.
                 continue;
             }
             double left = oneToMany ? other.value() : sample.value();
@@ -415,6 +447,7 @@ final class PromQlEngine {
         SortedMap<String, String> labels = new TreeMap<>(many);
         if (dropsName(op)) {
             labels.remove(PromQlSeries.NAME);
+            labels.remove(PromQlSeries.TYPE);
         }
         if (matching.card() == Matching.Card.ONE_TO_ONE) {
             if (matching.on()) {
@@ -519,12 +552,17 @@ final class PromQlEngine {
 
     // ---------------------------------------------------------------------------------------------- helpers
 
+    /**
+     * {@code labels} without the metric name, and without {@code __type__}, which Prometheus drops with the name as
+     * one of the labels describing the metric.
+     */
     static SortedMap<String, String> withoutName(SortedMap<String, String> labels) {
-        if (!labels.containsKey(PromQlSeries.NAME)) {
+        if (!labels.containsKey(PromQlSeries.NAME) && !labels.containsKey(PromQlSeries.TYPE)) {
             return labels;
         }
         SortedMap<String, String> without = new TreeMap<>(labels);
         without.remove(PromQlSeries.NAME);
+        without.remove(PromQlSeries.TYPE);
         return without;
     }
 

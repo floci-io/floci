@@ -47,7 +47,8 @@ final class PromQlCalls {
             case "time" -> new Scalar(t / 1000.0);
             case "pi" -> new Scalar(Math.PI);
             case "scalar" -> {
-                List<Sample> samples = engine.vector(args.getFirst(), t).samples();
+                // Of the float samples only, as Prometheus reads them.
+                List<Sample> samples = floats(engine.vector(args.getFirst(), t).samples());
                 yield new Scalar(samples.size() == 1 ? samples.getFirst().value() : Double.NaN);
             }
             case "vector" -> new Vector(List.of(new Sample(new TreeMap<>(), t, engine.scalar(args.getFirst(), t))));
@@ -55,14 +56,16 @@ final class PromQlCalls {
                     t));
             case "absent_over_time" -> new Vector(reduced(engine, args.getFirst(), t,
                     range -> absent(range.isEmpty(), args.getFirst(), t)));
-            case "sort", "sort_desc" -> new Vector(sort(engine.vector(args.getFirst(), t).samples(),
+            case "sort", "sort_desc" -> new Vector(sort(floats(engine.vector(args.getFirst(), t).samples()),
                     "sort_desc".equals(name)));
             case "label_replace" -> new Vector(labelReplace(engine, args, t));
             case "label_join" -> new Vector(labelJoin(engine, args, t));
             // A selector's samples keep their own time, which timestamp() gives; anything else is of the evaluation
             // time, as Prometheus evaluates it.
-            case "timestamp" -> new Vector(map(engine.vector(args.getFirst(), t).samples(), t,
+            case "timestamp" -> new Vector(mapAll(engine.vector(args.getFirst(), t).samples(), t,
                     sample -> (args.getFirst() instanceof VectorSelector ? sample.millis() : t) / 1000.0));
+            case "histogram_count", "histogram_sum", "histogram_avg" ->
+                    new Vector(histogramValues(engine.vector(args.getFirst(), t).samples(), t, name));
             case "clamp" -> {
                 double min = engine.scalar(args.get(1), t);
                 double max = engine.scalar(args.get(2), t);
@@ -91,12 +94,12 @@ final class PromQlCalls {
             case "rate", "increase", "delta" -> new Vector(extrapolated(engine, args.getFirst(), t, name));
             case "quantile_over_time" -> {
                 double q = engine.scalar(args.getFirst(), t);
-                yield new Vector(overTime(engine, args.get(1), t,
+                yield new Vector(overTime(engine, args.get(1), t, 1, true,
                         series -> quantileOfCopy(engine, q, series.values())));
             }
             case "predict_linear" -> {
                 double seconds = engine.scalar(args.get(1), t);
-                yield new Vector(overTime(engine, args.getFirst(), t, 2, series -> {
+                yield new Vector(overTime(engine, args.getFirst(), t, 2, true, series -> {
                     double[] fit = regression(series, t);
                     return fit[1] + fit[0] * seconds;
                 }));
@@ -230,11 +233,50 @@ final class PromQlCalls {
         return x < 0 ? -result : result;
     }
 
-    /** Each sample's new value, at the evaluation time, without its metric name. */
+    /**
+     * Each float sample's new value, at the evaluation time, without its metric name: a function that does not
+     * mention native histograms ignores histogram samples, as Prometheus's documentation says.
+     */
     private static List<Sample> map(List<Sample> samples, long t, ToDoubleFunction<Sample> value) {
+        return mapAll(floats(samples), t, value);
+    }
+
+    /** Each sample's new value, histogram samples' too, at the evaluation time, without its metric name. */
+    private static List<Sample> mapAll(List<Sample> samples, long t, ToDoubleFunction<Sample> value) {
         List<Sample> result = new ArrayList<>(samples.size());
         for (Sample sample : samples) {
             result.add(new Sample(PromQlEngine.withoutName(sample.labels()), t, value.applyAsDouble(sample)));
+        }
+        return PromQlEngine.unique(result);
+    }
+
+    /** The float samples of a vector, its histogram samples left out. */
+    static List<Sample> floats(List<Sample> samples) {
+        List<Sample> floats = new ArrayList<>(samples.size());
+        for (Sample sample : samples) {
+            if (sample.histogram() == null) {
+                floats.add(sample);
+            }
+        }
+        return floats;
+    }
+
+    /**
+     * {@code histogram_count}, {@code histogram_sum} and {@code histogram_avg}: a histogram sample's count of
+     * observations, their sum, or their mean, without its metric name; float samples are ignored.
+     */
+    private static List<Sample> histogramValues(List<Sample> samples, long t, String name) {
+        List<Sample> result = new ArrayList<>();
+        for (Sample sample : samples) {
+            PromQlHistogram histogram = sample.histogram();
+            if (histogram != null) {
+                double value = switch (name) {
+                    case "histogram_count" -> histogram.count();
+                    case "histogram_sum" -> histogram.sum();
+                    default -> histogram.sum() / histogram.count();
+                };
+                result.add(new Sample(PromQlEngine.withoutName(sample.labels()), t, value));
+            }
         }
         return PromQlEngine.unique(result);
     }
@@ -334,8 +376,7 @@ final class PromQlCalls {
             // The expansion is charged at its length before it is built.
             write(engine, destination, expandInto(matcher, replacement, null));
             String expanded = expand(matcher, replacement);
-            result.add(new Sample(relabelled(sample.labels(), destination, expanded), sample.millis(),
-                    sample.value()));
+            result.add(sample.withLabels(relabelled(sample.labels(), destination, expanded)));
         }
         return PromQlEngine.unique(result);
     }
@@ -465,8 +506,7 @@ final class PromQlCalls {
             // The joined value is charged at its length before it is built.
             write(engine, destination, length);
             String joined = String.join(separator, values);
-            result.add(new Sample(relabelled(sample.labels(), destination, joined), sample.millis(),
-                    sample.value()));
+            result.add(sample.withLabels(relabelled(sample.labels(), destination, joined)));
         }
         return PromQlEngine.unique(result);
     }
@@ -510,20 +550,20 @@ final class PromQlCalls {
         return switch (name) {
             case "avg_over_time" -> overTime(engine, arg, t, series -> PromQlAggregations.mean(series.values()));
             case "sum_over_time" -> overTime(engine, arg, t, series -> PromQlAggregations.sum(series.values()));
-            case "count_over_time" -> overTime(engine, arg, t, series -> series.size());
-            case "min_over_time" -> overTime(engine, arg, t,
+            case "count_over_time" -> allOverTime(engine, arg, t, series -> series.samples());
+            case "min_over_time" -> overTime(engine, arg, t, 1, true,
                     series -> PromQlAggregations.extreme(series.values(), false));
-            case "max_over_time" -> overTime(engine, arg, t,
+            case "max_over_time" -> overTime(engine, arg, t, 1, true,
                     series -> PromQlAggregations.extreme(series.values(), true));
-            case "stddev_over_time" -> overTime(engine, arg, t,
+            case "stddev_over_time" -> overTime(engine, arg, t, 1, true,
                     series -> Math.sqrt(PromQlAggregations.variance(series.values())));
-            case "stdvar_over_time" -> overTime(engine, arg, t,
+            case "stdvar_over_time" -> overTime(engine, arg, t, 1, true,
                     series -> PromQlAggregations.variance(series.values()));
-            case "present_over_time" -> overTime(engine, arg, t, series -> 1);
+            case "present_over_time" -> allOverTime(engine, arg, t, series -> 1);
             case "last_over_time" -> reduced(engine, arg, t, range -> {
                 List<Sample> result = new ArrayList<>();
                 for (Series series : range) {
-                    result.add(new Sample(series.labels(), t, series.values()[series.size() - 1]));
+                    result.add(last(series, t));
                 }
                 return result;
             });
@@ -558,30 +598,70 @@ final class PromQlCalls {
                 long interval = series.millis()[last] - series.millis()[last - 1];
                 return interval == 0 ? Double.NaN : difference / (interval / 1000.0);
             });
-            case "deriv" -> overTime(engine, arg, t, 2, series -> regression(series, series.millis()[0])[0]);
+            case "deriv" -> overTime(engine, arg, t, 2, true, series -> regression(series, series.millis()[0])[0]);
             default -> throw new IllegalStateException("not a function: " + name);
         };
     }
 
     private static List<Sample> overTime(PromQlEngine engine, PromQlExpr arg, long t,
                                          ToDoubleFunction<Series> reduce) {
-        return overTime(engine, arg, t, 1, reduce);
+        return overTime(engine, arg, t, 1, false, reduce);
     }
 
-    /** Each series with at least {@code least} samples reduced to a value, without its metric name. */
     private static List<Sample> overTime(PromQlEngine engine, PromQlExpr arg, long t, int least,
+                                         ToDoubleFunction<Series> reduce) {
+        return overTime(engine, arg, t, least, false, reduce);
+    }
+
+    /**
+     * Each series with at least {@code least} float samples reduced to a value, without its metric name; its
+     * histogram samples are ignored, and with {@code notesMixed} a series of both kinds gets Prometheus's note that
+     * they were, about the range.
+     */
+    private static List<Sample> overTime(PromQlEngine engine, PromQlExpr arg, long t, int least, boolean notesMixed,
                                          ToDoubleFunction<Series> reduce) {
         return reduced(engine, arg, t, range -> {
             List<Sample> result = new ArrayList<>();
             for (Series series : range) {
                 engine.scan().work();
                 if (series.size() >= least) {
+                    if (notesMixed && series.histograms().length > 0) {
+                        engine.annotations().info("ignored histograms in a range containing both floats and "
+                                + "histograms for metric name " + PromQlParameters.quote(metricName(series)), arg);
+                    }
                     result.add(new Sample(PromQlEngine.withoutName(series.labels()), t,
                             reduce.applyAsDouble(series)));
                 }
             }
             return PromQlEngine.unique(result);
         });
+    }
+
+    /** Each series reduced to a value of all its samples, floats and histograms, without its metric name. */
+    private static List<Sample> allOverTime(PromQlEngine engine, PromQlExpr arg, long t,
+                                            ToDoubleFunction<Series> reduce) {
+        return reduced(engine, arg, t, range -> {
+            List<Sample> result = new ArrayList<>();
+            for (Series series : range) {
+                engine.scan().work();
+                result.add(new Sample(PromQlEngine.withoutName(series.labels()), t, reduce.applyAsDouble(series)));
+            }
+            return PromQlEngine.unique(result);
+        });
+    }
+
+    /** A series' latest sample in its range, a float or a histogram, as {@code last_over_time} takes it. */
+    private static Sample last(Series series, long t) {
+        int floats = series.size();
+        int histograms = series.histograms().length;
+        if (histograms == 0 || floats > 0 && series.histogramMillis()[histograms - 1] < series.millis()[floats - 1]) {
+            return new Sample(series.labels(), t, series.values()[floats - 1]);
+        }
+        return new Sample(series.labels(), t, 0, series.histograms()[histograms - 1]);
+    }
+
+    private static String metricName(Series series) {
+        return series.labels().getOrDefault(PromQlSeries.NAME, "");
     }
 
     /**
@@ -680,6 +760,29 @@ final class PromQlCalls {
      * that reads back as it, never in exponent notation; {@code NaN}, {@code +Inf} and {@code -Inf} as Prometheus
      * spells them.
      */
+    /**
+     * A value as Prometheus's API writes one ({@code jsonutil.MarshalFloat}): as {@link #format} does, but with an
+     * exponent, as Go's {@code 'e'} format writes one, below 1e-6 and from 1e21 on.
+     */
+    static String formatJson(double value) {
+        double magnitude = Math.abs(value);
+        if (magnitude != 0 && Double.isFinite(value) && (magnitude < 1e-6 || magnitude >= 1e21)) {
+            return exponential(value);
+        }
+        return format(value);
+    }
+
+    /** A finite, non-zero double in Go's shortest {@code 'e'} format: {@code 1.5e-07}, {@code 1e+21}. */
+    static String exponential(double value) {
+        BigDecimal decimal = new BigDecimal(Double.toString(Math.abs(value))).stripTrailingZeros();
+        String digits = decimal.unscaledValue().toString();
+        int exponent = digits.length() - decimal.scale() - 1;
+        String mantissa = digits.length() == 1 ? digits : digits.charAt(0) + "." + digits.substring(1);
+        String power = String.valueOf(Math.abs(exponent));
+        return (value < 0 ? "-" : "") + mantissa + "e" + (exponent < 0 ? "-" : "+") + (power.length() < 2 ? "0" : "")
+                + power;
+    }
+
     static String format(double value) {
         if (Double.isNaN(value)) {
             return "NaN";
