@@ -73,7 +73,7 @@ public class ContainerLifecycleManager {
     /**
      * Label carrying a fresh id per {@code create()} invocation, used to tell this call's own
      * replayed create apart from a genuinely concurrent caller's, see
-     * {@link #createWithConflictRecovery}.
+     * {@link #createWithRecovery}.
      */
     static final String CREATE_ATTEMPT_LABEL = "floci_create_attempt_id";
 
@@ -449,7 +449,7 @@ public class ContainerLifecycleManager {
         // A fresh id per create() call, not per spec: two calls can carry identical image, name,
         // and labels (a second, genuinely concurrent caller racing on the same fixed name), and
         // matchesSpec must be able to tell that apart from a replay of THIS call's own create
-        // hitting a lost-response conflict, see createWithConflictRecovery.
+        // hitting a lost-response conflict, see createWithRecovery.
         String createAttemptId = UUID.randomUUID().toString();
         Map<String, String> labels = mergedLabels(spec.labels());
         labels.put(CREATE_ATTEMPT_LABEL, createAttemptId);
@@ -461,7 +461,7 @@ public class ContainerLifecycleManager {
         }
         String containerId;
         try {
-            containerId = createWithConflictRecovery(createCmd, spec, createAttemptId);
+            containerId = createWithRecovery(createCmd, spec, createAttemptId);
             DockerContainerServices.record(containerId, spec.name(), labels);
         } catch (DockerException e) {
             if (ContainerRejectedException.isRejection(e)) {
@@ -491,35 +491,19 @@ public class ContainerLifecycleManager {
     }
 
     /**
-     * Executes the create, recovering the container when a replay of it lost the race with its own
-     * earlier attempt.
+     * Docker may have accepted a named create even when the response is lost. The transport
+     * can surface the I/O failure directly or replay the request and receive a name conflict.
+     * In either case, look up the name and adopt only the container with this call's attempt label.
      *
-     * <p>{@link RetryingDockerHttpClient} replays {@code POST /containers/create}, it has a
-     * {@code bodyBytes} body, no hijacked input, and no {@code /exec} in its path, so it is
-     * replayable by that decorator's rules. That replay is what makes this recovery necessary: a
-     * create is not idempotent, so if the daemon accepts a named create but the response is lost to
-     * a transient socket drop, the replay hits a 409 name conflict instead of the transient error
-     * the retry exists to absorb. {@code DockerRetry} correctly classifies that 409 as
-     * non-transient and rethrows it immediately, so without this it surfaces as a spurious build
-     * failure, and leaks the container the first attempt actually created, untracked.
-     *
-     * <p>Docker can reserve the name before the original create becomes visible to list or inspect.
-     * Successful empty lookups may be retried for one additional configured Docker API timeout,
-     * using monotonic elapsed time. Each lookup retains the transport's own timeout and retries;
-     * this budget bounds polling, not an already running lookup.
-     *
-     * <p>Recovery only fires for a named spec, and only adopts a candidate whose labels and
-     * this exact call's {@link #CREATE_ATTEMPT_LABEL} all match. Image and spec labels alone cannot tell
-     * this call's own lost-response replay apart from a second, genuinely concurrent
-     * {@code create()} racing on the same fixed name/image/labels, which would otherwise be adopted
-     * as if it were this invocation's container.
+     * <p>The container may take time to appear in the list. Poll for up to one configured Docker
+     * API timeout using monotonic elapsed time. Each lookup retains its own transport timeout.
      */
-    private String createWithConflictRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
-                                              String createAttemptId) {
+    private String createWithRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
+                                      String createAttemptId) {
         try {
             return createCmd.exec().getId();
-        } catch (ConflictException e) {
-            if (spec.name() == null) {
+        } catch (RuntimeException e) {
+            if (spec.name() == null || !mayHaveCreatedContainer(e)) {
                 throw e;
             }
             long started = nanoTime.getAsLong();
@@ -542,9 +526,8 @@ public class ContainerLifecycleManager {
                 }
                 if (existing.isPresent()) {
                     if (matchesSpec(existing.get(), spec, createAttemptId)) {
-                        LOG.infov("Create for {0} hit a name conflict; an earlier attempt''s response "
-                                + "was lost but the container exists, adopting {1}",
-                                spec.name(), existing.get().getId());
+                        LOG.infov("Recovered container {0} after losing the create response for {1}",
+                                existing.get().getId(), spec.name());
                         return existing.get().getId();
                     }
                     break;
@@ -554,7 +537,7 @@ public class ContainerLifecycleManager {
                     break;
                 }
                 if (attempt == 0) {
-                    LOG.infov("Reconciling reserved name {0} while its container creation finishes", spec.name());
+                    LOG.infov("Waiting for container {0} after losing its create response", spec.name());
                 }
                 attempt++;
                 long delay = TimeUnit.MILLISECONDS.toNanos(DockerRetry.backoffDelay(
@@ -569,6 +552,13 @@ public class ContainerLifecycleManager {
             }
             throw e;
         }
+    }
+
+    private static boolean mayHaveCreatedContainer(RuntimeException failure) {
+        if (failure instanceof DockerException response && response.getHttpStatus() > 0) {
+            return response instanceof ConflictException;
+        }
+        return DockerRetry.isTransientIo(failure);
     }
 
     /**

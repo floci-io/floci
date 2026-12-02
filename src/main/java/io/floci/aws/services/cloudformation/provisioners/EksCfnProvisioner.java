@@ -264,12 +264,35 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshotConfig(snapshot, current, configRequest);
                 }, () -> {
                     if (configRequest != null) {
-                        eksService.updateClusterConfig(live.getName(), configRequest);
+                        applyConfig(live.getName(), configRequest);
                     }
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
                     }
                 });
+    }
+
+    /**
+     * Sends the request, with a list change apart from an endpoint change: UpdateClusterConfig takes one type of
+     * VPC update per request.
+     */
+    private void applyConfig(String name, UpdateClusterConfigRequest request) {
+        ResourcesVpcConfig vpc = request.resourcesVpcConfig();
+        if (vpc == null || vpc.getEndpointPublicAccess() == null
+                || (vpc.getSubnetIds() == null && vpc.getSecurityGroupIds() == null)) {
+            eksService.updateClusterConfig(name, request);
+            return;
+        }
+        ResourcesVpcConfig lists = new ResourcesVpcConfig();
+        lists.setSubnetIds(vpc.getSubnetIds());
+        lists.setSecurityGroupIds(vpc.getSecurityGroupIds());
+        ResourcesVpcConfig endpoint = vpc.copy();
+        endpoint.setSubnetIds(null);
+        endpoint.setSecurityGroupIds(null);
+        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(endpoint, request.logging(),
+                request.accessConfig(), request.upgradePolicy(), request.clientRequestToken(), request.computeConfig(),
+                request.storageConfig(), request.kubernetesNetworkConfig(), request.deletionProtection()));
+        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(lists, null, null, null, null));
     }
 
     /**
@@ -370,9 +393,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * cluster, or null when none does. A member the template dropped is read as its AWS default: public access
      * on, private access off, every address allowed, no log type exported and extended support; floci applies that
      * default itself.
-     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. The subnet and security
-     * group lists go along as the template has them, a dropped list counting as an empty one, so the service
-     * refuses one that differs from the live cluster's.
+     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. A subnet or security
+     * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
+     * one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
     private UpdateClusterConfigRequest configRequest(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                      Cluster live) {
@@ -394,15 +417,20 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     : desired.getSecurityGroupIds() == null ? List.of() : desired.getSecurityGroupIds();
             boolean listsDiffer = desired != null && (differs(subnets, current.getSubnetIds())
                     || differs(securityGroups, current.getSecurityGroupIds()));
-            if (listsDiffer || publicAccess != Boolean.TRUE.equals(current.getEndpointPublicAccess())
+            boolean endpointDiffers = publicAccess != Boolean.TRUE.equals(current.getEndpointPublicAccess())
                     || privateAccess != Boolean.TRUE.equals(current.getEndpointPrivateAccess())
-                    || differs(cidrs, current.getPublicAccessCidrs())) {
+                    || differs(cidrs, current.getPublicAccessCidrs());
+            if (listsDiffer || endpointDiffers) {
                 vpc = new ResourcesVpcConfig();
-                vpc.setEndpointPublicAccess(publicAccess);
-                vpc.setEndpointPrivateAccess(privateAccess);
-                vpc.setPublicAccessCidrs(cidrs);
-                vpc.setSubnetIds(subnets);
-                vpc.setSecurityGroupIds(securityGroups);
+                // UpdateClusterConfig records a list it is named as its own update and refuses it beside an
+                // endpoint member, so each is named only when it changed; applyConfig sends both kinds apart.
+                if (endpointDiffers) {
+                    vpc.setEndpointPublicAccess(publicAccess);
+                    vpc.setEndpointPrivateAccess(privateAccess);
+                    vpc.setPublicAccessCidrs(cidrs);
+                }
+                vpc.setSubnetIds(differs(subnets, current.getSubnetIds()) ? subnets : null);
+                vpc.setSecurityGroupIds(differs(securityGroups, current.getSecurityGroupIds()) ? securityGroups : null);
             }
         }
         if (changed(changes, "Logging")) {
@@ -521,10 +549,19 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         }
         ResourcesVpcConfig vpc = live.getResourcesVpcConfig();
         if (request.resourcesVpcConfig() != null && vpc != null) {
-            snapshot.set("endpoint", MAPPER.valueToTree(vpc));
+            ObjectNode endpoint = MAPPER.valueToTree(vpc);
+            // The lists go back only when this update names them, as the other families do.
+            if (request.resourcesVpcConfig().getSubnetIds() == null) {
+                endpoint.remove("subnetIds");
+            }
+            if (request.resourcesVpcConfig().getSecurityGroupIds() == null) {
+                endpoint.remove("securityGroupIds");
+            }
+            snapshot.set("endpoint", endpoint);
         }
-        if (request.logging() != null && live.getLogging() != null) {
-            snapshot.set("logging", MAPPER.valueToTree(live.getLogging()));
+        // A cluster that never set logging reports the default, which is what a rollback puts back.
+        if (request.logging() != null) {
+            snapshot.set("logging", MAPPER.valueToTree(EksService.withReportedDefaults(live).getLogging()));
         }
         if (request.accessConfig() != null && live.getAccessConfig() != null
                 && live.getAccessConfig().authenticationMode() != null) {

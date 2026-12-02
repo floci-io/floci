@@ -31,7 +31,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Checks that the manager implements {@link ContainerTeardown} and stops tracked containers on
- * reset, nuke, and shutdown after their in-flight requests complete. Containers are seeded into
+ * reset and shutdown after their in-flight requests complete. Containers are seeded into
  * the pool by reflection, so these tests need no Docker daemon.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -42,7 +42,7 @@ class PypiserverSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
+    void implementsContainerTeardownSoStateResetCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 

@@ -182,6 +182,35 @@ class SsmServiceTest {
     }
 
     @Test
+    void putParameterOverwriteWithoutATypeKeepsTheStoredType() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/app/hosts", "a,b", "StringList", null, false, region);
+        ssmService.putParameter("/app/hosts", "a,b,c", null, null, true, region);
+        Parameter param = ssmService.getParameter("/app/hosts", region);
+
+        assertEquals("StringList", param.getType());
+        assertEquals("a,b,c", param.getValue());
+        assertEquals(2, param.getVersion());
+    }
+
+    @Test
+    void putParameterOverwriteWithATypeReplacesTheStoredType() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/app/hosts", "a,b", "StringList", null, false, region);
+        ssmService.putParameter("/app/hosts", "a", "String", null, true, region);
+
+        assertEquals("String", ssmService.getParameter("/app/hosts", region).getType());
+    }
+
+    @Test
+    void putParameterCreateWithoutATypeStoresAString() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/app/new", "v1", null, null, false, region);
+
+        assertEquals("String", ssmService.getParameter("/app/new", region).getType());
+    }
+
+    @Test
     void getParameterNotFound() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.getParameter("/nonexistent", "eu-west-1"));

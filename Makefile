@@ -652,6 +652,7 @@ DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 IAM_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-condition-keys.json \
+	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-tag-on-create.json \
 	tools/aws/regen_iam_condition_keys.py tools/aws/test_regen_iam_condition_keys.py \
 	tools/aws/fetch_iam_account_property_namespaces.py tools/aws/sources/iam-account-property-namespaces.json \
 	tools/aws/test_fetch_iam_account_property_namespaces.py \

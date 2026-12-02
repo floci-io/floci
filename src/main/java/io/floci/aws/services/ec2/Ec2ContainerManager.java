@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
@@ -91,8 +92,12 @@ public class Ec2ContainerManager {
     // Inside containers, systemd's generators read PID 1's arguments instead of /proc/cmdline,
     // so these arguments apply runtime unit masks when container=docker is set.
     // https://github.com/systemd/systemd/blob/v252/src/basic/proc-cmdline.c#L17-L36
-    private static final List<String> SYSTEMD_INIT_COMMAND = List.of(
-            "/sbin/init",
+    // On an instance, systemd makes every mount shared at boot; in a container it doesn't, and the /run tmpfs stays
+    // private, so a pod asking for mount propagation from under it (istio-cni's /var/run/netns, a CSI node plugin)
+    // fails on a node whose own kubelet runs there. `mount --make-rshared /` runs first, as it does on an EKS cluster's
+    // node, and init then takes over PID 1 with its arguments. POSIX sh, as in every image systemd runs in.
+    static final List<String> SYSTEMD_INIT_COMMAND = List.of(
+            "sh", "-c", SharedMounts.thenExec("/sbin/init", "mount propagation from the guest may not work"), "init",
             "systemd.mask=getty@.service",
             "systemd.mask=autovt@.service",
             "systemd.mask=console-getty.service",

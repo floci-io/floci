@@ -28,10 +28,13 @@ import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -82,6 +85,43 @@ class EventBridgeV2SubscriberIntegrationTest {
             events.deleteEventBus(request -> request.eventBusArn(bus));
             assertThrows(ResourceNotFoundException.class, () -> events.putEvents(request -> request.eventBusArn(bus)
                     .entries(entry -> entry.source("com.shop").detailType("Order Placed"))));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void aMissingFunctionIsDeadLetteredToTheOnFailureQueue() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-dead-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String bus = events.createEventBus(request -> request.name("v2-missing-" + suffix)).eventBusArn();
+            String function = "arn:aws:lambda:us-east-1:000000000000:function:missing-" + suffix;
+            String subscriber = events.createSubscriber(request -> request.name("missing").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(function).roleArn(ROLE))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+
+            List<Message> messages = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> sqs.receiveMessage(request -> request.queueUrl(queueUrl).waitTimeSeconds(0)
+                            .messageAttributeNames("All")).messages(), found -> !found.isEmpty());
+            assertEquals(1, messages.size(), messages.toString());
+            JsonNode body = MAPPER.readTree(messages.getFirst().body());
+            assertEquals("RESOURCE_NOT_FOUND", body.path("errorCode").asText(), body.toString());
+            assertEquals("MaximumRetryAttempts", body.path("exhaustedRetryCondition").asText(), body.toString());
+            assertTrue(body.path("retryAttempts").isNumber(), body.toString());
+            assertEquals(0, body.path("retryAttempts").asInt(), body.toString());
+            assertEquals(subscriber, body.path("subscriberArn").asText(), body.toString());
+            assertEquals(function, body.path("targetArn").asText(), body.toString());
+            assertFalse(body.at("/failedMessages/0/targetRequestId").asText().isEmpty(), body.toString());
+            assertEquals("RESOURCE_NOT_FOUND",
+                    messages.getFirst().messageAttributes().get("ERROR_CODE").stringValue());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
             sqs.deleteQueue(request -> request.queueUrl(queueUrl));
         }
     }
@@ -283,6 +323,51 @@ class EventBridgeV2SubscriberIntegrationTest {
                     + "failed to satisfy constraint: Member must satisfy enum value set: [REQUEST_RESPONSE, EVENT]",
                     refused(events, bus, function,
                             invoke -> invoke.lambdaParameters(lambda -> lambda.invocationType("Event"))));
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    @Test
+    void aDeadLetterQueueOfAnotherAccountIsRefusedWithTheMeasuredMessage() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-dlq-refused-" + suffix)).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                    request -> request.name("refused").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke
+                                    .targetArn("arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix)
+                                    .roleArn(ROLE))
+                            .onFailureConfiguration(failure -> failure
+                                    .arn("arn:aws:sqs:us-east-1:123456789012:dead"))));
+            assertEquals(400, e.statusCode());
+            assertEquals("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                    + "'000000000000'", e.awsErrorDetails().errorMessage());
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    @Test
+    void aDeadLetterArnWithASlashedQueueNameIsRefusedWithTheModelPattern() {
+        String suffix = suffix();
+        String slashed = "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim";
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-dlq-slashed-" + suffix)).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                    request -> request.name("refused").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke
+                                    .targetArn("arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix)
+                                    .roleArn(ROLE))
+                            .onFailureConfiguration(failure -> failure.arn(slashed))));
+            assertEquals(400, e.statusCode());
+            assertEquals("1 validation error detected: Value '" + slashed + "' at 'onFailureConfiguration.arn' "
+                    + "failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                    + "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:"
+                    + "([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*",
+                    e.awsErrorDetails().errorMessage());
 
             events.deleteEventBus(request -> request.eventBusArn(bus));
         }

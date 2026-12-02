@@ -778,6 +778,42 @@ class EventBridgeTestEventPatternIntegrationTest {
     }
 
     @Test
+    void anythingButWildcardMatchesATopLevelStepFunctionsExecution() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[\\"aws.states\\"],\\"detail\\":{\\"executionArn\\":[{\\"anything-but\\":{\\"wildcard\\":\\"*:execution:*/*\\"}}]}}",
+                    "Event": "{\\"source\\":\\"aws.states\\",\\"detail-type\\":\\"Step Functions Execution Status Change\\",\\"detail\\":{\\"status\\":\\"SUCCEEDED\\",\\"executionArn\\":\\"arn:aws:states:us-east-1:000000000000:execution:main-probe:abc\\"}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(true));
+    }
+
+    @Test
+    void anythingButWildcardExcludesADistributedMapChildExecution() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[\\"aws.states\\"],\\"detail\\":{\\"executionArn\\":[{\\"anything-but\\":{\\"wildcard\\":\\"*:execution:*/*\\"}}]}}",
+                    "Event": "{\\"source\\":\\"aws.states\\",\\"detail-type\\":\\"Step Functions Execution Status Change\\",\\"detail\\":{\\"status\\":\\"SUCCEEDED\\",\\"executionArn\\":\\"arn:aws:states:us-east-1:000000000000:execution:main-probe/mapRun1:abc\\"}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(false));
+    }
+
+    @Test
     void wildcardMatchesAnS3ObjectKey() {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)

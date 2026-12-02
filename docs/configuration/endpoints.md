@@ -10,7 +10,6 @@ Every path below is also served under `/_localstack`, the LocalStack-compatible 
 | `GET /_floci/info` | 200 JSON: the emulator manifest of the [Console Contract](../ui/console-contract.md#the-manifest) |
 | `GET /_floci/init` | 200 JSON: the state of the [initialization hooks](initialization-hooks.md) |
 | `POST /_floci/state/reset` | 200 `{"status":"OK"}` after clearing every service's state |
-| `POST /_floci/state/nuke` | the same as `state/reset` |
 | `GET /_floci/tls-cert` | 200 `application/x-pem-file`: the certificate to trust for HTTPS; 404 JSON when TLS is off |
 | `GET /_floci/ca.pem` | 200 `text/plain`: the same PEM, served whether or not TLS is on |
 | any other path under `/_floci` | 404 JSON `{"error":"NotFound","path":"<path>"}` |

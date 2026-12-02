@@ -200,6 +200,10 @@ subsequent unqualified `GetFunction` responses.
 `GetFunctionRecursionConfig` reads it back, `Terminate` until one is put. The setting is
 function-wide: it is read from `$LATEST` whichever version or alias is invoked.
 
+CloudFormation applies `AWS::Lambda::Function.RecursiveLoop` on creation and updates the same
+function when the value changes. In Floci, removing the property restores `Terminate`. If neither
+template declares it, a stack update preserves the setting from `PutFunctionRecursionConfig`.
+
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
 function that continues itself through a destination runs on until it stops invoking itself.

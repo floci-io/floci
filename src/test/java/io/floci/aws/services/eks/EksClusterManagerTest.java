@@ -4269,7 +4269,7 @@ class EksClusterManagerTest {
             eks = Mockito.mock(EmulatorConfig.EksServiceConfig.class);
             when(config.services()).thenReturn(services);
             when(services.eks()).thenReturn(eks);
-            when(eks.defaultImage()).thenReturn("rancher/k3s:latest");
+            when(eks.defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
             when(eks.imageTemplate()).thenReturn(Optional.empty());
             when(eks.apiServerBasePort()).thenReturn(6500);
             when(eks.apiServerMaxPort()).thenReturn(6599);
@@ -4501,14 +4501,24 @@ class EksClusterManagerTest {
             Cluster cluster = new Cluster();
             cluster.setName("test-cluster");
             cluster.setVersion(null);
-            assertEquals("rancher/k3s:latest", manager.resolveClusterImage(cluster));
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setVersion("1.29");
             cluster.setExplicitVersion(false);
-            assertEquals("rancher/k3s:latest", manager.resolveClusterImage(cluster));
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(cluster));
 
             cluster.setExplicitVersion(true);
             assertEquals("rancher/k3s:v1.29.14-k3s1", manager.resolveClusterImage(cluster));
+        }
+
+        @Test
+        void resolveClusterImageFallsBackToThePinnedK3sImageWhenNoDefaultIsConfigured() {
+            when(eks.defaultImage()).thenReturn(" ");
+            Cluster cluster = new Cluster();
+            cluster.setName("test-cluster");
+
+            assertEquals(EksClusterManager.DEFAULT_K3S_IMAGE, manager.resolveClusterImage(cluster));
+            assertTrue(EksClusterManager.SUPPORTED_K8S_VERSIONS.containsValue(EksClusterManager.DEFAULT_K3S_IMAGE));
         }
 
         @Test
@@ -4539,7 +4549,7 @@ class EksClusterManagerTest {
 
             Cluster reloadedUnversioned = mapper.readValue(jsonUnversioned, Cluster.class);
             assertFalse(reloadedUnversioned.isExplicitVersion());
-            assertEquals("rancher/k3s:latest", manager.resolveClusterImage(reloadedUnversioned));
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(reloadedUnversioned));
         }
 
         @Test
@@ -6438,6 +6448,26 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aRestartReservesTheNodeAddressInTheSubnetItWasLeasedFromAfterTheSubnetListChanged() {
+            when(lifecycleManager.findByName("floci-eks-moved")).thenReturn(Optional.empty());
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-moved");
+            when(lifecycleManager.startCreated(eq("cid-moved"), any()))
+                    .thenReturn(new ContainerInfo("cid-moved", Map.of()));
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25"))
+                    .thenReturn(true);
+
+            Cluster cluster = vpcCluster("moved", "vpc-1", List.of("subnet-2", "subnet-1"));
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setNodeSubnetId("subnet-1");
+
+            manager.restoreCluster(cluster);
+
+            assertEquals("10.0.1.25", cluster.getNodePrivateIp());
+            verify(ec2Service, never()).reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-2", "10.0.1.25");
+        }
+
+        @Test
         void startClusterFallsBackToBridgeWithoutNodeIpWhenVpcAttachFailsOnFirstLaunch() {
             when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
             when(lifecycleManager.create(any())).thenReturn("cid-vpc", "cid-bridge");
@@ -6985,6 +7015,30 @@ class EksClusterManagerTest {
             Cluster response = (Cluster) body.get("cluster");
             assertNull(response.getClientRequestToken());
             assertEquals("internal-retry-token", cluster.getClientRequestToken());
+        }
+
+        @Test
+        void eksControllerReportsDefaultLoggingAndEgressModeForAStoredClusterWithNeither() {
+            Cluster cluster = new Cluster();
+            cluster.setName("legacy-wire");
+            cluster.setResourcesVpcConfig(new ResourcesVpcConfig());
+
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.requireClusterInRequestRegion("legacy-wire")).thenReturn(cluster);
+            EksController controller = new EksController(
+                    eksService,
+                    Mockito.mock(EksAccessEntryService.class),
+                    Mockito.mock(EksPodIdentityAssociationService.class),
+                    Mockito.mock(EksAddonService.class),
+                    new ObjectMapper().findAndRegisterModules(),
+                    Mockito.mock(EksClusterManager.class));
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) controller.describeCluster("legacy-wire").getEntity();
+            Cluster response = (Cluster) body.get("cluster");
+            assertEquals("AWS_MANAGED", response.getResourcesVpcConfig().getControlPlaneEgressMode());
+            assertNotNull(response.getLogging());
+            assertNull(cluster.getLogging());
         }
 
         @Test

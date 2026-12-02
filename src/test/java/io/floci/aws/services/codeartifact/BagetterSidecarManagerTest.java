@@ -35,7 +35,7 @@ class BagetterSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
+    void implementsContainerTeardownSoStateResetCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 

@@ -63,11 +63,12 @@ public class EksController {
 
 
     private static final List<String> UPDATE_CONFIG_FAMILIES =
-            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy");
+            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection");
     /** The members that together make one EKS Auto Mode update. */
     private static final List<String> AUTO_MODE_MEMBERS = List.of("computeConfig", "storageConfig", "kubernetesNetworkConfig");
     private static final Set<String> UPDATE_CONFIG_MEMBERS = Set.of("name", "clientRequestToken", "resourcesVpcConfig",
-            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig");
+            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig",
+            "deletionProtection");
 
     private final EksService eksService;
     private final EksAccessEntryService accessEntries;
@@ -139,9 +140,11 @@ public class EksController {
      * across restarts and must not be included on the wire. Clearing it on a copy
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
-    private Cluster toClusterResponse(Cluster cluster) {
+    private Cluster toClusterResponse(Cluster stored) {
+        Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
         if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
-                && cluster.getNodePrivateIp() == null && cluster.getNodePodPrefixes() == null
+                && cluster.getNodePrivateIp() == null && cluster.getNodeSubnetId() == null
+                && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
@@ -153,6 +156,7 @@ public class EksController {
         response.setExplicitVersion(false);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
+        response.setNodeSubnetId(null);
         response.setNodePodPrefixes(null);
         response.setClusterArgs(null);
         response.setDefaultStorageClass(null);
@@ -425,6 +429,31 @@ public class EksController {
             case "serviceIpv4Cidr" -> value.asText().equals(current.getServiceIpv4Cidr());
             default -> false;
         };
+    }
+
+    @GET
+    @Path("/clusters/{name}/updates")
+    public Response listUpdates(@PathParam("name") String name,
+                                @QueryParam("addonName") String addonName,
+                                @QueryParam("nodegroupName") String nodegroupName,
+                                @QueryParam("maxResults") String maxResults,
+                                @QueryParam("nextToken") String nextToken) {
+        Cluster cluster = eksService.requireClusterInRequestRegion(name);
+        boolean nodegroupNamed = nodegroupName != null && !nodegroupName.isBlank();
+        boolean addonNamed = addonName != null && !addonName.isBlank();
+        if (nodegroupNamed && addonNamed) {
+            throw new AwsException("InvalidParameterException",
+                    "Only one of nodegroupName, addonName and capabilityName can be specified.", 400);
+        }
+        if ((nodegroupNamed && !eksService.listNodeGroups(name).contains(nodegroupName))
+                || (addonNamed && !addons.hasAddon(cluster, addonName))) {
+            throw new AwsException("ResourceNotFoundException", "The requested resource does not exist.", 404);
+        }
+        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupName,
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+        return Response.ok(page.nextToken() == null
+                ? Map.of("updateIds", page.items())
+                : Map.of("updateIds", page.items(), "nextToken", page.nextToken())).build();
     }
 
     @GET
