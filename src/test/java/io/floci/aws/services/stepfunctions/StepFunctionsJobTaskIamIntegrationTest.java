@@ -338,7 +338,14 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 Map.of("Effect", "Allow", "Action", List.of("ecs:TagResource"), "Resource", List.of(ANY_RESOURCE),
                         "Condition", Map.of("StringEquals", Map.of("ecs:CreateAction", "RunTask"))))))), "{}"));
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
-        assertEquals(1, runningTasks(cluster).size());
+        List<String> launched = runningTasks(cluster);
+        assertEquals(1, launched.size());
+        // The tags checked are the ones the task gets, as a direct RunTask's are.
+        Response described = ecs("DescribeTasks", Map.of("cluster", cluster, "tasks", launched,
+                "include", List.of("TAGS")));
+        described.then().statusCode(200);
+        assertEquals(List.of(Map.of("key", "team", "value", "data")), described.jsonPath().getList("tasks[0].tags"),
+                described.asString());
     }
 
     /**
@@ -367,6 +374,10 @@ class StepFunctionsJobTaskIamIntegrationTest {
                         "Resource", List.of(ANY_RESOURCE)))))), "{}"));
         assertEquals("SUCCEEDED", created.jsonPath().getString("status"), created.asString());
         target.reached().check();
+        // The tags checked are the ones the cluster gets, as a direct RunJobFlow's are.
+        JsonNode cluster = describeCluster(clusterIdsNamed(arguments.get("Name").toString()).getFirst());
+        assertEquals(MAPPER.valueToTree(List.of(Map.of("Key", "team", "Value", "data"))), cluster.path("Tags"),
+                cluster.toString());
     }
 
     /**

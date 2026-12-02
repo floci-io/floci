@@ -332,6 +332,13 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 "{}"));
         assertAnsweredByTheService(allowed, target);
         target.reached().check();
+        // The tags checked are the ones the stack gets, as a direct CreateStack's are.
+        Response described = cloudFormation("DescribeStacks",
+                Map.of("StackName", arguments.get("StackName").toString()));
+        described.then().statusCode(200);
+        assertEquals("data", described.xmlPath()
+                .getString("**.find { it.name() == 'Tags' }.member.find { it.Key == 'team' }.Value"),
+                described.asString());
     }
 
     /** {@code target} naming a service role when it is a stack it creates, which the others already pass. */
