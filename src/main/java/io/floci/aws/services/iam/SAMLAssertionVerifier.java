@@ -5,18 +5,13 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.SamlSignatures;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
-import javax.xml.crypto.dsig.CanonicalizationMethod;
-import javax.xml.crypto.dsig.Reference;
-import javax.xml.crypto.dsig.Transform;
-import javax.xml.crypto.dsig.XMLSignature;
-import javax.xml.crypto.dsig.XMLSignatureFactory;
-import javax.xml.crypto.dsig.dom.DOMValidateContext;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
@@ -29,7 +24,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -68,9 +62,6 @@ final class SAMLAssertionVerifier {
     // The pattern AWS names in its error for a RoleSessionName attribute outside it.
     static final String ROLE_SESSION_NAME_INVALID = "RoleSessionName in AuthnResponse must match [a-zA-Z_0-9+=,.@-]{2,64}";
     private static final Pattern ROLE_SESSION_NAME_PATTERN = Pattern.compile("[a-zA-Z_0-9+=,.@-]{2,64}");
-    // SAML 2.0 core 5.4.4. AWS rejects any other reference transform as an invalid signature.
-    private static final Set<String> ALLOWED_TRANSFORMS = Set.of(
-            Transform.ENVELOPED, CanonicalizationMethod.EXCLUSIVE, CanonicalizationMethod.EXCLUSIVE_WITH_COMMENTS);
 
     private SAMLAssertionVerifier() {}
 
@@ -115,24 +106,17 @@ final class SAMLAssertionVerifier {
             if (signedInfo == null) {
                 throw invalid("signed info missing");
             }
-            // Checked on the DOM because unmarshalling some transform parameters fails in the native image.
-            NodeList transforms = signedInfo.getElementsByTagNameNS(DS, "Transform");
-            for (int i = 0; i < transforms.getLength(); i++) {
-                String algorithm = ((Element) transforms.item(i)).getAttribute("Algorithm");
-                if (!ALLOWED_TRANSFORMS.contains(algorithm)) {
-                    throw new InvalidAssertionException("reference transform " + algorithm, SIGNATURE_INVALID);
-                }
-            }
             X509Certificate certificate = certificate(provider.getCertificate());
-            DOMValidateContext context = new DOMValidateContext(certificate.getPublicKey(), signature);
-            context.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
-            XMLSignature xmlSignature = XMLSignatureFactory.getInstance("DOM").unmarshalXMLSignature(context);
-            if (xmlSignature.getSignedInfo().getReferences().size() != 1
-                    || !(xmlSignature.getSignedInfo().getReferences().get(0) instanceof Reference reference)
-                    || !("#" + assertionId).equals(reference.getURI())) {
+            boolean valid;
+            try {
+                valid = SamlSignatures.validates(assertion, signature, certificate.getPublicKey());
+            } catch (SamlSignatures.Rejected e) {
+                if (e.problem() == SamlSignatures.Problem.TRANSFORM) {
+                    throw new InvalidAssertionException("reference transform " + e.getMessage(), SIGNATURE_INVALID);
+                }
                 throw invalid("signature reference");
             }
-            if (!xmlSignature.validate(context)) {
+            if (!valid) {
                 throw invalid("signature validation");
             }
 

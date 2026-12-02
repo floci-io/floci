@@ -31,7 +31,7 @@ class CognitoSamlProtocolTest {
     }
 
     private static CognitoSamlProtocol.Assertion verify(SamlTestIdentityProvider.ResponseSpec spec) {
-        return CognitoSamlProtocol.verify(IDP.response(spec), metadata(), POOL_ID, REQUEST_ID, ACS, Instant.now());
+        return CognitoSamlProtocol.verify(IDP.response(spec), metadata(), POOL_ID, REQUEST_ID, ACS, spec.now);
     }
 
     private static void assertRefused(String reason, SamlTestIdentityProvider.ResponseSpec spec) {
@@ -107,7 +107,7 @@ class CognitoSamlProtocolTest {
     void unsignedResponseIsRefused() {
         SamlTestIdentityProvider.ResponseSpec spec = spec();
         spec.signResponse = false;
-        assertRefused("neither the Response nor the Assertion is signed", spec);
+        assertRefused("No signature found in the SAML Response or the SAML Assertion within the response. ", spec);
     }
 
     @Test
@@ -115,8 +115,7 @@ class CognitoSamlProtocolTest {
         String otherKey = new SamlTestIdentityProvider().response(spec());
         AwsException error = assertThrows(AwsException.class, () -> CognitoSamlProtocol.verify(
                 otherKey, metadata(), POOL_ID, REQUEST_ID, ACS, Instant.now()));
-        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE
-                + ": the signature does not verify with the provider's signing certificate", error.getMessage());
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": SAML Response signature is invalid. ", error.getMessage());
     }
 
     @Test
@@ -126,67 +125,122 @@ class CognitoSamlProtocolTest {
                 xml.replace("SamlUser@Example.com", "admin@example.com").getBytes(StandardCharsets.UTF_8));
         AwsException error = assertThrows(AwsException.class, () -> CognitoSamlProtocol.verify(
                 tampered, metadata(), POOL_ID, REQUEST_ID, ACS, Instant.now()));
-        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE
-                + ": the signature does not verify with the provider's signing certificate", error.getMessage());
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": SAML Response signature is invalid. ", error.getMessage());
     }
 
     @Test
     void responseToAnotherRequestIsRefused() {
         SamlTestIdentityProvider.ResponseSpec spec = spec();
         spec.inResponseTo = "_another-request";
-        assertRefused("InResponseTo does not match the authentication request", spec);
+        assertRefused(CognitoSamlProtocol.IN_RESPONSE_TO_MISMATCH, spec);
     }
 
     @Test
     void responseForAnotherPoolIsRefused() {
         SamlTestIdentityProvider.ResponseSpec spec = spec();
         spec.audience = "urn:amazon:cognito:sp:us-east-1_other";
-        assertRefused("Audience does not include urn:amazon:cognito:sp:" + POOL_ID, spec);
+        assertRefused("Audience restriction in SAML Assertion does not allow it for urn:amazon:cognito:sp:" + POOL_ID + " ",
+                spec);
     }
 
     @Test
-    void responseForAnotherEndpointIsRefused() {
+    void recipientMustBeTheEndpointWhileDestinationIsNotChecked() {
         SamlTestIdentityProvider.ResponseSpec destination = spec();
         destination.destination = "https://elsewhere.example/acs";
-        assertRefused("Destination does not match " + ACS, destination);
+        assertEquals("SamlUser@Example.com", verify(destination).nameId());
 
         SamlTestIdentityProvider.ResponseSpec recipient = spec();
         recipient.recipient = "https://elsewhere.example/acs";
-        assertRefused("no bearer SubjectConfirmation is valid for " + ACS, recipient);
+        assertRefused("SubjectConfirmationData element in SAML response does not contain a matching recipient attribute ",
+                recipient);
+    }
+
+    @Test
+    void assertionWithoutRequestBindingIsRefusedEvenInAFreshResponse() {
+        SamlTestIdentityProvider.ResponseSpec unbound = spec();
+        unbound.signResponse = false;
+        unbound.signAssertion = true;
+        unbound.confirmationInResponseTo = null;
+        assertRefused(CognitoSamlProtocol.IN_RESPONSE_TO_MISMATCH, unbound);
+
+        SamlTestIdentityProvider.ResponseSpec rewrapped = spec();
+        rewrapped.signResponse = false;
+        rewrapped.signAssertion = true;
+        rewrapped.confirmationInResponseTo = "_an-earlier-request";
+        assertRefused(CognitoSamlProtocol.IN_RESPONSE_TO_MISMATCH, rewrapped);
+    }
+
+    @Test
+    void bearerConfirmationExpiryIsNotChecked() {
+        SamlTestIdentityProvider.ResponseSpec spec = spec();
+        spec.confirmationExpires = false;
+        assertEquals("SamlUser@Example.com", verify(spec).nameId());
+    }
+
+    @Test
+    void oneAudienceNamingThePoolIsEnough() {
+        SamlTestIdentityProvider.ResponseSpec spec = spec();
+        spec.otherAudienceRestriction = "https://another-sp.example";
+        assertEquals("SamlUser@Example.com", verify(spec).nameId());
+    }
+
+    @Test
+    void conditionsAllowFiveMinutesOfClockSkew() {
+        SamlTestIdentityProvider.ResponseSpec lateButWithinSkew = spec();
+        lateButWithinSkew.notOnOrAfter = lateButWithinSkew.now.minus(4, ChronoUnit.MINUTES);
+        assertEquals("SamlUser@Example.com", verify(lateButWithinSkew).nameId());
+
+        SamlTestIdentityProvider.ResponseSpec early = spec();
+        early.notBefore = early.now.plus(4, ChronoUnit.MINUTES);
+        assertEquals("SamlUser@Example.com", verify(early).nameId());
     }
 
     @Test
     void expiredAssertionIsRefused() {
         SamlTestIdentityProvider.ResponseSpec spec = spec();
-        spec.notOnOrAfter = Instant.now().minus(1, ChronoUnit.MINUTES);
-        assertRefused("the assertion has expired", spec);
+        spec.now = Instant.parse("2026-12-01T00:10:00.123Z");
+        spec.notOnOrAfter = Instant.parse("2026-12-01T00:04:00Z");
+        assertRefused("SAML assertion has expired. Current time 2026-12-01T00:10:00.123Z is greater than "
+                + "2026-12-01T00:04:00.000Z in SAML assertion. ", spec);
+    }
+
+    @Test
+    void assertionNotYetValidIsRefused() {
+        SamlTestIdentityProvider.ResponseSpec spec = spec();
+        spec.now = Instant.parse("2026-12-01T00:00:00Z");
+        spec.notBefore = Instant.parse("2026-12-01T00:06:00Z");
+        assertRefused("SAML assertion is not valid yet. Current time 2026-12-01T00:00:00.000Z is less than "
+                + "NotBefore 2026-12-01T00:06:00.000Z in SAML assertion. ", spec);
     }
 
     @Test
     void assertionFromAnotherIssuerIsRefused() {
         SamlTestIdentityProvider.ResponseSpec spec = spec();
         spec.issuer = "https://other-idp.example";
-        assertRefused("Issuer does not match the provider's entityID", spec);
+        assertRefused("Invalid SAML metadata. ", spec);
     }
 
     @Test
     void failedStatusIsRefused() {
         SamlTestIdentityProvider.ResponseSpec spec = spec();
         spec.status = "urn:oasis:names:tc:SAML:2.0:status:Requester";
-        assertRefused("the identity provider returned status urn:oasis:names:tc:SAML:2.0:status:Requester", spec);
+        AwsException error = assertThrows(CognitoSamlProtocol.Rejected.class, () -> verify(spec));
+        assertEquals(CognitoSamlProtocol.STATUS_NOT_SUCCESS, error.getMessage());
     }
 
     @Test
     void unreadableResponseIsRefused() {
         AwsException error = assertThrows(AwsException.class, () -> CognitoSamlProtocol.verify(
                 "not base64!", metadata(), POOL_ID, REQUEST_ID, ACS, Instant.now()));
-        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": the response could not be read", error.getMessage());
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": The response could not be read. ", error.getMessage());
     }
 
     @Test
-    void severalValuesAreFlattenedIntoBracketsAndFormEncoded() {
+    void severalValuesAreFlattenedIntoBracketsAndPercentEncoded() {
         assertEquals("one", CognitoSamlProtocol.mappedValue(List.of("one")));
-        assertEquals("[admins,read+only,a.b-c*d_e]",
+        assertEquals("[admins, read only, a.b-c*d_e]",
                 CognitoSamlProtocol.mappedValue(List.of("admins", "read only", "a.b-c*d_e")));
+        assertEquals("[x%2Cy, p%2Bq, r%26s, %E6%97%A5%E6%9C%AC, %5Bz%5D]",
+                CognitoSamlProtocol.mappedValue(List.of("x,y", "p+q", "r&s", "\u65e5\u672c", "[z]")));
     }
 }

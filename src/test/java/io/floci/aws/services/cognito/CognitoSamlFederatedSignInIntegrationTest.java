@@ -21,7 +21,6 @@ import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.floci.aws.services.cognito.SamlTestIdentityProvider.queryParameter;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
@@ -131,7 +130,7 @@ class CognitoSamlFederatedSignInIntegrationTest {
         JsonNode attributes = user.path("Attributes");
         assertEquals("saml.user@example.com", attributeValue(attributes, "email"));
         assertEquals("Saml", attributeValue(attributes, "given_name"));
-        assertEquals("[admins,auditors]", attributeValue(attributes, "custom:groups"));
+        assertEquals("[admins, auditors]", attributeValue(attributes, "custom:groups"));
         JsonNode identity = OBJECT_MAPPER.readTree(attributeValue(attributes, "identities")).get(0);
         assertEquals("samlidp", identity.path("providerName").asText());
         assertEquals("SAML", identity.path("providerType").asText());
@@ -175,7 +174,7 @@ class CognitoSamlFederatedSignInIntegrationTest {
     }
 
     @Test
-    void responseThatDoesNotVerifyIsRefused() throws Exception {
+    void refusedResponseReturnsToTheCallbackWithServerError() throws Exception {
         Pool pool = samlPool("");
         String location = authorize(pool, null, "/cognito-idp/oauth2/authorize");
         Element authnRequest = SamlTestIdentityProvider.authnRequestElement(location);
@@ -183,9 +182,13 @@ class CognitoSamlFederatedSignInIntegrationTest {
                 authnRequest.getAttribute("ID"), authnRequest.getAttribute("AssertionConsumerServiceURL"));
         String otherKey = new SamlTestIdentityProvider().response(spec);
 
-        postResponse(null, "/cognito-idp/saml2/idpresponse", otherKey, queryParameter(location, "RelayState"))
-                .statusCode(400).body("error", equalTo("invalid_request"))
-                .body("error_description", startsWith(CognitoSamlProtocol.INVALID_RESPONSE));
+        String callback = postResponse(null, "/cognito-idp/saml2/idpresponse", otherKey,
+                queryParameter(location, "RelayState")).statusCode(302).extract().header("Location");
+        assertEquals(CALLBACK, callback.substring(0, callback.indexOf('?')));
+        assertEquals("server_error", queryParameter(callback, "error"));
+        assertEquals(CognitoSamlProtocol.INVALID_RESPONSE + ": SAML Response signature is invalid. ",
+                queryParameter(callback, "error_description"));
+        assertEquals("client-state", queryParameter(callback, "state"));
         JsonNode users = cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(pool.poolId())).path("Users");
         assertEquals(0, users.size());
     }

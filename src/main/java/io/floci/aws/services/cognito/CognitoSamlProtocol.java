@@ -1,25 +1,23 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SamlSignatures;
 import io.floci.aws.core.common.XmlParser;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
-import javax.xml.crypto.dsig.CanonicalizationMethod;
-import javax.xml.crypto.dsig.Reference;
-import javax.xml.crypto.dsig.Transform;
-import javax.xml.crypto.dsig.XMLSignature;
-import javax.xml.crypto.dsig.XMLSignatureFactory;
-import javax.xml.crypto.dsig.dom.DOMValidateContext;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -27,7 +25,6 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.zip.Deflater;
 
 /**
@@ -35,11 +32,14 @@ import java.util.zip.Deflater;
  * {@code AuthnRequest} Cognito sends with the HTTP-Redirect binding, and the checks it applies to
  * the {@code Response} the provider posts back to {@code /saml2/idpresponse}.
  *
- * <p>The checks follow "Things to know about SAML IdPs in Amazon Cognito user pools": the
- * response or its assertion is signed with a certificate from the provider's metadata, the
- * assertion's audience is {@code urn:amazon:cognito:sp:<userPoolId>}, its bearer subject
- * confirmation names the pool's {@code saml2/idpresponse} endpoint as its recipient, and, for
- * SP-initiated sign-in, the response answers the request Cognito sent.
+ * <p>The checks, and the messages they fail with, are what a user pool answered when sent
+ * responses that each break one of them: the response or its assertion is signed with a
+ * certificate from the provider's metadata, the assertion's issuer is the metadata's entity ID and
+ * one of its audiences is {@code urn:amazon:cognito:sp:<userPoolId>}, it is within its
+ * {@code Conditions} window give or take five minutes, and a bearer subject confirmation names the
+ * pool's {@code saml2/idpresponse} endpoint as its recipient. The response and that confirmation
+ * both answer the request Cognito sent ({@code InResponseTo}). Cognito does not check the
+ * response's {@code Destination} or the confirmation's {@code NotOnOrAfter}.
  */
 final class CognitoSamlProtocol {
 
@@ -54,16 +54,30 @@ final class CognitoSamlProtocol {
     private static final String SUCCESS = "urn:oasis:names:tc:SAML:2.0:status:Success";
     private static final String BEARER = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
     private static final String UNSPECIFIED_NAME_ID = "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified";
-    // SAML 2.0 core 5.4.4. Any other reference transform is refused before validation.
-    private static final Set<String> ALLOWED_TRANSFORMS = Set.of(
-            Transform.ENVELOPED, CanonicalizationMethod.EXCLUSIVE, CanonicalizationMethod.EXCLUSIVE_WITH_COMMENTS);
     static final String INVALID_RESPONSE = "Invalid SAML response received";
+    static final String IN_RESPONSE_TO_MISMATCH = "InResponseTo attribute in the SAML response does not match "
+            + "the ID that was sent with the SAML authentication request ";
+    static final String STATUS_NOT_SUCCESS =
+            "Error in SAML request to Identity Provider: SAML response status was not success. ";
+    private static final Duration CLOCK_SKEW = Duration.ofMinutes(5);
+    private static final DateTimeFormatter TIMESTAMP =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private CognitoSamlProtocol() {
     }
 
     /** What a provider's {@code MetadataFile} says Cognito needs: its entity id, sign-in URL and signing keys. */
     record Metadata(String entityId, String singleSignOnUrl, List<X509Certificate> signingCertificates) {}
+
+    /**
+     * A response Cognito refuses. Cognito sends the browser back to the relying party's callback with
+     * {@code error=server_error} and this message as {@code error_description}.
+     */
+    static final class Rejected extends AwsException {
+        Rejected(String message) {
+            super("InvalidParameterException", message, 400);
+        }
+    }
 
     /** A verified assertion: who issued it, the subject's {@code NameID}, and every attribute's values in order. */
     record Assertion(String issuer, String nameId, Map<String, List<String>> attributes) {}
@@ -155,7 +169,7 @@ final class CognitoSamlProtocol {
 
     /**
      * Verifies a posted {@code SAMLResponse} answering the request {@code requestId}, and returns
-     * its assertion. Every failure is an {@code InvalidParameterException} naming what was wrong.
+     * its assertion. Every failure is a {@link Rejected} carrying Cognito's message.
      */
     static Assertion verify(String encodedResponse, Metadata metadata, String userPoolId, String requestId,
                             String assertionConsumerServiceUrl, Instant now) {
@@ -164,75 +178,77 @@ final class CognitoSamlProtocol {
                     new String(Base64.getMimeDecoder().decode(encodedResponse), StandardCharsets.UTF_8));
             Element response = document.getDocumentElement();
             if (!PROTOCOL.equals(response.getNamespaceURI()) || !"Response".equals(response.getLocalName())) {
-                throw invalid("the document is not a SAML Response");
+                throw invalid("The document is not a SAML Response. ");
             }
             String status = attribute(first(first(response, PROTOCOL, "Status"), PROTOCOL, "StatusCode"), "Value");
             if (!SUCCESS.equals(status)) {
-                throw invalid("the identity provider returned status " + status);
-            }
-            String destination = trimToNull(response.getAttribute("Destination"));
-            if (destination != null && !destination.equals(assertionConsumerServiceUrl)) {
-                throw invalid("Destination does not match " + assertionConsumerServiceUrl);
-            }
-            if (!requestId.equals(response.getAttribute("InResponseTo"))) {
-                throw invalid("InResponseTo does not match the authentication request");
+                throw new Rejected(STATUS_NOT_SUCCESS);
             }
             if (!children(response, ASSERTION, "EncryptedAssertion").isEmpty()) {
-                throw invalid("encrypted assertions are not supported");
+                throw invalid("Encrypted assertions are not supported. ");
             }
             List<Element> assertions = children(response, ASSERTION, "Assertion");
             if (assertions.size() != 1) {
-                throw invalid("the response must carry exactly one Assertion");
+                throw invalid("The response must carry exactly one Assertion. ");
             }
             Element assertion = assertions.get(0);
-            markId(response);
-            markId(assertion);
             boolean responseSigned = verifySignature(response, metadata.signingCertificates());
             boolean assertionSigned = verifySignature(assertion, metadata.signingCertificates());
             if (!responseSigned && !assertionSigned) {
-                throw invalid("neither the Response nor the Assertion is signed");
+                throw invalid("No signature found in the SAML Response or the SAML Assertion within the response. ");
+            }
+            if (!requestId.equals(response.getAttribute("InResponseTo"))) {
+                throw invalid(IN_RESPONSE_TO_MISMATCH);
             }
 
             String issuer = text(assertion, "Issuer");
             if (metadata.entityId() != null && issuer != null && !metadata.entityId().equals(issuer)) {
-                throw invalid("Issuer does not match the provider's entityID");
+                throw invalid("Invalid SAML metadata. ");
             }
             Element conditions = first(assertion, ASSERTION, "Conditions");
             if (conditions != null) {
                 Instant notBefore = instant(conditions.getAttribute("NotBefore"));
                 Instant notOnOrAfter = instant(conditions.getAttribute("NotOnOrAfter"));
-                if (notBefore != null && now.isBefore(notBefore)) {
-                    throw invalid("the assertion is not yet valid");
+                if (notBefore != null && now.plus(CLOCK_SKEW).isBefore(notBefore)) {
+                    throw invalid("SAML assertion is not valid yet. Current time " + TIMESTAMP.format(now)
+                            + " is less than NotBefore " + TIMESTAMP.format(notBefore) + " in SAML assertion. ");
                 }
-                if (notOnOrAfter != null && !now.isBefore(notOnOrAfter)) {
-                    throw invalid("the assertion has expired");
+                if (notOnOrAfter != null && !now.isBefore(notOnOrAfter.plus(CLOCK_SKEW))) {
+                    throw invalid("SAML assertion has expired. Current time " + TIMESTAMP.format(now)
+                            + " is greater than " + TIMESTAMP.format(notOnOrAfter) + " in SAML assertion. ");
                 }
             }
             String audience = spEntityId(userPoolId);
             if (!hasAudience(conditions, audience)) {
-                throw invalid("Audience does not include " + audience);
+                throw invalid("Audience restriction in SAML Assertion does not allow it for " + audience + " ");
             }
 
             Element subject = first(assertion, ASSERTION, "Subject");
             String nameId = text(subject, "NameID");
             if (nameId == null) {
-                throw invalid("the assertion has no NameID");
+                throw invalid("The assertion has no NameID. ");
             }
-            if (!hasBearerConfirmation(subject, assertionConsumerServiceUrl, requestId, now)) {
-                throw invalid("no bearer SubjectConfirmation is valid for " + assertionConsumerServiceUrl);
+            List<Element> confirmations = bearerConfirmations(subject, assertionConsumerServiceUrl);
+            if (confirmations.isEmpty()) {
+                throw invalid("SubjectConfirmationData element in SAML response does not contain a matching "
+                        + "recipient attribute ");
+            }
+            // When only the assertion is signed, this InResponseTo is what ties it to the request.
+            if (confirmations.stream().noneMatch(data -> requestId.equals(data.getAttribute("InResponseTo")))) {
+                throw invalid(IN_RESPONSE_TO_MISMATCH);
             }
             return new Assertion(issuer != null ? issuer : metadata.entityId(), nameId, attributes(assertion));
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
-            throw invalid("the response could not be read");
+            throw invalid("The response could not be read. ");
         }
     }
 
     /**
-     * Each attribute's value as Cognito maps it: a single value as is, and several "flattened into
-     * a single comma-delimited string enclosed in the square-bracket characters", each value
-     * form-encoded except for alphanumerics and {@code . - * _}.
+     * Each attribute's value as Cognito maps it: a single value as is, and several in square
+     * brackets, separated by a comma and a space, each value percent-encoded except for
+     * alphanumerics, spaces and {@code . - * _}.
      */
     static String mappedValue(List<String> values) {
         if (values.size() == 1) {
@@ -240,9 +256,9 @@ final class CognitoSamlProtocol {
         }
         List<String> encoded = new ArrayList<>();
         for (String value : values) {
-            encoded.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
+            encoded.add(URLEncoder.encode(value, StandardCharsets.UTF_8).replace('+', ' '));
         }
-        return "[" + String.join(",", encoded) + "]";
+        return "[" + String.join(", ", encoded) + "]";
     }
 
     private static boolean verifySignature(Element signed, List<X509Certificate> certificates) throws Exception {
@@ -250,33 +266,22 @@ final class CognitoSamlProtocol {
         if (signatures.isEmpty()) {
             return false;
         }
-        Element signature = signatures.get(0);
-        // Checked on the DOM, as AssumeRoleWithSAML does, before any transform can run.
-        NodeList transforms = signature.getElementsByTagNameNS(DS, "Transform");
-        for (int i = 0; i < transforms.getLength(); i++) {
-            if (!ALLOWED_TRANSFORMS.contains(((Element) transforms.item(i)).getAttribute("Algorithm"))) {
-                throw invalid("the signature uses an unsupported transform");
-            }
-        }
         if (certificates.isEmpty()) {
-            throw invalid("the provider's metadata has no signing certificate");
+            throw invalid("The provider's metadata has no signing certificate. ");
         }
-        for (X509Certificate certificate : certificates) {
-            DOMValidateContext context = new DOMValidateContext(certificate.getPublicKey(), signature);
-            context.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
-            XMLSignature xmlSignature = XMLSignatureFactory.getInstance("DOM").unmarshalXMLSignature(context);
-            List<?> references = xmlSignature.getSignedInfo().getReferences();
-            if (references.size() != 1 || !(references.get(0) instanceof Reference reference)
-                    || !("#" + signed.getAttribute("ID")).equals(reference.getURI())) {
-                throw invalid("the signature does not reference the element it signs");
+        try {
+            for (X509Certificate certificate : certificates) {
+                if (SamlSignatures.validates(signed, signatures.get(0), certificate.getPublicKey())) {
+                    return true;
+                }
             }
-            if (xmlSignature.validate(context)) {
-                return true;
-            }
+        } catch (SamlSignatures.Rejected e) {
+            throw invalid("SAML Response signature is invalid. ");
         }
-        throw invalid("the signature does not verify with the provider's signing certificate");
+        throw invalid("SAML Response signature is invalid. ");
     }
 
+    /** Cognito accepts an assertion one of whose audiences is the pool, whatever its other restrictions say. */
     private static boolean hasAudience(Element conditions, String audience) {
         if (conditions == null) {
             return false;
@@ -290,29 +295,20 @@ final class CognitoSamlProtocol {
         return false;
     }
 
-    private static boolean hasBearerConfirmation(Element subject, String recipient, String requestId, Instant now) {
+    /** The {@code SubjectConfirmationData} of each bearer confirmation naming {@code recipient}. */
+    private static List<Element> bearerConfirmations(Element subject, String recipient) {
+        List<Element> result = new ArrayList<>();
         if (subject == null) {
-            return false;
+            return result;
         }
         for (Element confirmation : children(subject, ASSERTION, "SubjectConfirmation")) {
-            if (!BEARER.equals(confirmation.getAttribute("Method"))) {
-                continue;
-            }
             Element data = first(confirmation, ASSERTION, "SubjectConfirmationData");
-            if (data == null || !recipient.equals(data.getAttribute("Recipient"))) {
-                continue;
+            if (BEARER.equals(confirmation.getAttribute("Method")) && data != null
+                    && recipient.equals(data.getAttribute("Recipient"))) {
+                result.add(data);
             }
-            String inResponseTo = trimToNull(data.getAttribute("InResponseTo"));
-            if (inResponseTo != null && !inResponseTo.equals(requestId)) {
-                continue;
-            }
-            Instant notOnOrAfter = instant(data.getAttribute("NotOnOrAfter"));
-            if (notOnOrAfter != null && !now.isBefore(notOnOrAfter)) {
-                continue;
-            }
-            return true;
         }
-        return false;
+        return result;
     }
 
     private static Map<String, List<String>> attributes(Element assertion) {
@@ -340,12 +336,6 @@ final class CognitoSamlProtocol {
         }
         deflater.end();
         return Base64.getEncoder().encodeToString(out.toByteArray());
-    }
-
-    private static void markId(Element element) {
-        if (element.hasAttribute("ID")) {
-            element.setIdAttribute("ID", true);
-        }
     }
 
     private static X509Certificate certificate(String encoded) throws Exception {
@@ -389,7 +379,7 @@ final class CognitoSamlProtocol {
         try {
             return Instant.parse(text);
         } catch (DateTimeParseException e) {
-            throw invalid("a timestamp is not valid: " + text);
+            throw invalid("A timestamp is not valid: " + text + ". ");
         }
     }
 
@@ -405,7 +395,7 @@ final class CognitoSamlProtocol {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    private static AwsException invalid(String reason) {
-        return new AwsException("InvalidParameterException", INVALID_RESPONSE + ": " + reason, 400);
+    private static Rejected invalid(String reason) {
+        return new Rejected(INVALID_RESPONSE + ": " + reason);
     }
 }

@@ -426,6 +426,13 @@ public class CognitoOAuthController {
             parameters.put("code", authorizationCode);
             putRelyingPartyState(parameters, transaction.get());
             return redirect(transaction.get().redirectUri(), parameters);
+        } catch (CognitoSamlProtocol.Rejected e) {
+            // In the order AWS sends them.
+            Map<String, String> parameters = new LinkedHashMap<>();
+            parameters.put("error_description", e.getMessage());
+            putRelyingPartyState(parameters, transaction.get());
+            parameters.put("error", "server_error");
+            return redirect(transaction.get().redirectUri(), parameters);
         } catch (AwsException e) {
             return oauthError("invalid_request", e.getMessage());
         }

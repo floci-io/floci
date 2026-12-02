@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.XmlParser;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
@@ -22,13 +23,11 @@ import javax.xml.crypto.dsig.keyinfo.KeyInfo;
 import javax.xml.crypto.dsig.keyinfo.KeyInfoFactory;
 import javax.xml.crypto.dsig.spec.C14NMethodParameterSpec;
 import javax.xml.crypto.dsig.spec.TransformParameterSpec;
-import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.StringWriter;
 import java.math.BigInteger;
@@ -101,9 +100,15 @@ final class SamlTestIdentityProvider {
     /** What the response is built from; each test changes the parts it is about. */
     static final class ResponseSpec {
         String inResponseTo;
+        /** The bearer confirmation's {@code InResponseTo}, which only an assertion's signature covers; omitted when null. */
+        String confirmationInResponseTo;
+        /** Whether the bearer confirmation carries a {@code NotOnOrAfter}. */
+        boolean confirmationExpires = true;
         String destination;
         String recipient;
         String audience;
+        /** The audience of a second {@code AudienceRestriction}, or none when null. */
+        String otherAudienceRestriction;
         String nameId = "SamlUser@Example.com";
         String issuer = ENTITY_ID;
         String status = "urn:oasis:names:tc:SAML:2.0:status:Success";
@@ -111,12 +116,15 @@ final class SamlTestIdentityProvider {
         Instant now = Instant.now();
         /** When the assertion expires; five minutes after {@link #now} when left null. */
         Instant notOnOrAfter;
+        /** When the assertion starts to be valid; a minute before {@link #now} when left null. */
+        Instant notBefore;
         Map<String, List<String>> attributes = new LinkedHashMap<>();
         boolean signResponse = true;
         boolean signAssertion;
 
         ResponseSpec(String userPoolId, String requestId, String assertionConsumerServiceUrl) {
             inResponseTo = requestId;
+            confirmationInResponseTo = requestId;
             destination = assertionConsumerServiceUrl;
             recipient = assertionConsumerServiceUrl;
             audience = "urn:amazon:cognito:sp:" + userPoolId;
@@ -148,17 +156,24 @@ final class SamlTestIdentityProvider {
                 + "<saml:Subject><saml:NameID Format=\"urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress\">"
                 + spec.nameId + "</saml:NameID>"
                 + "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\">"
-                + "<saml:SubjectConfirmationData InResponseTo=\"" + spec.inResponseTo + "\""
-                + " NotOnOrAfter=\"" + notOnOrAfter + "\" Recipient=\"" + spec.recipient + "\"/>"
+                + "<saml:SubjectConfirmationData"
+                + (spec.confirmationInResponseTo != null
+                        ? " InResponseTo=\"" + spec.confirmationInResponseTo + "\"" : "")
+                + (spec.confirmationExpires ? " NotOnOrAfter=\"" + notOnOrAfter + "\"" : "")
+                + " Recipient=\"" + spec.recipient + "\"/>"
                 + "</saml:SubjectConfirmation></saml:Subject>"
-                + "<saml:Conditions NotBefore=\"" + spec.now.minusSeconds(60) + "\""
+                + "<saml:Conditions NotBefore=\"" + (spec.notBefore != null ? spec.notBefore : spec.now.minusSeconds(60)) + "\""
                 + " NotOnOrAfter=\"" + notOnOrAfter + "\">"
                 + "<saml:AudienceRestriction><saml:Audience>" + spec.audience + "</saml:Audience>"
-                + "</saml:AudienceRestriction></saml:Conditions>"
+                + "</saml:AudienceRestriction>"
+                + (spec.otherAudienceRestriction != null
+                        ? "<saml:AudienceRestriction><saml:Audience>" + spec.otherAudienceRestriction
+                                + "</saml:Audience></saml:AudienceRestriction>" : "")
+                + "</saml:Conditions>"
                 + "<saml:AttributeStatement>" + attributes + "</saml:AttributeStatement>"
                 + "</saml:Assertion></samlp:Response>";
         try {
-            Document document = parse(xml);
+            Document document = XmlParser.parseDocument(xml);
             Element response = document.getDocumentElement();
             Element assertion = (Element) response.getElementsByTagNameNS(
                     "urn:oasis:names:tc:SAML:2.0:assertion", "Assertion").item(0);
@@ -193,7 +208,7 @@ final class SamlTestIdentityProvider {
 
     static Element authnRequestElement(String redirectUrl) {
         try {
-            return parse(authnRequest(redirectUrl)).getDocumentElement();
+            return XmlParser.parseDocument(authnRequest(redirectUrl)).getDocumentElement();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -227,12 +242,6 @@ final class SamlTestIdentityProvider {
         Node issuer = element.getElementsByTagNameNS("urn:oasis:names:tc:SAML:2.0:assertion", "Issuer").item(0);
         DOMSignContext context = new DOMSignContext(keys.getPrivate(), element, issuer.getNextSibling());
         factory.newXMLSignature(signedInfo, keyInfo).sign(context);
-    }
-
-    private static Document parse(String xml) throws Exception {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setNamespaceAware(true);
-        return factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String serialize(Document document) throws Exception {
