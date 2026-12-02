@@ -4,11 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.Identity;
+import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.aws.services.ses.model.TrackingOptions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -43,7 +46,8 @@ class SesCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SesService ses = mock(SesService.class);
     private final SesIdentityService identities = mock(SesIdentityService.class);
-    private final SesCfnProvisioner provisioner = new SesCfnProvisioner(ses, identities);
+    private final SesConfigurationSetService configurationSets = mock(SesConfigurationSetService.class);
+    private final SesCfnProvisioner provisioner = new SesCfnProvisioner(ses, identities, configurationSets);
 
     @Test
     void domainCreationSetsRefAndAllDkimDnsAttributes() throws Exception {
@@ -595,6 +599,8 @@ class SesCfnProvisionerTest {
 
     @Test
     void generatedNameRemainsStableOnAnInPlaceUpdate() throws Exception {
+        when(configurationSets.get(anyString(), eq("us-east-1")))
+                .thenAnswer(call -> new ConfigurationSet(call.getArgument(0)));
         StackResource resource = configurationSetResource(null);
         JsonNode properties = props("{}");
         provisioner.provision(resource, properties, context(null));
@@ -714,14 +720,116 @@ class SesCfnProvisionerTest {
     }
 
     @Test
-    void unsupportedOptionsFailBeforeCreation() throws Exception {
+    void createForwardsTagsAndOptionsToTheConfigurationSet() throws Exception {
         StackResource resource = configurationSetResource(null);
+        ArgumentCaptor<ConfigurationSet> created = ArgumentCaptor.forClass(ConfigurationSet.class);
 
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource,
-                props("{\"Name\":\"delivery\",\"SendingOptions\":{\"SendingEnabled\":false}}"),
-                context(null)));
+        provisioner.provision(resource, props("""
+                {"Name":"delivery",
+                 "Tags":[{"Key":"team","Value":"mail"}],
+                 "SendingOptions":{"SendingEnabled":false},
+                 "ReputationOptions":{"ReputationMetricsEnabled":"false"},
+                 "SuppressionOptions":{"SuppressedReasons":["BOUNCE"],
+                   "ValidationOptions":{"ConditionThreshold":{"ConditionThresholdEnabled":"ENABLED"}}},
+                 "TrackingOptions":{"CustomRedirectDomain":"track.example.com","HttpsPolicy":"REQUIRE"},
+                 "DeliveryOptions":{"TlsPolicy":"REQUIRE","MaxDeliverySeconds":"600"},
+                 "VdmOptions":{"DashboardOptions":{"EngagementMetrics":"ENABLED"}},
+                 "ArchivingOptions":{"ArchiveArn":"arn:aws:ses:us-east-1:000000000000:mailmanager-archive/a"}}
+                """), context(null));
 
-        assertEquals("ValidationError", failure.getErrorCode());
+        verify(ses).createConfigurationSet(created.capture(), eq("us-east-1"));
+        ConfigurationSet set = created.getValue();
+        assertEquals("delivery", set.getName());
+        assertEquals(List.of(new Tag("team", "mail")), set.getTags());
+        assertEquals(Boolean.FALSE, set.getSendingEnabled());
+        assertEquals(Boolean.FALSE, set.getReputationMetricsEnabled());
+        assertEquals(List.of("BOUNCE"), set.getSuppressionOptions().getSuppressedReasons());
+        assertEquals("track.example.com", set.getTrackingOptions().getCustomRedirectDomain());
+        assertEquals("REQUIRE", set.getTrackingOptions().getHttpsPolicy());
+        assertEquals("REQUIRE", set.getDeliveryOptions().getTlsPolicy());
+        assertEquals(600L, set.getDeliveryOptions().getMaxDeliverySeconds());
+        assertEquals("ENABLED", set.getVdmOptions().getDashboardOptions().getEngagementMetrics());
+        assertEquals("arn:aws:ses:us-east-1:000000000000:mailmanager-archive/a",
+                set.getArchivingOptions().getArchiveArn());
+        assertEquals("[\"team\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
+    }
+
+    @Test
+    void inPlaceUpdateAppliesChangedOptionsAndResetsDroppedOnes() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setSendingEnabled(false);
+        TrackingOptions tracking = new TrackingOptions();
+        tracking.setCustomRedirectDomain("track.example.com");
+        live.setTrackingOptions(tracking);
+        SuppressionOptions suppression = new SuppressionOptions();
+        suppression.setSuppressedReasons(List.of("BOUNCE"));
+        live.setSuppressionOptions(suppression);
+        live.setTags(List.of(new Tag("team", "mail"), new Tag("outside", "kept")));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
+        JsonNode previous = props("""
+                {"Name":"delivery","Tags":[{"Key":"team","Value":"mail"}],
+                 "SendingOptions":{"SendingEnabled":false},
+                 "TrackingOptions":{"CustomRedirectDomain":"track.example.com"},
+                 "SuppressionOptions":{"SuppressedReasons":["BOUNCE"]}}
+                """);
+
+        provisioner.provision(resource, props("""
+                {"Name":"delivery","Tags":[{"Key":"owner","Value":"ops"}],
+                 "SuppressionOptions":{"SuppressedReasons":["BOUNCE","COMPLAINT"]}}
+                """), configurationSetUpdateContext("delivery", previous));
+
+        verify(ses, never()).createConfigurationSet(any(ConfigurationSet.class), any());
+        verify(configurationSets).setSendingEnabled("delivery", true, "us-east-1");
+        verify(ses).setConfigurationSetTrackingOptions("delivery", null, "us-east-1");
+        verify(configurationSets).putSuppressionOptions("delivery", List.of("BOUNCE", "COMPLAINT"), "us-east-1");
+        verify(configurationSets).untag("delivery", "us-east-1", List.of("team"));
+        verify(configurationSets).tag("delivery", "us-east-1", List.of(new Tag("owner", "ops")));
+        verify(configurationSets, never()).setReputationMetricsEnabled(anyString(), any(Boolean.class), any());
+        verify(configurationSets, never()).setVdmOptions(any(), any(), any());
+        assertEquals("[\"owner\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
+        assertTrue(resource.getAttributes().containsKey("__FlociSesUpdateSnapshot"));
+    }
+
+    @Test
+    void rollingBackAnInPlaceUpdateRestoresTheSnapshottedOptions() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setSendingEnabled(false);
+        live.setTags(List.of(new Tag("team", "mail")));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
+        JsonNode previous = props("""
+                {"Name":"delivery","Tags":[{"Key":"team","Value":"mail"}],"SendingOptions":{"SendingEnabled":false}}
+                """);
+        provisioner.provision(resource, props("{\"Name\":\"delivery\"}"),
+                configurationSetUpdateContext("delivery", previous));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<ConfigurationSet> restored = ArgumentCaptor.forClass(ConfigurationSet.class);
+        verify(configurationSets).save(restored.capture(), eq("us-east-1"));
+        assertEquals(Boolean.FALSE, restored.getValue().getSendingEnabled());
+        assertEquals(List.of(new Tag("team", "mail")), restored.getValue().getTags());
+        assertEquals("[\"team\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
+        assertFalse(resource.getAttributes().containsKey("__FlociSesUpdateSnapshot"));
+    }
+
+    @Test
+    void unknownPropertiesAndMalformedOptionsFailBeforeCreation() throws Exception {
+        for (String body : List.of(
+                "{\"Name\":\"delivery\",\"Bogus\":true}",
+                "{\"Name\":\"delivery\",\"SendingOptions\":\"off\"}",
+                "{\"Name\":\"delivery\",\"SendingOptions\":{\"SendingEnabled\":\"maybe\"}}",
+                "{\"Name\":\"delivery\",\"TrackingOptions\":{\"Domain\":\"x\"}}",
+                "{\"Name\":\"delivery\",\"DeliveryOptions\":{\"MaxDeliverySeconds\":300.5}}",
+                "{\"Name\":\"delivery\",\"VdmOptions\":{\"GuardianOptions\":{}}}",
+                "{\"Name\":\"delivery\",\"Tags\":[{\"Key\":\"k\"}]}")) {
+            AwsException failure = assertThrows(AwsException.class,
+                    () -> provisioner.provision(configurationSetResource(null), props(body), context(null)), body);
+            assertEquals("ValidationError", failure.getErrorCode(), body);
+        }
         verify(ses, never()).createConfigurationSet(any(ConfigurationSet.class), any());
     }
 
