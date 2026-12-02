@@ -154,6 +154,8 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - A newly registered non-Lambda Application Load Balancer target (HTTP/HTTPS target group) becomes healthy after its first successful check. Network and Gateway target groups retain `HealthyThresholdCount` for initial admission. The threshold applies to every group when recovering from `unhealthy`.
 - Lambda target groups default to disabled health checks. A registered Lambda target with checks disabled reports `unavailable` and `Target.HealthCheckDisabled`. Checks may be enabled or disabled for Lambda groups; enabled checks currently report `healthy` without invoking the function. Disabling checks for any non-Lambda target group fails with `InvalidConfigurationRequest` before changing its settings. The message names the target type, for example `Health check enabled must be true for target groups with target type 'ip'`.
 - Health checks probe the target group's `HealthCheckPort` when it is a port number, and each target's own port when it is `traffic-port` (the default).
+- `CreateTargetGroup` and `ModifyTargetGroup` accept `HealthCheckIntervalSeconds` from 5 to 300 seconds.
+  If you omit it from `ModifyTargetGroup`, the target group keeps its current interval.
 - For faster local readiness tests, set
   `floci.services.elbv2.max-health-check-interval-millis`, for example `100`.
   Zero, the default, preserves each target group's requested interval. A positive
