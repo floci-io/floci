@@ -4,18 +4,21 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.AggregationAuthorization;
 import io.floci.aws.services.configservice.model.ComplianceByConfigRule;
 import io.floci.aws.services.configservice.model.ComplianceByResource;
 import io.floci.aws.services.configservice.model.ConfigEvaluation;
 import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleEvaluationStatus;
+import io.floci.aws.services.configservice.model.ConfigurationAggregator;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConfigurationRecorderStatus;
 import io.floci.aws.services.configservice.model.ConformancePack;
 import io.floci.aws.services.configservice.model.ConformancePackStatusDetail;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import io.floci.aws.services.configservice.model.EvaluationResult;
+import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -74,6 +77,9 @@ public class ConfigServiceJsonHandler {
             case "PutAggregationAuthorization" -> () -> putAggregationAuthorization(request, region);
             case "DescribeAggregationAuthorizations" -> () -> describeAggregationAuthorizations(request, region);
             case "DeleteAggregationAuthorization" -> () -> deleteAggregationAuthorization(request, region);
+            case "PutConfigurationAggregator" -> () -> putConfigurationAggregator(request, region);
+            case "DescribeConfigurationAggregators" -> () -> describeConfigurationAggregators(request, region);
+            case "DeleteConfigurationAggregator" -> () -> deleteConfigurationAggregator(request, region);
             case "TagResource" -> () -> tagResource(request, region);
             case "UntagResource" -> () -> untagResource(request, region);
             case "ListTagsForResource" -> () -> listTagsForResource(request, region);
@@ -336,6 +342,33 @@ public class ConfigServiceJsonHandler {
         service.deleteAggregationAuthorization(region,
                 req.path("AuthorizedAccountId").asText(null),
                 req.path("AuthorizedAwsRegion").asText(null));
+        return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    // --- Configuration Aggregators ---
+
+    private Response putConfigurationAggregator(JsonNode req, String region) throws Exception {
+        JsonNode accounts = req.path("AccountAggregationSources");
+        JsonNode org = req.path("OrganizationAggregationSource");
+        ConfigurationAggregator aggregator = service.putConfigurationAggregator(region,
+                req.path("ConfigurationAggregatorName").asText(null),
+                accounts.isArray() ? Arrays.asList(mapper.treeToValue(accounts, AccountAggregationSource[].class)) : null,
+                org.isObject() ? mapper.treeToValue(org, OrganizationAggregationSource.class) : null,
+                extractCreationTags(req, "InvalidParameterValueException"),
+                req.path("AggregatorFilters").isObject() ? req.path("AggregatorFilters") : null);
+        ObjectNode resp = mapper.createObjectNode();
+        resp.set("ConfigurationAggregator", mapper.valueToTree(aggregator));
+        return Response.ok(resp).build();
+    }
+
+    private Response describeConfigurationAggregators(JsonNode req, String region) {
+        return Response.ok(pagedResponse("ConfigurationAggregators", service.describeConfigurationAggregators(region,
+                extractStringList(req, "ConfigurationAggregatorNames"),
+                extractLimit(req, "Limit"), extractNextToken(req)))).build();
+    }
+
+    private Response deleteConfigurationAggregator(JsonNode req, String region) {
+        service.deleteConfigurationAggregator(region, req.path("ConfigurationAggregatorName").asText(null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 

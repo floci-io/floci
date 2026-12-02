@@ -1,11 +1,13 @@
 package io.floci.aws.services.configservice;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.AggregationAuthorization;
 import io.floci.aws.services.configservice.model.Compliance;
 import io.floci.aws.services.configservice.model.ComplianceByConfigRule;
@@ -16,6 +18,7 @@ import io.floci.aws.services.configservice.model.ComplianceSummaryByResourceType
 import io.floci.aws.services.configservice.model.ConfigEvaluation;
 import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleEvaluationStatus;
+import io.floci.aws.services.configservice.model.ConfigurationAggregator;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConfigurationRecorderStatus;
 import io.floci.aws.services.configservice.model.ConformancePack;
@@ -25,6 +28,7 @@ import io.floci.aws.services.configservice.model.EvaluationModeConfiguration;
 import io.floci.aws.services.configservice.model.EvaluationResult;
 import io.floci.aws.services.configservice.model.EvaluationResultIdentifier;
 import io.floci.aws.services.configservice.model.EvaluationResultQualifier;
+import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -65,6 +69,8 @@ public class AwsConfigService {
     private Map<String, Map<String, ConformancePack>> conformancePacks = new ConcurrentHashMap<>();
     // region -> authorizationKey("accountId|region") -> authorization (nested)
     private Map<String, Map<String, AggregationAuthorization>> aggregationAuthorizations = new ConcurrentHashMap<>();
+    // account|region -> aggregatorName -> aggregator (nested)
+    private Map<String, Map<String, ConfigurationAggregator>> configurationAggregators = new ConcurrentHashMap<>();
     // region -> ruleName -> resourceKey("Type|Id") -> evaluation (doubly nested)
     private Map<String, Map<String, Map<String, ConfigEvaluation>>> evaluations = new ConcurrentHashMap<>();
 
@@ -110,6 +116,8 @@ public class AwsConfigService {
                 new TypeReference<Map<String, Map<String, ConformancePack>>>() {});
         this.aggregationAuthorizations = storageBacked("config-aggregation-authorizations.json",
                 new TypeReference<Map<String, Map<String, AggregationAuthorization>>>() {});
+        this.configurationAggregators = storageBacked("config-aggregators.json",
+                new TypeReference<Map<String, Map<String, ConfigurationAggregator>>>() {});
         this.evaluations = storageBacked("config-evaluations.json",
                 new TypeReference<Map<String, Map<String, Map<String, ConfigEvaluation>>>>() {});
         this.configurationRecorders = storageBacked("config-recorders.json",
@@ -129,6 +137,7 @@ public class AwsConfigService {
         normalizeRegionMaps(configRules);
         normalizeRegionMaps(conformancePacks);
         normalizeRegionMaps(aggregationAuthorizations);
+        normalizeRegionMaps(configurationAggregators);
         normalizeRegionMaps(tags);
         normalizeEvaluationMaps();
     }
@@ -970,6 +979,117 @@ public class AwsConfigService {
         }
     }
 
+    // --- Configuration Aggregators ---
+
+    /** Put is an upsert: a second Put with the same name keeps the ARN and CreationTime and moves
+     *  LastUpdatedTime. Tags apply at creation only, like the other taggable Config resources.
+     *  ConfigRequestShapes has checked the model's name, account id and RoleArn constraints; what is
+     *  left is the source rules, in the order the reference checks them: exactly one source kind, then
+     *  each source's region selection, then AggregatorFilters (stored and echoed as given, only
+     *  checked for carrying ResourceType or ServicePrincipal). */
+    public ConfigurationAggregator putConfigurationAggregator(String region, String name,
+            List<AccountAggregationSource> accountSources, OrganizationAggregationSource orgSource,
+            List<Map<String, String>> tagList, JsonNode filters) {
+        boolean hasAccounts = accountSources != null && !accountSources.isEmpty();
+        if (hasAccounts && orgSource != null) {
+            throw invalidAggregator("The configuration aggregator cannot be created because your request "
+                    + "contains both the AccountAggregationSource and the OrganizationAggregationSource. "
+                    + "Include only one aggregation source and try again.");
+        }
+        if (!hasAccounts && orgSource == null) {
+            throw invalidAggregator("The configuration aggregator cannot be created because your request "
+                    + "is missing both the AccountAggregationSource and the OrganizationAggregationSource. "
+                    + "Include one aggregation source and try again.");
+        }
+        if (hasAccounts) {
+            accountSources.forEach(s -> checkAggregatedRegions(s.allAwsRegions(), s.awsRegions()));
+        } else {
+            checkAggregatedRegions(orgSource.allAwsRegions(), orgSource.awsRegions());
+        }
+        if (filters != null && !filters.hasNonNull("ResourceType") && !filters.hasNonNull("ServicePrincipal")) {
+            throw invalidAggregator("AggregatorFilters requires either ResourceType or ServicePrincipal");
+        }
+        synchronized (lockFor(aggregatorLockKey(region, name))) {
+            Map<String, ConfigurationAggregator> store = aggregatorsFor(region);
+            ConfigurationAggregator existing = store.get(name);
+            long now = now();
+            ConfigurationAggregator aggregator = existing != null
+                    ? new ConfigurationAggregator(name, existing.configurationAggregatorArn(),
+                            hasAccounts ? accountSources : null, orgSource, existing.creationTime(), now, filters)
+                    : new ConfigurationAggregator(name,
+                            AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
+                                    "config-aggregator/config-aggregator-" + shortId()).toString(),
+                            hasAccounts ? accountSources : null, orgSource, now, now, filters);
+            if (existing == null && tagList != null && !tagList.isEmpty()) {
+                applyTags(aggregator.configurationAggregatorArn(), tagList);
+            }
+            store.put(name, aggregator);
+            persistRegion(configurationAggregators, runtimeKey(region));
+            return aggregator;
+        }
+    }
+
+    public Paged<ConfigurationAggregator> describeConfigurationAggregators(String region, List<String> names,
+            Integer limit, String nextToken) {
+        Map<String, ConfigurationAggregator> store = aggregatorsFor(region);
+        List<ConfigurationAggregator> result = new ArrayList<>();
+        if (names == null || names.isEmpty()) {
+            result.addAll(store.values());
+        } else {
+            for (String name : names) {
+                ConfigurationAggregator aggregator = store.get(name);
+                if (aggregator == null) {
+                    throw noSuchAggregator(name);
+                }
+                result.add(aggregator);
+            }
+        }
+        result.sort(Comparator.comparing(ConfigurationAggregator::configurationAggregatorName));
+        return paginate(result, limit, nextToken, 100);
+    }
+
+    private static void checkAggregatedRegions(Boolean allAwsRegions, List<String> awsRegions) {
+        boolean all = Boolean.TRUE.equals(allAwsRegions);
+        boolean listed = awsRegions != null && !awsRegions.isEmpty();
+        if (all && listed) {
+            throw invalidAggregator("Your configuration aggregator contains a list of regions and also "
+                    + "specifies the use of all regions. You must choose one of these options.");
+        }
+        if (!all && !listed) {
+            throw invalidAggregator("Your request does not specify any regions. Select AWS Config-supported "
+                    + "regions and try again.");
+        }
+    }
+
+    private static AwsException invalidAggregator(String message) {
+        return new AwsException("InvalidParameterValueException", message, 400);
+    }
+
+    public void deleteConfigurationAggregator(String region, String name) {
+        synchronized (lockFor(aggregatorLockKey(region, name))) {
+            ConfigurationAggregator removed = aggregatorsFor(region).remove(name);
+            if (removed == null) {
+                throw noSuchAggregator(name);
+            }
+            persistRegion(configurationAggregators, runtimeKey(region));
+            tags.remove(removed.configurationAggregatorArn());
+        }
+    }
+
+    private static AwsException noSuchAggregator(String name) {
+        return new AwsException("NoSuchConfigurationAggregatorException",
+                "The configuration aggregator does not exist. Check the configuration aggregator name and try again.",
+                400);
+    }
+
+    private Map<String, ConfigurationAggregator> aggregatorsFor(String region) {
+        return configurationAggregators.computeIfAbsent(runtimeKey(region), r -> new ConcurrentHashMap<>());
+    }
+
+    private String aggregatorLockKey(String region, String name) {
+        return "config-aggregator|" + runtimeKey(region) + "|" + name;
+    }
+
     // --- Tagging ---
 
     /** TagResource, UntagResource and ListTagsForResource each model ResourceNotFoundException.
@@ -1064,6 +1184,13 @@ public class AwsConfigService {
                 ConfigurationRecorder recorder = configurationRecorders.get(region);
                 yield recorder != null && arn.equals(recorder.arn()) ? recorderLockKey(region) : null;
             }
+            case "config-aggregator" -> {
+                Map<String, ConfigurationAggregator> aggregators = configurationAggregators.get(runtimeKey(region));
+                yield aggregators == null ? null : aggregators.values().stream()
+                        .filter(a -> arn.equals(a.configurationAggregatorArn()))
+                        .map(a -> aggregatorLockKey(region, a.configurationAggregatorName()))
+                        .findFirst().orElse(null);
+            }
             default -> null;
         };
         if (lockKey == null) {
@@ -1096,6 +1223,18 @@ public class AwsConfigService {
                     AggregationAuthorization authorization = authorizationsFor(region)
                             .get(authorizationKey(authorizedAccountId, authorizedAwsRegion));
                     return authorization != null && arn.equals(authorization.aggregationAuthorizationArn());
+                };
+            }
+            case "config-aggregator" -> {
+                // An aggregator ARN carries its id, not its name, and the lock is keyed by name.
+                String aggregatorName = aggregatorsFor(region).values().stream()
+                        .filter(a -> arn.equals(a.configurationAggregatorArn()))
+                        .map(ConfigurationAggregator::configurationAggregatorName)
+                        .findFirst().orElse("");
+                lockKey = aggregatorLockKey(region, aggregatorName);
+                exists = () -> {
+                    ConfigurationAggregator a = aggregatorsFor(region).get(aggregatorName);
+                    return a != null && arn.equals(a.configurationAggregatorArn());
                 };
             }
             case "config-rule" -> {
@@ -1155,7 +1294,7 @@ public class AwsConfigService {
     }
 
     /**
-     * The ARN the Region's config rule, configuration recorder or conformance pack of the name is stored under, which
+     * The ARN the Region's config rule, configuration recorder, conformance pack or configuration aggregator of the name is stored under, which
      * carries the id the service minted for it; empty for a name it holds none of, any other type, or a recorder saved
      * before recorders had an ARN. Reads the stores without adding a Region to them.
      */
@@ -1167,6 +1306,9 @@ public class AwsConfigService {
                     .filter(recorder -> recorder.name().equals(name)).map(ConfigurationRecorder::arn);
             case "ConformancePack" -> Optional.ofNullable(conformancePacks.getOrDefault(region, Map.of()).get(name))
                     .map(ConformancePack::conformancePackArn);
+            case "ConfigurationAggregator" -> Optional.ofNullable(
+                    configurationAggregators.getOrDefault(runtimeKey(region), Map.of()).get(name))
+                    .map(ConfigurationAggregator::configurationAggregatorArn);
             default -> Optional.empty();
         };
     }
