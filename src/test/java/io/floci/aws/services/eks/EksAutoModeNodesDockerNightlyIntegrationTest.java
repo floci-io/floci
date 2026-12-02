@@ -314,9 +314,8 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
         assertEquals(1, RequestScopes.callAs(ACCOUNT, REGION,
                 () -> compute.instancesOf(cluster, REGION, "pending", "running")).size());
 
-        node.kubectl("delete", "pod", "web", "--grace-period=0", "--force");
-        await("the workload pod is gone").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> node.kubectl("get", "pod", "web").exitCode() != 0);
+        ContainerExec.Result deleted = node.kubectl("delete", "pod", "web", "--grace-period=0", "--force");
+        assertEquals(0, deleted.exitCode(), deleted::summary);
         RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
         clock.advance(Duration.ofSeconds(2));
 
