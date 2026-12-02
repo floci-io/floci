@@ -189,14 +189,15 @@ public class IotFleetIndexingService {
     }
 
     /**
-     * SearchIndex over the things of the caller's account and region, in thing name order. A
-     * request is checked in the order measured on AWS: the body and member types, member
-     * constraints, an empty index name, the query version, an unknown or disabled index, the query,
-     * then the page token. The token names the request it continues (its query string, index name
-     * and version as sent) and the last thing returned, so a page continues after that thing
-     * whatever was deleted before it. It also carries a checksum, so an edited token is invalid.
+     * SearchIndex over the things or the thing groups of the caller's account and region, in name order
+     * and under the member AWS names the hits of that index in. A request is checked in the order
+     * measured on AWS: the body and member types, member constraints, an empty index name, the query
+     * version, an unknown or disabled index, the query, then the page token. The token names the request
+     * it continues (its query string, index name and version as sent) and the last item returned, so a
+     * page continues after that item whatever was deleted before it. It also carries a checksum, so an
+     * edited token is invalid.
      */
-    public IotService.Page<ObjectNode> searchIndex(JsonNode request, String accountId, String region) {
+    public SearchPage searchIndex(JsonNode request, String accountId, String region) {
         requireObject(request);
         String queryString = text(request.path("queryString"), "queryString");
         JsonNode maxResults = request.path("maxResults");
@@ -235,22 +236,40 @@ public class IotFleetIndexingService {
             throw new AwsException("ResourceNotFoundException", "Index " + indexName
                     + " does not exist. Please enable index by calling UpdateIndexingConfiguration", 404);
         }
-        if (THING_GROUPS_INDEX.equals(indexName)) {
-            // ponytail: thing group documents are not modeled; refusing beats an empty result.
-            throw invalid("Floci does not support searching AWS_ThingGroups");
-        }
-        ThingIndexing indexing = configuration.thing();
-        Predicate<JsonNode> query = IotFleetIndexQuery.parse(queryString, indexing);
+        boolean thingGroups = THING_GROUPS_INDEX.equals(indexName);
+        Predicate<JsonNode> query = thingGroups ? IotFleetIndexQuery.parseThingGroups(queryString)
+                : IotFleetIndexQuery.parse(queryString, configuration.thing());
         String parameters = pageParameters(requestedIndexName, queryVersion, queryString);
         String after = pageAfter(nextToken, parameters);
+        String nameField = thingGroups ? "thingGroupName" : "thingName";
+        String member = thingGroups ? "thingGroups" : "things";
+        Stream<ObjectNode> documents = thingGroups ? thingGroupDocuments(region)
+                : thingDocuments(accountId, region, configuration.thing());
+        List<ObjectNode> matches = documents
+                .filter(document -> after == null
+                        || JsonNodes.asText(document.path(nameField)).compareTo(after) > 0)
+                .filter(query)
+                .limit((long) pageSize + 1)
+                .toList();
+        if (matches.size() <= pageSize) {
+            return new SearchPage(member, matches, null);
+        }
+        matches = new ArrayList<>(matches);
+        matches.removeLast();
+        return new SearchPage(member, matches,
+                pageToken(parameters, JsonNodes.asText(matches.getLast().path(nameField))));
+    }
+
+    /** A SearchIndex page: its items, the member AWS returns them in, and the token for the next page. */
+    public record SearchPage(String member, List<ObjectNode> items, String nextToken) {
+    }
+
+    /** The AWS_Things documents of the region, in thing name order, with connectivity while it is indexed. */
+    private Stream<ObjectNode> thingDocuments(String accountId, String region, ThingIndexing indexing) {
         boolean connectivityIndexed = "STATUS".equals(indexing.thingConnectivityIndexingMode());
         Map<String, List<String>> thingGroupNames = thingGroupNames(region);
-        List<ObjectNode> matches = new ArrayList<>();
-        for (Thing thing : iotService.listThings(region)) {
+        return iotService.listThings(region).stream().map(thing -> {
             String thingName = thing.getThingName();
-            if (after != null && thingName.compareTo(after) <= 0) {
-                continue;
-            }
             ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
             if (connectivityIndexed) {
                 document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
@@ -258,18 +277,32 @@ public class IotFleetIndexingService {
                         .orElseGet(() -> JsonNodeFactory.instance.objectNode()
                                 .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
             }
-            if (query.test(document)) {
-                matches.add(document);
-                if (matches.size() > pageSize) {
-                    break;
-                }
-            }
+            return document;
+        });
+    }
+
+    /**
+     * The AWS_ThingGroups documents of the region, in group name order. Floci models static groups only,
+     * so no group has a parent and no document carries {@code parentGroupNames}.
+     */
+    private Stream<ObjectNode> thingGroupDocuments(String region) {
+        return iotService.listThingGroups(region, null, null).items().stream()
+                .map(IotFleetIndexingService::groupDocument);
+    }
+
+    /** A group's index document; like AWS it leaves out a member the group does not have. */
+    private static ObjectNode groupDocument(IotThingGroup group) {
+        ObjectNode document = JsonNodeFactory.instance.objectNode()
+                .put("thingGroupName", group.getThingGroupName())
+                .put("thingGroupId", group.getThingGroupId());
+        if (group.getDescription() != null && !group.getDescription().isEmpty()) {
+            document.put("thingGroupDescription", group.getDescription());
         }
-        if (matches.size() <= pageSize) {
-            return new IotService.Page<>(matches, null);
+        if (!group.getAttributes().isEmpty()) {
+            ObjectNode attributes = document.putObject("attributes");
+            group.getAttributes().forEach(attributes::put);
         }
-        matches.removeLast();
-        return new IotService.Page<>(matches, pageToken(parameters, JsonNodes.asText(matches.getLast().path("thingName"))));
+        return document;
     }
 
     /**
@@ -282,7 +315,7 @@ public class IotFleetIndexingService {
                 .getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    /** The thing name a page token continues after, null for the first page. */
+    /** The name a page token continues after, null for the first page. */
     private static String pageAfter(String nextToken, String parameters) {
         if (nextToken == null) {
             return null;
@@ -302,13 +335,13 @@ public class IotFleetIndexingService {
         return token.group(3);
     }
 
-    private static String pageToken(String parameters, String thingName) {
-        return Base64Url.encode(parameters + pageCheck(parameters, thingName) + thingName);
+    private static String pageToken(String parameters, String cursor) {
+        return Base64Url.encode(parameters + pageCheck(parameters, cursor) + cursor);
     }
 
     /** A checksum of a token's parameters and cursor, so an edited or truncated token is invalid, as on AWS. */
-    private static String pageCheck(String parameters, String thingName) {
-        return UUID.nameUUIDFromBytes((parameters + thingName).getBytes(StandardCharsets.UTF_8)).toString();
+    private static String pageCheck(String parameters, String cursor) {
+        return UUID.nameUUIDFromBytes((parameters + cursor).getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     /** The thing groups each thing of the region is a direct member of, in group name order. */
