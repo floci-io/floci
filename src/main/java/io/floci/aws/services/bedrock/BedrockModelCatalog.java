@@ -58,7 +58,7 @@ final class BedrockModelCatalog {
                 .toList();
         PROFILES = catalog.inferenceProfiles.stream()
                 .map(entry -> new InferenceProfile(entry.inferenceProfileId, entry.inferenceProfileName,
-                        entry.modelId, Instant.parse(entry.createdAt), copyRoutes(entry.routes)))
+                        entry.modelId, Instant.parse(entry.createdAt), routesOf(entry)))
                 .toList();
     }
 
@@ -77,9 +77,14 @@ final class BedrockModelCatalog {
         return PROFILES.stream().filter(profile -> profile.routes().containsKey(region)).toList();
     }
 
-    private static Map<String, List<String>> copyRoutes(Map<String, List<String>> routes) {
-        return routes.entrySet().stream()
-                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+    /** A global profile routes each of its Regions to itself; any other profile lists its routes. */
+    private static Map<String, List<String>> routesOf(ProfileEntry entry) {
+        if (entry.globalRegions != null) {
+            return entry.globalRegions.stream()
+                    .collect(Collectors.toUnmodifiableMap(region -> region, region -> List.of(region)));
+        }
+        return entry.routes.entrySet().stream()
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, route -> List.copyOf(route.getValue())));
     }
 
     private static Catalog load() {
@@ -115,5 +120,6 @@ final class BedrockModelCatalog {
         public String modelId;
         public String createdAt;
         public Map<String, List<String>> routes = Map.of();
+        public List<String> globalRegions;
     }
 }
