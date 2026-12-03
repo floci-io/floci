@@ -399,7 +399,9 @@ class BackupIntegrationTest {
 
     /**
      * The filters arrive under their AWS wire names, which are not the SDK member names: a client
-     * sending what the SDK sends has to get a filtered page rather than the whole list.
+     * sending what the SDK sends has to get a filtered page rather than the whole list. Each filter is
+     * checked in both directions, because a page narrowed to nothing looks the same whether the filter
+     * matched correctly or was never read at all.
      */
     @Test
     @Order(45)
@@ -418,6 +420,7 @@ class BackupIntegrationTest {
             .get("/backup-jobs/?state=COMPLETED")
         .then()
             .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
             .body("BackupJobs.find { it.State != 'COMPLETED' }", nullValue());
 
         given()
@@ -431,10 +434,37 @@ class BackupIntegrationTest {
         given()
             .header("Authorization", AUTH)
         .when()
+            .get("/backup-jobs/?backupVaultName=" + VAULT_NAME)
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.BackupVaultName != '" + VAULT_NAME + "' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
             .get("/backup-jobs/?backupVaultName=no-such-vault-for-filters")
         .then()
             .statusCode(200)
             .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceArn=" + RESOURCE_ARN)
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.ResourceArn != '" + RESOURCE_ARN + "' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceType=DynamoDB")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.ResourceType != 'DynamoDB' }", nullValue());
 
         given()
             .header("Authorization", AUTH)
