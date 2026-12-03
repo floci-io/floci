@@ -65,6 +65,16 @@ class QuickSightIamEnforcementIntegrationTest {
                         () -> user.describeUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)),
                         () -> user.listUsers(request -> request.awsAccountId(ACCOUNT).namespace("default")),
                         () -> user.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)),
+                        () -> user.listNamespaces(request -> request.awsAccountId(ACCOUNT)),
+                        () -> user.createGroup(request -> request.awsAccountId(ACCOUNT).namespace("default").groupName(name)),
+                        () -> user.describeGroup(request -> request.awsAccountId(ACCOUNT).namespace("default").groupName(name)),
+                        () -> user.listGroups(request -> request.awsAccountId(ACCOUNT).namespace("default")),
+                        () -> user.deleteGroup(request -> request.awsAccountId(ACCOUNT).namespace("default").groupName(name)),
+                        () -> user.createGroupMembership(request -> request.awsAccountId(ACCOUNT).namespace("default")
+                                .groupName(name).memberName(name)),
+                        () -> user.listGroupMemberships(request -> request.awsAccountId(ACCOUNT).namespace("default").groupName(name)),
+                        () -> user.deleteGroupMembership(request -> request.awsAccountId(ACCOUNT).namespace("default")
+                                .groupName(name).memberName(name)),
                         () -> user.createIngestion(request -> request.awsAccountId(ACCOUNT).dataSetId(name).ingestionId("one")),
                         () -> user.describeIngestion(request -> request.awsAccountId(ACCOUNT).dataSetId(name).ingestionId("one")),
                         () -> user.listIngestions(request -> request.awsAccountId(ACCOUNT).dataSetId(name)),
