@@ -151,11 +151,10 @@ class DynamoDbExportIntegrationTest {
             {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-a", "ClientToken": "export-token-2"}
             """.formatted(TABLE_ARN, BUCKET_NAME)).statusCode(200);
 
-        ddb("ExportTableToPointInTime", """
+        expectError(ddb("ExportTableToPointInTime", """
             {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-b", "ClientToken": "export-token-2"}
-            """.formatted(TABLE_ARN, BUCKET_NAME))
-            .statusCode(400)
-            .body("__type", containsString("ExportConflictException"));
+            """.formatted(TABLE_ARN, BUCKET_NAME)), "ExportConflictException",
+                "Export conflict: Duplicate request detected with conflicting parameters");
     }
 
     /**

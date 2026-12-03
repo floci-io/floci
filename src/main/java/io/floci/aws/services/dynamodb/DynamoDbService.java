@@ -5508,8 +5508,7 @@ public class DynamoDbService {
                 .orElse(null);
         if (existing != null && !sameExportParameters(existing, request, exportTime, incremental)) {
             throw new AwsException("ExportConflictException",
-                    "There was a conflict when writing to the specified S3 bucket. This can occur when "
-                    + "the current export conflicts with a previous export request that had the same client token.", 400);
+                    "Export conflict: Duplicate request detected with conflicting parameters", 400);
         }
         return existing;
     }
