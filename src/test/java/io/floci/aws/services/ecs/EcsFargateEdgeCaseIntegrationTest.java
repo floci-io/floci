@@ -425,6 +425,29 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     /**
+     * Propagating the task definition's tags adds them to the ones the request names rather than replacing them, and
+     * a key in both keeps the request's value: the request's tags are the ones a RunTask is authorized for.
+     */
+    @Test
+    void propagatedTaskDefinitionTagsJoinTheRequestsOwn() {
+        call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200);
+        call("RegisterTaskDefinition", "{\"family\":\"edge-td-tags-both\","
+                + "\"requiresCompatibilities\":[\"FARGATE\"],\"networkMode\":\"awsvpc\","
+                + "\"cpu\":\"256\",\"memory\":\"512\",\"tags\":[{\"key\":\"owner\",\"value\":\"platform\"},"
+                + "{\"key\":\"team\",\"value\":\"definition\"}],"
+                + "\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"nginx:latest\"}]}", 200);
+
+        call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"edge-td-tags-both\","
+                + "\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"TASK_DEFINITION\","
+                + "\"tags\":[{\"key\":\"team\",\"value\":\"data\"},{\"key\":\"run\",\"value\":\"7\"}]}", 200)
+                .then()
+                .body("tasks[0].tags.size()", equalTo(3))
+                .body("tasks[0].tags.find { it.key == 'owner' }.value", equalTo("platform"))
+                .body("tasks[0].tags.find { it.key == 'team' }.value", equalTo("data"))
+                .body("tasks[0].tags.find { it.key == 'run' }.value", equalTo("7"));
+    }
+
+    /**
      * The ENI allocation reaches into EC2, whose not-found codes RunTask does not declare. An SDK
      * given {@code InvalidSubnetID.NotFound} sees an unmodelled failure instead of the
      * InvalidParameterException AWS returns for a subnet that is not there.

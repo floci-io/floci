@@ -1604,6 +1604,23 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return runTask(request, region);
     }
 
+    /**
+     * The tags a launched task gets: the task definition's when the request propagates them, and the request's own
+     * on top. Propagating adds tags and drops none the request names, as the RunTask reference describes it, and a key
+     * in both keeps the request's value, the one authorized as the request's tags ({@code aws:RequestTag}), so the
+     * tags checked are the tags the task carries.
+     */
+    private static Map<String, String> taskTags(TaskDefinition taskDef, RunTaskRequest request) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags()) && taskDef.getTags() != null) {
+            tags.putAll(taskDef.getTags());
+        }
+        if (request.getTags() != null) {
+            tags.putAll(request.getTags());
+        }
+        return tags;
+    }
+
     public List<EcsTask> runTask(RunTaskRequest request, String region) {
         // RunTask places at most 10 tasks per call, and propagating a service's tags is a service
         // concept: both are rejected rather than quietly ignored.
@@ -1715,10 +1732,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             task.setAttributes(List.of(new Attribute(CPU_ARCHITECTURE_ATTRIBUTE, hostCpuArchitecture(),
                     null, null)));
             applyPlatform(task, taskDef, request);
-            Map<String, String> taskTags = PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags())
-                    ? taskDef.getTags() : request.getTags();
-            if (taskTags != null && !taskTags.isEmpty()) {
-                task.setTags(new LinkedHashMap<>(taskTags));
+            Map<String, String> taskTags = taskTags(taskDef, request);
+            if (!taskTags.isEmpty()) {
+                task.setTags(taskTags);
             }
             // Before the task is visible: an awsvpc task that cannot get its ENI (an unknown
             // subnet, say) never existed, the way AWS rejects the request rather than placing it.

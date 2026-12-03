@@ -857,6 +857,20 @@ class TaskPermissionsTest {
                         roles()).orElseThrow().permissions());
     }
 
+    /**
+     * Propagating the task definition's tags adds nothing to check: the tags a RunTask is authorized for are the ones
+     * it sends, as a direct RunTask's are, and the definition's were authorized when they were put on it.
+     */
+    @Test
+    void propagatingTheDefinitionsTagsChecksOnlyTheTagsSent() throws Exception {
+        String tagged = "{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]";
+        assertEquals(TaskPermissions.of(integration("ecs:runTask"), json(tagged + "}"), machine("aws"), null, ecs(),
+                        false, new TaskPermissions.ControlServices(null, null, null, null, null), roles()).orElseThrow(),
+                TaskPermissions.of(integration("ecs:runTask"),
+                        json(tagged + ",\"PropagateTags\":\"TASK_DEFINITION\"}"), machine("aws"), null, ecs(), false,
+                        new TaskPermissions.ControlServices(null, null, null, null, null), roles()).orElseThrow());
+    }
+
     /** A RunTask ECS answers needs nothing, whatever tags it sends. */
     @Test
     void aRunTaskNamingNoDefinitionNeedsNoTagResource() throws Exception {

@@ -349,6 +349,51 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     /**
+     * A task that sends tags and propagates its task definition's is checked for the tags it sends alone, as a direct
+     * RunTask is: {@code aws:TagKeys} names only those, so a policy allowing no other key holds. The task carries
+     * both, the request's value winning on a key in both, as a direct RunTask's does.
+     */
+    @Test
+    void aRunTaskPropagatingItsDefinitionsTagsIsCheckedForItsOwnAndCarriesBoth() throws Exception {
+        String family = "sfn-jobs-" + UUID.randomUUID();
+        ecs("RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
+                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128)),
+                "tags", List.of(Map.of("key", "owner", "value", "platform"), Map.of("key", "team", "value", "definition"))))
+                .then().statusCode(200);
+        cleanup.register(() -> {
+            ecs("DeregisterTaskDefinition", Map.of("taskDefinition", family + ":1")).then().statusCode(200);
+            ecs("DeleteTaskDefinitions", Map.of("taskDefinitions", List.of(family + ":1"))).then().statusCode(200);
+        });
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("Cluster", cluster, "TaskDefinition", family,
+                "PropagateTags", "TASK_DEFINITION", "Tags", List.of(Map.of("Key", "team", "Value", "data"))));
+        Map<String, Object> onlyTeam = Map.of("ForAllValues:StringEquals", Map.of("aws:TagKeys", List.of("team")),
+                "StringEquals", Map.of("aws:RequestTag/team", "data"));
+        Map<String, Object> runTask = Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                "Resource", List.of(taskDefinitionArn(family, 1)), "Condition", onlyTeam);
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask)))), "{}"));
+        assertFailed(refused, "ECS.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("ecs:TagResource"), refused.asString());
+        assertEquals(List.of(), runningTasks(cluster));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(runTask,
+                Map.of("Effect", "Allow", "Action", List.of("ecs:TagResource"), "Resource", List.of(ANY_RESOURCE),
+                        "Condition", onlyTeam))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        List<String> launched = runningTasks(cluster);
+        assertEquals(1, launched.size());
+        Response described = ecs("DescribeTasks", Map.of("cluster", cluster, "tasks", launched,
+                "include", List.of("TAGS")));
+        described.then().statusCode(200);
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (Map<String, String> tag : described.jsonPath().<Map<String, String>>getList("tasks[0].tags")) {
+            tags.put(tag.get("key"), tag.get("value"));
+        }
+        assertEquals(Map.of("owner", "platform", "team", "data"), tags, described.asString());
+    }
+
+    /**
      * Tags a cluster is created with need {@code elasticmapreduce:AddTags}, as a direct {@code RunJobFlow} does, and
      * {@code RunJobFlow} itself is checked with them: a role allowed {@code RunJobFlow} alone is refused and creates
      * nothing.
