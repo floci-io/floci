@@ -19,6 +19,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -2029,6 +2030,7 @@ public class ApiGatewayExecuteController {
         String backendStatusMatchString = null;
         String errorType = null;
         String errorMessage = null;
+        String functionErrorMessage = null;
         try {
             if ("lambda".equals(target.service())) {
                 String functionName = functionNameFromUri(integration.getUri());
@@ -2049,6 +2051,7 @@ public class ApiGatewayExecuteController {
                 if (invokeResult.getFunctionError() != null) {
                     errorType = invokeResult.getFunctionError();
                     errorMessage = lambdaResponseBody;
+                    functionErrorMessage = LambdaFunctionErrors.errorMessage(objectMapper.reader(), lambdaResponseBody);
                 }
                 serviceResponse = Response.status(lambdaStatus)
                         .entity(lambdaResponseBody)
@@ -2122,8 +2125,11 @@ public class ApiGatewayExecuteController {
         String errorMatchString = errorType != null
                 ? errorType + (errorMessage != null ? ": " + errorMessage : "")
                 : errorMessage;
+        // API Gateway tests a Lambda error against selectionPattern by the payload's errorMessage alone.
+        // A payload without a textual errorMessage keeps the error type and whole payload as the subject.
         String selectionMatchString = "lambda".equals(target.service())
-                ? errorMatchString : backendStatusMatchString;
+                ? (functionErrorMessage != null ? functionErrorMessage : errorMatchString)
+                : backendStatusMatchString;
 
         // Case-insensitive: an integration.response.header.X-Foo mapping must resolve regardless of
         // the casing the backend or client library used for the header name.
