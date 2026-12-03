@@ -4484,6 +4484,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // ──────────────────────────── Tags ────────────────────────────
 
     public Map<String, String> listTags(String functionArn) {
+        if (LambdaCodeSigningConfigService.ownsArn(functionArn)) {
+            return codeSigningConfigService.listTags(regionResolver.getAccountId(), functionArn);
+        }
         EventSourceMapping esm = taggedEventSourceMapping(functionArn);
         if (esm != null) {
             return esm.getTags();
@@ -4495,6 +4498,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public void tagResource(String functionArn, Map<String, String> tags) {
         validateTagKeys(tags);
+        if (LambdaCodeSigningConfigService.ownsArn(functionArn)) {
+            codeSigningConfigService.tagResource(regionResolver.getAccountId(), functionArn, tags);
+            return;
+        }
         EventSourceMapping esm = taggedEventSourceMapping(functionArn);
         if (esm != null) {
             synchronized (esm) {
@@ -4530,6 +4537,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public void untagResource(String functionArn, List<String> tagKeys) {
+        if (LambdaCodeSigningConfigService.ownsArn(functionArn)) {
+            codeSigningConfigService.untagResource(regionResolver.getAccountId(), functionArn, tagKeys);
+            return;
+        }
         EventSourceMapping esm = taggedEventSourceMapping(functionArn);
         if (esm != null) {
             synchronized (esm) {
@@ -4564,11 +4575,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * The tags of the function, or the event source mapping, stored under {@code arn} in the account and Region it
-     * names, matched on the whole ARN and left as they are; a version or alias ARN has its function's, as Lambda keeps
-     * tags on the function alone. Empty for an ARN naming nothing stored, or any other Lambda resource.
+     * The tags of the function, the event source mapping or the code signing configuration stored under {@code arn}
+     * in the account and Region it names, matched on the whole ARN and left as they are; a version or alias ARN has
+     * its function's, as Lambda keeps tags on the function alone. Empty for an ARN naming nothing stored, or any other
+     * Lambda resource.
      */
     public Map<String, String> storedTags(String arn) {
+        if (LambdaCodeSigningConfigService.ownsArn(arn)) {
+            return codeSigningConfigService.storedTags(arn);
+        }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String uuid = LambdaArnUtils.eventSourceMappingUuid(parsed);
         if (uuid != null) {
