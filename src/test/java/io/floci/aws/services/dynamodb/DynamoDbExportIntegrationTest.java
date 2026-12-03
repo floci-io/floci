@@ -135,10 +135,10 @@ class DynamoDbExportIntegrationTest {
                 "ClientToken": "export-token-1"
             }
             """.formatted(TABLE_ARN, BUCKET_NAME);
-        String first = requestExport(body).statusCode(200).extract().path("ExportDescription.ExportArn");
+        String first = ddb("ExportTableToPointInTime", body).statusCode(200).extract().path("ExportDescription.ExportArn");
         assertEquals("COMPLETED", pollUntilCompleted(first, 10_000));
 
-        requestExport(body)
+        ddb("ExportTableToPointInTime", body)
             .statusCode(200)
             .body("ExportDescription.ExportArn", equalTo(first))
             .body("ExportDescription.ExportStatus", equalTo("COMPLETED"))
@@ -147,11 +147,11 @@ class DynamoDbExportIntegrationTest {
 
     @Test
     void exportTableToPointInTime_sameClientTokenOtherParameters_conflicts() {
-        requestExport("""
+        ddb("ExportTableToPointInTime", """
             {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-a", "ClientToken": "export-token-2"}
             """.formatted(TABLE_ARN, BUCKET_NAME)).statusCode(200);
 
-        requestExport("""
+        ddb("ExportTableToPointInTime", """
             {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-b", "ClientToken": "export-token-2"}
             """.formatted(TABLE_ARN, BUCKET_NAME))
             .statusCode(400)
@@ -175,11 +175,11 @@ class DynamoDbExportIntegrationTest {
         putHashItem(table, "b", "after");
         String body = pointInTimeExport(table, "token-retry", exportTime, "export-token-retry");
 
-        String first = requestExport(body).statusCode(200).extract().path("ExportDescription.ExportArn");
-        requestExport(body).statusCode(200).body("ExportDescription.ExportArn", equalTo(first));
+        String first = ddb("ExportTableToPointInTime", body).statusCode(200).extract().path("ExportDescription.ExportArn");
+        ddb("ExportTableToPointInTime", body).statusCode(200).body("ExportDescription.ExportArn", equalTo(first));
         assertEquals("COMPLETED", pollUntilCompleted(first, 10_000));
 
-        requestExport(body)
+        ddb("ExportTableToPointInTime", body)
             .statusCode(200)
             .body("ExportDescription.ExportArn", equalTo(first))
             .body("ExportDescription.ExportStatus", equalTo("COMPLETED"))
@@ -201,8 +201,8 @@ class DynamoDbExportIntegrationTest {
         BigDecimal firstTime = pause();
         BigDecimal secondTime = pause();
 
-        requestExport(pointInTimeExport(table, "token-time", firstTime, "export-token-time")).statusCode(200);
-        requestExport(pointInTimeExport(table, "token-time", secondTime, "export-token-time"))
+        ddb("ExportTableToPointInTime", pointInTimeExport(table, "token-time", firstTime, "export-token-time")).statusCode(200);
+        ddb("ExportTableToPointInTime", pointInTimeExport(table, "token-time", secondTime, "export-token-time"))
             .statusCode(400)
             .body("__type", containsString("ExportConflictException"));
     }
@@ -223,7 +223,7 @@ class DynamoDbExportIntegrationTest {
             for (int i = 0; i < threads; i++) {
                 futures.add(pool.submit(() -> {
                     startGate.await();
-                    return requestExport(body).statusCode(200).extract().<String>path("ExportDescription.ExportArn");
+                    return ddb("ExportTableToPointInTime", body).statusCode(200).extract().<String>path("ExportDescription.ExportArn");
                 }));
             }
             startGate.countDown();
@@ -255,7 +255,7 @@ class DynamoDbExportIntegrationTest {
                     .statusCode(200).extract().path("ExportDescription.ExportArn"));
         }
         for (String token : List.of("export-token-x", "export-token-y")) {
-            exportArns.add(requestExport(pointInTimeExport(table, "token-distinct", exportTime, token))
+            exportArns.add(ddb("ExportTableToPointInTime", pointInTimeExport(table, "token-distinct", exportTime, token))
                     .statusCode(200).extract().path("ExportDescription.ExportArn"));
         }
         assertEquals(4, exportArns.size(), exportArns.toString());
@@ -276,15 +276,6 @@ class DynamoDbExportIntegrationTest {
                 "ClientToken": "%s"
             }
             """.formatted(TABLE_ARN_PREFIX + table, BUCKET_NAME, prefix, exportTime.toPlainString(), clientToken);
-    }
-
-    private static ValidatableResponse requestExport(String body) {
-        return given()
-            .header("X-Amz-Target", "DynamoDB_20120810.ExportTableToPointInTime")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body(body)
-            .when().post("/")
-            .then();
     }
 
     @Test
