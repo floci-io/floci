@@ -17,14 +17,14 @@ import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.Image;
 import com.github.dockerjava.api.model.Info;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.testing.ThreadStates;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -305,7 +305,7 @@ class EmrReleaseImagesTest {
         String repository = ContainerStorageHelper.dockerName(config, "emr-release");
         resolves(SPARK, "sha256:spark");
         // The Hive image's name leads to a newer id once a newer image is pulled under it.
-        when(imageCache.resolveForLaunch(HIVE, ImagePullBehavior.PREFER_CACHED, null)).thenReturn(
+        when(imageCache.resolveForLaunch(HIVE, ImagePullPolicy.PREFER_CACHED, null)).thenReturn(
                 new LaunchImage("sha256:hive", null), new LaunchImage("sha256:newer-hive", null));
         when(docker.inspectImageCmd(anyString())).thenAnswer(invocation -> {
             InspectImageCmd inspect = mock(InspectImageCmd.class);
@@ -351,7 +351,7 @@ class EmrReleaseImagesTest {
         Thread newer = Thread.ofPlatform().start(() -> second.set(images.image("emr-7.5.0", SPARK, HIVE, true, false)));
         ThreadStates.awaitBlockedOrDone(newer);
         // It waits for the image of its kind being made before it reads where the two names lead.
-        verify(imageCache, times(1)).resolveForLaunch(HIVE, ImagePullBehavior.PREFER_CACHED, null);
+        verify(imageCache, times(1)).resolveForLaunch(HIVE, ImagePullPolicy.PREFER_CACHED, null);
         committed.countDown();
         older.join(10_000);
         newer.join(10_000);
@@ -446,7 +446,7 @@ class EmrReleaseImagesTest {
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         resolves(SPARK, "sha256:spark");
         // The Hive image's name leads to another id once a newer image is pulled under it.
-        when(imageCache.resolveForLaunch(HIVE, ImagePullBehavior.PREFER_CACHED, null)).thenReturn(
+        when(imageCache.resolveForLaunch(HIVE, ImagePullPolicy.PREFER_CACHED, null)).thenReturn(
                 new LaunchImage("sha256:hive", null), new LaunchImage("sha256:hive", null),
                 new LaunchImage("sha256:newer-hive", null));
         List<String> asked = new ArrayList<>();
@@ -587,12 +587,12 @@ class EmrReleaseImagesTest {
     }
 
     private void resolves(String image, String id) {
-        when(imageCache.resolveForLaunch(image, ImagePullBehavior.PREFER_CACHED, null))
+        when(imageCache.resolveForLaunch(image, ImagePullPolicy.PREFER_CACHED, null))
                 .thenReturn(new LaunchImage(id, null));
     }
 
     private void resolvesEachToItself() {
-        when(imageCache.resolveForLaunch(anyString(), eq(ImagePullBehavior.PREFER_CACHED), isNull()))
+        when(imageCache.resolveForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), isNull()))
                 .thenAnswer(invocation -> new LaunchImage(invocation.getArgument(0), null));
     }
 

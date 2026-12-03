@@ -149,12 +149,11 @@ class CfnSchemaCoverageTest {
             "requestBody(props, ctx)",
             "request(props, ctx)");
     private static final String ALL_PROPERTIES = "*";
-    /** A call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}. */
     /**
-     * The calls that carry a drop decision: the context's own {@code droppedProperties(} and the
-     * engine's statement, {@code ctx.changes(type, props).dropped()}. An arm reaching either counts.
+     * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
+     * the engine's statement, {@code ctx.changes(type, props).dropped()}. An arm reaching it counts.
      */
-    private static final List<String> DROP_CALLS = List.of("droppedProperties(", ".dropped()");
+    private static final List<String> DROP_CALLS = List.of(".dropped()");
     /** A call on the context, so {@code Ec2CfnMetadataOptions.changes(} does not count. */
     private static final String ENGINE_CHANGES_CALL = "ctx.changes(";
 
@@ -386,9 +385,8 @@ class CfnSchemaCoverageTest {
     /**
      * Every supported type reads the engine's property changes from its arm, or has a row in
      * {@code change-exempt.tsv} (type, tab, reason), no more and no fewer. A type reads them when its
-     * arm calls {@code ctx.changes(}; {@code droppedProperties(} does not count, since it ignores the
-     * engine's statement and reads only the context's prior properties; {@code ctx.changes(...).dropped()}
-     * counts because it returns the engine's statement when the engine made one.
+     * arm calls {@code ctx.changes(}; {@code ctx.changes(...).dropped()} counts because it returns the
+     * engine's statement when the engine made one.
      * The file only shrinks: moving a type onto the changes deletes its row. Like the other scans it
      * matches the call in the arm's reachable source text (a class
      * without a type switch is scanned whole). A call that names another type by constant or literal

@@ -13,7 +13,6 @@ import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

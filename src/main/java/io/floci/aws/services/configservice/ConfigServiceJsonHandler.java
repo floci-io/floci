@@ -13,6 +13,7 @@ import io.floci.aws.services.configservice.model.ConfigurationAggregator;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConfigurationRecorderStatus;
 import io.floci.aws.services.configservice.model.ConformancePack;
+import io.floci.aws.services.configservice.model.ConformancePackInputParameter;
 import io.floci.aws.services.configservice.model.ConformancePackStatusDetail;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import io.floci.aws.services.configservice.model.EvaluationResult;
@@ -295,7 +296,15 @@ public class ConfigServiceJsonHandler {
         String packName = JsonNodes.asText(req.path("ConformancePackName"), null);
         String templateS3Uri = req.has("TemplateS3Uri") ? JsonNodes.asText(req.path("TemplateS3Uri"), null) : null;
         String templateBody = req.has("TemplateBody") ? JsonNodes.asText(req.path("TemplateBody"), null) : null;
-        ConformancePack pack = service.putConformancePack(region, packName, templateS3Uri, templateBody);
+        JsonNode parameters = req.path("ConformancePackInputParameters");
+        ConformancePack requested = new ConformancePack(packName, null, null, templateS3Uri, templateBody,
+                JsonNodes.asText(req.path("DeliveryS3Bucket"), null),
+                JsonNodes.asText(req.path("DeliveryS3KeyPrefix"), null),
+                parameters.isArray()
+                        ? Arrays.asList(mapper.treeToValue(parameters, ConformancePackInputParameter[].class))
+                        : null);
+        ConformancePack pack = service.putConformancePack(region, requested,
+                extractCreationTags(req, "InvalidParameterValueException"));
         ObjectNode resp = mapper.createObjectNode();
         resp.put("ConformancePackArn", pack.conformancePackArn());
         return Response.ok(resp).build();
@@ -407,7 +416,7 @@ public class ConfigServiceJsonHandler {
         return tagList;
     }
 
-    /** PutConfigRule, PutAggregationAuthorization and PutConfigurationRecorder take a
+    /** PutConfigRule, PutAggregationAuthorization, PutConformancePack and PutConfigurationRecorder take a
      *  {@code TagsList}, whose count and Key and Value lengths ConfigRequestShapes has checked.
      *  The model leaves a tag's Key optional, so a tag without one is refused here, with the
      *  operation's modelled parameter error, before the service stores anything. An absent Value

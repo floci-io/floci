@@ -356,8 +356,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> templateTags = ctx.resolveTags(props, "Tags");
         Map<String, String> desired = ReservedTags.stripReservedTags(templateTags);
         Map<String, String> liveTags = currentTags == null ? Map.of() : currentTags;
-        // The keys the last deployment wrote, as it resolved them: the previous template read with
-        // this update's parameters would name the key a parameter has since changed.
+        // The keys the last deployment wrote, as it resolved them; see Ec2Tags.ownedKeys.
         Set<String> recorded = Ec2Tags.ownedKeys(r, keysAttr, ctx);
         Set<String> owned = userKeys(recorded);
         if (warnReserved) {

@@ -11,7 +11,6 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -26,6 +25,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
@@ -796,7 +796,7 @@ public class Ec2ContainerManager {
                 // and EMR launch theirs: a worker image rebuilt under the same tag is what the next instance runs,
                 // and a pull that moves the tag meanwhile can't change what this one does.
                 ResolvedAmiImage launchImage = new ResolvedAmiImage(lifecycleManager.resolveImageForLaunch(
-                        containerBuilder.resolveImage(image.dockerImage()), ImagePullBehavior.PREFER_CACHED,
+                        containerBuilder.resolveImage(image.dockerImage()), ImagePullPolicy.PREFER_CACHED,
                         image.dockerPlatform()).imageId(), image.guestRuntime(), image.cloudInit(),
                         image.dockerPlatform());
                 ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,

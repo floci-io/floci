@@ -468,6 +468,69 @@ class GlueJsonHandlerTest {
     }
 
     @Test
+    void createCrawlerRejectsUnsupportedOutputCatalogBeforeSavingDefinition() throws Exception {
+        ObjectNode catalog = mapper.createObjectNode();
+        catalog.put("Name", "other-catalog");
+        catalog.putObject("CatalogInput");
+        assertEquals(200, handler.handle("CreateCatalog", catalog, REGION).getStatus());
+
+        ObjectNode request = mapper.createObjectNode();
+        request.put("Name", "catalog-scoped-crawler");
+        request.put("Role", "arn:aws:iam::000000000000:role/role");
+        request.put("CatalogId", "other-catalog");
+        request.putObject("Targets").putArray("S3Targets").addObject().put("Path", "s3://bucket/path/");
+
+        AwsException error = assertThrows(AwsException.class, () -> handler.handle("CreateCrawler", request, REGION));
+        assertEquals("InvalidInputException", error.getErrorCode());
+        AwsException absent = assertThrows(AwsException.class, () -> handler.handle("GetCrawler",
+                mapper.createObjectNode().put("Name", "catalog-scoped-crawler"), REGION));
+        assertEquals("EntityNotFoundException", absent.getErrorCode());
+    }
+
+    @Test
+    void updateCrawlerRejectsUnsupportedOutputCatalogWithoutChangingDefinition() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        create.put("Name", "catalog-scoped-update");
+        create.put("Role", "arn:aws:iam::000000000000:role/role");
+        create.put("Description", "before");
+        create.putObject("Targets").putArray("S3Targets").addObject().put("Path", "s3://bucket/path/");
+        assertEquals(200, handler.handle("CreateCrawler", create, REGION).getStatus());
+
+        ObjectNode update = mapper.createObjectNode();
+        update.put("Name", "catalog-scoped-update");
+        update.put("CatalogId", "unknown");
+        update.put("Description", "after");
+        AwsException error = assertThrows(AwsException.class, () -> handler.handle("UpdateCrawler", update, REGION));
+        assertEquals("InvalidInputException", error.getErrorCode());
+
+        JsonNode crawler = mapper.valueToTree(handler.handle("GetCrawler",
+                mapper.createObjectNode().put("Name", "catalog-scoped-update"), REGION).getEntity()).get("Crawler");
+        assertEquals("before", crawler.get("Description").asString());
+        assertEquals(1, crawler.get("Version").asInt());
+    }
+
+    @Test
+    void crawlerAcceptsExplicitDefaultOutputCatalog() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        create.put("Name", "default-catalog-crawler");
+        create.put("Role", "arn:aws:iam::000000000000:role/role");
+        create.put("CatalogId", ACCOUNT_ID);
+        create.putObject("Targets").putArray("S3Targets").addObject().put("Path", "s3://bucket/path/");
+        assertEquals(200, handler.handle("CreateCrawler", create, REGION).getStatus());
+
+        ObjectNode update = mapper.createObjectNode();
+        update.put("Name", "default-catalog-crawler");
+        update.put("CatalogId", ACCOUNT_ID);
+        update.put("Description", "updated");
+        assertEquals(200, handler.handle("UpdateCrawler", update, REGION).getStatus());
+
+        JsonNode crawler = mapper.valueToTree(handler.handle("GetCrawler",
+                mapper.createObjectNode().put("Name", "default-catalog-crawler"), REGION).getEntity()).get("Crawler");
+        assertEquals("updated", crawler.get("Description").asString());
+        assertEquals(2, crawler.get("Version").asInt());
+    }
+
+    @Test
     void classifierCrudPreservesPartialUpdatesAndMetadata() throws Exception {
         ObjectNode create = mapper.createObjectNode();
         create.putObject("GrokClassifier")
@@ -810,6 +873,32 @@ class GlueJsonHandlerTest {
         inline.put("ConnectionType", "JDBC");
         inline.putObject("ConnectionProperties").put("JDBC_CONNECTION_URL", "jdbc:mysql://h:3306/d");
         assertEquals(200, handler.handle("TestConnection", test, REGION).getStatus());
+    }
+
+    @Test
+    void missingCatalogRefusalsUseConsistentMessages() throws Exception {
+        for (String catalogId : List.of("missing-catalog", "111122223333:s3tablescatalog/no-such-bucket")) {
+            String expected = "Catalog not found: " + catalogId;
+            for (String action : List.of("SearchTables", "CreateConnection")) {
+                AwsException error = assertThrows(AwsException.class, () -> handler.handle(action,
+                        mapper.createObjectNode().put("CatalogId", catalogId), REGION));
+                assertEquals("InvalidInputException", error.getErrorCode());
+                assertEquals(expected, error.getMessage());
+            }
+
+            ObjectNode batch = mapper.createObjectNode();
+            batch.put("CatalogId", catalogId);
+            batch.putArray("ConnectionNameList").add("first").add("second");
+            Response batchResponse = handler.handle("BatchDeleteConnection", batch, REGION);
+            assertEquals(200, batchResponse.getStatus());
+            JsonNode result = mapper.valueToTree(batchResponse.getEntity());
+            assertEquals(0, result.get("Succeeded").size());
+            for (String name : List.of("first", "second")) {
+                JsonNode error = result.get("Errors").get(name);
+                assertEquals("EntityNotFoundException", error.get("ErrorCode").asString());
+                assertEquals(expected, error.get("ErrorMessage").asString());
+            }
+        }
     }
 
     @Test

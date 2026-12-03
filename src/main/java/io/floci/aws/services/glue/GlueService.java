@@ -164,6 +164,9 @@ public class GlueService {
     // The catalog holds one resource policy and one security configuration; both stores are
     // account-scoped by StorageFactory, so a fixed key is the whole address.
     private static final String CATALOG_KEY = "catalog";
+    /** The ARN resources below the catalog that AWS counts as Data Catalog resources. */
+    private static final List<String> DATA_CATALOG_PREFIXES =
+            List.of("catalog/", "database/", "table/", "userDefinedFunction/", "connection/");
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> POLICY_EXISTS_CONDITIONS = Set.of("MUST_EXIST", "NOT_EXIST", "NONE");
     private static final Set<String> ENABLE_HYBRID_VALUES = Set.of("TRUE", "FALSE");
@@ -524,9 +527,15 @@ public class GlueService {
      */
     public Page<Table> searchTables(String searchText, List<SearchFilter> filters,
                                     List<SearchSort> sortCriteria, Integer maxResults, String nextToken) {
+        List<Table> tables = tableStore.scan(k -> true).stream()
+                .map(this::withResolvedSchemaReference).toList();
+        return searchTables(tables, searchText, filters, sortCriteria, maxResults, nextToken);
+    }
+
+    static Page<Table> searchTables(List<Table> tables, String searchText, List<SearchFilter> filters,
+                                    List<SearchSort> sortCriteria, Integer maxResults, String nextToken) {
         List<Table> matches = new ArrayList<>();
-        for (Table stored : tableStore.scan(k -> true)) {
-            Table table = withResolvedSchemaReference(stored);
+        for (Table table : tables) {
             if (matchesSearchText(table, searchText) && matchesFilters(table, filters)) {
                 matches.add(table);
             }
@@ -674,8 +683,7 @@ public class GlueService {
     }
 
     private static Comparator<Table> searchComparator(List<SearchSort> sortCriteria) {
-        Comparator<Table> byName = Comparator.comparing(Table::getDatabaseName, Comparator.nullsLast(String::compareTo))
-                .thenComparing(Table::getName, Comparator.nullsLast(String::compareTo));
+        Comparator<Table> byName = defaultSearchOrder(Table::getDatabaseName, Table::getName);
         if (sortCriteria == null || sortCriteria.isEmpty()) {
             return byName;
         }
@@ -690,6 +698,11 @@ public class GlueService {
             result = result == null ? next : result.thenComparing(next);
         }
         return result.thenComparing(byName);
+    }
+
+    static <T> Comparator<T> defaultSearchOrder(Function<T, String> databaseName, Function<T, String> tableName) {
+        return Comparator.comparing(databaseName, Comparator.nullsLast(String::compareTo))
+                .thenComparing(tableName, Comparator.nullsLast(String::compareTo));
     }
 
     private static Comparator<Table> sortField(String fieldName) {
@@ -3120,6 +3133,28 @@ public class GlueService {
         return policy.getPolicyHash();
     }
 
+    /**
+     * The Data Catalog resource policy of the account and Region {@code arn} names, whichever account asks, when the ARN
+     * names a Data Catalog resource: the catalog, or a catalog, database, table, user-defined function or connection in
+     * the hierarchy AWS roots at it. Empty for any other Glue resource, a job or a crawler, which AWS does not let the
+     * policy govern ("You can only use an AWS Glue resource policy to manage permissions for Data Catalog resources"),
+     * and when the account holds none.
+     */
+    public Optional<String> storedCatalogPolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "glue")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        if (!CATALOG_KEY.equals(resource) && DATA_CATALOG_PREFIXES.stream().noneMatch(resource::startsWith)) {
+            return Optional.empty();
+        }
+        Optional<GluePolicy> policy = resourcePolicyStore instanceof RegionScopedStorage<GluePolicy> scoped
+                ? scoped.readInAccount(parsed.accountId(), parsed.region(), CATALOG_KEY)
+                : resourcePolicyStore.get(CATALOG_KEY);
+        return policy.map(GluePolicy::getPolicyInJson);
+    }
+
     public GluePolicy getResourcePolicy() {
         return resourcePolicyStore.get(CATALOG_KEY)
                 .orElseThrow(() -> new AwsException("EntityNotFoundException", "Policy not found", 400));
@@ -3566,7 +3601,7 @@ public class GlueService {
 
     public record Page<T>(List<T> items, String nextToken) {}
 
-    <T> Page<T> paginate(List<T> all, Integer maxResults, String nextToken) {
+    static <T> Page<T> paginate(List<T> all, Integer maxResults, String nextToken) {
         return paginate(() -> all, maxResults, nextToken, 1000);
     }
 
@@ -3579,7 +3614,7 @@ public class GlueService {
         return new Page<>(page.items(), page.nextToken());
     }
 
-    private <T> Page<T> paginate(Supplier<List<T>> items, Integer maxResults, String nextToken, int maximum) {
+    private static <T> Page<T> paginate(Supplier<List<T>> items, Integer maxResults, String nextToken, int maximum) {
         int limit = pageLimit(maxResults, maximum);
         List<T> all = items.get();
         int start = 0;

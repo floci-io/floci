@@ -81,9 +81,6 @@ AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
 AWS::EFS::FileSystem	update not yet on the engine's changes (#6606)
 AWS::EFS::MountTarget	update not yet on the engine's changes (#6606)
 AWS::ElastiCache::ServerlessCache	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::SubnetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::UserGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ElasticLoadBalancingV2::Listener	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerCertificate	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerRule	update not yet on the engine's changes (#6606)

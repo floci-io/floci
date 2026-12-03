@@ -7,6 +7,9 @@ import java.util.List;
 
 @RegisterForReflection
 public class UpdateCrawlerRequest {
+    @JsonProperty("CatalogId")
+    private String catalogId;
+
     @JsonProperty("Classifiers")
     private List<String> classifiers;
 
@@ -50,6 +53,9 @@ public class UpdateCrawlerRequest {
     private CrawlerTargets targets;
 
     public UpdateCrawlerRequest() {}
+
+    public String getCatalogId() { return catalogId; }
+    public void setCatalogId(String catalogId) { this.catalogId = catalogId; }
 
     public List<String> getClassifiers() { return classifiers; }
     public void setClassifiers(List<String> classifiers) { this.classifiers = classifiers; }

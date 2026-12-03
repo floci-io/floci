@@ -131,17 +131,18 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, ingress, egress, ownedTags, desiredTags);
             }
-            for (IpPermission perm : ingress.authorize()) {
-                ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm));
-            }
+            // Release obsolete owned rules first, so an in-place replacement also works at the quota.
             for (IpPermission perm : ingress.revoke()) {
                 ec2Service.revokeSecurityGroupIngress(region, groupId, List.of(perm));
             }
-            for (IpPermission perm : egress.authorize()) {
-                ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+            for (IpPermission perm : ingress.authorize()) {
+                ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm));
             }
             for (IpPermission perm : egress.revoke()) {
                 ec2Service.revokeSecurityGroupEgress(region, groupId, List.of(perm));
+            }
+            for (IpPermission perm : egress.authorize()) {
+                ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
             }
             Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
         });

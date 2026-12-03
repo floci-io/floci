@@ -1,0 +1,740 @@
+package io.floci.aws.services.eventbridgev2;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ManualClock;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.invocation.InvocationOnMock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class EventBridgeV2QueueRetryTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String QUEUE_ARN_PREFIX = "arn:aws:sqs:us-east-1:000000000000:";
+    private static final String URL_PREFIX = "http://floci.test:4566/" + ACCOUNT + "/";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
+    private static final String INGESTED = "2026-12-01T22:52:52.762Z";
+    private static final String NOT_FOUND = "AWS.SimpleQueueService.NonExistentQueue";
+    private static final String FIFO_DELAY_REFUSAL = "The request include parameter that is not valid for this queue type.";
+
+    private record Sent(String queueUrl, String body, Integer delaySeconds, String groupId, String deduplicationId,
+                        Map<String, MessageAttributeValue> attributes) {
+    }
+
+    private final List<Duration> waits = new CopyOnWriteArrayList<>();
+    private final List<String> timeline = new CopyOnWriteArrayList<>();
+    private final List<Sent> delivered = new CopyOnWriteArrayList<>();
+    private final List<Sent> deadLetters = new CopyOnWriteArrayList<>();
+    private final Set<String> refusedMarkers = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger sleeping = new AtomicInteger();
+    private final AtomicInteger subscribers = new AtomicInteger();
+    private final AtomicInteger cancelledWaits = new AtomicInteger();
+    private final AtomicInteger targetCalls = new AtomicInteger();
+    private volatile CountDownLatch gate = new CountDownLatch(0);
+    private volatile boolean waitOnScope;
+    private volatile boolean targetExists = true;
+    private volatile CountDownLatch sendEntered;
+    private volatile CountDownLatch sendRelease;
+    private String targetName = "target";
+    private String deadLetterName = "dead";
+    private SubscriberV2 waitingSubscriber;
+
+    private ManualClock clock;
+    private SqsService sqsService;
+    private EventBridgeV2Service service;
+    private String bus;
+
+    @BeforeEach
+    void setUp() {
+        sqsService = mock(SqsService.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        clock = new ManualClock(Instant.parse(INGESTED));
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(LambdaService.class), config,
+                clock, (duration, scope) -> {
+                    sleeping.incrementAndGet();
+                    if (waitOnScope) {
+                        boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
+                        if (cancelled) {
+                            cancelledWaits.incrementAndGet();
+                        }
+                        return cancelled;
+                    }
+                    gate.await(30, TimeUnit.SECONDS);
+                    waits.add(duration);
+                    clock.advance(duration);
+                    return false;
+                });
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
+                mock(KmsService.class));
+        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        doAnswer(this::checkQueueExists).when(sqsService).validateBatchPayloadSize(any(), any(), anyInt());
+        doAnswer(this::checkFifoDelays).when(sqsService).validateBatchDelaySeconds(any(), any(), any());
+        when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(this::recordSend);
+    }
+
+    @AfterEach
+    void releaseThreads() {
+        gate.countDown();
+        service.clear();
+    }
+
+    @Test
+    void firstAttempt_runsBeforePutEventsReturns() {
+        subscribe(null, null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        assertEquals(List.of("one", "two"), deliveredMarkers());
+    }
+
+    @Test
+    void missingQueue_isRecordedAsResourceNotFoundWithTheRequestIdOfTheFailedCall() {
+        targetExists = false;
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        JsonNode record = record(0);
+        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
+        assertEquals(requestId, UUID.fromString(requestId).toString());
+        assertRecord(record, subscriber, "RESOURCE_NOT_FOUND", "The specified queue does not exist. (Service: Sqs, "
+                + "Status Code: 400, Request ID: " + requestId + ") (SDK Attempt Count: 1)", "MaximumRetryAttempts", 0);
+        assertEquals(List.of(events.get(0).eventId(), events.get(1).eventId()), failedEventIds(record));
+        assertEquals(requestId, record.at("/failedMessages/1/targetRequestId").asString());
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void missingFifoQueue_isNotFoundBeforeTheGroupIsChecked() {
+        targetExists = false;
+        targetName = "target.fifo";
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("RESOURCE_NOT_FOUND", record(0).path("errorCode").asString());
+        assertRecordHeader(record(0), subscriber);
+    }
+
+    @Test
+    void fifoQueue_whenOneEventHasNoGroup_refusesTheWholeBatch() {
+        targetName = "target.fifo";
+        SubscriberV2 subscriber = subscribeWith("{\"MessageGroupId\":\"{% $events.Data.detail.g %}\"}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ",\"g\":\"a\""), entry("two", ""), entry("three", ",\"g\":\"a\""));
+
+        awaitDeadLetters(1);
+        JsonNode record = record(0);
+        assertRecord(record, subscriber, "CUSTOMER_VALIDATION", "The request must contain the parameter MessageGroupId.",
+                "MaximumRetryAttempts", 0);
+        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
+        assertEquals(requestId, UUID.fromString(requestId).toString());
+        assertEquals(3, record.path("failedMessages").size());
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void fifoQueue_withADelay_refusesTheWholeBatch() {
+        targetName = "target.fifo";
+        SubscriberV2 subscriber = subscribeWith("{\"MessageGroupId\":\"g\",\"DelaySeconds\":\"1\"}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        JsonNode record = record(0);
+        assertRecord(record, subscriber, "CUSTOMER_VALIDATION",
+                "Value 1 for parameter DelaySeconds is invalid. Reason: " + FIFO_DELAY_REFUSAL,
+                "MaximumRetryAttempts", 0);
+        assertTrue(record.at("/failedMessages/0/targetRequestId").isString());
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void delayThatIsNotAnInteger_failsTheWholeBatchBeforeAnythingIsSent() {
+        SubscriberV2 subscriber = subscribeWith("{\"DelaySeconds\":\"{% $events.Data.detail.d %}\"}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""), entry("two", ",\"d\":\"abc\""), entry("three", ""));
+
+        awaitDeadLetters(1);
+        JsonNode record = record(0);
+        assertRecord(record, subscriber, "CUSTOMER_VALIDATION", "delaySeconds must be a valid integer, got: abc",
+                "MaximumRetryAttempts", 0);
+        assertEquals(3, record.path("failedMessages").size());
+        assertFalse(record.at("/failedMessages/0").has("targetRequestId"));
+        assertEquals(0, targetCalls.get());
+    }
+
+    @Test
+    void delayTheQueueRefuses_failsAsAPartialBatchAndTheOtherEntriesAreDelivered() {
+        SubscriberV2 subscriber = subscribeWith("{\"DelaySeconds\":\"{% $events.Data.detail.d %}\"}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", ""), entry("two", ",\"d\":\"9999\""),
+                entry("three", ""));
+
+        awaitDeadLetters(1);
+        JsonNode record = record(0);
+        assertRecord(record, subscriber, "PARTIAL_BATCH_FAILURE", "The target rejected one or more batch entries. "
+                + "Target error codes: InvalidParameterValue.", "MaximumRetryAttempts", 0);
+        assertEquals(List.of("one", "three"), deliveredMarkers());
+        assertEquals(List.of(events.get(0).eventId(), events.get(1).eventId(), events.get(2).eventId()),
+                failedEventIds(record));
+        assertFalse(record.at("/failedMessages/0").has("targetRequestId"));
+    }
+
+    @Test
+    void retryOfAPartialBatch_sendsTheEntriesThatWereDeliveredAgain() {
+        subscribeWith("{\"DelaySeconds\":\"{% $events.Data.detail.d %}\"}", "{\"MaxRetryAttempts\":2}", null);
+
+        put(entry("one", ""), entry("two", ",\"d\":\"9999\""), entry("three", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of("one", "three", "one", "three", "one", "three"), deliveredMarkers());
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2)), waits);
+        assertEquals(2, record(0).path("retryAttempts").asInt());
+        assertEquals(3, record(0).path("failedMessages").size());
+    }
+
+    @Test
+    void parameterWithoutAValue_isLeftOutAndTheEntryIsDelivered() {
+        subscribeWith("{\"DelaySeconds\":\"{% $events.Data.detail.d %}\"}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""), entry("two", ",\"d\":null"));
+
+        assertEquals(2, delivered.size());
+        assertNull(delivered.get(0).delaySeconds());
+        assertNull(delivered.get(1).delaySeconds());
+        assertEquals(List.of(), deadLetters);
+    }
+
+    @Test
+    void messageAttributeWithoutAValue_getsAnEmptyValueTheQueueRefuses() {
+        SubscriberV2 subscriber = subscribeWith("{\"MessageAttributes\":{\"k\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"{% $events.Data.detail.v %}\"}}}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ",\"v\":\"x\""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertRecord(record(0), subscriber, "PARTIAL_BATCH_FAILURE", "The target rejected one or more batch entries. "
+                + "Target error codes: InvalidParameterValue.", "MaximumRetryAttempts", 0);
+        assertEquals(List.of("one"), deliveredMarkers());
+        assertEquals("x", delivered.get(0).attributes().get("k").getStringValue());
+    }
+
+    @Test
+    void maxBatchSize_splitsAPublishAndEachBatchIsDeadLetteredInOrder() {
+        targetExists = false;
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", "{\"MaxBatchSize\":2}");
+
+        put(entry("one", ""), entry("two", ""), entry("three", ""));
+
+        awaitDeadLetters(2);
+        assertEquals(2, record(0).path("failedMessages").size());
+        assertEquals(1, record(1).path("failedMessages").size());
+        assertRecordHeader(record(1), subscriber);
+    }
+
+    @Test
+    void noBatchConfiguration_tenEventsToABatch() {
+        targetExists = false;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+        List<ObjectNode> entries = new ArrayList<>();
+        for (int i = 1; i <= 11; i++) {
+            entries.add(entry("e" + i, ""));
+        }
+
+        put(entries.toArray(new ObjectNode[0]));
+
+        awaitDeadLetters(2);
+        List<Integer> sizes = List.of(record(0).path("failedMessages").size(), record(1).path("failedMessages").size());
+        assertEquals(Set.of(10, 1), Set.copyOf(sizes));
+    }
+
+    @Test
+    void maxRetryAttempts_endsTheRetries() {
+        subscribeWith("{\"DelaySeconds\":\"9999\"}", "{\"MaxRetryAttempts\":2}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(3, targetCalls.get());
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2)), waits);
+        assertEquals("MaximumRetryAttempts", record(0).path("exhaustedRetryCondition").asString());
+        assertEquals(2, record(0).path("retryAttempts").asInt());
+    }
+
+    @Test
+    void maxEventAge_endsTheRetriesBeforeTheNextWouldStartTooLate() {
+        subscribeWith("{\"DelaySeconds\":\"9999\"}", "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(5, targetCalls.get());
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8),
+                Duration.ofSeconds(32)), waits);
+        assertEquals("MaximumEventAgeInSeconds", record(0).path("exhaustedRetryCondition").asString());
+        assertEquals(4, record(0).path("retryAttempts").asInt());
+    }
+
+    @Test
+    void retrySucceeding_stopsRetryingAndSendsNoDeadLetter() {
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        subscribe(null, null);
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+
+        refusedMarkers.clear();
+        gate.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(List.of("one"), deliveredMarkers()));
+        assertEquals(List.of(), deadLetters);
+    }
+
+    @Test
+    void fifo_laterPublishWaitsWhileABatchRetriesAndGoesOutRightAfterItIsDeadLettered() {
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":1}");
+
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", ""));
+
+        assertEquals(List.of("attempt one"), timeline);
+        assertEquals(1, service.waitingInvocations(subscriber.getArn()).size());
+        gate.countDown();
+        List<String> expected = List.of("attempt one", "attempt one", "dead-letter", "attempt two");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+    }
+
+    @Test
+    void fifo_laterPublishGoesOutRightAfterTheRetriedBatchIsDelivered() {
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        subscribe("FIFO", null);
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", ""));
+        assertEquals(List.of("attempt one"), timeline);
+
+        refusedMarkers.clear();
+        gate.countDown();
+
+        List<String> expected = List.of("attempt one", "attempt one", "attempt two");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+        assertEquals(List.of(), deadLetters);
+    }
+
+    @Test
+    void fifo_theRestOfAPublishWaitsBehindTheBatchThatFailed() {
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        subscribe("FIFO", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}");
+
+        put(entry("one", ""), entry("two", ""), entry("three", ""));
+
+        assertEquals(List.of("attempt one"), timeline);
+        gate.countDown();
+        List<String> expected = List.of("attempt one", "attempt one", "dead-letter", "attempt two", "attempt three");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+    }
+
+    @Test
+    void fifo_aLaterBatchThatFailsIsRetriedInPlaceBeforeTheNextOne() {
+        refusedMarkers.add("two");
+        subscribe("FIFO", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}");
+
+        put(entry("one", ""), entry("two", ""), entry("three", ""));
+
+        List<String> expected = List.of("attempt one", "attempt two", "attempt two", "dead-letter", "attempt three");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+    }
+
+    @Test
+    void unordered_laterPublishIsDeliveredAtOnceWhileAnEarlierBatchRetries() {
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        subscribe("UNORDERED", "{\"MaxRetryAttempts\":1}");
+
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", ""));
+
+        assertEquals(List.of("two"), deliveredMarkers());
+        assertEquals(List.of("attempt one", "attempt two"), timeline);
+        gate.countDown();
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, deadLetters.size()));
+    }
+
+    @Test
+    void unordered_laterBatchesOfAPublishAreAttemptedAtOnceWhileAnEarlierOneRetries() {
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        subscribe("UNORDERED", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}");
+
+        put(entry("one", ""), entry("two", ""), entry("three", ""));
+
+        assertEquals(List.of("two", "three"), deliveredMarkers());
+        gate.countDown();
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, deadLetters.size()));
+    }
+
+    @Test
+    void deleteSubscriber_whileAFifoRetryWaits_endsItWithoutSendingOrDeadLettering() {
+        assertWaitingRetryEnds("FIFO", () -> service.deleteSubscriber(waitingSubscriber.getArn(), REGION));
+    }
+
+    @Test
+    void deleteSubscriber_whileAnUnorderedRetryWaits_endsItWithoutSendingOrDeadLettering() {
+        assertWaitingRetryEnds("UNORDERED", () -> service.deleteSubscriber(waitingSubscriber.getArn(), REGION));
+    }
+
+    @Test
+    void clear_whileAFifoRetryWaits_endsItWithoutSendingOrDeadLettering() {
+        assertWaitingRetryEnds("FIFO", service::clear);
+    }
+
+    @Test
+    void clear_whileAnUnorderedRetryWaits_endsItWithoutSendingOrDeadLettering() {
+        assertWaitingRetryEnds("UNORDERED", service::clear);
+    }
+
+    @Test
+    void standardDeadLetterQueue_getsTheFirstEventsGroupIdAndNoDeduplicationId() {
+        targetExists = false;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", "", "{\"EventGroupId\":\"group-1\"}"), entry("two", "", "{\"EventGroupId\":\"group-2\"}"));
+
+        awaitDeadLetters(1);
+        assertEquals("group-1", deadLetters.get(0).groupId());
+        assertNull(deadLetters.get(0).deduplicationId());
+    }
+
+    @Test
+    void fifoDeadLetterQueue_keepsTheFirstEventsGroupIdAndEventId() {
+        targetExists = false;
+        deadLetterName = "dead.fifo";
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", "", "{\"EventGroupId\":\"group-1\"}"));
+
+        awaitDeadLetters(1);
+        assertEquals("group-1", deadLetters.get(0).groupId());
+        assertEquals(events.get(0).eventId(), deadLetters.get(0).deduplicationId());
+    }
+
+    @Test
+    void fifo_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchWithoutRetries() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":0}", null, false);
+    }
+
+    @Test
+    void fifo_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchEvenWithRetriesLeft() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":1}", null, false);
+    }
+
+    @Test
+    void fifo_clearDuringTheFirstAttempt_dropsTheFailedBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":1}", null, true);
+    }
+
+    @Test
+    void unordered_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchWithoutRetries() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":0}", null, false);
+    }
+
+    @Test
+    void unordered_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchEvenWithRetriesLeft() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":1}", null, false);
+    }
+
+    @Test
+    void unordered_clearDuringTheFirstAttempt_dropsTheFailedBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":1}", null, true);
+    }
+
+    @Test
+    void fifo_deleteSubscriberDuringTheFirstOfTwoBatches_sendsNoSecondBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}", false);
+    }
+
+    @Test
+    void unordered_deleteSubscriberDuringTheFirstOfTwoBatches_sendsNoSecondBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}", false);
+    }
+
+    @Test
+    void duplicateAttributeNames_areSizedAndSentOnceWithTheLastValue() {
+        subscribeWith("{\"MessageAttributes\":{\"{% $events.Data.detail.a %}\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"first\"},\"{% $events.Data.detail.b %}\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"last\"}}}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ",\"a\":\"k\",\"b\":\"k\""));
+
+        assertEquals(1, delivered.size());
+        Map<String, MessageAttributeValue> attributes = delivered.get(0).attributes();
+        assertEquals(Set.of("k"), attributes.keySet());
+        assertEquals("last", attributes.get("k").getStringValue());
+        ArgumentCaptor<Integer> size = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService).validateBatchPayloadSize(any(), any(), size.capture());
+        assertEquals(SqsService.computeMessageSize(delivered.get(0).body(), attributes), size.getValue());
+    }
+
+    private void assertCancelledDuringFirstAttempt(String type, String retryPolicy, String batchConfiguration,
+                                                   boolean clear) throws Exception {
+        refusedMarkers.add("one");
+        sendEntered = new CountDownLatch(1);
+        sendRelease = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe(type, retryPolicy, batchConfiguration);
+        Thread publisher = Thread.ofVirtual().start(() -> put(entry("one", ""), entry("two", "")));
+        assertTrue(sendEntered.await(10, TimeUnit.SECONDS));
+
+        if (clear) {
+            service.clear();
+        } else {
+            service.deleteSubscriber(subscriber.getArn(), REGION);
+        }
+        sendRelease.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !publisher.isAlive());
+        if ("UNORDERED".equals(type) && retryPolicy.contains("\"MaxRetryAttempts\":1")) {
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        }
+        boolean oneBatch = batchConfiguration == null;
+        assertEquals(oneBatch ? 2 : 1, targetCalls.get());
+        assertEquals(oneBatch ? List.of("two") : List.of(), deliveredMarkers());
+        assertEquals(List.of(), deadLetters);
+    }
+
+    private void assertWaitingRetryEnds(String type, Runnable cancel) {
+        refusedMarkers.add("one");
+        waitOnScope = true;
+        waitingSubscriber = subscribe(type, null);
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+
+        cancel.run();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, cancelledWaits.get()));
+        assertEquals(1, targetCalls.get());
+        assertEquals(List.of(), deadLetters);
+    }
+
+    private Object checkQueueExists(InvocationOnMock call) {
+        String queueUrl = call.getArgument(0);
+        if (!targetExists && queueUrl.equals(URL_PREFIX + targetName)) {
+            throw new AwsException(NOT_FOUND, "The specified queue does not exist.", 400);
+        }
+        return null;
+    }
+
+    private Object checkFifoDelays(InvocationOnMock call) {
+        String queueUrl = call.getArgument(0);
+        List<Integer> delays = call.getArgument(2);
+        for (Integer delay : delays) {
+            if (queueUrl.endsWith(".fifo") && delay != null && delay != 0) {
+                throw new AwsException("InvalidParameterValue", "Value " + delay + " for parameter DelaySeconds is "
+                        + "invalid. Reason: " + FIFO_DELAY_REFUSAL, 400);
+            }
+        }
+        return null;
+    }
+
+    private Object recordSend(InvocationOnMock call) {
+        String queueUrl = call.getArgument(0);
+        Sent sent = new Sent(queueUrl, call.getArgument(1), call.getArgument(2), call.getArgument(3),
+                call.getArgument(4), call.getArgument(5));
+        if (queueUrl.startsWith(URL_PREFIX + "dead")) {
+            deadLetters.add(sent);
+            timeline.add("dead-letter");
+            return null;
+        }
+        targetCalls.incrementAndGet();
+        String marker = marker(sent.body());
+        timeline.add("attempt " + marker);
+        CountDownLatch release = sendRelease;
+        if (release != null && targetCalls.get() == 1) {
+            sendEntered.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        Integer delay = sent.delaySeconds();
+        if (refusedMarkers.contains(marker) || delay != null && delay > 900) {
+            throw new AwsException("InvalidParameterValue", "Value " + delay + " for parameter DelaySeconds is invalid. "
+                    + "Reason: Must be >= 0 and <= 900.", 400);
+        }
+        delivered.add(sent);
+        return null;
+    }
+
+    private List<String> deliveredMarkers() {
+        return delivered.stream().map(sent -> marker(sent.body())).toList();
+    }
+
+    private void awaitDeadLetters(int count) {
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(count, deadLetters.size()));
+    }
+
+    private JsonNode record(int index) {
+        return json(deadLetters.get(index).body());
+    }
+
+    private static List<String> failedEventIds(JsonNode record) {
+        List<String> ids = new ArrayList<>();
+        for (JsonNode message : record.path("failedMessages")) {
+            ids.add(message.path("eventId").asString());
+        }
+        return ids;
+    }
+
+    private void assertRecordHeader(JsonNode record, SubscriberV2 subscriber) {
+        assertEquals("1.0", record.path("version").asString());
+        assertEquals(bus, record.path("busArn").asString());
+        assertEquals(subscriber.getArn(), record.path("subscriberArn").asString());
+        assertEquals(QUEUE_ARN_PREFIX + targetName, record.path("targetArn").asString());
+    }
+
+    private void assertRecord(JsonNode record, SubscriberV2 subscriber, String errorCode, String errorMessage,
+                              String condition, int retryAttempts) {
+        assertRecordHeader(record, subscriber);
+        assertEquals(errorCode, record.path("errorCode").asString());
+        assertEquals(errorMessage, record.path("errorMessage").asString());
+        assertEquals(condition, record.path("exhaustedRetryCondition").asString());
+        assertEquals(retryAttempts, record.path("retryAttempts").asInt());
+        Map<String, MessageAttributeValue> attributes = deadLetters.get(0).attributes();
+        assertEquals(errorCode, attributes.get("ERROR_CODE").getStringValue());
+        assertEquals(errorMessage, attributes.get("ERROR_MESSAGE").getStringValue());
+        assertTrue(attributes.containsKey("RETRY_ATTEMPTS"));
+    }
+
+    private SubscriberV2 subscribe(String type, String retryPolicy) {
+        return subscribe(type, retryPolicy, null);
+    }
+
+    private SubscriberV2 subscribe(String type, String retryPolicy, String batchConfiguration) {
+        return create(type, "{}", retryPolicy, batchConfiguration);
+    }
+
+    private SubscriberV2 subscribeWith(String sqsParameters, String retryPolicy, String batchConfiguration) {
+        return create(null, sqsParameters, retryPolicy, batchConfiguration);
+    }
+
+    private SubscriberV2 create(String type, String sqsParameters, String retryPolicy, String batchConfiguration) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("Name", "s" + subscribers.incrementAndGet());
+        request.put("EventBusArn", bus);
+        if (type != null) {
+            request.put("Type", type);
+        }
+        ObjectNode invoke = request.putObject("InvokeConfiguration");
+        invoke.put("TargetArn", QUEUE_ARN_PREFIX + targetName);
+        invoke.put("RoleArn", ROLE);
+        invoke.set("SqsParameters", json(sqsParameters));
+        if (retryPolicy != null) {
+            request.set("RetryPolicy", json(retryPolicy));
+        }
+        if (batchConfiguration != null) {
+            request.set("BatchConfiguration", json(batchConfiguration));
+        }
+        request.putObject("OnFailureConfiguration").put("Arn", QUEUE_ARN_PREFIX + deadLetterName);
+        return service.createSubscriber(request, REGION);
+    }
+
+    private List<EventBridgeV2Service.PutEventsResult> put(ObjectNode... entries) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("EventBusArn", bus);
+        ArrayNode array = request.putArray("Entries");
+        for (ObjectNode entry : entries) {
+            array.add(entry);
+        }
+        return service.putEvents(request, REGION);
+    }
+
+    private static ObjectNode entry(String marker, String extraDetail) {
+        return entry(marker, extraDetail, null);
+    }
+
+    private static ObjectNode entry(String marker, String extraDetail, String systemMetadata) {
+        ObjectNode entry = MAPPER.createObjectNode();
+        entry.put("Source", "a");
+        entry.put("DetailType", "t");
+        entry.put("Detail", "{\"n\":\"" + marker + "\"" + extraDetail + "}");
+        if (systemMetadata != null) {
+            entry.set("SystemMetadata", json(systemMetadata));
+        }
+        return entry;
+    }
+
+    private static String marker(String body) {
+        return json(body).path("detail").path("n").asString();
+    }
+
+    private static JsonNode json(String value) {
+        try {
+            return MAPPER.readTree(value);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+}

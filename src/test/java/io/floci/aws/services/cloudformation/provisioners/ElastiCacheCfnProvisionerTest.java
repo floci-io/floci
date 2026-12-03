@@ -639,15 +639,21 @@ class ElastiCacheCfnProvisionerTest {
         verify(cache).setUserGroupMembers(eq("team"), eq(List.of("d", "new")), eq("redis"));
     }
 
+    /** UserName is "Update requires: Replacement", and a custom-named replacement under the same UserId is refused. */
     @Test
-    void userNameChangeIsRejectedBecauseItIsCreateOnly() throws Exception {
-        ElastiCacheUser existing = new ElastiCacheUser("app", "old-name", AuthMode.NO_AUTH, List.of(), "on ~* +@all",
-                "redis", "active", Instant.now());
-        when(cache.getUser("app")).thenReturn(existing);
+    void userNameChangeUnderTheSameUserIdIsRefusedAsACustomNamedReplacement() throws Exception {
+        when(cache.getUser("app")).thenReturn(new ElastiCacheUser("app", "old-name", AuthMode.NO_AUTH, List.of(),
+                "on ~* +@all", "redis", "active", Instant.now()));
         StackResource r = resource("AWS::ElastiCache::User", "AppUser");
+        ObjectNode renamed = props("{\"UserId\":\"app\",\"UserName\":\"new-name\",\"Engine\":\"redis\"}");
+        ProvisionContext update = ctx("app", "{\"UserId\":\"app\",\"UserName\":\"old-name\",\"Engine\":\"redis\"}");
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r,
-                props("{\"UserId\":\"app\",\"UserName\":\"new-name\",\"Engine\":\"redis\"}"), ctx("app")));
+        for (ProvisionContext context : List.of(update, ctx("app"))) {
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, renamed, context));
+
+            assertEquals("ValidationError", e.getErrorCode());
+            assertTrue(e.getMessage().contains("custom-named"), e.getMessage());
+        }
         verify(cache, never()).modifyUser(any(), any(), any(), any(), any(), any());
     }
 

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-02",
+    "retrieved": "2026-12-03",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -375,6 +375,9 @@
       "ValidatePolicy"
     ],
     "account": [],
+    "airflow": [
+      "ListEnvironments"
+    ],
     "apigateway": [],
     "appconfig": [
       "CreateApplication",
@@ -725,6 +728,16 @@
       "PerformPreLaunchChecks",
       "SetupLandingZone",
       "UpdateAccountFactoryConfig"
+    ],
+    "detective": [
+      "BatchGetMembershipDatasources",
+      "CreateGraph",
+      "DisableOrganizationAdminAccount",
+      "EnableOrganizationAdminAccount",
+      "GetPricingInformation",
+      "ListGraphs",
+      "ListInvitations",
+      "ListOrganizationAdminAccount"
     ],
     "dsql": [
       "InjectError",

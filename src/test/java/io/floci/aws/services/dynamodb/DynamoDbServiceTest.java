@@ -5061,6 +5061,36 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void createTable_secondCreatorWinsTheName_returnsResourceInUseException() {
+        // A rival creator that stores the table between this call's existence check and its store
+        // write is what a second client calling CreateTable at the same moment does.
+        TableDefinition[] rival = new TableDefinition[1];
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createTable("Users",
+                List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")),
+                5L, 5L, List.of(), List.of(), List.of(), null, "us-east-1",
+                () -> rival[0] = createUsersTable("us-east-1")));
+
+        assertEquals("ResourceInUseException", refused.getErrorCode());
+        assertEquals(rival[0].getTableId(), service.describeTable("Users", "us-east-1").getTableId());
+    }
+
+    @Test
+    void createTable_secondCreatorWinsTheName_keepsTheAcknowledgedWrite() {
+        assertThrows(AwsException.class, () -> service.createTable("Users",
+                List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")),
+                5L, 5L, List.of(), List.of(), List.of(), null, "us-east-1",
+                () -> {
+                    createUsersTable("us-east-1");
+                    service.putItem("Users", item("userId", "u1"), "us-east-1");
+                }));
+
+        assertNotNull(service.getItem("Users", item("userId", "u1"), "us-east-1"));
+    }
+
+    @Test
     void exportTable_whileCreating_returnsTableNotFoundException() {
         createUsersTableInCreating(service);
         String tableArn = "arn:aws:dynamodb:us-east-1:000000000000:table/Users";

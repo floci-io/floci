@@ -535,6 +535,30 @@ public class S3VectorsService implements StoredResourceArns {
         return new LinkedHashMap<>(tags);
     }
 
+    /**
+     * The policy S3 Vectors holds on the vector bucket {@code arn} names, or on the bucket of the index it names, which
+     * the bucket's policy governs too; read in the account and Region the ARN names, whichever account asks. Empty for
+     * another ARN, a bucket or index S3 Vectors does not hold, or a bucket with no policy.
+     */
+    public Optional<String> storedBucketPolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "s3vectors")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(BUCKET_RESOURCE)) {
+            return Optional.empty();
+        }
+        String path = parsed.resource().substring(BUCKET_RESOURCE.length());
+        int segment = path.indexOf(INDEX_SEGMENT);
+        String bucketName = segment < 0 ? path : path.substring(0, segment);
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(),
+                        buildStorageKey(parsed.region(), bucketName))
+                .filter(held -> segment < 0 ? arn.equals(held.getVectorBucketArn())
+                        : Optional.ofNullable(held.getIndexes().get(path.substring(segment + INDEX_SEGMENT.length())))
+                                .filter(index -> arn.equals(index.getIndexArn())).isPresent())
+                .map(VectorBucket::getPolicy);
+    }
+
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         TaggedResource resource = taggedResource(resourceArn, region);
         synchronized (lockFor(resource.bucketName(), resource.region())) {

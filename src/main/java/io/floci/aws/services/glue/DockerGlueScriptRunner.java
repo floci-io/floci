@@ -2,7 +2,6 @@ package io.floci.aws.services.glue;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
@@ -17,8 +16,9 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
@@ -415,7 +415,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
 
     private String launchImage(Run run) {
         String image = containerBuilder.resolveImage(run.image());
-        return lifecycleManager.resolveImageForLaunch(image, ImagePullBehavior.DEFAULT, null).imageId();
+        return lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null).imageId();
     }
 
     private void requireReadable(Run run, S3Uri script) {

@@ -53,9 +53,16 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * A reference that is not in the allowlist fails, and so does an allowlist line that no longer
  * matches anything, so the list can only shrink.
  *
- * <p>Classes that the ADR names but that live under {@code services/} are not scanned: Lambda's
- * {@code ImageCacheService} and ACM's {@code CertificateGenerator} are the AWS copies that core
- * replaces with its own, reached through seams.
+ * <p>Classes that the ADR names but that live under {@code services/} are not scanned: ACM's
+ * {@code CertificateGenerator} is the AWS copy that core replaces with its own, reached through a
+ * seam.
+ *
+ * <p>Some classes inside a core-bound package stay in floci-aws and are excluded with {@code !}. The
+ * AWS account-scoping {@code io.floci.aws.core.storage.StorageFactory}, {@code AccountAwareStorageBackend}
+ * and {@code RegionScopedStorage} keep AWS's {@code <account>/<region>/<key>} layout: core takes the
+ * generic {@code io.floci.aws.core.storage.base.StorageFactory} and its own scoped-storage decorator,
+ * which each emulator configures with its key format, so the AWS scoping classes remain AWS code and
+ * stay where their callers already import them from.
  *
  * <p><b>Flipping to the end state.</b> Today the guard runs in report mode: the allowlist is the
  * report of what is left to untangle. Each untangling change removes its lines (the stale-entry

@@ -15,6 +15,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,7 +26,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -240,7 +240,7 @@ class CloudWatchMetricsQueryHandlerTest {
         handler.handle("PutMetricAlarm", params, REGION);
 
         ArgumentCaptor<MetricAlarm> captor = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), isNull());
+        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
         assertTrue(captor.getValue().isActionsEnabled());
     }
 
@@ -255,7 +255,7 @@ class CloudWatchMetricsQueryHandlerTest {
         handler.handle("PutMetricAlarm", params, REGION);
 
         ArgumentCaptor<MetricAlarm> captor = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), isNull());
+        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
         assertFalse(captor.getValue().isActionsEnabled());
     }
 
@@ -273,7 +273,7 @@ class CloudWatchMetricsQueryHandlerTest {
         handler.handle("PutMetricAlarm", params, REGION);
 
         ArgumentCaptor<MetricAlarm> captor = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), isNull());
+        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
         assertEquals(3, captor.getValue().getEvaluationPeriods());
         assertNull(captor.getValue().getDatapointsToAlarm());
     }
@@ -290,7 +290,7 @@ class CloudWatchMetricsQueryHandlerTest {
         handler.handle("PutMetricAlarm", params, REGION);
 
         ArgumentCaptor<MetricAlarm> captor = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), isNull());
+        verify(metricsService).putMetricAlarm(captor.capture(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
         assertEquals(2, captor.getValue().getDatapointsToAlarm());
     }
 
@@ -304,7 +304,7 @@ class CloudWatchMetricsQueryHandlerTest {
 
         assertEquals("InvalidParameterValue", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
-        verify(metricsService, never()).putMetricAlarm(any(), anyString(), any());
+        verify(metricsService, never()).putMetricAlarm(any(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
     }
 
     @ParameterizedTest
@@ -313,8 +313,11 @@ class CloudWatchMetricsQueryHandlerTest {
     void anIntegerReachesTheServiceAndAnEmptyValueIsNone(String interval, String expected) {
         handler.handle("PutMetricAlarm", alarmParams("TestAlarm", interval), REGION);
 
-        verify(metricsService).putMetricAlarm(any(MetricAlarm.class), eq(REGION),
-                expected == null ? isNull() : eq(new BigInteger(expected)));
+        ArgumentCaptor<CloudWatchMetricsService.AlarmEvaluation> evaluation =
+                ArgumentCaptor.forClass(CloudWatchMetricsService.AlarmEvaluation.class);
+        verify(metricsService).putMetricAlarm(any(MetricAlarm.class), eq(REGION), evaluation.capture());
+        assertEquals(expected == null ? null : new BigInteger(expected), evaluation.getValue().interval());
+        assertEquals(Set.of("MetricName", "Namespace"), evaluation.getValue().members());
     }
 
     private static MultivaluedMap<String, String> alarmParams(String name, String interval) {

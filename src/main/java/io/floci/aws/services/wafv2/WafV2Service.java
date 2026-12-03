@@ -371,6 +371,17 @@ public class WafV2Service {
         policyStore.put(resourceArn, policy);
     }
 
+    /**
+     * The permission policy of the rule group {@code arn} names, read in the account the ARN names, whichever account
+     * asks: the one that shares the rule group with other accounts; empty for another ARN or a rule group with none.
+     */
+    public Optional<String> storedPermissionPolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "wafv2")) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(policyStore, AwsArnUtils.parse(arn).accountId(), arn);
+    }
+
     public String getPermissionPolicy(String resourceArn) {
         return policyStore.get(resourceArn).filter(stored -> reachable(resourceArn)).orElseThrow(() -> new AwsException(
                 "WAFNonexistentItemException", "No policy for: " + resourceArn, 400));

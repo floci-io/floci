@@ -18,7 +18,8 @@ import java.util.Optional;
  * another account's layer version is read in that account alone, the
  * image the caller's MicroVM runs, which the Service Reference checks an action on a running MicroVM on, the
  * durable execution a callback belongs to, which Lambda authorizes a callback request against, and the tags of a
- * function, an event source mapping, a web function, a MicroVM image or a network connector.
+ * function, an event source mapping, a code signing configuration, a web function, a MicroVM image or a network
+ * connector.
  */
 @ApplicationScoped
 public class LambdaStoredResourceArns implements StoredResourceArns {
@@ -79,7 +80,7 @@ public class LambdaStoredResourceArns implements StoredResourceArns {
     /**
      * The tags of the resource the ARN names, from the service holding it: a web function's, its revisions' and its
      * endpoints' from Lambda Web, a MicroVM image's or a network connector's from Lambda MicroVMs, and a function's,
-     * its versions' and aliases', or an event source mapping's from Lambda.
+     * its versions' and aliases', an event source mapping's or a code signing configuration's from Lambda.
      */
     @Override
     public Map<String, String> storedTags(String arn) {

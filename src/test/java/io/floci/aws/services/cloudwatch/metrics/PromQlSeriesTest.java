@@ -18,6 +18,8 @@ import io.opentelemetry.proto.metrics.v1.NumberDataPoint;
 import io.opentelemetry.proto.metrics.v1.ResourceMetrics;
 import io.opentelemetry.proto.metrics.v1.ScopeMetrics;
 import io.opentelemetry.proto.metrics.v1.Sum;
+import io.opentelemetry.proto.metrics.v1.Summary;
+import io.opentelemetry.proto.metrics.v1.SummaryDataPoint;
 import io.opentelemetry.proto.resource.v1.Resource;
 import org.junit.jupiter.api.Test;
 
@@ -139,14 +141,18 @@ class PromQlSeriesTest {
     }
 
     @Test
-    void onlyRecordedNumberDataPointsCarrySamples() {
+    void onlyRecordedDataPointsOfTheStoredMetricTypesCarrySamples() {
         NumberDataPoint unrecorded = point(MILLIS, 7).toBuilder().setFlags(1).build();
         Metric histogram = Metric.newBuilder().setName("latency").setHistogram(Histogram.newBuilder()
-                .addDataPoints(HistogramDataPoint.newBuilder().setTimeUnixNano(MILLIS * 1_000_000L).setCount(1)))
+                .addDataPoints(HistogramDataPoint.newBuilder().setTimeUnixNano(MILLIS * 1_000_000L).setCount(1)
+                        .setFlags(1)))
+                .build();
+        Metric summary = Metric.newBuilder().setName("rpc").setSummary(Summary.newBuilder()
+                .addDataPoints(SummaryDataPoint.newBuilder().setTimeUnixNano(MILLIS * 1_000_000L).setCount(1)))
                 .build();
         ExportMetricsServiceRequest request = request(ResourceMetrics.newBuilder().addScopeMetrics(
                 ScopeMetrics.newBuilder().addMetrics(gauge("gaps", unrecorded, point(MILLIS + 1000, 8)))
-                        .addMetrics(histogram)));
+                        .addMetrics(histogram).addMetrics(summary)));
 
         Map<SortedMap<String, String>, Map<Long, Double>> series = read("1", "r", request.toByteArray(),
                 new byte[] {(byte) 0xff});

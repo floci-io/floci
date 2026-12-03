@@ -29,7 +29,6 @@ import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
@@ -38,13 +37,14 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
@@ -172,8 +172,8 @@ class EmrClusterStorageTest {
                 .thenReturn(Optional.of("floci-network"));
         when(containerBuilder.newContainer(IMAGE)).thenReturn(spec);
         when(containerBuilder.resolveImage(IMAGE)).thenReturn(IMAGE);
-        when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullBehavior.PREFER_CACHED, null))
-                .thenReturn(new ImageCacheService.LaunchImage(IMAGE, null));
+        when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullPolicy.PREFER_CACHED, null))
+                .thenReturn(new LaunchImage(IMAGE, null));
         when(spec.build()).thenReturn(new ContainerSpec(IMAGE));
         // The cluster's network's subnet, which lets its nodes join the steps' network too.
         clusterSubnet("172.20.0.0/16");
@@ -1257,7 +1257,7 @@ class EmrClusterStorageTest {
                 "| grep -q \"\\\"ClusterId\\\" : \\\"$cid\\\"\"; do",
                 "[ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done;"))));
         // The image is there before the start's deadline.
-        verify(lifecycle).resolveImageForLaunch(IMAGE, ImagePullBehavior.PREFER_CACHED, null);
+        verify(lifecycle).resolveImageForLaunch(IMAGE, ImagePullPolicy.PREFER_CACHED, null);
         // Ready once the DataNode has joined and the NameNode has left safe mode, as its JMX says; a daemon that
         // exits ends it.
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join(" ",
@@ -3066,8 +3066,8 @@ class EmrClusterStorageTest {
     @Test
     void aClustersHdfsStartsFromTheImageIdItsPullResolvedWhichAnotherPullCannotMove() {
         String id = "sha256:" + "a".repeat(64);
-        when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullBehavior.PREFER_CACHED, null))
-                .thenReturn(new ImageCacheService.LaunchImage(id, null));
+        when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullPolicy.PREFER_CACHED, null))
+                .thenReturn(new LaunchImage(id, null));
         when(containerBuilder.newContainer(id)).thenReturn(spec);
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-1", Map.of()));
@@ -3384,9 +3384,9 @@ class EmrClusterStorageTest {
                 roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
                 clock::get);
         // The Hive image is not there yet, and its pull takes five minutes.
-        when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullBehavior.PREFER_CACHED, null)).thenAnswer(pull -> {
+        when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullPolicy.PREFER_CACHED, null)).thenAnswer(pull -> {
             clock.addAndGet(Duration.ofMinutes(5).toNanos());
-            return new ImageCacheService.LaunchImage(IMAGE, null);
+            return new LaunchImage(IMAGE, null);
         });
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-4", Map.of()));
@@ -3818,8 +3818,8 @@ class EmrClusterStorageTest {
         // schedules on itself.
         ContainerBuilder.Builder trinoSpec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(containerBuilder.resolveImage(image)).thenReturn(image);
-        when(lifecycle.resolveImageForLaunch(image, ImagePullBehavior.PREFER_CACHED, null))
-                .thenReturn(new ImageCacheService.LaunchImage("sha256:trino", null));
+        when(lifecycle.resolveImageForLaunch(image, ImagePullPolicy.PREFER_CACHED, null))
+                .thenReturn(new LaunchImage("sha256:trino", null));
         when(containerBuilder.newContainer("sha256:trino")).thenReturn(trinoSpec);
         when(trinoSpec.build()).thenReturn(new ContainerSpec("sha256:trino"));
         when(lifecycle.probeContainer(trinoName)).thenReturn(ContainerLiveness.RUNNING);

@@ -22,7 +22,8 @@ import java.util.Set;
 /**
  * Tag reconciliation shared by the EC2 provisioners ({@code Ec2InstanceCfnProvisioner},
  * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner} and
- * {@code Ec2FlowLogCfnProvisioner}). They drive it from the desired tags resolved via
+ * {@code Ec2FlowLogCfnProvisioner}) and by the EKS, KMS, IAM role, CodeDeploy, Verified Permissions
+ * and EMR ones. They drive it from the desired tags they resolved, most via
  * {@link ProvisionContext#resolveTags}; the reconcile itself is identical: an update changes only
  * the keys the stack owns, recorded by {@link #recordKeys}, and keeps a tag added outside the stack,
  * as AWS does.
@@ -85,14 +86,16 @@ final class Ec2Tags {
 
     /**
      * The keys the last deployment recorded in {@code recordAttr}. A resource provisioned before
-     * that was recorded falls back to the previous template's keys, resolved as well as they still
-     * can be. Recorded rather than re-resolved, because a key taken from a parameter resolves to the
-     * new value on the next update.
+     * that was recorded falls back to the previous template's keys, resolved with the previous
+     * deployment's parameters, conditions and mappings, and the physical ids and attributes the
+     * update started from (see {@link ProvisionContext}), so a key taken from a parameter reads as
+     * that deployment wrote it. Recorded rather than re-resolved, because a key taken from a dynamic
+     * reference, an export or another stack's output still resolves to its current value there.
      */
     static Set<String> ownedKeys(StackResource r, String recordAttr, ProvisionContext ctx) {
         String recorded = r.getAttributes().get(recordAttr);
         if (recorded == null) {
-            return ctx.resolveTags(ctx.priorProperties(), "Tags").keySet();
+            return ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet();
         }
         Set<String> keys = new LinkedHashSet<>();
         try {
@@ -105,9 +108,8 @@ final class Ec2Tags {
 
     /**
      * Records the keys this deployment resolved and wrote, as a JSON array: the keys the stack owns.
-     * An empty array is recorded too: re-resolving the previous template could read keys this
-     * deployment never wrote (an {@code Fn::If} over the next update's conditions), so only a
-     * resource provisioned before records were kept falls back to that.
+     * An empty array is recorded too, so only a resource provisioned before records were kept falls
+     * back to the previous template, which reads a value from outside the stack as it is now.
      */
     static void recordKeys(StackResource r, String recordAttr, Map<String, String> desired) {
         ArrayNode keys = MAPPER.createArrayNode();

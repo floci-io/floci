@@ -734,13 +734,17 @@ file inside the Floci container, for example:
   "eu-west-1": [{
     "prefixListId": "pl-0123456789abcdef0",
     "prefixListName": "example-managed-service",
+    "weight": 6,
     "cidrs": ["192.0.2.0/24"]
   }]
 }
 ```
 
 The file is read once when EC2 starts. Each entry needs a unique ID and name
-within its region and at least one IPv4 CIDR. CIDRs are normalized to network
+within its region and at least one IPv4 CIDR. An optional positive `weight` sets
+its published rule quota weight; catalogs without it use 1 for compatibility.
+The weight is not the CIDR count and is not returned by `DescribeManagedPrefixLists`.
+CIDRs are normalized to network
 blocks; repeated or equivalent blocks within one list are rejected. Entries
 cannot replace the built-in lists. Invalid or unreadable files prevent startup
 when EC2 is enabled; disabled EC2 does not read the catalog. Configured lists
@@ -771,6 +775,29 @@ per source, so a permission naming both CIDRs and prefix lists expands to a rule
 resulting rule carries `prefixListId` in place of `cidrIpv4`, and `DescribeSecurityGroups` nests
 the reference under the permission as `prefixListIds`. Authorizing against a list that does not
 exist returns `InvalidPrefixListID.NotFound`, so a typo cannot leave a rule pointing at nothing.
+
+### Security group rule quota
+
+`AuthorizeSecurityGroupIngress` and `AuthorizeSecurityGroupEgress` enforce the VPC
+`L-0EA8095F` quota, default 60. Inbound and outbound rules, and IPv4 and IPv6
+sources, have separate counts. A CIDR uses one slot; a security group reference
+uses one slot in each address family. A customer-managed prefix list uses its
+`MaxEntries`, and an AWS-managed list uses its published weight: S3 and DynamoDB
+use 1, and CloudFront origin-facing uses 55. A prefix list reference consumes its
+weight in both address family pools. Floci checks the entire request
+before storing any of its rules and returns `RulesPerSecurityGroupLimitExceeded`
+if either address family would exceed its limit. The default outbound allow-all
+rule uses one IPv4 slot.
+
+Increasing a customer-managed list's `MaxEntries` also checks every security group
+that references it. The resize leaves the list unchanged if a group would exceed
+its rule quota. Remove security group references before deleting a customer-managed
+list; otherwise deletion fails with `DependencyViolation`.
+
+Set `FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP` to a positive integer
+to change the applied limit for both directions. Set
+`FLOCI_SERVICES_EC2_ENFORCE_SECURITY_GROUP_RULE_QUOTA=false` to disable admission
+checks for local setups that intentionally exceed that limit.
 
 ### Transit Gateways
 
@@ -1836,6 +1863,18 @@ The file uses the same schema as `src/main/resources/ec2/image-catalog.yaml` and
 include every image that process should expose. Missing or invalid files fail on first
 catalog use; leaving the setting unset preserves the bundled catalog. Containerized
 Floci needs the file mounted at the configured container path.
+
+To change or add a few entries without re-copying the whole catalog, set
+`FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH`
+(`floci.services.ec2.image-catalog-overlay-path`) to a YAML file in the same schema.
+Each of its entries replaces the entry of the catalog beneath it that has the same
+`imageId`, whole, aliases included; an entry whose `imageId` that catalog does not have
+is added, and its `defaultDockerImage` becomes the default only when the overlay states
+one. The merged catalog is then validated as one, so an overlay entry whose id or alias
+another entry already carries fails on first catalog use instead of shadowing it, and an id
+repeated within a single file fails the same way rather than letting the merge choose an
+entry. The overlay applies whether the catalog beneath it is the bundled one or a file named
+by `image-catalog-path`.
 
 For an image whose guest kubelet registers its own EKS Node, set
 `kubeletRegistersNode: true` on that image entry. This is explicit image capability

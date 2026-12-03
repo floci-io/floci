@@ -32,6 +32,41 @@ class OrderedQueueTest {
     }
 
     @Test
+    void isBusy_isTrueWhileItemsWaitAndFalseOnceTheyAreWorkedOff() {
+        OrderedQueue<Integer> queue = new OrderedQueue<>();
+        assertFalse(queue.isBusy());
+        queue.addAll(List.of(1));
+        assertTrue(queue.isBusy());
+
+        queue.drain(item -> { });
+
+        assertFalse(queue.isBusy());
+    }
+
+    @Test
+    void isBusy_isTrueWhileABackgroundWorkerRunsTheLastItem() throws InterruptedException {
+        OrderedQueue<Integer> queue = new OrderedQueue<>();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        queue.addAll(List.of(1));
+
+        queue.drainInBackground(item -> {
+            entered.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "test");
+        assertTrue(entered.await(10, TimeUnit.SECONDS));
+
+        assertEquals(0, queue.size());
+        assertTrue(queue.isBusy());
+        release.countDown();
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !queue.isBusy());
+    }
+
+    @Test
     void drain_fromTwoThreads_neverRunsTwoWorkersAtOnce() throws InterruptedException {
         OrderedQueue<Integer> queue = new OrderedQueue<>();
         for (int i = 0; i < 200; i++) {

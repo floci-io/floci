@@ -6,7 +6,6 @@ import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3Uri;
@@ -14,12 +13,13 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -262,7 +262,7 @@ class DockerGlueScriptRunnerTest {
         when(builder.resolveDockerNetwork(any())).thenReturn(Optional.empty());
         when(lifecycle.getDockerClient()).thenReturn(docker);
         when(lifecycle.create(any())).thenReturn(id);
-        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullBehavior.DEFAULT), isNull()))
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, null, null,
@@ -643,7 +643,7 @@ class DockerGlueScriptRunnerTest {
         when(builder.resolveDockerNetwork(any())).thenReturn(Optional.empty());
         when(lifecycle.getDockerClient()).thenReturn(docker);
         when(lifecycle.create(any())).thenReturn(id);
-        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullBehavior.DEFAULT), isNull()))
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, iamService, authorizer,

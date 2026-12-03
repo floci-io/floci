@@ -24,9 +24,11 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class S3TablesService {
@@ -288,31 +290,59 @@ public class S3TablesService {
      * ARN, leaving both as they are.
      */
     public synchronized Map<String, String> storedTags(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "s3tables")) {
-            return Map.of();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith(BUCKET_PREFIX)) {
-            return Map.of();
-        }
-        String rest = parsed.resource().substring(BUCKET_PREFIX.length());
-        String bucketName = rest.contains("/") ? rest.substring(0, rest.indexOf('/')) : rest;
-        TableBucket bucket = stored(parsed.accountId(), storageKey(parsed.region(), bucketName)).orElse(null);
+        TableBucket bucket = storedBucketOf(arn).orElse(null);
         if (bucket == null) {
             return Map.of();
         }
         if (arn.equals(bucket.getArn())) {
             return Map.copyOf(bucket.getTags());
         }
+        return storedTableOf(bucket, arn).<Map<String, String>>map(table -> Map.copyOf(table.getTags()))
+                .orElse(Map.of());
+    }
+
+    /**
+     * The policies S3 Tables holds on what {@code arn} names, found as {@link #storedTags} finds it, in the account and
+     * Region the ARN names, whichever account asks: a table bucket's own, and for a table of it the bucket's and the
+     * table's, which both govern it; empty for another ARN, one naming nothing stored, or nothing with a policy.
+     */
+    public synchronized List<String> storedPolicies(String arn) {
+        TableBucket bucket = storedBucketOf(arn).orElse(null);
+        if (bucket == null) {
+            return List.of();
+        }
+        if (arn.equals(bucket.getArn())) {
+            return bucket.getResourcePolicy() == null ? List.of() : List.of(bucket.getResourcePolicy());
+        }
+        return storedTableOf(bucket, arn)
+                .map(table -> Stream.of(bucket.getResourcePolicy(), table.getResourcePolicy())
+                        .filter(Objects::nonNull).toList())
+                .orElse(List.of());
+    }
+
+    /** The table bucket {@code arn} names, or the bucket of the table it names, in the account and Region it names. */
+    private Optional<TableBucket> storedBucketOf(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "s3tables")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(BUCKET_PREFIX)) {
+            return Optional.empty();
+        }
+        String rest = parsed.resource().substring(BUCKET_PREFIX.length());
+        String bucketName = rest.contains("/") ? rest.substring(0, rest.indexOf('/')) : rest;
+        return stored(parsed.accountId(), storageKey(parsed.region(), bucketName));
+    }
+
+    /** The table of {@code bucket} stored under {@code arn}, matched on the whole ARN. */
+    private static Optional<S3Table> storedTableOf(TableBucket bucket, String arn) {
         if (!arn.startsWith(bucket.getArn() + TABLE_INFIX)) {
-            return Map.of();
+            return Optional.empty();
         }
         return bucket.getNamespaces().values().stream()
                 .flatMap(namespace -> namespace.getTables().values().stream())
                 .filter(table -> arn.equals(table.getArn()))
-                .findFirst()
-                .<Map<String, String>>map(table -> Map.copyOf(table.getTags()))
-                .orElse(Map.of());
+                .findFirst();
     }
 
     public synchronized List<S3Table> listTables(String tableBucketArn, String namespaceName, String prefix, String region) {

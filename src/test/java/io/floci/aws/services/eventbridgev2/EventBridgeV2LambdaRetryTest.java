@@ -399,7 +399,7 @@ class EventBridgeV2LambdaRetryTest {
         SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
         put(entry("one", null));
         await().atMost(10, TimeUnit.SECONDS).until(() -> entered.getCount() == 0);
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> queue = service.waitingInvocations(subscriber.getArn());
+        OrderedQueue<EventBridgeV2Delivery.Batch> queue = service.waitingInvocations(subscriber.getArn());
 
         service.deleteSubscriber(subscriber.getArn(), REGION);
         release.countDown();
@@ -417,7 +417,7 @@ class EventBridgeV2LambdaRetryTest {
         SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":1}", true, null);
         put(entry("one", null));
         await().atMost(10, TimeUnit.SECONDS).until(() -> entered.getCount() == 0);
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> queue = service.waitingInvocations(subscriber.getArn());
+        OrderedQueue<EventBridgeV2Delivery.Batch> queue = service.waitingInvocations(subscriber.getArn());
 
         service.deleteSubscriber(subscriber.getArn(), REGION);
         release.countDown();
@@ -474,7 +474,7 @@ class EventBridgeV2LambdaRetryTest {
         SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", false, null);
         put(entry("one", null));
         await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 1);
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> before = service.waitingInvocations(subscriber.getArn());
+        OrderedQueue<EventBridgeV2Delivery.Batch> before = service.waitingInvocations(subscriber.getArn());
 
         service.clear();
 
@@ -484,7 +484,7 @@ class EventBridgeV2LambdaRetryTest {
         SubscriberV2 later = subscribe("FIFO", "{\"MaxRetryAttempts\":0}", false, null);
         put(entry("two", null));
         await().atMost(10, TimeUnit.SECONDS).until(() -> invoked.size() == 2);
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> after = service.waitingInvocations(later.getArn());
+        OrderedQueue<EventBridgeV2Delivery.Batch> after = service.waitingInvocations(later.getArn());
         assertNotNull(after);
         assertFalse(after.isClosed());
     }
@@ -503,14 +503,14 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
-    void standardDeadLetterQueue_getsNeitherGroupIdNorDeduplicationId() {
+    void standardDeadLetterQueue_getsTheFirstEventsGroupIdAndNoDeduplicationId() {
         outcome = attempt -> FUNCTION_ERROR;
         subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
 
         put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
 
         awaitSent(1);
-        assertNull(sent.get(0).groupId());
+        assertEquals("group-1", sent.get(0).groupId());
         assertNull(sent.get(0).deduplicationId());
     }
 
