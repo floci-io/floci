@@ -6,7 +6,10 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.time.Duration;
+
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -154,9 +157,8 @@ class SqsFifoIntegrationTest {
 
     @Test
     @Order(8)
-    void delayedMessageDoesNotBlockVisibleMessageInSameGroup() throws InterruptedException {
-        // Issue #2104: a message still waiting out DelaySeconds must not lock
-        // its message group — only in-flight messages do.
+    void delayedMessageDoesNotBlockVisibleMessageInSameGroup() {
+        // A delayed message must not block a visible message in the same group (#2104).
         String delayQueueUrl = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "CreateQueue")
@@ -183,7 +185,17 @@ class SqsFifoIntegrationTest {
         .then()
             .statusCode(200);
 
-        Thread.sleep(1100);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                given()
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "GetQueueAttributes")
+                    .formParam("QueueUrl", delayQueueUrl)
+                    .formParam("AttributeName.1", "ApproximateNumberOfMessagesDelayed")
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(200)
+                    .body("GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Value", equalTo("0")));
 
         given()
             .contentType("application/x-www-form-urlencoded")
