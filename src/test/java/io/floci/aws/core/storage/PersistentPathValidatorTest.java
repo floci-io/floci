@@ -40,6 +40,8 @@ class PersistentPathValidatorTest {
 
     private PersistentPathValidator validator() {
         lenient().when(config.storage()).thenReturn(storageConfig);
+        // The validator reads the catalog through StorageCatalog; the real method filters all().
+        lenient().when(catalog.storedServices()).thenCallRealMethod();
         return new PersistentPathValidator(catalog, config);
     }
 

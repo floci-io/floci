@@ -332,7 +332,8 @@ class RdsServiceTest {
                 verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(),
                         any(), any(), any(), any(), any(), any());
             } else {
-                StorageFactory storage = mock();
+                // Qualified here and below: this file also uses the AWS StorageFactory of the same simple name.
+                io.floci.aws.core.storage.base.StorageFactory storage = mock();
                 ContainerTeardown otherContainers = mock();
                 EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService));
                 AwsException busy = assertTimeoutPreemptively(Duration.ofSeconds(25),
@@ -368,7 +369,7 @@ class RdsServiceTest {
             verifyNoInteractions(containerManager, proxyManager);
             throw refusal;
         }).when(refusing).checkReset();
-        StorageFactory storage = mock();
+        io.floci.aws.core.storage.base.StorageFactory storage = mock();
         ContainerTeardown otherContainers = mock();
         EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService, refusing));
 
@@ -381,7 +382,7 @@ class RdsServiceTest {
         }
     }
 
-    private EmulatorInfoController resetController(StorageFactory storage, ContainerTeardown otherContainers,
+    private EmulatorInfoController resetController(io.floci.aws.core.storage.base.StorageFactory storage, ContainerTeardown otherContainers,
                                                   List<Resettable> services) {
         Instance<Resettable> resettables = mock();
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
