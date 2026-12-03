@@ -7,10 +7,11 @@ import java.util.Random;
  * Issuer PIN primitives: the ISO 9564-1 PIN blocks and their decoders.
  *
  * <p>The account field is the 12 right-most PAN digits <em>excluding the check
- * digit</em>. The API takes a primary account number, which carries its own
- * check digit, so the digit is dropped and the twelve right-most of what is
- * left are the field. A PAN of twelve digits leaves eleven, and the field is
- * padded with a zero on the left.
+ * digit</em>. The API takes a primary account number, which may be the whole
+ * PAN or the account field itself. A whole PAN carries its own check digit,
+ * so the digit is dropped and the twelve right-most of what is left are the
+ * field. A twelve-digit account number carries no check digit, so it is the
+ * field itself.
  *
  * <p>Format 4 is the odd one out. It does not use the account field at all:
  * it carries the whole PAN, and it is the only format an AES key can protect.
@@ -30,10 +31,15 @@ public final class PinCrypto {
     /**
      * The 12-digit ISO-0 account field.
      *
-     * <p>The field is the twelve right-most digits of the PAN without its check
-     * digit, so the digit is dropped and the twelve right-most of what is left
-     * are the field. A PAN of twelve digits leaves eleven, and the field is
-     * padded with a zero on the left.
+     * <p>The field is the twelve right-most digits of the account number, and the account
+     * number is the PAN without its check digit, so the digit is dropped and the twelve
+     * right-most of what is left are the field.</p>
+     *
+     * <p>A twelve-digit account number is the field itself. The service accepts a
+     * twelve-digit PrimaryAccountNumber, it is the documented minimum, and the value it is
+     * given is the account field: it carries no check digit to drop, and dropping one
+     * would leave eleven digits, which is not a field. A caller that holds the field
+     * rather than the PAN is therefore read the way the reference reads it.</p>
      *
      * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
      *         which is fewer than the field holds
@@ -44,11 +50,11 @@ public final class PinCrypto {
             throw new IllegalArgumentException("the account field is twelve digits, and the PAN "
                     + "has fewer");
         }
-        String withoutCheckDigit = d.substring(0, d.length() - 1);
-        if (withoutCheckDigit.length() >= 12) {
-            return withoutCheckDigit.substring(withoutCheckDigit.length() - 12);
+        if (d.length() == 12) {
+            return d;
         }
-        return "0" + withoutCheckDigit;
+        String accountNumber = d.substring(0, d.length() - 1);
+        return accountNumber.substring(accountNumber.length() - 12);
     }
 
     /**
@@ -367,13 +373,21 @@ public final class PinCrypto {
      * The 11 digits of the TSP: the 11 right-most digits of the account
      * number, excluding the check digit.
      *
-     * <p>The API takes a primary account number, which carries its own check
-     * digit, so the digit is dropped and the eleven right-most of what is left
-     * are the TSP's.
+     * <p>The API takes a primary account number, and it may be the whole PAN or the
+     * account field. A whole PAN carries its own check digit, so the digit is dropped and
+     * the eleven right-most of what is left are the TSP's. An account field is the twelve
+     * right-most digits of the account number, so there is no check digit in it to drop,
+     * and its eleven right-most digits are the TSP's.
+     *
+     * <p>Both forms give the same eleven digits, which is what lets one party hold the
+     * PAN and another the field and still agree on the verification value.
      */
-    private static String tspDigits(String pan) {
-        return pan.substring(0, pan.length() - 1)
-                .substring(pan.length() - 1 - 11);
+    private static String tspDigits(String accountNumber) {
+        if (accountNumber.length() == 12) {
+            return accountNumber.substring(1);
+        }
+        return accountNumber.substring(0, accountNumber.length() - 1)
+                .substring(accountNumber.length() - 1 - 11);
     }
 
     /** Strip everything that is not a decimal digit. */

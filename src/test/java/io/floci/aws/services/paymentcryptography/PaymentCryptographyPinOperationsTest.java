@@ -20,7 +20,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +37,10 @@ class PaymentCryptographyPinOperationsTest {
 
     /** The account number the PIN belongs to. */
     private static final String PAN = "5081470082639564";
+
+    /** The account field of the account number: its twelve right-most digits without the
+     * check digit. It is what a caller that holds the PIN block holds. */
+    private static final String ACCOUNT_FIELD = "147008263956";
 
     /** The PIN the account holds. */
     private static final String PIN = "1234";
@@ -139,16 +142,16 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
-    void aPanOfTwelveDigitsIsAPanAndNotAnAccountField() {
-        // The API takes a primary account number, which carries its own check digit, so a
-        // twelve-digit one leaves eleven digits and the account field is padded with a
-        // zero on the left.
-        assertEquals("014700826395", PinCrypto.account12("147008263956"));
+    void aTwelveDigitAccountNumberIsTheAccountField() {
+        // The account field is the twelve right-most digits of the account number, and the
+        // account number is the PAN without its check digit. A twelve-digit account number
+        // carries no check digit, so it is the field itself.
+        assertEquals("147008263956", PinCrypto.account12("147008263956"));
         // A longer PAN gives the twelve right-most digits without its check digit.
         assertEquals("147008263956", PinCrypto.account12(PAN));
-        // The verification value follows the account field, so the twelve-digit PAN does
-        // not give the one its own account field would.
-        assertNotEquals(PinCrypto.computePvv(PAN, 1, PIN, PVK),
+        // The verification value follows the account number, so the two forms of it give
+        // the same value: one party may hold the PAN and another the field.
+        assertEquals(PinCrypto.computePvv(PAN, 1, PIN, PVK),
                 PinCrypto.computePvv("147008263956", 1, PIN, PVK));
     }
 
@@ -361,6 +364,36 @@ class PaymentCryptographyPinOperationsTest {
                 "VerificationAttributes", visaPin(1, pvv))),
                 "us-east-1");
         assertEquals(tdesPek.getArn(), verified.get("EncryptionKeyArn"));
+    }
+
+    @Test
+    void aFormatZeroBlockIsTranslatedWhenTheAccountNumberIsTheAccountField() {
+        // The translation attributes carry the account field, which is the twelve right-most
+        // digits of the account number without its check digit: a caller that holds the PIN
+        // block holds the field, not the whole PAN.
+        PaymentCryptographyKey inPek = pinEncryptionKey();
+        PaymentCryptographyKey outPek = pinEncryptionKey();
+        // The block the acquirer sends is bound to the account field of the account number.
+        String block = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_0, PIN, PAN,
+                HexFormat.of().parseHex(inPek.getKeyMaterialHex()), new SecureRandom());
+
+        Map<String, Object> translated = pin.translatePinData(request(Map.of(
+                "EncryptedPinBlock", block,
+                "IncomingKeyIdentifier", inPek.getArn(),
+                "OutgoingKeyIdentifier", outPek.getArn(),
+                "IncomingTranslationAttributes", nested("IsoFormat0",
+                        "PrimaryAccountNumber", ACCOUNT_FIELD),
+                "OutgoingTranslationAttributes", nested("IsoFormat0",
+                        "PrimaryAccountNumber", ACCOUNT_FIELD))),
+                "us-east-1");
+        // The answer names the outgoing key, which is the key the block is enciphered under.
+        assertEquals(outPek.getArn(), translated.get("KeyArn"));
+
+        // The PIN survived the translation: the outgoing block carries it under the outgoing
+        // key, bound to the same account field.
+        assertEquals(PIN, PinCrypto.decipherPinBlock(PinBlockFormat.ISO_FORMAT_0,
+                (String) translated.get("PinBlock"), ACCOUNT_FIELD,
+                HexFormat.of().parseHex(outPek.getKeyMaterialHex())));
     }
 
     @Test
