@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EcrRegistryWarmup;
@@ -22,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationEcrRepositoryRollbackIntegrationTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void failedStackUpdateRestoresRepositorySettings() {
@@ -53,8 +56,7 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
                 Repository repository = ecr.describeRepositories(r -> r.repositoryNames(stack)).repositories().getFirst();
                 assertEquals("MUTABLE", repository.imageTagMutabilityAsString());
                 assertEquals(Boolean.FALSE, repository.imageScanningConfiguration().scanOnPush());
-                assertEquals(Map.of("a", "1", "b", "2"), ecr.listTagsForResource(r -> r.resourceArn(repository.repositoryArn()))
-                        .tags().stream().collect(Collectors.toMap(Tag::key, Tag::value)));
+                assertEquals(Map.of("a", "1", "b", "2"), tags(ecr, repository));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
@@ -82,8 +84,7 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
                         CfnStackWaits.failingResourceAfter("Repo")), "UPDATE_ROLLBACK_COMPLETE");
                 Repository repository = ecr.describeRepositories(r -> r.repositoryNames(stack)).repositories().getFirst();
                 assertEquals("IMMUTABLE_WITH_EXCLUSION", repository.imageTagMutabilityAsString());
-                assertEquals(Map.of("a", "1"), ecr.listTagsForResource(r -> r.resourceArn(repository.repositoryArn()))
-                        .tags().stream().collect(Collectors.toMap(Tag::key, Tag::value)));
+                assertEquals(Map.of("a", "1"), tags(ecr, repository));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
@@ -119,14 +120,18 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
                 CfnStackWaits.updateStack(cfn, stack, template.formatted(stack,
                         lifecycle.formatted(3).replace("\"", "\\\""), repositoryPolicy,
                         CfnStackWaits.failingResourceAfter("Repo")), "UPDATE_ROLLBACK_COMPLETE");
-                ObjectMapper json = new ObjectMapper();
-                assertEquals(json.readTree(original),
-                        json.readTree(ecr.getLifecyclePolicy(r -> r.repositoryName(stack)).lifecyclePolicyText()));
+                assertEquals(MAPPER.readTree(original),
+                        MAPPER.readTree(ecr.getLifecyclePolicy(r -> r.repositoryName(stack)).lifecyclePolicyText()));
                 assertThrows(RepositoryPolicyNotFoundException.class,
                         () -> ecr.getRepositoryPolicy(r -> r.repositoryName(stack)));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
         }
+    }
+
+    private static Map<String, String> tags(EcrClient ecr, Repository repository) {
+        return ecr.listTagsForResource(r -> r.resourceArn(repository.repositoryArn()))
+                .tags().stream().collect(Collectors.toMap(Tag::key, Tag::value));
     }
 }

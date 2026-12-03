@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -30,7 +31,7 @@ import java.util.Set;
 public class EcrCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String REPOSITORY = "AWS::ECR::Repository";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int REPOSITORY_NAME_MAX_LENGTH = 256;
     /** What CreateRepository applies when ImageTagMutability is omitted. */
     private static final String DEFAULT_IMAGE_TAG_MUTABILITY = "MUTABLE";
