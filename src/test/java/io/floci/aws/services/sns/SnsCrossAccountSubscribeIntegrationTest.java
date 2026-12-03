@@ -144,4 +144,30 @@ class SnsCrossAccountSubscribeIntegrationTest {
             webhook.stop(0);
         }
     }
+
+    @Test
+    void theSubscribingAccountCanReadChangeAndRemoveItsSubscription() {
+        try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
+             SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
+             SnsClient strangerSns = AwsTestClients.create(SnsClient.builder(), OTHER_TENANT, Region.US_EAST_1);
+             SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String topicArn = ownerSns.createTopic(r -> r.name("xacct-manage-" + suffix)).topicArn();
+            String queueUrl = subscriberSqs.createQueue(r -> r.queueName("xacct-manage-" + suffix)).queueUrl();
+            String queueArn = subscriberSqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String subscriptionArn = subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(queueArn)).subscriptionArn();
+
+            assertEquals(SUBSCRIBER, subscriberSns.getSubscriptionAttributes(
+                    r -> r.subscriptionArn(subscriptionArn)).attributes().get("Owner"));
+            subscriberSns.setSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn)
+                    .attributeName("RawMessageDelivery").attributeValue("true"));
+            assertThrows(SnsException.class, () -> strangerSns.unsubscribe(r -> r.subscriptionArn(subscriptionArn)));
+
+            subscriberSns.unsubscribe(r -> r.subscriptionArn(subscriptionArn));
+
+            assertEquals(0, ownerSns.listSubscriptionsByTopic(r -> r.topicArn(topicArn)).subscriptions().size());
+        }
+    }
 }

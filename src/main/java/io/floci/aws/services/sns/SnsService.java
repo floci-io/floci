@@ -1233,6 +1233,30 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public void unsubscribe(String subscriptionArn, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            removeSubscription(subscriptionArn, region);
+            return null;
+        });
+    }
+
+    /**
+     * A subscription lives in its topic's account, but the account that subscribed owns it and must be
+     * able to manage it. Runs the action in the topic's account when the caller is that subscription's owner.
+     */
+    private <T> T asSubscriptionHolder(String subscriptionArn, String region, Supplier<T> action) {
+        String caller = regionResolver.getAccountId();
+        String topicOwner = AwsArnUtils.accountOrDefault(subscriptionArn, caller);
+        if (topicOwner == null || topicOwner.equals(caller)) {
+            return action.get();
+        }
+        boolean ownedByCaller = RequestScopes.callAs(topicOwner, () -> subscriptionStore
+                .get(subKey(region, subscriptionArn))
+                .map(sub -> caller.equals(sub.getOwner()))
+                .orElse(false));
+        return ownedByCaller ? RequestScopes.callAs(topicOwner, action) : action.get();
+    }
+
+    private void removeSubscription(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         if (subscriptionStore.get(key).isEmpty()) {
             throw new AwsException("NotFound", "Subscription does not exist.", 404);
@@ -1742,6 +1766,10 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public Map<String, String> getSubscriptionAttributes(String subscriptionArn, String region) {
+        return asSubscriptionHolder(subscriptionArn, region, () -> subscriptionAttributes(subscriptionArn, region));
+    }
+
+    private Map<String, String> subscriptionAttributes(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         Subscription sub = subscriptionStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
@@ -1767,6 +1795,14 @@ public class SnsService implements Resettable, ResourceProvider {
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
+            return null;
+        });
+    }
+
+    private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
+                                             String attributeValue, String region) {
         String key = subKey(region, subscriptionArn);
         Subscription sub = subscriptionStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
