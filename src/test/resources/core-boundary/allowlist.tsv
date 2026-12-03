@@ -9,10 +9,6 @@ io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.CertificateGenerat
 io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.model.KeyAlgorithm
 io.floci.aws.config.TlsProxyServer	services().iot()
 io.floci.aws.config.TlsProxyServer	services().lambda()
-io.floci.aws.core.common.docker.ContainerBuilder	io.floci.aws.services.lambda.launcher.ImageCacheService
-io.floci.aws.core.common.docker.ContainerLifecycleManager	EcsServiceConfig
-io.floci.aws.core.common.docker.ContainerLifecycleManager	io.floci.aws.services.lambda.launcher.ImageCacheService
-io.floci.aws.core.common.docker.ContainerLifecycleManager	io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage
 io.floci.aws.core.common.docker.ContainerLogStreamer	io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService
 io.floci.aws.core.common.docker.DockerHostResolver	services().lambda()
 io.floci.aws.core.common.docker.LaunchedContainerAwsEnv	io.floci.aws.services.iam.model.SessionCreds

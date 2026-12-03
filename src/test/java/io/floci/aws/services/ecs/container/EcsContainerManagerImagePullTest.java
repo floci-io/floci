@@ -2,7 +2,6 @@ package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -23,8 +22,6 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 
 import java.util.List;
@@ -73,7 +70,7 @@ class EcsContainerManagerImagePullTest {
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenReturn(new ContainerInfo("docker-id", Map.of()));
 
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ecs().imagePullBehavior()).thenReturn(ImagePullBehavior.ALWAYS);
+        when(config.services().ecs().imagePullBehavior()).thenReturn(ImagePullPolicy.ALWAYS);
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
@@ -173,17 +170,6 @@ class EcsContainerManagerImagePullTest {
 
         verify(lifecycleManager, times(2)).resolveImageForLaunch(anyString(), any(), isNull());
         verify(lifecycleManager, times(2)).createAndStartEphemeral(any(), isNull());
-    }
-
-    @ParameterizedTest
-    @EnumSource(ImagePullBehavior.class)
-    void eachConfiguredPullBehaviorRunsAsTheSameNamedPullPolicy(ImagePullBehavior behavior) {
-        assertEquals(behavior.name(), EcsContainerManager.imagePullPolicy(behavior).name());
-    }
-
-    @Test
-    void noConfiguredPullBehaviorRunsAsTheDefaultPolicy() {
-        assertEquals(ImagePullPolicy.DEFAULT, EcsContainerManager.imagePullPolicy(null));
     }
 
     private static TaskDefinition taskDefinition() {
