@@ -1723,7 +1723,7 @@ public class EcsJsonHandler {
         return result;
     }
 
-    private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final int MAX_TAGS_PER_RESOURCE = EcsService.MAX_TAGS_PER_RESOURCE;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
 

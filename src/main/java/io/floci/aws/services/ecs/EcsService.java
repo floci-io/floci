@@ -219,6 +219,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final String PROPAGATE_TAGS_SERVICE = "SERVICE";
     public static final String PROPAGATE_TAGS_TASK_DEFINITION = "TASK_DEFINITION";
     public static final String PROPAGATE_TAGS_NONE = "NONE";
+    /** The most tags ECS lets a resource carry, the limit a request's own tag list is held to as well. */
+    static final int MAX_TAGS_PER_RESOURCE = 50;
     /** A service deployment whose target revision's tasks are not all up yet. */
     public static final String DEPLOYMENT_STATUS_IN_PROGRESS = "IN_PROGRESS";
     /** A service deployment whose target revision is running at its requested task count. */
@@ -1634,6 +1636,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return tags;
     }
 
+    /**
+     * Refuses a request whose tasks would carry more tags than a resource takes, before any is launched: the tags it
+     * names and the task definition's it propagates, a key in both counted once, as {@link #taskTags} merges them.
+     * Every key counts, as the handler counts a request's own list, with the same refusal.
+     */
+    private static void checkTaskTagCount(TaskDefinition taskDef, RunTaskRequest request) {
+        if (taskTags(taskDef, request).size() > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidParameterException",
+                    "Too many tags specified. A resource takes at most " + MAX_TAGS_PER_RESOURCE + " tags.", 400);
+        }
+    }
+
     public List<EcsTask> runTask(RunTaskRequest request, String region) {
         // RunTask places at most 10 tasks per call, and propagating a service's tags is a service
         // concept: both are rejected rather than quietly ignored.
@@ -1647,6 +1661,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        checkTaskTagCount(taskDef, request);
         return launchTasks(cluster, taskDef, request, null, null, region);
     }
 
@@ -1676,6 +1691,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        checkTaskTagCount(taskDef, request);
         List<EcsTask> result = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
         request.setCount(1);
