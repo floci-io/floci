@@ -604,7 +604,7 @@ public class AthenaService {
 
     public List<Map<String, Object>> listWorkGroups(String region) {
         List<Map<String, Object>> workGroups = new ArrayList<>();
-        workGroups.add(toWorkGroupDetail(primaryWorkGroup(region)));
+        workGroups.add(toWorkGroupSummary(primaryWorkGroup(region)));
         workGroups.addAll(workGroupStore.scan(k -> k.startsWith(region + ":")).stream()
                 .filter(workGroup -> !DEFAULT_WORKGROUP.equals(workGroup.getName()))
                 .sorted(Comparator.comparing(WorkGroup::getName))
@@ -1181,6 +1181,15 @@ public class AthenaService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("Name", workGroup.getName());
         result.put("State", workGroup.getState());
+        // AWS lists a work group that has no description with an empty one.
+        result.put("Description", workGroup.getDescription() == null ? "" : workGroup.getDescription());
+        if (workGroup.getCreationTime() != null) {
+            result.put("CreationTime", workGroup.getCreationTime().getEpochSecond());
+        }
+        WorkGroupConfiguration configuration = workGroup.getConfiguration();
+        result.put("EngineVersion", configuration == null || configuration.getEngineVersion() == null
+                ? defaultEngineVersion()
+                : configuration.getEngineVersion());
         return result;
     }
 
