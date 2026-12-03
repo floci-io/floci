@@ -99,7 +99,7 @@ public class EventBridgeV2Service implements Resettable {
     private final SecureRandom random = new SecureRandom();
     private final ConcurrentMap<String, OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>>> deliveriesByBus =
             new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, OrderedQueue<EventBridgeV2Delivery.LambdaBatch>> invocationsBySubscriber =
+    private final ConcurrentMap<String, OrderedQueue<EventBridgeV2Delivery.Batch>> invocationsBySubscriber =
             new ConcurrentHashMap<>();
     private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
@@ -432,7 +432,7 @@ public class EventBridgeV2Service implements Resettable {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
         subscribers.delete(keyOf(subscriber, region));
         synchronized (invocationsLock) {
-            OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations = invocationsBySubscriber.remove(subscriberArn);
+            OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsBySubscriber.remove(subscriberArn);
             if (invocations != null) {
                 invocations.close();
             }
@@ -863,12 +863,13 @@ public class EventBridgeV2Service implements Resettable {
      * queued them, which is sequence order, holding the bus's sending lock, so a request that took later sequence
      * numbers never sends ahead of an earlier one. Every
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
-     * have been sent, by itself or by the caller that held the lock before it.
+     * have been sent, by itself or by the caller that held the lock before it. Sending a queue's batches means its
+     * first attempt. A function's batches are queued to be invoked in the background.
      */
     private void send(OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered) {
         ordered.drain(next -> {
             try {
-                queueInvocations(next.getKey(), delivery.deliver(next.getKey(), next.getValue()));
+                deliverBatches(next.getKey(), delivery.deliver(next.getKey(), next.getValue()));
             } catch (RuntimeException e) {
                 LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.getKey().getArn(),
                         next.getValue().size());
@@ -876,19 +877,95 @@ public class EventBridgeV2Service implements Resettable {
         });
     }
 
-    private void queueInvocations(SubscriberV2 subscriber, List<EventBridgeV2Delivery.LambdaBatch> batches) {
+    private void deliverBatches(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
         if (batches.isEmpty()) {
             return;
         }
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> invocations;
-        synchronized (invocationsLock) {
-            invocations = invocationsBySubscriber.computeIfAbsent(subscriber.getArn(), arn -> new OrderedQueue<>());
-            invocations.addAll(batches);
+        if (batches.get(0) instanceof EventBridgeV2Delivery.QueueBatch) {
+            sendToQueue(subscriber, batches);
+        } else {
+            queueInvocations(subscriber, batches);
         }
-        invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), "eventbridgev2-lambda-delivery");
     }
 
-    OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waitingInvocations(String subscriberArn) {
+    private void queueInvocations(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
+        OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsFor(subscriber, batches);
+        startWorker(subscriber, invocations);
+    }
+
+    private void startWorker(SubscriberV2 subscriber, OrderedQueue<EventBridgeV2Delivery.Batch> invocations) {
+        String name = AwsArnUtils.isArnFor(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")),
+                "lambda") ? "eventbridgev2-lambda-delivery" : "eventbridgev2-queue-delivery";
+        invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), name);
+    }
+
+    /**
+     * Makes the first attempt of a queue's batches on the calling thread, so the messages are in the queue when the
+     * publish returns. A failed batch retries in the background. An UNORDERED subscriber's later batches are still
+     * attempted at once. A FIFO subscriber's failed batch and the batches after it go to its worker, which also takes
+     * the batches of later publishes until it is idle, so no batch is attempted ahead of one that is waiting.
+     */
+    private void sendToQueue(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
+        boolean ordered = "FIFO".equals(subscriber.getType());
+        OrderedQueue<EventBridgeV2Delivery.Batch> scope;
+        boolean joined;
+        synchronized (invocationsLock) {
+            scope = invocationsBySubscriber.computeIfAbsent(subscriber.getArn(), arn -> new OrderedQueue<>());
+            joined = ordered && scope.isBusy();
+            if (joined) {
+                scope.addAll(batches);
+            }
+        }
+        if (joined) {
+            startWorker(subscriber, scope);
+            return;
+        }
+        for (int i = 0; i < batches.size(); i++) {
+            if (scope.isClosed()) {
+                LOG.debugv("EventBridge V2 subscriber {0} dropped its batches: the subscriber is gone",
+                        subscriber.getArn());
+                return;
+            }
+            EventBridgeV2Delivery.Batch batch = batches.get(i);
+            EventBridgeV2Delivery.Failure failure = delivery.attempt(batch);
+            if (failure == null) {
+                continue;
+            }
+            if (ordered) {
+                List<EventBridgeV2Delivery.Batch> remaining = new ArrayList<>();
+                remaining.add(((EventBridgeV2Delivery.QueueBatch) batch).withFailure(failure));
+                remaining.addAll(batches.subList(i + 1, batches.size()));
+                handOff(subscriber, scope, remaining);
+                return;
+            }
+            delivery.retryInBackground(batch, scope, failure);
+        }
+    }
+
+    private void handOff(SubscriberV2 subscriber, OrderedQueue<EventBridgeV2Delivery.Batch> scope,
+                         List<EventBridgeV2Delivery.Batch> batches) {
+        synchronized (invocationsLock) {
+            if (scope.isClosed()) {
+                LOG.debugv("EventBridge V2 subscriber {0} dropped a failed batch: the subscriber is gone",
+                        subscriber.getArn());
+                return;
+            }
+            scope.addAll(batches);
+        }
+        startWorker(subscriber, scope);
+    }
+
+    private OrderedQueue<EventBridgeV2Delivery.Batch> invocationsFor(SubscriberV2 subscriber,
+                                                                     List<EventBridgeV2Delivery.Batch> batches) {
+        synchronized (invocationsLock) {
+            OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsBySubscriber.computeIfAbsent(
+                    subscriber.getArn(), arn -> new OrderedQueue<>());
+            invocations.addAll(batches);
+            return invocations;
+        }
+    }
+
+    OrderedQueue<EventBridgeV2Delivery.Batch> waitingInvocations(String subscriberArn) {
         return invocationsBySubscriber.get(subscriberArn);
     }
 
