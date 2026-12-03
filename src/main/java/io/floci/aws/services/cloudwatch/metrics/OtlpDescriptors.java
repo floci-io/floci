@@ -55,6 +55,14 @@ final class OtlpDescriptors {
     static final FieldDescriptor NUMBER_POINT_FLAGS;
     static final FieldDescriptor HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor HISTOGRAM_POINT_ATTRIBUTES;
+    static final FieldDescriptor HISTOGRAM_POINT_COUNT;
+    static final FieldDescriptor HISTOGRAM_POINT_SUM;
+    static final FieldDescriptor HISTOGRAM_POINT_BUCKET_COUNTS;
+    static final FieldDescriptor HISTOGRAM_POINT_EXPLICIT_BOUNDS;
+    static final FieldDescriptor HISTOGRAM_POINT_FLAGS;
+    static final FieldDescriptor HISTOGRAM_POINT_MIN;
+    static final FieldDescriptor HISTOGRAM_POINT_MAX;
+    static final FieldDescriptor HISTOGRAM_TEMPORALITY;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_ATTRIBUTES;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_COUNT;
@@ -167,6 +175,15 @@ final class OtlpDescriptors {
             NUMBER_POINT_FLAGS = numberPointDesc.findFieldByName("flags");
             HISTOGRAM_POINT_TIME_UNIX_NANO = histPointDesc.findFieldByName("time_unix_nano");
             HISTOGRAM_POINT_ATTRIBUTES = histPointDesc.findFieldByName("attributes");
+            HISTOGRAM_POINT_COUNT = histPointDesc.findFieldByName("count");
+            HISTOGRAM_POINT_SUM = histPointDesc.findFieldByName("sum");
+            HISTOGRAM_POINT_BUCKET_COUNTS = histPointDesc.findFieldByName("bucket_counts");
+            HISTOGRAM_POINT_EXPLICIT_BOUNDS = histPointDesc.findFieldByName("explicit_bounds");
+            HISTOGRAM_POINT_FLAGS = histPointDesc.findFieldByName("flags");
+            HISTOGRAM_POINT_MIN = histPointDesc.findFieldByName("min");
+            HISTOGRAM_POINT_MAX = histPointDesc.findFieldByName("max");
+            HISTOGRAM_TEMPORALITY = metricsFile.findMessageTypeByName("Histogram")
+                    .findFieldByName("aggregation_temporality");
             EXP_HISTOGRAM_POINT_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("time_unix_nano");
             EXP_HISTOGRAM_POINT_ATTRIBUTES = expHistPointDesc.findFieldByName("attributes");
             EXP_HISTOGRAM_POINT_COUNT = expHistPointDesc.findFieldByName("count");
