@@ -1864,6 +1864,18 @@ include every image that process should expose. Missing or invalid files fail on
 catalog use; leaving the setting unset preserves the bundled catalog. Containerized
 Floci needs the file mounted at the configured container path.
 
+To change or add a few entries without re-copying the whole catalog, set
+`FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH`
+(`floci.services.ec2.image-catalog-overlay-path`) to a YAML file in the same schema.
+Each of its entries replaces the entry of the catalog beneath it that has the same
+`imageId`, whole, aliases included; an entry whose `imageId` that catalog does not have
+is added, and its `defaultDockerImage` becomes the default only when the overlay states
+one. The merged catalog is then validated as one, so an overlay entry whose id or alias
+another entry already carries fails on first catalog use instead of shadowing it, and an id
+repeated within a single file fails the same way rather than letting the merge choose an
+entry. The overlay applies whether the catalog beneath it is the bundled one or a file named
+by `image-catalog-path`.
+
 For an image whose guest kubelet registers its own EKS Node, set
 `kubeletRegistersNode: true` on that image entry. This is explicit image capability
 metadata, independent of `guestRuntime`: systemd guests do not necessarily run

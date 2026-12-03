@@ -19,10 +19,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @ApplicationScoped
 public class Ec2ImageCatalog {
@@ -33,26 +35,36 @@ public class Ec2ImageCatalog {
     private static final String EKS_AL2_MAX_K8S_VERSION = "1.32";
 
     private final Path catalogPath;
+    private final Path overlayPath;
     private volatile Loaded loaded;
 
     @Inject
     public Ec2ImageCatalog(EmulatorConfig config) {
         this.catalogPath = config.services().ec2().imageCatalogPath().filter(path -> !path.isBlank()).map(Path::of).orElse(null);
+        this.overlayPath = config.services().ec2().imageCatalogOverlayPath().filter(path -> !path.isBlank())
+                .map(Path::of).orElse(null);
     }
 
     public Ec2ImageCatalog() {
         this.catalogPath = null;
+        this.overlayPath = null;
         // The catalog is parsed lazily on first access rather than at bean
         // construction. Mock mode never reads it, so eager loading would fail
         // EC2 bean creation needlessly when the resource is unavailable.
     }
 
     Ec2ImageCatalog(Path catalogPath) {
+        this(catalogPath, null);
+    }
+
+    Ec2ImageCatalog(Path catalogPath, Path overlayPath) {
         this.catalogPath = catalogPath;
+        this.overlayPath = overlayPath;
     }
 
     Ec2ImageCatalog(Catalog catalog) {
         this.catalogPath = null;
+        this.overlayPath = null;
         this.loaded = new Loaded(catalog);
     }
 
@@ -93,8 +105,7 @@ public class Ec2ImageCatalog {
             synchronized (this) {
                 result = loaded;
                 if (result == null) {
-                    result = new Loaded(catalogPath == null
-                            ? readResource(CATALOG_RESOURCE_NAME, Catalog.class) : readFile(catalogPath));
+                    result = new Loaded(readCatalog());
                     loaded = result;
                 }
             }
@@ -110,7 +121,7 @@ public class Ec2ImageCatalog {
 
         Loaded(Catalog catalog) {
             this.defaultDockerImage = require(catalog.defaultDockerImage, "defaultDockerImage");
-            this.images = List.copyOf(catalog.images == null ? List.of() : catalog.images);
+            this.images = List.copyOf(imagesOf(catalog));
             if (this.images.isEmpty()) {
                 throw new IllegalStateException("EC2 image catalog has no images: " + CATALOG_RESOURCE_NAME);
             }
@@ -124,6 +135,58 @@ public class Ec2ImageCatalog {
             return YAML_MAPPER.readValue(input, Catalog.class);
         } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Failed to load EC2 image catalog file: " + path, e);
+        }
+    }
+
+    /**
+     * The catalog this instance serves: {@code catalogPath}, or the bundled resource while that is unset,
+     * with {@code overlayPath} merged over it when that is set.
+     */
+    private Catalog readCatalog() {
+        Catalog base = catalogPath == null
+                ? readResource(CATALOG_RESOURCE_NAME, Catalog.class) : readFile(catalogPath);
+        return overlayPath == null ? base : merge(base, readFile(overlayPath));
+    }
+
+    /**
+     * The base entries with the overlay laid over them: an overlay entry whose id the base already has
+     * replaces it whole, aliases and all, and one with a new id follows the base entries. The overlay's
+     * default image is used when it states one. The merged catalog is validated as a whole, so an overlay
+     * entry whose id or alias another entry already has fails instead of shadowing it. Neither input may
+     * repeat an id inside itself, since the id-keyed merge would silently choose one of the two entries.
+     */
+    private static Catalog merge(Catalog base, Catalog overlay) {
+        requireUniqueImageIds(base);
+        requireUniqueImageIds(overlay);
+        Map<String, CatalogImage> merged = new LinkedHashMap<>();
+        for (CatalogImage image : imagesOf(base)) {
+            merged.put(image.imageId, image);
+        }
+        for (CatalogImage image : imagesOf(overlay)) {
+            merged.put(image.imageId, image);
+        }
+        Catalog catalog = new Catalog();
+        catalog.defaultDockerImage = overlay.defaultDockerImage == null || overlay.defaultDockerImage.isBlank()
+                ? base.defaultDockerImage : overlay.defaultDockerImage;
+        catalog.images = List.copyOf(merged.values());
+        return catalog;
+    }
+
+    private static List<CatalogImage> imagesOf(Catalog catalog) {
+        return catalog.images == null ? List.of() : catalog.images;
+    }
+
+    /**
+     * Fails on an input that repeats an id inside itself, which the id-keyed merge would otherwise
+     * resolve by keeping the last entry. Cross-input collisions stay with the merged catalog's indexing,
+     * which also weighs aliases.
+     */
+    private static void requireUniqueImageIds(Catalog catalog) {
+        Set<String> seen = new HashSet<>();
+        for (CatalogImage image : imagesOf(catalog)) {
+            if (image.imageId != null && !seen.add(image.imageId)) {
+                throw new IllegalStateException("Duplicate EC2 image catalog id within one file: " + image.imageId);
+            }
         }
     }
 
