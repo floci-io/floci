@@ -10,8 +10,9 @@ import java.util.Optional;
 /**
  * The PromQL functions Floci evaluates, with the argument and return types Prometheus 3.0 gives them
  * ({@code promql/parser/functions.go}): every function that is not experimental, which Prometheus serves only behind
- * {@code --enable-feature=promql-experimental-functions}, and of the native histogram functions
- * {@code histogram_count}, {@code histogram_sum} and {@code histogram_avg}.
+ * {@code --enable-feature=promql-experimental-functions}, and the histogram functions {@code histogram_count},
+ * {@code histogram_sum}, {@code histogram_avg}, {@code histogram_stddev}, {@code histogram_stdvar},
+ * {@code histogram_quantile} and {@code histogram_fraction}, with the signatures Prometheus v3.16 gives them.
  */
 final class PromQlFunctions {
 
@@ -26,8 +27,9 @@ final class PromQlFunctions {
 
     static {
         for (String name : List.of("abs", "absent", "acos", "acosh", "asin", "asinh", "atan", "atanh", "ceil", "cos",
-                "cosh", "deg", "exp", "floor", "histogram_avg", "histogram_count", "histogram_sum", "ln", "log10",
-                "log2", "rad", "sgn", "sin", "sinh", "sort", "sort_desc", "sqrt", "tan", "tanh", "timestamp")) {
+                "cosh", "deg", "exp", "floor", "histogram_avg", "histogram_count", "histogram_stddev",
+                "histogram_stdvar", "histogram_sum", "ln", "log10", "log2", "rad", "sgn", "sin", "sinh", "sort",
+                "sort_desc", "sqrt", "tan", "tanh", "timestamp")) {
             add(name, List.of(Type.INSTANT_VECTOR), 0, false, Type.INSTANT_VECTOR);
         }
         for (String name : List.of("absent_over_time", "avg_over_time", "changes", "count_over_time", "delta",
@@ -42,6 +44,9 @@ final class PromQlFunctions {
         add("clamp", List.of(Type.INSTANT_VECTOR, Type.SCALAR, Type.SCALAR), 0, false, Type.INSTANT_VECTOR);
         add("clamp_max", List.of(Type.INSTANT_VECTOR, Type.SCALAR), 0, false, Type.INSTANT_VECTOR);
         add("clamp_min", List.of(Type.INSTANT_VECTOR, Type.SCALAR), 0, false, Type.INSTANT_VECTOR);
+        add("histogram_fraction", List.of(Type.SCALAR, Type.SCALAR, Type.INSTANT_VECTOR), 0, false,
+                Type.INSTANT_VECTOR);
+        add("histogram_quantile", List.of(Type.SCALAR, Type.INSTANT_VECTOR), 0, false, Type.INSTANT_VECTOR);
         add("label_join", List.of(Type.INSTANT_VECTOR, Type.STRING, Type.STRING, Type.STRING), 0, true,
                 Type.INSTANT_VECTOR);
         add("label_replace", List.of(Type.INSTANT_VECTOR, Type.STRING, Type.STRING, Type.STRING, Type.STRING), 0,

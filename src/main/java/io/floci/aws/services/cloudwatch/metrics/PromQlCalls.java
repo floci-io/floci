@@ -14,14 +14,20 @@ import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Text;
 import io.floci.aws.services.cloudwatch.metrics.PromQlValue.Vector;
 
 import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -64,8 +70,18 @@ final class PromQlCalls {
             // time, as Prometheus evaluates it.
             case "timestamp" -> new Vector(mapAll(engine.vector(args.getFirst(), t).samples(), t,
                     sample -> (args.getFirst() instanceof VectorSelector ? sample.millis() : t) / 1000.0));
-            case "histogram_count", "histogram_sum", "histogram_avg" ->
-                    new Vector(histogramValues(engine.vector(args.getFirst(), t).samples(), t, name));
+            case "histogram_count", "histogram_sum", "histogram_avg", "histogram_stddev", "histogram_stdvar" ->
+                    new Vector(histogramValues(engine, engine.vector(args.getFirst(), t).samples(), t, name));
+            case "histogram_quantile" -> {
+                double q = engine.scalar(args.getFirst(), t);
+                warnIfNotQuantile(engine, q, args.getFirst());
+                yield new Vector(histogramQuantile(engine, q, args.get(1), t));
+            }
+            case "histogram_fraction" -> {
+                double lower = engine.scalar(args.getFirst(), t);
+                double upper = engine.scalar(args.get(1), t);
+                yield new Vector(histogramFraction(engine, lower, upper, args.get(2), t));
+            }
             case "clamp" -> {
                 double min = engine.scalar(args.get(1), t);
                 double max = engine.scalar(args.get(2), t);
@@ -94,8 +110,11 @@ final class PromQlCalls {
             case "rate", "increase", "delta" -> new Vector(extrapolated(engine, args.getFirst(), t, name));
             case "quantile_over_time" -> {
                 double q = engine.scalar(args.getFirst(), t);
-                yield new Vector(overTime(engine, args.get(1), t, 1, true,
-                        series -> quantileOfCopy(engine, q, series.values())));
+                yield new Vector(overTime(engine, args.get(1), t, 1, true, series -> {
+                    // Prometheus 3.0 warns for each series it takes a quantile of, one with floats.
+                    warnIfNotQuantile(engine, q, args.getFirst());
+                    return quantileOfCopy(engine, q, series.values());
+                }));
             }
             case "predict_linear" -> {
                 double seconds = engine.scalar(args.get(1), t);
@@ -172,7 +191,41 @@ final class PromQlCalls {
         // Scaled down by the exponent, never divided by a power of two a double cannot hold.
         double fraction = Math.scalb(scaled, -(exponent + 1));
         int power = exponent + 1 - shift;
-        return fraction == 0.5 ? power - 1 : Math.log(fraction) * (1 / LN2) + power;
+        return fraction == 0.5 ? power - 1 : logOfFraction(fraction) * (1 / LN2) + power;
+    }
+
+    private static final double HALF_SQRT2 = 0.70710678118654752440;
+    private static final double LN2_HI = 6.93147180369123816490e-01;
+    private static final double LN2_LO = 1.90821492927058770002e-10;
+    private static final double LOG_L1 = 6.666666666666735130e-01;
+    private static final double LOG_L2 = 3.999999999940941908e-01;
+    private static final double LOG_L3 = 2.857142874366239149e-01;
+    private static final double LOG_L4 = 2.222219843214978396e-01;
+    private static final double LOG_L5 = 1.818357216161805012e-01;
+    private static final double LOG_L6 = 1.531383769920937332e-01;
+    private static final double LOG_L7 = 1.479819860511658591e-01;
+
+    /**
+     * Go's {@code math.Log} of a fraction in [0.5, 1), which {@code math.Log2} takes, as Go's own code computes it:
+     * Java's {@code Math.log} can differ from it in the last bit, which a quantile interpolated through
+     * {@code log2} would carry.
+     */
+    private static double logOfFraction(double fraction) {
+        double whole = fraction;
+        int k = 0;
+        if (whole < HALF_SQRT2) {
+            whole *= 2;
+            k = -1;
+        }
+        double f = whole - 1;
+        double s = f / (2 + f);
+        double s2 = s * s;
+        double s4 = s2 * s2;
+        double t1 = s2 * (LOG_L1 + s4 * (LOG_L3 + s4 * (LOG_L5 + s4 * LOG_L7)));
+        double t2 = s4 * (LOG_L2 + s4 * (LOG_L4 + s4 * LOG_L6));
+        double r = t1 + t2;
+        double hfsq = 0.5 * f * f;
+        return k * LN2_HI - ((hfsq - (s * (hfsq + r) + k * LN2_LO)) - f);
     }
 
     /** Go's {@code math.Asinh}, stable for small and large arguments. */
@@ -262,23 +315,186 @@ final class PromQlCalls {
     }
 
     /**
-     * {@code histogram_count}, {@code histogram_sum} and {@code histogram_avg}: a histogram sample's count of
-     * observations, their sum, or their mean, without its metric name; float samples are ignored.
+     * {@code histogram_count}, {@code histogram_sum}, {@code histogram_avg}, {@code histogram_stddev} and
+     * {@code histogram_stdvar}: a histogram sample's count of observations, their sum, their mean, or the standard
+     * deviation or variance Prometheus estimates of them, without its metric name; float samples are ignored.
      */
-    private static List<Sample> histogramValues(List<Sample> samples, long t, String name) {
+    private static List<Sample> histogramValues(PromQlEngine engine, List<Sample> samples, long t, String name) {
         List<Sample> result = new ArrayList<>();
         for (Sample sample : samples) {
+            engine.scan().work();
             PromQlHistogram histogram = sample.histogram();
             if (histogram != null) {
                 double value = switch (name) {
                     case "histogram_count" -> histogram.count();
                     case "histogram_sum" -> histogram.sum();
+                    case "histogram_stddev" -> Math.sqrt(PromQlHistogramQuantiles.variance(histogram));
+                    case "histogram_stdvar" -> PromQlHistogramQuantiles.variance(histogram);
                     default -> histogram.sum() / histogram.count();
                 };
                 result.add(new Sample(PromQlEngine.withoutName(sample.labels()), t, value));
             }
         }
         return PromQlEngine.unique(result);
+    }
+
+    /** Prometheus's warning of a quantile outside 0 to 1, or NaN, about the expression that gave it. */
+    static void warnIfNotQuantile(PromQlEngine engine, double q, PromQlExpr at) {
+        if (Double.isNaN(q) || q < 0 || q > 1) {
+            engine.annotations().warning("quantile value should be between 0 and 1, got " + PromQlHistogram.goG(q),
+                    at);
+        }
+    }
+
+    /**
+     * What a classic histogram's bucket holds while its histogram is estimated: a bound and a count in arrays that
+     * grow by doubling, and what sorting them takes.
+     */
+    private static final long CLASSIC_BUCKET_BYTES = 80;
+
+    /** A classic histogram's buckets gathered from a vector: the labels they share but {@code le}, bounds, counts. */
+    private static final class Classic {
+
+        private final SortedMap<String, String> labels;
+        private double[] bounds = new double[8];
+        private double[] counts = new double[8];
+        private int size;
+
+        Classic(SortedMap<String, String> labels) {
+            this.labels = labels;
+        }
+
+        void add(double bound, double count) {
+            if (size == bounds.length) {
+                bounds = Arrays.copyOf(bounds, size * 2);
+                counts = Arrays.copyOf(counts, size * 2);
+            }
+            bounds[size] = bound;
+            counts[size++] = count;
+        }
+    }
+
+    /** A vector's native histogram samples and its classic histograms. */
+    private record Histograms(List<Sample> natives, Collection<Classic> classics) {
+    }
+
+    /**
+     * A vector's histograms as {@code histogram_quantile} and {@code histogram_fraction} take them, as Prometheus's
+     * {@code resetHistograms} (v3.16) parts them: its native histogram samples, and its float samples gathered into
+     * classic histograms by their labels but {@code le}, which holds each bucket's upper bound. A float sample whose
+     * {@code le} is missing, or is no number or NaN as Go reads it, is left out with Prometheus's warning, as both a
+     * native histogram and a classic histogram of its labels are. What the classic buckets take is added to
+     * {@code held}, which the caller gives back.
+     */
+    private static Histograms histograms(PromQlEngine engine, List<Sample> samples, PromQlExpr arg, long[] held) {
+        List<Sample> natives = new ArrayList<>();
+        Map<SortedMap<String, String>, Classic> classics = new LinkedHashMap<>();
+        for (Sample sample : samples) {
+            engine.scan().work();
+            if (sample.histogram() != null) {
+                natives.add(sample);
+                continue;
+            }
+            String le = sample.labels().getOrDefault(PromQlHistogramQuantiles.BUCKET_LABEL, "");
+            Double bound = PromQlHistogramQuantiles.parseGoFloat(le);
+            if (bound == null || bound.isNaN()) {
+                engine.annotations().warning("bucket label \"le\" is missing or has a malformed value of "
+                        + PromQlParameters.quote(le), arg);
+                continue;
+            }
+            SortedMap<String, String> labels = new TreeMap<>(sample.labels());
+            labels.remove(PromQlHistogramQuantiles.BUCKET_LABEL);
+            Classic classic = classics.get(labels);
+            if (classic == null) {
+                long bytes = PromQlScan.ENTRY_BYTES + PromQlScan.labelBytes(labels);
+                held[0] += bytes;
+                engine.scan().hold(0, bytes);
+                classic = new Classic(labels);
+                classics.put(labels, classic);
+            }
+            held[0] += CLASSIC_BUCKET_BYTES;
+            engine.scan().hold(0, CLASSIC_BUCKET_BYTES);
+            classic.add(bound, sample.value());
+        }
+        List<Sample> kept = new ArrayList<>();
+        for (Sample sample : natives) {
+            if (classics.remove(sample.labels()) != null) {
+                engine.annotations().warning("vector contains a mix of classic and native histograms", arg);
+            } else {
+                kept.add(sample);
+            }
+        }
+        return new Histograms(kept, classics.values());
+    }
+
+    /**
+     * {@code histogram_quantile}: the {@code q}-quantile of each native histogram and each classic histogram of a
+     * vector, without the metric name, as Prometheus v3.16 estimates them, with its infos of NaN observations and of
+     * bucket counts raised to never fall.
+     */
+    private static List<Sample> histogramQuantile(PromQlEngine engine, double q, PromQlExpr arg, long t) {
+        List<Sample> samples = engine.vector(arg, t).samples();
+        long[] held = {0};
+        try {
+            Histograms histograms = histograms(engine, samples, arg, held);
+            List<Sample> result = new ArrayList<>();
+            for (Sample sample : histograms.natives()) {
+                engine.scan().work();
+                PromQlHistogramQuantiles.Estimate estimate = PromQlHistogramQuantiles.quantile(q, sample.histogram());
+                note(engine, estimate, arg);
+                result.add(new Sample(PromQlEngine.withoutName(sample.labels()), t, estimate.value()));
+            }
+            for (Classic classic : histograms.classics()) {
+                engine.scan().work();
+                PromQlHistogramQuantiles.ClassicQuantile quantile = PromQlHistogramQuantiles.bucketQuantile(q,
+                        classic.bounds, classic.counts, classic.size);
+                if (quantile.forcedMonotonic()) {
+                    engine.annotations().forcedMonotonicity(arg, t, quantile.minBucket(), quantile.maxBucket(),
+                            quantile.maxDiff());
+                }
+                result.add(new Sample(PromQlEngine.withoutName(classic.labels), t, quantile.value()));
+            }
+            return PromQlEngine.unique(result);
+        } finally {
+            engine.scan().release(0, held[0]);
+        }
+    }
+
+    /**
+     * {@code histogram_fraction}: the fraction of the observations between {@code lower} and {@code upper} of each
+     * native histogram and each classic histogram of a vector, without the metric name, as Prometheus v3.16 estimates
+     * them, with its info of NaN observations.
+     */
+    private static List<Sample> histogramFraction(PromQlEngine engine, double lower, double upper, PromQlExpr arg,
+                                                  long t) {
+        List<Sample> samples = engine.vector(arg, t).samples();
+        long[] held = {0};
+        try {
+            Histograms histograms = histograms(engine, samples, arg, held);
+            List<Sample> result = new ArrayList<>();
+            for (Sample sample : histograms.natives()) {
+                engine.scan().work();
+                PromQlHistogramQuantiles.Estimate estimate = PromQlHistogramQuantiles.fraction(lower, upper,
+                        sample.histogram());
+                note(engine, estimate, arg);
+                result.add(new Sample(PromQlEngine.withoutName(sample.labels()), t, estimate.value()));
+            }
+            for (Classic classic : histograms.classics()) {
+                engine.scan().work();
+                result.add(new Sample(PromQlEngine.withoutName(classic.labels), t,
+                        PromQlHistogramQuantiles.bucketFraction(lower, upper, classic.bounds, classic.counts,
+                                classic.size)));
+            }
+            return PromQlEngine.unique(result);
+        } finally {
+            engine.scan().release(0, held[0]);
+        }
+    }
+
+    private static void note(PromQlEngine engine, PromQlHistogramQuantiles.Estimate estimate, PromQlExpr arg) {
+        if (estimate.info() != null) {
+            engine.annotations().info(estimate.info(), arg);
+        }
     }
 
     private static List<Sample> sort(List<Sample> samples, boolean descending) {
@@ -957,12 +1173,19 @@ final class PromQlCalls {
 
     /** A finite, non-zero double in Go's shortest {@code 'e'} format: {@code 1.5e-07}, {@code 1e+21}. */
     static String exponential(double value) {
-        BigDecimal decimal = new BigDecimal(Double.toString(Math.abs(value))).stripTrailingZeros();
+        BigDecimal decimal = shortest(Math.abs(value)).stripTrailingZeros();
         String digits = decimal.unscaledValue().toString();
-        int exponent = digits.length() - decimal.scale() - 1;
+        return exponential(value < 0, digits, digits.length() - decimal.scale() - 1);
+    }
+
+    /**
+     * Significant {@code digits} times ten to {@code exponent} in Go's {@code 'e'} format: a point after the first
+     * digit when there are more, and an exponent of at least two digits.
+     */
+    static String exponential(boolean negative, String digits, int exponent) {
         String mantissa = digits.length() == 1 ? digits : digits.charAt(0) + "." + digits.substring(1);
         String power = String.valueOf(Math.abs(exponent));
-        return (value < 0 ? "-" : "") + mantissa + "e" + (exponent < 0 ? "-" : "+") + (power.length() < 2 ? "0" : "")
+        return (negative ? "-" : "") + mantissa + "e" + (exponent < 0 ? "-" : "+") + (power.length() < 2 ? "0" : "")
                 + power;
     }
 
@@ -976,6 +1199,21 @@ final class PromQlCalls {
         if (value == 0) {
             return 1 / value < 0 ? "-0" : "0";
         }
-        return new BigDecimal(Double.toString(value)).stripTrailingZeros().toPlainString();
+        return (value < 0 ? "-" : "") + shortest(Math.abs(value)).stripTrailingZeros().toPlainString();
+    }
+
+    /**
+     * The fewest significant digits that read back as {@code magnitude}, as Go's shortest formatting finds them.
+     * Java's {@code Double.toString} writes at least two, so for the smallest subnormal doubles, where one digit reads
+     * back, it writes the nearest two instead: {@code 4.9E-324} for Go's {@code 5e-324}.
+     */
+    static BigDecimal shortest(double magnitude) {
+        if (magnitude < Double.MIN_NORMAL) {
+            BigDecimal digit = new BigDecimal(magnitude).round(new MathContext(1, RoundingMode.HALF_EVEN));
+            if (Double.parseDouble(digit.toString()) == magnitude) {
+                return digit;
+            }
+        }
+        return new BigDecimal(Double.toString(magnitude));
     }
 }
