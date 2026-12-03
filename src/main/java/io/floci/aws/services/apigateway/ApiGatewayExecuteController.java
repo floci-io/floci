@@ -158,7 +158,6 @@ public class ApiGatewayExecuteController {
     private final AwsServiceIntegrationMapper awsServiceIntegrationMapper;
     private final HttpProxyInvoker httpProxyInvoker;
     private final ServiceCallAuthorizer serviceCallAuthorizer;
-    private final ApiGatewayLambdaRoleAuthorizer lambdaRoleAuthorizer;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
 
@@ -180,29 +179,7 @@ public class ApiGatewayExecuteController {
         this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver, objectMapper,
                 vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler, routeContext,
                 jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
-                authorizerPolicyEvaluator, cloudMapInstanceResolver, httpProxyInvoker, null, null);
-    }
-
-    public ApiGatewayExecuteController(ApiGatewayService apiGatewayService, CognitoUserPoolAuthorizer cognitoAuthorizer,
-                                       ApiGatewayV2Service apiGatewayV2Service,
-                                       LambdaService lambdaService, RegionResolver regionResolver,
-                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                       AwsServiceRouter serviceRouter,
-                                       WebSocketConnectionManager webSocketConnectionManager,
-                                       ElbV2Service elbV2Service,
-                                       SqsQueryHandler sqsQueryHandler,
-                                       ApiGatewayExecuteRouteContext routeContext,
-                                       JwtSignatureVerifier jwtSignatureVerifier,
-                                       RequestContext requestContext,
-                                       ExecuteApiSigV4Authorizer sigV4Authorizer, RestLambdaAuthorizer restLambdaAuthorizer,
-                                       AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                       CloudMapInstanceResolver cloudMapInstanceResolver,
-                                       HttpProxyInvoker httpProxyInvoker,
-                                       ServiceCallAuthorizer serviceCallAuthorizer) {
-        this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver, objectMapper,
-                vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler, routeContext,
-                jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
-                authorizerPolicyEvaluator, cloudMapInstanceResolver, httpProxyInvoker, serviceCallAuthorizer, null);
+                authorizerPolicyEvaluator, cloudMapInstanceResolver, httpProxyInvoker, null);
     }
 
     @Inject
@@ -221,8 +198,7 @@ public class ApiGatewayExecuteController {
                                        AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
                                        CloudMapInstanceResolver cloudMapInstanceResolver,
                                        HttpProxyInvoker httpProxyInvoker,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       ApiGatewayLambdaRoleAuthorizer lambdaRoleAuthorizer) {
+                                       ServiceCallAuthorizer serviceCallAuthorizer) {
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
@@ -248,7 +224,6 @@ public class ApiGatewayExecuteController {
         this.cloudMapInstanceResolver = cloudMapInstanceResolver;
         this.httpProxyInvoker = httpProxyInvoker;
         this.serviceCallAuthorizer = serviceCallAuthorizer;
-        this.lambdaRoleAuthorizer = lambdaRoleAuthorizer;
     }
 
     /** Matches an ELBv2 listener ARN (ALB {@code app/} or NLB {@code net/}); group 1 = region. */
@@ -1551,7 +1526,8 @@ public class ApiGatewayExecuteController {
      */
     private boolean apiGatewayMayInvoke(Integration integration, String functionName, String apiRegion,
                                         String apiId, String stageName, String httpMethod, String requestPath) {
-        if (serviceCallAuthorizer == null) {
+        if (serviceCallAuthorizer == null
+                || (integration.getCredentials() != null && !integration.getCredentials().isBlank())) {
             return true;
         }
         String functionRegion = LambdaArnUtils.resolve(functionName).region();
@@ -1560,10 +1536,6 @@ public class ApiGatewayExecuteController {
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        if (integration.getCredentials() != null && !integration.getCredentials().isBlank()) {
-            return lambdaRoleAuthorizer != null && lambdaRoleAuthorizer.mayInvoke(integration.getCredentials(),
-                    source.accountId(), sourceArn, functionArn, source.region());
-        }
         return serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn, sourceArn,
                 source.accountId()) == Decision.ALLOW;
     }
