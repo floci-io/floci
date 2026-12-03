@@ -535,6 +535,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         ElastiCacheUser user;
         if (ctx.isUpdate() && !change.replaces()) {
             ElastiCacheUser existing = elastiCacheService.getUser(userId);
+            // The stored user is checked too, for an update where the engine had no prior values to compare.
+            if (!userName.equals(existing.getUserName())) {
+                throw CfnExceptions.customNamedReplacement(userId);
+            }
             UserSnapshot snapshot = new UserSnapshot(
                     existing.getUserId(),
                     existing.getAuthMode(),

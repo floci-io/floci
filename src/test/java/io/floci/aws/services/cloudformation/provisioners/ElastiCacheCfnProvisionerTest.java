@@ -648,10 +648,12 @@ class ElastiCacheCfnProvisionerTest {
         ObjectNode renamed = props("{\"UserId\":\"app\",\"UserName\":\"new-name\",\"Engine\":\"redis\"}");
         ProvisionContext update = ctx("app", "{\"UserId\":\"app\",\"UserName\":\"old-name\",\"Engine\":\"redis\"}");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, renamed, update));
+        for (ProvisionContext context : List.of(update, ctx("app"))) {
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, renamed, context));
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("custom-named"), e.getMessage());
+            assertEquals("ValidationError", e.getErrorCode());
+            assertTrue(e.getMessage().contains("custom-named"), e.getMessage());
+        }
         verify(cache, never()).modifyUser(any(), any(), any(), any(), any(), any());
     }
 
