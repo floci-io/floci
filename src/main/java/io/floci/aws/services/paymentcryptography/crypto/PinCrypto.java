@@ -352,11 +352,17 @@ public final class PinCrypto {
      *   PVV = decimalize(3DES_EDE(PVK, TSP as an 8-byte block), 4)
      * </pre>
      *
+     * <p>The API takes a primary account number, and it may be the whole PAN or the
+     * account field. The eleven digits of the transformed security parameter are the
+     * eleven right-most of the account field, so the two forms of the account number give
+     * the same eleven digits and the same value, and a party that holds the field and one
+     * that holds the PAN agree on it.
+     *
      * <p>{@code pvkHex} is a double-length (16-byte) key.
      */
     public static String computePvv(String pan, int pvki, String pin, String pvkHex) {
         String d = digits(pan);
-        String pan11 = tspDigits(d);
+        String pan11 = account12(d).substring(1);
         String p4 = digits(pin);
         if (p4.length() != 4) {
             throw new IllegalArgumentException("Visa PVV uses a 4-digit PIN");
@@ -367,27 +373,6 @@ public final class PinCrypto {
         }
         return Decimalize.of(
                 HEX.formatHex(Ciphers.tdes2Encrypt(HEX.parseHex(tsp), HEX.parseHex(pvkHex))), 4);
-    }
-
-    /**
-     * The 11 digits of the TSP: the 11 right-most digits of the account
-     * number, excluding the check digit.
-     *
-     * <p>The API takes a primary account number, and it may be the whole PAN or the
-     * account field. A whole PAN carries its own check digit, so the digit is dropped and
-     * the eleven right-most of what is left are the TSP's. An account field is the twelve
-     * right-most digits of the account number, so there is no check digit in it to drop,
-     * and its eleven right-most digits are the TSP's.
-     *
-     * <p>Both forms give the same eleven digits, which is what lets one party hold the
-     * PAN and another the field and still agree on the verification value.
-     */
-    private static String tspDigits(String accountNumber) {
-        if (accountNumber.length() == 12) {
-            return accountNumber.substring(1);
-        }
-        return accountNumber.substring(0, accountNumber.length() - 1)
-                .substring(accountNumber.length() - 1 - 11);
     }
 
     /** Strip everything that is not a decimal digit. */
