@@ -21,14 +21,12 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -94,34 +92,24 @@ class OpenSearchServiceTest {
     void concurrentCreatesOfOneNameStartOneContainerAndRefuseTheSecond() throws Exception {
         CountDownLatch firstStarting = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        CountDownLatch secondStarting = new CountDownLatch(1);
-        AtomicInteger starts = new AtomicInteger();
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
-            if (starts.incrementAndGet() == 1) {
-                firstStarting.countDown();
-                assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
-            } else {
-                secondStarting.countDown();
-            }
+            firstStarting.countDown();
+            assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
             return true;
-        });
+        }).thenReturn(true);
 
         CompletableFuture<Domain> first = CompletableFuture.supplyAsync(() -> service.createDomain(
                 "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
-        CompletableFuture<Domain> second = CompletableFuture.supplyAsync(() -> service.createDomain(
-                "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (secondStarting.getCount() > 0 && !second.isDone() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
+        try {
+            assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
+            AwsException refused = assertThrows(AwsException.class, () -> service.createDomain(
+                    "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+            assertEquals("ResourceAlreadyExistsException", refused.getErrorCode());
+        } finally {
+            releaseFirst.countDown();
         }
-        releaseFirst.countDown();
-
         first.get(10, TimeUnit.SECONDS);
-        ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
-        AwsException cause = assertInstanceOf(AwsException.class, refused.getCause());
-        assertEquals("ResourceAlreadyExistsException", cause.getErrorCode());
-        assertEquals(1, starts.get());
+        verify(domainManager).tryStartDomain(any());
     }
 
     @Test
