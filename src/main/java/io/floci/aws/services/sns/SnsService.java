@@ -1795,6 +1795,10 @@ public class SnsService implements Resettable, ResourceProvider {
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
+        if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
+            requireEndpointOfSubscriber(null, null, regionResolver.getAccountId(), subscriptionArn,
+                    Map.of(SUBSCRIPTION_REDRIVE_POLICY, attributeValue == null ? "" : attributeValue));
+        }
         asSubscriptionHolder(subscriptionArn, region, () -> {
             updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
             return null;
@@ -1804,13 +1808,16 @@ public class SnsService implements Resettable, ResourceProvider {
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
                                              String attributeValue, String region) {
         String key = subKey(region, subscriptionArn);
-        Subscription sub = subscriptionStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
-        if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
-            requireFirehoseRoleArn(attributeValue);
+        // Held with topic deletion so an update cannot write a subscription back after its topic is gone.
+        synchronized (this) {
+            Subscription sub = subscriptionStore.get(key)
+                    .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
+            if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
+                requireFirehoseRoleArn(attributeValue);
+            }
+            sub.getAttributes().put(attributeName, attributeValue);
+            subscriptionStore.put(key, sub);
         }
-        sub.getAttributes().put(attributeName, attributeValue);
-        subscriptionStore.put(key, sub);
     }
 
     private static void requireFirehoseRoleArn(String roleArn) {

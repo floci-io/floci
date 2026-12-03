@@ -163,6 +163,11 @@ class SnsCrossAccountSubscribeIntegrationTest {
                     r -> r.subscriptionArn(subscriptionArn)).attributes().get("Owner"));
             subscriberSns.setSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn)
                     .attributeName("RawMessageDelivery").attributeValue("true"));
+            SnsException refusedRedrive = assertThrows(SnsException.class, () -> subscriberSns
+                    .setSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn).attributeName("RedrivePolicy")
+                            .attributeValue("{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:" + OTHER_TENANT
+                                    + ":elsewhere\"}")));
+            assertEquals(403, refusedRedrive.statusCode());
             assertThrows(SnsException.class, () -> strangerSns.unsubscribe(r -> r.subscriptionArn(subscriptionArn)));
 
             subscriberSns.unsubscribe(r -> r.subscriptionArn(subscriptionArn));
