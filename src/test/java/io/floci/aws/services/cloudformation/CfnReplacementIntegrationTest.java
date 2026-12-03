@@ -178,6 +178,12 @@ class CfnReplacementIntegrationTest {
                                 + " \"HostedZoneConfig\": {\"Comment\": \"second\"}",
                         "False", false, null),
                 SUBNET_GROUP_REPLACED,
+                createOnlyRow("ElastiCache subnet group CacheSubnetGroupName removed",
+                        json(vpcAndSubnet("10.74")).replaceAll(",$", ""), "", "AWS::ElastiCache::SubnetGroup",
+                        "\"CacheSubnetGroupName\": \"repl-sng-named\", \"Description\": \"example\","
+                                + " \"SubnetIds\": [{\"Ref\": \"Subnet\"}]",
+                        "\"Description\": \"example\", \"SubnetIds\": [{\"Ref\": \"Subnet\"}]",
+                        "True", false, null),
                 createOnlyRow("SQS queue explicit QueueName removed", "", "", SQS_TYPE,
                         "\"QueueName\": \"repl-q-removed\"", "\"VisibilityTimeout\": 30", "True", false, null),
                 new Row("SQS queue QueueName dropped by Fn::If choosing AWS::NoValue, beside an updatable change",

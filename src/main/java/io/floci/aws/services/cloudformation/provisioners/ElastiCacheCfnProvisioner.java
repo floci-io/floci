@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.UserAuthentication;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Provisions AWS::ElastiCache::CacheCluster, ReplicationGroup, SubnetGroup, User and UserGroup. A cache cluster needs
@@ -482,11 +484,13 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationException",
                     "CacheSubnetGroupName exceeds maximum length of " + SUBNET_GROUP_NAME_MAX_LENGTH, 400);
         }
-        String id = ctx.stablePhysicalName(explicitName, r.getLogicalId(), SUBNET_GROUP_NAME_MAX_LENGTH, true);
+        NamedChange change = ctx.changes(SUBNET_GROUP, props, explicitName, r.getLogicalId(),
+                SUBNET_GROUP_NAME_MAX_LENGTH, true, UnaryOperator.identity());
+        String id = change.name();
         List<String> subnetIds = ctx.resolveStringList(props, "SubnetIds");
 
         CacheSubnetGroup group;
-        if (ctx.reusesPriorEntity(id)) {
+        if (ctx.isUpdate() && !change.replaces()) {
             List<CacheSubnetGroup> existing = elastiCacheService.describeCacheSubnetGroups(id);
             if (!existing.isEmpty()) {
                 CacheSubnetGroup prior = existing.getFirst();
@@ -524,12 +528,16 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             LOG.warnv("ElastiCache user {0}: Tags are ignored, the emulator does not tag users", userId);
         }
 
+        // UserName is create-only; the engine refuses its change under the same UserId.
+        NamedChange change = ctx.changes(USER, props, userId, r.getLogicalId(), 0, false,
+                UnaryOperator.identity());
+        userId = change.name();
         ElastiCacheUser user;
-        if (ctx.reusesPriorEntity(userId)) {
+        if (ctx.isUpdate() && !change.replaces()) {
             ElastiCacheUser existing = elastiCacheService.getUser(userId);
+            // The stored user is checked too, for an update where the engine had no prior values to compare.
             if (!userName.equals(existing.getUserName())) {
-                throw new AwsException("InvalidParameterValue",
-                        "UserName of user " + userId + " is create-only; use a new UserId to change it", 400);
+                throw CfnExceptions.customNamedReplacement(userId);
             }
             UserSnapshot snapshot = new UserSnapshot(
                     existing.getUserId(),
@@ -572,8 +580,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             LOG.warnv("ElastiCache user group {0}: Tags are ignored, the emulator does not tag user groups", groupId);
         }
 
+        // The service stores the id in lowercase, so the prior physical id only matches in that form.
+        NamedChange change = ctx.changes(USER_GROUP, props, groupId, r.getLogicalId(), 0, true,
+                s -> s.toLowerCase(Locale.ROOT));
+        groupId = change.name();
         ElastiCacheUserGroup group;
-        if (ctx.reusesPriorEntity(groupId)) {
+        if (ctx.isUpdate() && !change.replaces()) {
             ElastiCacheUserGroup existing = elastiCacheService.getUserGroup(groupId);
             UserGroupSnapshot snapshot = new UserGroupSnapshot(
                     existing.getUserGroupId(),

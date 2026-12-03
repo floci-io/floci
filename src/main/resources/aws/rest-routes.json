@@ -433,6 +433,36 @@
         "StartConfigurationSession": {"method": "POST", "requestUri": "/configurationsessions"}
       }
     },
+    "appintegrations": {
+      "credentialScope": "app-integrations",
+      "apiVersion": "2020-07-29",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "CreateApplication": {"method": "POST", "requestUri": "/applications"},
+        "CreateDataIntegration": {"method": "POST", "requestUri": "/dataIntegrations"},
+        "CreateDataIntegrationAssociation": {"method": "POST", "requestUri": "/dataIntegrations/{Identifier}/associations"},
+        "CreateEventIntegration": {"method": "POST", "requestUri": "/eventIntegrations"},
+        "DeleteApplication": {"method": "DELETE", "requestUri": "/applications/{ApplicationIdentifier}"},
+        "DeleteDataIntegration": {"method": "DELETE", "requestUri": "/dataIntegrations/{Identifier}"},
+        "DeleteEventIntegration": {"method": "DELETE", "requestUri": "/eventIntegrations/{Name}"},
+        "GetApplication": {"method": "GET", "requestUri": "/applications/{ApplicationIdentifier}"},
+        "GetDataIntegration": {"method": "GET", "requestUri": "/dataIntegrations/{Identifier}"},
+        "GetEventIntegration": {"method": "GET", "requestUri": "/eventIntegrations/{Name}"},
+        "ListApplicationAssociations": {"method": "GET", "requestUri": "/applications/{ApplicationIdentifier}/associations"},
+        "ListApplications": {"method": "GET", "requestUri": "/applications"},
+        "ListDataIntegrationAssociations": {"method": "GET", "requestUri": "/dataIntegrations/{Identifier}/associations"},
+        "ListDataIntegrations": {"method": "GET", "requestUri": "/dataIntegrations"},
+        "ListEventIntegrationAssociations": {"method": "GET", "requestUri": "/eventIntegrations/{Name}/associations"},
+        "ListEventIntegrations": {"method": "GET", "requestUri": "/eventIntegrations"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{resourceArn}"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{resourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn}"},
+        "UpdateApplication": {"method": "PATCH", "requestUri": "/applications/{ApplicationIdentifier}"},
+        "UpdateDataIntegration": {"method": "PATCH", "requestUri": "/dataIntegrations/{Identifier}"},
+        "UpdateDataIntegrationAssociation": {"method": "PATCH", "requestUri": "/dataIntegrations/{Identifier}/associations/{DataIntegrationAssociationIdentifier}"},
+        "UpdateEventIntegration": {"method": "PATCH", "requestUri": "/eventIntegrations/{Name}"}
+      }
+    },
     "appsync": {
       "credentialScope": "appsync",
       "apiVersion": "2017-07-25",
@@ -1250,6 +1280,42 @@
         "UpdateEnabledBaseline": {"method": "POST", "requestUri": "/update-enabled-baseline"},
         "UpdateEnabledControl": {"method": "POST", "requestUri": "/update-enabled-control"},
         "UpdateLandingZone": {"method": "POST", "requestUri": "/update-landingzone"}
+      }
+    },
+    "detective": {
+      "credentialScope": "detective",
+      "apiVersion": "2018-10-26",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "AcceptInvitation": {"method": "PUT", "requestUri": "/invitation"},
+        "BatchGetGraphMemberDatasources": {"method": "POST", "requestUri": "/graph/datasources/get"},
+        "BatchGetMembershipDatasources": {"method": "POST", "requestUri": "/membership/datasources/get"},
+        "CreateGraph": {"method": "POST", "requestUri": "/graph"},
+        "CreateMembers": {"method": "POST", "requestUri": "/graph/members"},
+        "DeleteGraph": {"method": "POST", "requestUri": "/graph/removal"},
+        "DeleteMembers": {"method": "POST", "requestUri": "/graph/members/removal"},
+        "DescribeOrganizationConfiguration": {"method": "POST", "requestUri": "/orgs/describeOrganizationConfiguration"},
+        "DisableOrganizationAdminAccount": {"method": "POST", "requestUri": "/orgs/disableAdminAccount"},
+        "DisassociateMembership": {"method": "POST", "requestUri": "/membership/removal"},
+        "EnableOrganizationAdminAccount": {"method": "POST", "requestUri": "/orgs/enableAdminAccount"},
+        "GetInvestigation": {"method": "POST", "requestUri": "/investigations/getInvestigation"},
+        "GetMembers": {"method": "POST", "requestUri": "/graph/members/get"},
+        "ListDatasourcePackages": {"method": "POST", "requestUri": "/graph/datasources/list"},
+        "ListGraphs": {"method": "POST", "requestUri": "/graphs/list"},
+        "ListIndicators": {"method": "POST", "requestUri": "/investigations/listIndicators"},
+        "ListInvestigations": {"method": "POST", "requestUri": "/investigations/listInvestigations"},
+        "ListInvitations": {"method": "POST", "requestUri": "/invitations/list"},
+        "ListMembers": {"method": "POST", "requestUri": "/graph/members/list"},
+        "ListOrganizationAdminAccounts": {"method": "POST", "requestUri": "/orgs/adminAccountslist"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{ResourceArn}"},
+        "RejectInvitation": {"method": "POST", "requestUri": "/invitation/removal"},
+        "StartInvestigation": {"method": "POST", "requestUri": "/investigations/startInvestigation"},
+        "StartMonitoringMember": {"method": "POST", "requestUri": "/graph/member/monitoringstate"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{ResourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{ResourceArn}"},
+        "UpdateDatasourcePackages": {"method": "POST", "requestUri": "/graph/datasources/update"},
+        "UpdateInvestigationState": {"method": "POST", "requestUri": "/investigations/updateInvestigationState"},
+        "UpdateOrganizationConfiguration": {"method": "POST", "requestUri": "/orgs/updateOrganizationConfiguration"}
       }
     },
     "dsql": {
@@ -2225,6 +2291,25 @@
         "UpdateSensitivityInspectionTemplate": {"method": "PUT", "requestUri": "/templates/sensitivity-inspections/{id}"}
       }
     },
+    "mwaa": {
+      "credentialScope": "airflow",
+      "apiVersion": "2020-07-01",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "CreateCliToken": {"method": "POST", "requestUri": "/clitoken/{Name}"},
+        "CreateEnvironment": {"method": "PUT", "requestUri": "/environments/{Name}"},
+        "CreateWebLoginToken": {"method": "POST", "requestUri": "/webtoken/{Name}"},
+        "DeleteEnvironment": {"method": "DELETE", "requestUri": "/environments/{Name}"},
+        "GetEnvironment": {"method": "GET", "requestUri": "/environments/{Name}"},
+        "InvokeRestApi": {"method": "POST", "requestUri": "/restapi/{Name}"},
+        "ListEnvironments": {"method": "GET", "requestUri": "/environments"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{ResourceArn}"},
+        "PublishMetrics": {"method": "POST", "requestUri": "/metrics/environments/{EnvironmentName}"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{ResourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{ResourceArn}"},
+        "UpdateEnvironment": {"method": "PATCH", "requestUri": "/environments/{Name}"}
+      }
+    },
     "oam": {
       "credentialScope": "oam",
       "apiVersion": "2022-06-10",
@@ -2986,6 +3071,33 @@
         "UpdateHostedZoneTier": {"method": "POST", "requestUri": "/2013-04-01/hostedzone/{Id}/tier"},
         "UpdateTrafficPolicyComment": {"method": "POST", "requestUri": "/2013-04-01/trafficpolicy/{Id}/{Version}"},
         "UpdateTrafficPolicyInstance": {"method": "POST", "requestUri": "/2013-04-01/trafficpolicyinstance/{Id}"}
+      }
+    },
+    "rum": {
+      "credentialScope": "rum",
+      "apiVersion": "2018-05-10",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "BatchCreateRumMetricDefinitions": {"method": "POST", "requestUri": "/rummetrics/{AppMonitorName}/metrics"},
+        "BatchDeleteRumMetricDefinitions": {"method": "DELETE", "requestUri": "/rummetrics/{AppMonitorName}/metrics"},
+        "BatchGetRumMetricDefinitions": {"method": "GET", "requestUri": "/rummetrics/{AppMonitorName}/metrics"},
+        "CreateAppMonitor": {"method": "POST", "requestUri": "/appmonitor"},
+        "DeleteAppMonitor": {"method": "DELETE", "requestUri": "/appmonitor/{Name}"},
+        "DeleteResourcePolicy": {"method": "DELETE", "requestUri": "/appmonitor/{Name}/policy"},
+        "DeleteRumMetricsDestination": {"method": "DELETE", "requestUri": "/rummetrics/{AppMonitorName}/metricsdestination"},
+        "GetAppMonitor": {"method": "GET", "requestUri": "/appmonitor/{Name}"},
+        "GetAppMonitorData": {"method": "POST", "requestUri": "/appmonitor/{Name}/data"},
+        "GetResourcePolicy": {"method": "GET", "requestUri": "/appmonitor/{Name}/policy"},
+        "ListAppMonitors": {"method": "POST", "requestUri": "/appmonitors"},
+        "ListRumMetricsDestinations": {"method": "GET", "requestUri": "/rummetrics/{AppMonitorName}/metricsdestination"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{ResourceArn}"},
+        "PutResourcePolicy": {"method": "PUT", "requestUri": "/appmonitor/{Name}/policy"},
+        "PutRumEvents": {"method": "POST", "requestUri": "/appmonitors/{Id}/"},
+        "PutRumMetricsDestination": {"method": "POST", "requestUri": "/rummetrics/{AppMonitorName}/metricsdestination"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{ResourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{ResourceArn}"},
+        "UpdateAppMonitor": {"method": "PATCH", "requestUri": "/appmonitor/{Name}"},
+        "UpdateRumMetricDefinition": {"method": "PATCH", "requestUri": "/rummetrics/{AppMonitorName}/metrics"}
       }
     },
     "s3": {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
@@ -24,6 +25,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The Lambda Web control plane as the AWS CLI and SDKs drive it. Shapes, state words and error
@@ -49,6 +52,9 @@ class LambdaWebIntegrationTest {
 
     @Inject
     IamService iamService;
+
+    @Inject
+    LambdaWebResourcePolicyProvider policyProvider;
 
     private static String revision1;
     private static String revision2;
@@ -579,6 +585,14 @@ class LambdaWebIntegrationTest {
                 .body("Policy", equalTo(policy))
                 .body("RevisionId", matchesPattern("[0-9a-f-]{36}"))
                 .extract().path("RevisionId");
+        for (String resource : List.of(ARN, ARN + "/endpoint/dev")) {
+            List<ResourcePolicy> supplied = policyProvider.getResourcePolicies("lambda", resource);
+            assertEquals(1, supplied.size(), resource);
+            assertEquals("000000000000", supplied.getFirst().ownerAccountId());
+            assertTrue(supplied.getFirst().policyDocument().contains("lambda:InvokeWebFunctionEndpoint"));
+        }
+        assertTrue(policyProvider.getResourcePolicies("lambda", ARN.replace(":000000000000:", ":111122223333:"))
+                .isEmpty());
 
         given().contentType("application/json")
                 .body(Map.of("Policy", policy, "RevisionId", "00000000-0000-0000-0000-000000000000"))

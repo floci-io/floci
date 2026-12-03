@@ -3,7 +3,7 @@ package io.floci.aws.services.glue;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.glue.model.Connection;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;

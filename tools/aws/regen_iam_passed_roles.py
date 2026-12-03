@@ -96,15 +96,15 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "access-analyzer", "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling", "backup",
-    "batch", "bedrock", "budgets", "cloudformation", "cloudfront", "cloudtrail",
+    "access-analyzer", "airflow", "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling",
+    "backup", "batch", "bedrock", "budgets", "cloudformation", "cloudfront", "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
     "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kafka", "kinesis",
     "kinesisanalytics", "lambda", "macie2",
     "logs", "pipes",
-    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "s3", "s3tables", "sagemaker",
+    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
     "transcribe", "transfer", "translate", "wafv2",
 )
@@ -112,7 +112,6 @@ NAMESPACES = (
 # Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
 # why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "airflow": "REST routes no rule maps yet",
     "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
                  "does not read yet",
     "aws-marketplace": "REST routes no rule maps yet",
@@ -124,7 +123,6 @@ NOT_COVERED = {
     "iot": "REST routes no rule maps yet",
     "mq": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
-    "rum": "REST routes no rule maps yet",
 }
 
 # A member that names a role: Role, RoleArn, RoleName, their plurals, and an Update or Override of one.

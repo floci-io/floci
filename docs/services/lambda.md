@@ -56,9 +56,9 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `AddLayerVersionPermission` | Grant an account, an organization or everyone `lambda:GetLayerVersion` on a layer version |
 | `GetLayerVersionPolicy` | Get a layer version's resource-based policy and its revision |
 | `RemoveLayerVersionPermission` | Remove a statement from a layer version's policy |
-| `ListTags` | List tags on a function or event source mapping |
-| `TagResource` | Tag a function or event source mapping |
-| `UntagResource` | Untag a function or event source mapping |
+| `ListTags` | List tags on a function, event source mapping or code signing configuration |
+| `TagResource` | Tag a function, event source mapping or code signing configuration |
+| `UntagResource` | Untag a function, event source mapping or code signing configuration |
 | `PutFunctionConcurrency` | Set reserved concurrent executions |
 | `GetFunctionConcurrency` | Get reserved concurrent executions |
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
@@ -170,8 +170,9 @@ part in authorizing calls to the function:
   A call to a function that does not exist is refused the same way, since Lambda authorizes a call
   before it looks the function up (not measured through API Gateway); with enforcement off it is
   still answered with `404` and `Function not found`. An integration that names `credentials`
-  invokes the function as that role, so the function policy does not decide it; Floci does not
-  check that role's trust policy or identity policies either, so the call always goes through.
+  invokes the function as that role, which must exist in the API's account, trust
+  `apigateway.amazonaws.com` and be allowed to invoke the function by its own policies together with
+  the function policy; this was not measured on AWS.
   Other services that invoke a function, such as EventBridge rules and Scheduler, event source
   mappings and Pipes, are not checked against the function policy.
 - `aws:PrincipalOrgID` is in the request context for a caller whose account is in an organization,

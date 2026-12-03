@@ -821,18 +821,29 @@ public class AwsConfigService {
 
     // --- Conformance Packs ---
 
+    public ConformancePack putConformancePack(String region, String packName,
+                                              String templateS3Uri, String templateBody) {
+        return putConformancePack(region,
+                new ConformancePack(packName, null, null, templateS3Uri, templateBody, null, null, null), null);
+    }
+
     /** Put on an existing pack is a get-then-put, so it runs under the lock delete takes. Unlocked,
      *  a delete landing between the get and the put would remove the pack and its tags, and the
      *  put would then re-insert it under its old ARN: a successful delete, a pack that survives,
-     *  and tags silently gone. */
-    public ConformancePack putConformancePack(String region, String packName,
-                                              String templateS3Uri, String templateBody) {
+     *  and tags silently gone. An update replaces the members the pack was put with, and request
+     *  tags are applied at creation only: the PutConformancePack reference says a later Put with
+     *  different Tags leaves them unchanged. */
+    public ConformancePack putConformancePack(String region, ConformancePack requested,
+                                              List<Map<String, String>> tagList) {
+        String packName = requested.conformancePackName();
         synchronized (lockFor(conformancePackLockKey(region, packName))) {
             Map<String, ConformancePack> store = packsFor(region);
             ConformancePack existing = store.get(packName);
             if (existing != null) {
                 ConformancePack updated = new ConformancePack(existing.conformancePackName(),
-                        existing.conformancePackArn(), existing.conformancePackId(), templateS3Uri, templateBody);
+                        existing.conformancePackArn(), existing.conformancePackId(), requested.templateS3Uri(),
+                        requested.templateBody(), requested.deliveryS3Bucket(), requested.deliveryS3KeyPrefix(),
+                        requested.conformancePackInputParameters());
                 store.put(packName, updated);
                 persistRegion(conformancePacks, region);
                 return updated;
@@ -840,7 +851,14 @@ public class AwsConfigService {
             String packId = "conformance-pack-" + shortId();
             String packArn = AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
                     "conformance-pack/" + packName + "/" + packId).toString();
-            ConformancePack pack = new ConformancePack(packName, packArn, packId, templateS3Uri, templateBody);
+            ConformancePack pack = new ConformancePack(packName, packArn, packId, requested.templateS3Uri(),
+                    requested.templateBody(), requested.deliveryS3Bucket(), requested.deliveryS3KeyPrefix(),
+                    requested.conformancePackInputParameters());
+            // Tags before the pack, as storeConfigRule does: a retry after a failed tag write finds
+            // no pack and creates both.
+            if (tagList != null && !tagList.isEmpty()) {
+                applyTags(packArn, tagList);
+            }
             store.put(packName, pack);
             persistRegion(conformancePacks, region);
             return pack;

@@ -587,6 +587,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return tags;
     }
 
+    /**
+     * The resource policy of the secret stored under the full ARN {@code arn}, in the account and Region it names,
+     * whichever account asks, read as {@link #storedTags} reads its tags; empty when there is none, or the secret has
+     * no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        AwsArnUtils.Arn parsed = parseOrNull(arn);
+        String name = secretNameOrNull(parsed);
+        int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
+        if (named < 1 || name.charAt(named) != '-') {
+            return Optional.empty();
+        }
+        return stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
+                .filter(candidate -> arn.equals(candidate.getArn()))
+                .map(Secret::getResourcePolicy);
+    }
+
     /** The full ARN of the secret with this name in the given account and region, or empty when there is none. */
     Optional<String> findArnByName(String accountId, String name, String region) {
         return stored(accountId, regionKey(region, name)).map(Secret::getArn);

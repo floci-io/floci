@@ -136,6 +136,30 @@ class AthenaTest {
     }
 
     @Test
+    @Order(6)
+    @DisplayName("listWorkGroups returns the summary members of a work group")
+    void listWorkGroupsReturnsSummaryMembers() {
+        String groupName = UUID.randomUUID().toString();
+        athena.createWorkGroup(
+                CreateWorkGroupRequest.builder()
+                        .name(groupName)
+                        .description("reporting queries")
+                        .build()
+        );
+
+        WorkGroupSummary summary = athena.listWorkGroupsPaginator(request -> {}).stream()
+                .flatMap(page -> page.workGroups().stream())
+                .filter(workGroup -> groupName.equals(workGroup.name()))
+                .findFirst()
+                .orElseThrow();
+
+        assertThat(summary.description()).isEqualTo("reporting queries");
+        assertThat(summary.creationTime()).isNotNull();
+        assertThat(summary.engineVersion().selectedEngineVersion()).isEqualTo("AUTO");
+        assertThat(summary.engineVersion().effectiveEngineVersion()).isEqualTo("Athena engine version 3");
+    }
+
+    @Test
     @Order(7)
     @DisplayName("getTableMetadata must unmarshal timestamps successfully")
     void getTableMetadataTimestampsCanBeUnmarshalledBySdk() {

@@ -646,6 +646,31 @@ public class BedrockService implements ResourceProvider {
         return findGuardrailForPolicy(resourceArn, region).getResourcePolicy();
     }
 
+    /**
+     * The resource policy Bedrock holds on the guardrail or guardrail profile {@code arn} names, read in the account
+     * and Region the ARN names, whichever account asks; empty for another ARN, a guardrail Bedrock does not hold, or
+     * one with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "bedrock")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        if (resource.startsWith(GUARDRAIL_PROFILE_RESOURCE_PREFIX)) {
+            return AccountAwareStorageBackend.readInAccount(guardrailProfilePolicies, parsed.accountId(),
+                    profilePolicyKey(parsed.region(), arn));
+        }
+        if (!resource.startsWith(GUARDRAIL_RESOURCE_PREFIX)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(guardrails, parsed.accountId(),
+                        storageKey(parsed.region(), resource.substring(GUARDRAIL_RESOURCE_PREFIX.length()),
+                                DRAFT_VERSION))
+                .filter(guardrail -> arn.equals(guardrail.getGuardrailArn()))
+                .map(Guardrail::getResourcePolicy);
+    }
+
     public synchronized void putResourcePolicy(String resourceArn, String policy, String region) {
         requireResourcePolicyArn(resourceArn);
         if (policy == null || policy.isEmpty() || policy.length() > RESOURCE_POLICY_MAX) {

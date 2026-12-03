@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudhsmv2.model.Backup;
 import io.floci.aws.services.cloudhsmv2.model.BackupRetentionPolicy;
 import io.floci.aws.services.cloudhsmv2.model.Certificates;
@@ -43,11 +44,13 @@ public class CloudHsmV2JsonHandler {
 
     private final CloudHsmV2Service service;
     private final ObjectMapper objectMapper;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public CloudHsmV2JsonHandler(CloudHsmV2Service service, ObjectMapper objectMapper) {
+    public CloudHsmV2JsonHandler(CloudHsmV2Service service, ObjectMapper objectMapper, RegionResolver regionResolver) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.regionResolver = regionResolver;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -474,7 +477,7 @@ public class CloudHsmV2JsonHandler {
     private ObjectNode backupNode(Backup backup, String region) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("BackupId", backup.getBackupId());
-        node.put("BackupArn", AwsArnUtils.Arn.of("cloudhsm", region, "000000000000",
+        node.put("BackupArn", AwsArnUtils.Arn.of("cloudhsm", region, regionResolver.getAccountId(),
                 "backup/" + backup.getBackupId()).toString());
         node.put("BackupState", backup.getBackupState());
         node.put("ClusterId", backup.getClusterId());

@@ -1,5 +1,6 @@
-package io.floci.aws.core.common.docker;
+package io.floci.aws.services.common.container;
 
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;

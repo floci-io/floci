@@ -1,4 +1,4 @@
-package io.floci.aws.core.common.port;
+package io.floci.aws.services.lambda.runtime;
 
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StartGate;
@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @ResourceLock(ParallelLocks.PORTS)
-class PortAllocatorTest {
+class RuntimeApiPortAllocatorTest {
 
     // Pool bookkeeping is asserted against a host where every port is free, so these tests do
     // not depend on what is listening on the machine running them (9200 is OpenSearch's port).
@@ -26,7 +26,7 @@ class PortAllocatorTest {
 
     @Test
     void allocatesSequentiallyFromBase() {
-        PortAllocator allocator = new PortAllocator(9200, 9299, w -> { }, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9299, w -> { }, ALWAYS_BINDABLE);
         assertEquals(9200, allocator.allocate());
         assertEquals(9201, allocator.allocate());
         assertEquals(9202, allocator.allocate());
@@ -34,7 +34,7 @@ class PortAllocatorTest {
 
     @Test
     void concurrentAllocationsAreUnique() throws Exception {
-        PortAllocator allocator = new PortAllocator(9200, 9299, w -> { }, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9299, w -> { }, ALWAYS_BINDABLE);
         int threads = 50;
         Set<Integer> ports = ConcurrentHashMap.newKeySet();
         StartGate.Results<Boolean> results = StartGate.runConcurrently(threads,
@@ -45,7 +45,7 @@ class PortAllocatorTest {
 
     @Test
     void allocateNeverReturnsPortAlreadyHandedOut() {
-        PortAllocator allocator = new PortAllocator(9200, 9209, w -> { }, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9209, w -> { }, ALWAYS_BINDABLE);
         Set<Integer> handed = new HashSet<>();
         for (int i = 0; i < 10; i++) {
             assertTrue(handed.add(allocator.allocate()));
@@ -55,7 +55,7 @@ class PortAllocatorTest {
 
     @Test
     void exhaustionMessageNamesThePoolAndTheWideningProperty() {
-        PortAllocator allocator = new PortAllocator(9200, 9200, w -> { }, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9200, w -> { }, ALWAYS_BINDABLE);
         allocator.allocate();
 
         IllegalStateException thrown = assertThrows(IllegalStateException.class, allocator::allocate);
@@ -72,7 +72,7 @@ class PortAllocatorTest {
     @Test
     void warnsOnceWhenPoolCrossesNinetyPercent() {
         List<String> warnings = new ArrayList<>();
-        PortAllocator allocator = new PortAllocator(9200, 9209, warnings::add, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9209, warnings::add, ALWAYS_BINDABLE);
 
         for (int i = 0; i < 10; i++) {
             allocator.allocate();
@@ -87,7 +87,7 @@ class PortAllocatorTest {
     @Test
     void warningRearmsAfterPressureDropsBelowThreshold() {
         List<String> warnings = new ArrayList<>();
-        PortAllocator allocator = new PortAllocator(9200, 9209, warnings::add, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9209, warnings::add, ALWAYS_BINDABLE);
         List<Integer> ports = new ArrayList<>();
 
         for (int i = 0; i < 9; i++) {
@@ -102,7 +102,7 @@ class PortAllocatorTest {
 
     @Test
     void releasedPortBecomesAvailableAgain() {
-        PortAllocator allocator = new PortAllocator(9200, 9201, w -> { }, ALWAYS_BINDABLE);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(9200, 9201, w -> { }, ALWAYS_BINDABLE);
         int first = allocator.allocate();
         allocator.allocate();
         assertThrows(IllegalStateException.class, allocator::allocate);
@@ -117,11 +117,11 @@ class PortAllocatorTest {
         // other process) in the same network namespace. Handing it out would leave the Runtime
         // API server retrying a bind it can never win while the rest of the range sits idle.
         int held;
-        PortAllocator allocator;
+        RuntimeApiPortAllocator allocator;
         try (ServerSocket holder = new ServerSocket(0)) {
             held = holder.getLocalPort();
             assumeTrue(held <= 65535 - 50, "OS picked a port too close to 65535 for the range");
-            allocator = new PortAllocator(held, held + 50);
+            allocator = new RuntimeApiPortAllocator(held, held + 50);
             int first = allocator.allocate();
             assertNotEquals(held, first, "allocate() must skip a port another process holds");
             assertTrue(first > held && first <= held + 50);
