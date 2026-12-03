@@ -1346,9 +1346,23 @@ public class LambdaWebService implements Resettable {
      * they are, empty for an ARN naming nothing stored.
      */
     public Map<String, String> storedTags(String arn) {
+        return readStored(arn, fn -> Map.copyOf(fn.tags)).orElse(Map.of());
+    }
+
+    /**
+     * The resource policy of the web function {@code arn} names, or of the function whose revision or endpoint it
+     * names, which its policy governs, found as {@link #storedTags} finds it, in the account and Region the ARN
+     * names, whichever account asks; empty for an ARN naming nothing stored, or a function with no policy.
+     */
+    public Optional<String> storedPolicy(String arn) {
+        return readStored(arn, fn -> fn.policy);
+    }
+
+    /** What {@code read} gives of the function {@code arn} names, as {@link #storedTags} finds it, under its lock. */
+    private <T> Optional<T> readStored(String arn, Function<WebFunction, T> read) {
         Matcher named = WEB_FUNCTION_ARN.matcher(arn);
         if (!named.matches()) {
-            return Map.of();
+            return Optional.empty();
         }
         String region = named.group(1);
         String functionName = named.group(3);
@@ -1359,8 +1373,7 @@ public class LambdaWebService implements Resettable {
                     .filter(fn -> functionArn.equals(fn.functionArn))
                     .filter(fn -> child == null || ("revision".equals(child) ? fn.revisions : fn.endpoints)
                             .containsKey(named.group(5)))
-                    .map(fn -> Map.copyOf(fn.tags))
-                    .orElse(Map.of());
+                    .map(read);
         }
     }
 

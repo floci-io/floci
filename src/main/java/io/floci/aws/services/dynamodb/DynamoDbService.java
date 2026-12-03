@@ -3681,24 +3681,34 @@ public class DynamoDbService {
      * a stream's included, whose tags are its own and which Floci holds none of.
      */
     public Map<String, String> storedTags(String arn) {
+        return storedTableOf(arn).map(TableDefinition::getTags).orElse(Map.of());
+    }
+
+    /**
+     * The resource policy of the table {@code arn} names, or of the table of the index it names, which governs the
+     * table and its indexes, found as {@link #storedTags} finds it, in the account and Region the ARN names, whichever
+     * account asks; empty for another ARN, one naming nothing stored, or a table with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        return storedTableOf(arn).map(TableDefinition::getResourcePolicy);
+    }
+
+    /** The table {@code arn} names, or the table of the index it names, in the account and Region it names. */
+    private Optional<TableDefinition> storedTableOf(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
         boolean index = parts.length == 4 && "index".equals(parts[2]);
         if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
-            return Map.of();
+            return Optional.empty();
         }
-        TableDefinition table = AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
-                regionKey(parsed.region(), parts[1])).orElse(null);
-        if (table == null || table.getTableArn() == null
-                || !arn.equals(index ? table.getTableArn() + "/index/" + parts[3] : table.getTableArn())
-                || index && !table.holdsIndex(parts[3])) {
-            return Map.of();
-        }
-        Map<String, String> tags = table.getTags();
-        return tags == null ? Map.of() : tags;
+        return AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
+                        regionKey(parsed.region(), parts[1]))
+                .filter(table -> table.getTableArn() != null
+                        && arn.equals(index ? table.getTableArn() + "/index/" + parts[3] : table.getTableArn())
+                        && (!index || table.holdsIndex(parts[3])));
     }
 
     /** Result of a successful GetResourcePolicy call: the raw policy document and its revision id. */
