@@ -272,6 +272,7 @@ action_count_sources:
       - { path: services/iot/IotPackageController.java, mode: rest }
       - { path: services/iot/IotDynamicThingGroupController.java, mode: rest }
       - { path: services/iot/IotJobTemplateController.java, mode: rest }
+      - { path: services/iot/IotCommandController.java, mode: rest }
       - { path: services/iot/IotTagHandler.java, mode: tag_handler }
     rename_actions:
       RegisterCertificateWithoutCa: RegisterCertificateWithoutCA
