@@ -102,7 +102,12 @@ public class AthenaJsonHandler {
             case "GetQueryExecution" -> {
                 String id = JsonNodes.asText(request.get("QueryExecutionId"));
                 QueryExecution execution = athenaService.getQueryExecution(region, id);
-                yield Response.ok(Map.of("QueryExecution", execution)).build();
+                JsonNode snapshot;
+                synchronized (execution) {
+                    // Completion, failure and cancellation update the status under this lock.
+                    snapshot = mapper.valueToTree(execution);
+                }
+                yield Response.ok(Map.of("QueryExecution", snapshot)).build();
             }
             case "GetQueryResults" -> {
                 String id = JsonNodes.asText(request.get("QueryExecutionId"));
