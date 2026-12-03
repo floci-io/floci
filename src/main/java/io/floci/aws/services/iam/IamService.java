@@ -5425,6 +5425,41 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records the identity provider the web identity session {@code sessionAccessKeyId} was opened
+     * through ({@link SessionCredential#getWebIdentityProvider}).
+     */
+    public void recordWebIdentityProvider(String sessionAccessKeyId, String provider) {
+        if (sessionAccessKeyId == null || provider == null) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setWebIdentityProvider(provider);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
+     * Where the session behind {@code accessKeyId} came from, for a record that describes it: the
+     * identity whose key minted it, for a {@code GetFederationToken} or {@code GetSessionToken}
+     * session, and the identity provider of a web identity session. Empty for a long-term key and
+     * for a session that has expired.
+     */
+    public Optional<SessionOrigin> findSessionOrigin(String accessKeyId) {
+        return currentSession(accessKeyId).map(session -> new SessionOrigin(session.getIssuerArn(),
+                issuedByRoot(session) ? AwsArnUtils.parse(session.getIssuerArn()).accountId()
+                        : issuingUser(session).map(IamUser::getUserId).orElse(null),
+                session.getWebIdentityProvider()));
+    }
+
+    /**
+     * A session's origin ({@link #findSessionOrigin}). {@code issuerArn} and {@code issuerId} are the
+     * root's or the user's ARN and ID, the root's ID being its account's, and null for a session no
+     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened.
+     */
+    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider) {
+    }
+
+    /**
      * The values the credentials {@code accessKeyId} carry under the global keys they are carried as, which a session
      * assumed from them carries on: a source identity "persists when a role is used to assume another role". A
      * long-term key carries none, there being no session behind it.

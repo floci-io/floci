@@ -68,14 +68,22 @@ Each record's `userIdentity` describes the caller as CloudTrail's
 [userIdentity element](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html)
 types it:
 
-- `Root` for the account's own credentials (the `test` credential, or an access key ID that is the account ID):
-  `principalId` is the account ID, `arn` the account's `root` ARN, and there is no `userName`, since "the userName
-  field can't contain Root".
+- `Root` for the account's own credentials (the `test` credential, or an access key ID that is the account ID), and
+  for the credentials the root's `GetSessionToken` issued: `principalId` is the account ID, `arn` the account's
+  `root` ARN, and `userName` the account's alias, absent when it has none, since "the userName field can't contain
+  Root".
 - `IAMUser` for a user's access key, and for the credentials a user's `GetSessionToken` issued, with `userName`.
 - `AssumedRole` for a role session: `principalId` is the role ID and the session name, `arn` the session's
-  `assumed-role` ARN, and `sessionContext.sessionIssuer` the role (`type: Role`), with the session's `creationDate`
-  in `sessionContext.attributes`. `mfaAuthenticated` is `false`: Floci does not record MFA for a session.
-- `FederatedUser` for a federation token.
+  `assumed-role` ARN, and `sessionContext.sessionIssuer` the role (`type: Role`). A session opened with
+  `AssumeRoleWithWebIdentity` names its identity provider in `sessionContext.webIdFederationData.federatedProvider`:
+  the IAM OIDC identity provider's ARN when the role's account has one for the token's issuer, the issuer's name
+  otherwise.
+- `FederatedUser` for a federation token, with the root or the IAM user that called `GetFederationToken` as its
+  `sessionContext.sessionIssuer`.
+
+Temporary credentials carry a `sessionContext` with the session's `attributes`: `creationDate`, when they were
+issued, and `mfaAuthenticated`, `true` for a `GetSessionToken` session opened with an MFA code. A session opened with a source
+identity names it in `sessionContext.sourceIdentity`. A long-term key carries no `sessionContext`.
 
 A request IAM enforcement refuses names the same caller in its `errorMessage`.
 

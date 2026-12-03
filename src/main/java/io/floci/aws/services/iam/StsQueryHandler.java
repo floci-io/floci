@@ -935,6 +935,8 @@ public class StsQueryHandler {
         String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
         recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
                 sourceIdentity);
+        iamService.recordWebIdentityProvider(accessKeyId,
+                webIdentityProvider(verified, provider, sessionRoleArn, accountId));
 
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
@@ -949,6 +951,29 @@ public class StsQueryHandler {
                 .elem(SOURCE_IDENTITY, sourceIdentity)
                 .build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS, result)).build();
+    }
+
+    /**
+     * The identity provider a web identity session's requests are recorded with, in CloudTrail's
+     * {@code webIdFederationData.federatedProvider}: "the principal name of the identity provider (for
+     * example, www.amazon.com for Login with Amazon or accounts.google.com for Google)", which for a
+     * role that trusts an IAM OIDC identity provider is that provider's ARN, as the CloudTrail
+     * userIdentity reference's example of such a session records it and as its {@code identityProvider}
+     * names one: "if the role trusts an IAM OIDC identity provider, this is the ARN of that provider.
+     * Otherwise, this is the issuer name of the web identity federation provider." A token Floci could
+     * not verify names the provider the response does.
+     */
+    private String webIdentityProvider(VerifiedWebIdentity verified, String provider, String roleArn,
+                                       String accountId) {
+        if (verified == null) {
+            return provider;
+        }
+        String issuerName = stripScheme(verified.issuer());
+        String oidcProviderArn = AwsArnUtils.Arn.global(
+                AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
+                "iam", accountId, "oidc-provider/" + issuerName).toString();
+        return iamService.findOpenIDConnectProvider(accountId, oidcProviderArn).isPresent()
+                ? oidcProviderArn : issuerName;
     }
 
     private Response validateIamRoleArn(String roleArn) {
