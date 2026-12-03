@@ -59,10 +59,12 @@ final class PassedRoleMembers {
      * the form parameters the Query protocol sends the member as; null for a member it cannot carry. A member
      * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles. A
      * member holding an OpenAPI definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
-     * the request's whole body when it is its payload ({@code payload}).
+     * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
+     * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
+     * source gives it.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
-                  boolean instanceProfile, OpenApi openApi, boolean payload) {
+                  boolean instanceProfile, OpenApi openApi, boolean payload, Pipeline pipeline) {
     }
 
     /**
@@ -70,6 +72,18 @@ final class PassedRoleMembers {
      * the property of it naming the role, and the extension standing for the ANY method's Operation object.
      */
     record OpenApi(Map<String, String> operation, Map<String, String> securityScheme, String anyMethod) {
+    }
+
+    /**
+     * Where a pipeline configuration names roles and the services each goes to: the parameters of its source
+     * ({@code sourceRoles}) and of its extension ({@code extensionRoles}) that name one, as paths below each; the
+     * service each source type's role goes to, the one for a source type it does not name ({@code otherSources}, null
+     * for none) and the source types with no role; and the service the roles also go to ({@code alsoPassedTo}) when
+     * the configuration has the processor {@code alsoProcessor} or a sink setting {@code alsoRouteKey}.
+     */
+    record Pipeline(List<List<Step>> sourceRoles, List<List<Step>> extensionRoles, Map<String, String> sources,
+                    String otherSources, Set<String> withoutRole, String alsoPassedTo, String alsoProcessor,
+                    String alsoRouteKey) {
     }
 
     /** The file: the members of each operation read from it, and the operations read by hand. */
@@ -134,13 +148,38 @@ final class PassedRoleMembers {
         }
         String passedTo = role.hasNonNull("passedTo") ? JsonNodes.asText(role.get("passedTo")) : null;
         JsonNode openApi = role.path("openApi");
-        // A form carries no OpenAPI definition.
-        return new Member(path, steps, openApi.isObject() ? null : queryKeys(steps), passedTo,
+        JsonNode pipeline = role.path("pipeline");
+        // A form carries no OpenAPI definition and no pipeline configuration.
+        return new Member(path, steps, openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps), passedTo,
                 JsonNodes.asBoolean(role.path("byName"), false),
                 JsonNodes.asBoolean(role.path("instanceProfile"), false), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
-                JsonNodes.asBoolean(role.path("payload"), false));
+                JsonNodes.asBoolean(role.path("payload"), false),
+                pipeline.isObject() ? pipeline(operation, pipeline) : null);
+    }
+
+    private static Pipeline pipeline(String operation, JsonNode pipeline) {
+        JsonNode also = pipeline.path("also");
+        return new Pipeline(stepLists(operation, pipeline.path("sourceRoles")),
+                stepLists(operation, pipeline.path("extensionRoles")), textMap(pipeline.path("sources")),
+                JsonNodes.asText(pipeline.path("otherSources"), null),
+                Set.copyOf(pipeline.path("withoutRole").valueStream().map(JsonNodes::asText).toList()),
+                JsonNodes.asText(also.path("passedTo"), null), JsonNodes.asText(also.path("processor"), null),
+                JsonNodes.asText(also.path("routeKey"), null));
+    }
+
+    private static List<List<Step>> stepLists(String operation, JsonNode paths) {
+        List<List<Step>> found = new ArrayList<>();
+        for (JsonNode path : paths) {
+            List<Step> steps = steps(JsonNodes.asText(path, ""));
+            if (steps == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s pipeline configuration at "
+                        + path + ", which is no member path");
+            }
+            found.add(steps);
+        }
+        return List.copyOf(found);
     }
 
     private static Map<String, String> textMap(JsonNode node) {

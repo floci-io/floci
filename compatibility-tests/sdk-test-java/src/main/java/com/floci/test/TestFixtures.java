@@ -110,6 +110,7 @@ import software.amazon.awssdk.services.mq.MqClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.networkfirewall.NetworkFirewallClient;
 import software.amazon.awssdk.services.oam.OamClient;
+import software.amazon.awssdk.services.observabilityadmin.ObservabilityAdminClient;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.paymentcryptography.PaymentCryptographyClient;
@@ -1215,6 +1216,14 @@ public final class TestFixtures {
 
     public static KinesisVideoClient kinesisVideoClient() {
         return KinesisVideoClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static ObservabilityAdminClient observabilityAdminClient() {
+        return ObservabilityAdminClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)

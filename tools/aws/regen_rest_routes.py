@@ -105,6 +105,7 @@ MODELS: dict[str, str] = {
     "macie2": "macie2",
     "mwaa": "airflow",
     "oam": "oam",
+    "observabilityadmin": "observabilityadmin",
     "opensearch": "es",
     # The data plane is signed for the service, which is one scope for both of its planes.
     "payment-cryptography-data": "payment-cryptography",
