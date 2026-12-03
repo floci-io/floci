@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.UnaryOperator;
@@ -143,7 +144,8 @@ public class IotPackageService {
         name(packageName, "packageName", 128);
         synchronized (lock) {
             if (!versions(packageName, region).isEmpty()) {
-                throw invalid("All package versions must be deleted before deleting package " + packageName);
+                throw invalid("Unable to delete package '" + packageName
+                        + "' as there are package versions associated with it");
             }
             packageStore.delete(packageKey(region, packageName));
         }
@@ -162,7 +164,8 @@ public class IotPackageService {
         synchronized (lock) {
             requireExistingPackage(packageName, region);
             if (versionStore.get(versionKey(region, packageName, versionName)).isPresent()) {
-                throw conflict("Version " + versionName + " of package " + packageName + " already exists");
+                throw conflict("Conditional check failure: Received duplicate request for package " + packageName
+                        + " version " + versionName);
             }
             Instant now = Instant.now();
             IotPackageVersion created = new IotPackageVersion(packageName, versionName,
@@ -178,9 +181,11 @@ public class IotPackageService {
         name(packageName, "packageName", 128);
         name(versionName, "versionName", 64);
         return versionStore.get(versionKey(region, packageName, versionName))
-                .orElseThrow(() -> notFound("Version " + versionName + " of package " + packageName + " not found"));
+                .orElseThrow(() -> notFound("PackageVersion " + versionName + " for package " + packageName
+                        + " not found"));
     }
 
+    /** Newest first by creation date. */
     public PaginatedResult<IotPackageVersion> listPackageVersions(String packageName, String status,
                                                                   Integer maxResults, String nextToken,
                                                                   String region) {
@@ -191,9 +196,8 @@ public class IotPackageService {
         requireExistingPackage(packageName, region);
         List<IotPackageVersion> matching = versions(packageName, region).stream()
                 .filter(version -> status == null || status.equals(version.status()))
-                .sorted(Comparator.comparing(IotPackageVersion::versionName))
                 .toList();
-        return Pagination.paginate(matching, IotPackageVersion::versionName, maxResults, nextToken, MAX_PAGE,
+        return Pagination.paginate(matching, IotPackageService::newestFirstKey, maxResults, nextToken, MAX_PAGE,
                 "ValidationException");
     }
 
@@ -227,11 +231,12 @@ public class IotPackageService {
         }
     }
 
-    /** Deleting a version that does not exist succeeds: the operation models no not-found error. */
+    /** Deleting a missing version of an existing package succeeds; a missing package is refused. */
     public void deletePackageVersion(String packageName, String versionName, String region) {
         name(packageName, "packageName", 128);
         name(versionName, "versionName", 64);
         synchronized (lock) {
+            requireExistingPackage(packageName, region);
             boolean isDefault = packageStore.get(packageKey(region, packageName))
                     .filter(stored -> versionName.equals(stored.defaultVersionName()))
                     .isPresent();
@@ -331,14 +336,21 @@ public class IotPackageService {
 
     private void requireExistingPackage(String packageName, String region) {
         if (packageStore.get(packageKey(region, packageName)).isEmpty()) {
-            // Neither CreatePackageVersion nor ListPackageVersions models ResourceNotFoundException.
-            throw invalid("Package " + packageName + " does not exist");
+            // None of the operations that check this models ResourceNotFoundException.
+            throw invalid("Package with packageName: " + packageName + " not found");
         }
     }
 
     private List<IotPackageVersion> versions(String packageName, String region) {
         String prefix = versionKey(region, packageName, "");
         return versionStore.scan(key -> key.startsWith(prefix));
+    }
+
+    /** A key whose ascending order is newest first, then version name, for listing and its page tokens. */
+    private static String newestFirstKey(IotPackageVersion version) {
+        Instant created = version.creationDate();
+        return String.format(Locale.ROOT, "%019d.%09d/%s", Long.MAX_VALUE - created.getEpochSecond(),
+                999_999_999 - created.getNano(), version.versionName());
     }
 
     private static String transition(String status, String action) {

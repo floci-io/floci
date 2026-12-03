@@ -1,10 +1,10 @@
 package io.floci.aws.services.iot;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.iot.model.ConflictException;
@@ -12,17 +12,18 @@ import software.amazon.awssdk.services.iot.model.CreatePackageResponse;
 import software.amazon.awssdk.services.iot.model.CreatePackageVersionResponse;
 import software.amazon.awssdk.services.iot.model.GetPackageResponse;
 import software.amazon.awssdk.services.iot.model.GetPackageVersionResponse;
+import software.amazon.awssdk.services.iot.model.IotException;
 import software.amazon.awssdk.services.iot.model.ListPackageVersionsResponse;
 import software.amazon.awssdk.services.iot.model.ListPackagesResponse;
 import software.amazon.awssdk.services.iot.model.PackageSummary;
 import software.amazon.awssdk.services.iot.model.PackageVersionAction;
 import software.amazon.awssdk.services.iot.model.PackageVersionStatus;
+import software.amazon.awssdk.services.iot.model.PackageVersionSummary;
 import software.amazon.awssdk.services.iot.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iot.model.Tag;
 import software.amazon.awssdk.services.iot.model.ValidationException;
 import software.amazon.awssdk.services.iot.model.VersionUpdateByJobsConfig;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -38,9 +39,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** The IoT software package catalog, driven by the AWS SDK. Each test uses its own account. */
 @QuarkusTest
 class IotPackageIntegrationTest {
-
-    @TestHTTPResource
-    URI endpoint;
 
     @Test
     void packageAndVersionLifecycle() {
@@ -121,6 +119,50 @@ class IotPackageIntegrationTest {
     }
 
     @Test
+    void versionsAreListedNewestFirst() {
+        try (IotClient iot = client("111100000208")) {
+            iot.createPackage(r -> r.packageName("ordered"));
+            for (String version : List.of("1.0.0", "3.0.0", "2.0.0")) {
+                iot.createPackageVersion(r -> r.packageName("ordered").versionName(version));
+            }
+
+            ListPackageVersionsResponse first = iot.listPackageVersions(r -> r.packageName("ordered").maxResults(2));
+            assertEquals(List.of("2.0.0", "3.0.0"), versionNames(first));
+            assertEquals(List.of("1.0.0"), versionNames(iot.listPackageVersions(r -> r.packageName("ordered")
+                    .maxResults(2).nextToken(first.nextToken()))));
+        }
+    }
+
+    @Test
+    void refusalsCarryAwsMessages() {
+        try (IotClient iot = client("111100000209")) {
+            iot.createPackage(r -> r.packageName("worded"));
+            iot.createPackageVersion(r -> r.packageName("worded").versionName("1"));
+
+            assertEquals("Unable to delete package 'worded' as there are package versions associated with it",
+                    message(ValidationException.class, () -> iot.deletePackage(r -> r.packageName("worded"))));
+            assertEquals("Conditional check failure: Received duplicate request for package worded version 1",
+                    message(ConflictException.class,
+                            () -> iot.createPackageVersion(r -> r.packageName("worded").versionName("1"))));
+            assertEquals("PackageVersion 9 for package worded not found", message(ResourceNotFoundException.class,
+                    () -> iot.getPackageVersion(r -> r.packageName("worded").versionName("9"))));
+            assertEquals("PackageVersion 9 for package worded not found", message(ResourceNotFoundException.class,
+                    () -> iot.updatePackage(r -> r.packageName("worded").defaultVersionName("9"))));
+            assertEquals("Package with packageName: gone not found", message(ValidationException.class,
+                    () -> iot.deletePackageVersion(r -> r.packageName("gone").versionName("1"))));
+            iot.deletePackageVersion(r -> r.packageName("worded").versionName("9"));
+        }
+    }
+
+    private static List<String> versionNames(ListPackageVersionsResponse response) {
+        return response.packageVersionSummaries().stream().map(PackageVersionSummary::versionName).toList();
+    }
+
+    private static <T extends IotException> String message(Class<T> type, Executable call) {
+        return assertThrows(type, call).awsErrorDetails().errorMessage();
+    }
+
+    @Test
     void packagesAndVersionsAreTaggable() {
         try (IotClient iot = client("111100000204")) {
             String packageArn = iot.createPackage(r -> r.packageName("tagged").tags(Map.of("team", "edge")))
@@ -181,9 +223,7 @@ class IotPackageIntegrationTest {
         .then().statusCode(200).body("packageSummaries.size()", equalTo(0));
     }
 
-    private IotClient client(String account) {
-        return IotClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+    private static IotClient client(String account) {
+        return AwsTestClients.create(IotClient.builder(), account, Region.US_EAST_1, Apache5HttpClient.builder());
     }
 }
