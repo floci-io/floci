@@ -36,6 +36,7 @@ import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.eventbridge.EventBridgeHandler;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
@@ -2394,10 +2395,13 @@ public class AslExecutor {
         JsonNode networkConfigNode = recaseKeys(objectMapper, input.path("NetworkConfiguration"), false);
         NetworkConfiguration networkConfiguration = ecsJsonHandler.parseNetworkConfiguration(networkConfigNode);
 
+        RunTaskRequest request = EcsService.runTaskRequest(cluster, taskDefinition, count, launchType, group,
+                startedBy, overrides, networkConfiguration);
         List<EcsTask> launched;
         try {
-            launched = ecsService.runTask(cluster, taskDefinition, count, launchType, group, startedBy,
-                    overrides, networkConfiguration, region);
+            // The tags are authorized as a direct RunTask's are (TaskPermissions), so they tag the tasks as its do.
+            ecsJsonHandler.readRunTaskTagging(recaseKeys(objectMapper, input, false), request);
+            launched = ecsService.runTask(request, region);
         } catch (AwsException e) {
             throw new FailStateException("ECS." + e.getErrorCode(), e.getMessage());
         }
