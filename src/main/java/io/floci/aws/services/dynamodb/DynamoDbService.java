@@ -5521,7 +5521,8 @@ public class DynamoDbService {
 
     /**
      * An omitted ExportTime or ExportToTime means "now" on a retry too, so only an explicit one is
-     * compared. An omitted ExportViewType is NEW_AND_OLD_IMAGES, as exportTable stores it.
+     * compared. An incremental export ignores ExportTime, so its retry does not compare it. An omitted
+     * ExportViewType is NEW_AND_OLD_IMAGES, as exportTable stores it.
      */
     private static boolean sameExportParameters(ExportDescription existing, Map<String, Object> request,
                                                 Instant exportTime, IncrementalExportRequest incremental) {
@@ -5534,7 +5535,7 @@ public class DynamoDbService {
                         orDefault(request.get("ExportType"), "FULL_EXPORT"))
                 && Objects.equals(existing.getS3SseAlgorithm(), orDefault(request.get("S3SseAlgorithm"), "AES256"))
                 && Objects.equals(existing.getS3SseKmsKeyId(), request.get("S3SseKmsKeyId"))
-                && (exportTime == null || sameTime(existing.getExportTime(), exportTime))
+                && (exportTime == null || incremental != null || sameTime(existing.getExportTime(), exportTime))
                 && sameIncrementalExport(existing.getIncrementalExportSpecification(), incremental);
     }
 

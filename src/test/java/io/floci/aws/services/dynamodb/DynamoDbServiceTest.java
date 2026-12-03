@@ -5341,7 +5341,7 @@ class DynamoDbServiceTest {
     }
 
     /** A bucket that takes every upload, each completing with a one-part ETag. */
-    /** A retry repeats the period and view type, where an omitted ExportToTime means "now". */
+    /** A retry repeats the period and view type, where an omitted ExportToTime means "now" and ExportTime is ignored. */
     @Test
     void findExportByClientToken_incrementalExport_comparesPeriodAndViewType() {
         DynamoDbService svc = incrementalExportService(exportBucket());
@@ -5358,6 +5358,9 @@ class DynamoDbServiceTest {
                 new DynamoDbService.IncrementalExportRequest(from, to, "NEW_AND_OLD_IMAGES")).getExportArn());
         assertEquals(exportArn, svc.findExportByClientToken(request, null,
                 new DynamoDbService.IncrementalExportRequest(from, null, null)).getExportArn());
+        assertEquals(exportArn, svc.findExportByClientToken(request, from,
+                new DynamoDbService.IncrementalExportRequest(from, to, null)).getExportArn(),
+                "an incremental export ignores ExportTime, so its retry does too");
         for (DynamoDbService.IncrementalExportRequest changed : List.of(
                 new DynamoDbService.IncrementalExportRequest(from.plusSeconds(1), to, null),
                 new DynamoDbService.IncrementalExportRequest(from, to.minusSeconds(1), null),
