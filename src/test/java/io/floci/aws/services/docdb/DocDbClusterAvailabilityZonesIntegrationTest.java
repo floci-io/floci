@@ -43,16 +43,33 @@ class DocDbClusterAvailabilityZonesIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = DocDbClient.builder()
+        client = client(Region.US_EAST_1);
+    }
+
+    private static DocDbClient client(Region region) {
+        return DocDbClient.builder()
                 .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
                 .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .region(Region.US_EAST_1)
+                .region(region)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build();
     }
 
     @AfterEach
     void cleanUp() {
+        for (String id : List.of("az-named-1", "az-named-2", "az-eu-1")) {
+            rds("DeleteDBInstance").formParam("DBInstanceIdentifier", id).when().post("/");
+        }
+        try (DocDbClient eu = client(Region.EU_WEST_1)) {
+            eu.deleteDBInstance(r -> r.dbInstanceIdentifier("az-eu-1"));
+        } catch (DocDbException expected) {
+            // Only the test that creates it leaves an instance behind.
+        }
+        try (DocDbClient eu = client(Region.EU_WEST_1)) {
+            eu.deleteDBCluster(r -> r.dbClusterIdentifier("az-eu").skipFinalSnapshot(true));
+        } catch (DocDbException expected) {
+            // Only the test that creates it leaves a cluster behind.
+        }
         for (String id : List.of("az-default", "az-named", "az-subnets", "az-restored")) {
             rds("DeleteDBCluster").formParam("DBClusterIdentifier", id).formParam("SkipFinalSnapshot", "true")
                     .when().post("/");
@@ -137,6 +154,38 @@ class DocDbClusterAvailabilityZonesIntegrationTest {
         client.modifyDBCluster(r -> r.dbClusterIdentifier("az-named").backupRetentionPeriod(3));
 
         assertEquals(REGION_ZONES, describe("az-named").availabilityZones());
+    }
+
+    @Test
+    void anInstanceReportsTheZoneItWasCreatedInAndIsRefusedOneTheClusterDoesNotHave() {
+        create("az-named", List.of("us-east-1b", "us-east-1c"));
+
+        client.createDBInstance(r -> r.dbInstanceIdentifier("az-named-1").dbClusterIdentifier("az-named")
+                .engine("docdb").dbInstanceClass("db.r5.large").availabilityZone("us-east-1c"));
+
+        assertEquals("us-east-1c", client.describeDBInstances(r -> r.dbInstanceIdentifier("az-named-1"))
+                .dbInstances().getFirst().availabilityZone());
+
+        DocDbException foreign = assertThrows(DocDbException.class, () -> client.createDBInstance(r -> r
+                .dbInstanceIdentifier("az-named-2").dbClusterIdentifier("az-named").engine("docdb")
+                .dbInstanceClass("db.r5.large").availabilityZone("eu-west-1a")));
+        assertEquals("InvalidParameterCombination", foreign.awsErrorDetails().errorCode());
+    }
+
+    @Test
+    void anInstanceInAnotherRegionReportsThatRegionsZone() {
+        try (DocDbClient eu = client(Region.EU_WEST_1)) {
+            eu.createDBCluster(r -> r.dbClusterIdentifier("az-eu").engine("docdb")
+                    .masterUsername("u").masterUserPassword("secret99password"));
+            eu.createDBInstance(r -> r.dbInstanceIdentifier("az-eu-1").dbClusterIdentifier("az-eu")
+                    .engine("docdb").dbInstanceClass("db.r5.large").availabilityZone("eu-west-1a"));
+
+            assertEquals("eu-west-1a", eu.describeDBInstances(r -> r.dbInstanceIdentifier("az-eu-1"))
+                    .dbInstances().getFirst().availabilityZone());
+            assertEquals(List.of("eu-west-1a", "eu-west-1b", "eu-west-1c"),
+                    eu.describeDBClusters(r -> r.dbClusterIdentifier("az-eu")).dbClusters().getFirst()
+                            .availabilityZones());
+        }
     }
 
     private DBCluster create(String id, List<String> zones) {

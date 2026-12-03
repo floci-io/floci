@@ -448,6 +448,7 @@ class DocDbServiceTest {
 
         DocDbInstance readInstance = service.getDbInstance("old-1");
         assertEquals("mon:00:00-mon:03:00", readInstance.getPreferredMaintenanceWindow());
+        assertEquals("us-east-1a", readInstance.getAvailabilityZone());
         assertTrue(readInstance.isAutoMinorVersionUpgrade());
         assertEquals(1, readInstance.getPromotionTier());
         assertEquals("mon:00:00-mon:03:00",
@@ -667,6 +668,57 @@ class DocDbServiceTest {
         docDbService.modifyDbCluster("c1", null, null, zones(null, List.of("us-east-1a")));
 
         assertEquals(REGION_ZONES, docDbService.getDbCluster("c1").getAvailabilityZones());
+    }
+
+    @Test
+    void anInstanceIsInTheZoneItNamesOrElseTheFirstOfItsSubnetGroup() {
+        subnetGroup("sng", List.of("subnet-2", "subnet-1"),
+                Map.of("subnet-1", "us-east-1a", "subnet-2", "us-east-1b"));
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, zones("sng", null), Map.of());
+        docDbService.createDbCluster("c2", "5.0.0", "u", "pw", false, DocDbClusterSettings.defaults(), Map.of());
+
+        DocDbInstance named = docDbService.createDbInstance("c1-1", "c1", null, null, false, "us-east-1a",
+                DocDbInstanceSettings.defaults(), Map.of());
+        DocDbInstance unnamed = docDbService.createDbInstance("c1-2", "c1", null, null, false, null,
+                DocDbInstanceSettings.defaults(), Map.of());
+        DocDbInstance defaultGroup = docDbService.createDbInstance("c2-1", "c2", null, null, false, null,
+                DocDbInstanceSettings.defaults(), Map.of());
+
+        assertEquals("us-east-1a", named.getAvailabilityZone());
+        assertEquals("us-east-1b", unnamed.getAvailabilityZone());
+        assertEquals("us-east-1a", defaultGroup.getAvailabilityZone());
+        assertEquals("us-east-1a", docDbService.getDbInstance("c1-1").getAvailabilityZone());
+    }
+
+    @Test
+    void anInstanceZoneTheClusterDoesNotHaveIsRefusedListingTheClustersZones() {
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, DocDbClusterSettings.defaults(), Map.of());
+
+        for (String zone : List.of("eu-west-1a", "us-east-1z")) {
+            AwsException e = assertThrows(AwsException.class, () -> docDbService.createDbInstance(
+                    "c1-1", "c1", null, null, false, zone, DocDbInstanceSettings.defaults(), Map.of()));
+            assertEquals("InvalidParameterCombination", e.getErrorCode());
+            assertEquals("The availability zone requested is not supported by the DB Cluster.  Available options: "
+                    + "[us-east-1a, us-east-1b, us-east-1c]", e.getMessage());
+        }
+        assertFalse(docDbService.hasInstance("c1-1"));
+    }
+
+    @Test
+    void anInstanceZoneOutsideTheSubnetGroupIsRefusedListingTheGroupsZones() {
+        subnetGroup("sng", List.of("subnet-2", "subnet-1"),
+                Map.of("subnet-1", "us-east-1a", "subnet-2", "us-east-1b"));
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, zones("sng", null), Map.of());
+
+        AwsException e = assertThrows(AwsException.class, () -> docDbService.createDbInstance(
+                "c1-1", "c1", "db.t3.medium", null, false, "us-east-1c", DocDbInstanceSettings.defaults(), Map.of()));
+
+        assertEquals("InvalidVPCNetworkStateFault", e.getErrorCode());
+        assertEquals("You can't create a db.t3.medium database instance because there are no subnets with available "
+                + "IP addresses in the specified Availability Zone us-east-1c. Create a new subnet in us-east-1c and "
+                + "target that Availability Zone again, or retry the launch with no availability zone, or choose "
+                + "from these Availability Zones: us-east-1b, us-east-1a.", e.getMessage());
+        assertFalse(docDbService.hasInstance("c1-1"));
     }
 
     private AwsException refused(DocDbClusterSettings settings) {

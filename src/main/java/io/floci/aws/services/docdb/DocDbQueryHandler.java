@@ -285,8 +285,8 @@ public class DocDbQueryHandler {
         String engineVersion = params.getFirst("EngineVersion");
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));
 
-        DocDbInstance instance = service.createDbInstance(id, dbClusterIdentifier,
-                dbInstanceClass, engineVersion, iamEnabled, instanceSettings(params), parseTags(params));
+        DocDbInstance instance = service.createDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion,
+                iamEnabled, params.getFirst("AvailabilityZone"), instanceSettings(params), parseTags(params));
         return Response.ok(AwsQueryResponse.envelope("CreateDBInstance", AwsNamespaces.RDS,
                 instanceXml(instance))).build();
     }
@@ -489,7 +489,8 @@ public class DocDbQueryHandler {
                 .elem("IAMDatabaseAuthenticationEnabled", i.isIamDatabaseAuthenticationEnabled())
                 .elem("MultiAZ", false)
                 .elem("StorageEncrypted", storageEncryptedOf(i))
-                .elem("AvailabilityZone", config.defaultAvailabilityZone())
+                .elem("AvailabilityZone", i.getAvailabilityZone() != null
+                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
                 .elem("AutoMinorVersionUpgrade", i.isAutoMinorVersionUpgrade())
                 .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                         ? i.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)
