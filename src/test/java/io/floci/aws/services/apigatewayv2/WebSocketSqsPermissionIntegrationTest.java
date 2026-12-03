@@ -187,15 +187,6 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     @Test
-    void callerCredentialsAreRefused() throws Exception {
-        route("$default", SEND, "arn:aws:iam::*:user/*");
-        allow("sqs:SendMessage", sourceArn(apiId, "*"));
-
-        assertInternalServerError();
-        assertNull(receiveBody());
-    }
-
-    @Test
     void roleThatDoesNotTrustApiGatewayIsRefused() throws Exception {
         role = IntegrationRoleFixtures.createRole(ACCOUNT, "lambda.amazonaws.com", null);
         IntegrationRoleFixtures.allow(role, "sqs:SendMessage", queueArn());

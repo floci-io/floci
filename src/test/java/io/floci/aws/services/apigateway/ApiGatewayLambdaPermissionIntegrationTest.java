@@ -269,27 +269,23 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     @Test
-    void callerCredentialsAreRefused() {
+    void callerCredentialsAreNotChecked() {
         String functionArn = createFunction("role-" + suffix());
         String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::*:user/*");
 
-        execute(apiId)
-                .statusCode(500)
-                .body("message", equalTo("Internal server error"));
+        execute(apiId).statusCode(200);
 
-        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
     }
 
     @Test
-    void callerCredentialsOfAnotherPartitionAreRefused() {
+    void callerCredentialsOfAnotherPartitionAreNotChecked() {
         String functionArn = createFunction("role-" + suffix());
         String apiId = createApi("AWS_PROXY", functionArn, "arn:aws-cn:iam::*:user/*");
 
-        execute(apiId)
-                .statusCode(500)
-                .body("message", equalTo("Internal server error"));
+        execute(apiId).statusCode(200);
 
-        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
     }
 
     @Test

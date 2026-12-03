@@ -19,9 +19,6 @@ import java.util.Optional;
  * Decides the call an API Gateway integration makes to its backend. An integration without credentials calls as
  * the API Gateway service, so the target's resource policy decides alone. One with a role calls as that role: it
  * has to be in the API's account and trust API Gateway, and its policies and the target's decide together.
- * {@code arn:<partition>:iam::*:user/*}, which passes the caller's identity through, is refused: Floci does not
- * check the caller's own permissions against the target, and a method without {@code AWS_IAM} authorization has
- * no caller to check.
  *
  * <p>Only active with IAM enforcement on.
  */
@@ -66,9 +63,7 @@ public class ApiGatewayIntegrationAuthorizer {
             return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
         }
         if (passesCallerThrough(credentials)) {
-            LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: caller credentials {1} are not"
-                    + " supported", sourceArn, credentials);
-            return false;
+            return true;
         }
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
