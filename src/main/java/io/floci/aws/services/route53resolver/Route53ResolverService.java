@@ -243,6 +243,36 @@ public class Route53ResolverService {
         return domainListStore.get(id).filter(list -> inRegion(list, region)).map(ObjectNode::deepCopy);
     }
 
+    // ---------- DNS Firewall configuration ----------
+
+    /**
+     * The DNS Firewall configuration of the VPC {@code resourceId}. AWS answers this for any VPC the
+     * caller can see whether or not anyone has configured it: the model has no create, and
+     * {@code FirewallFailOpen} reads as its documented default, {@code DISABLED}, until
+     * {@code UpdateFirewallConfig} changes it. That operation is not modelled here, so nothing can
+     * move the value away from the default and the configuration is derived instead of stored. Its
+     * id comes from region plus VPC, so repeated reads of an untouched VPC answer with the same one,
+     * as the AWS-managed domain lists derive theirs from region plus name.
+     *
+     * <p>A missing {@code ResourceId} is refused with {@link #VALIDATION}, which is what the DNS
+     * Firewall family models, and a VPC EC2 does not know is refused by the same visibility check
+     * the DNSSEC configuration reads use.</p>
+     *
+     * @see <a href="https://docs.aws.amazon.com/Route53/latest/APIReference/API_GetFirewallConfig.html">GetFirewallConfig</a>
+     */
+    public ObjectNode getFirewallConfig(String resourceId, String region, String accountId) {
+        if (resourceId == null || resourceId.isBlank()) {
+            throw new AwsException(VALIDATION, "ResourceId is required", 400);
+        }
+        Vpc vpc = requireVpcAccess(resourceId, region);
+        ObjectNode config = objectMapper.createObjectNode();
+        config.put("Id", "rslvr-fc-" + deterministicHex(region + "|" + resourceId, 16));
+        config.put("ResourceId", resourceId);
+        config.put("OwnerId", vpc != null ? vpc.getOwnerId() : accountId);
+        config.put("FirewallFailOpen", "DISABLED");
+        return config;
+    }
+
     // ---------- Resolver endpoints ----------
 
     public synchronized ObjectNode createResolverEndpoint(JsonNode request, String region, String accountId) {
@@ -632,7 +662,7 @@ public class Route53ResolverService {
         String validation = requireText(request, "Validation", INVALID_PARAMETER);
         requireEnum(validation, "Validation", List.of("ENABLE", "DISABLE", "USE_LOCAL_RESOURCE_SETTING"),
                 INVALID_PARAMETER);
-        requireDnssecVpc(resourceId, region);
+        requireVpcAccess(resourceId, region);
         String key = region + "::" + resourceId;
         ObjectNode config = dnssecConfigStore.get(key).map(ObjectNode::deepCopy)
                 .orElseGet(() -> newDnssecConfig(resourceId, accountId));
@@ -651,7 +681,7 @@ public class Route53ResolverService {
         if (resourceId == null || resourceId.isBlank()) {
             throw new AwsException(INVALID_PARAMETER, "ResourceId is required", 400);
         }
-        Vpc vpc = requireDnssecVpc(resourceId, region);
+        Vpc vpc = requireVpcAccess(resourceId, region);
         return dnssecConfigStore.get(region + "::" + resourceId)
                 .orElseGet(() -> {
                     if (vpc == null) {
@@ -681,7 +711,7 @@ public class Route53ResolverService {
                 "ResolverDnssecConfigs", ArrayNode::add);
     }
 
-    private Vpc requireDnssecVpc(String resourceId, String region) {
+    private Vpc requireVpcAccess(String resourceId, String region) {
         if (ec2Service == null) {
             return null;
         }

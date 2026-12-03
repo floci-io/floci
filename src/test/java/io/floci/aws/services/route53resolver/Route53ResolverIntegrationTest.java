@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -141,6 +142,64 @@ class Route53ResolverIntegrationTest {
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
+    // ── GetFirewallConfig ─────────────────────────────────────────────────────
+    //
+    // Every VPC has a DNS Firewall configuration before anyone creates one: AWS models no create
+    // for it, so the failure mode simply reads as its default until UpdateFirewallConfig, which is
+    // not modelled here, would change it.
+
+    @Test
+    void getFirewallConfig_returnsTheDefaultConfigurationForAVpc() {
+        String vpc = ec2Ok("CreateVpc", "CidrBlock", "10.84.0.0/16")
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        try {
+            String id = firewall("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+                    .statusCode(200)
+                    .body("FirewallConfig.ResourceId", equalTo(vpc))
+                    .body("FirewallConfig.OwnerId", notNullValue())
+                    .body("FirewallConfig.FirewallFailOpen", equalTo("DISABLED"))
+                    .extract().path("FirewallConfig.Id");
+            assertTrue(id.startsWith("rslvr-fc-"));
+            firewall("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+                    .statusCode(200).body("FirewallConfig.Id", equalTo(id));
+            firewall("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}",
+                    AUTH_HEADER.replace("us-east-1", "us-west-2")).statusCode(400)
+                    .body("__type", equalTo("AccessDeniedException"));
+        } finally {
+            ec2Ok("DeleteVpc", "VpcId", vpc);
+        }
+        firewall("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    @Test
+    void getFirewallConfig_rejectsAMissingResourceIdAndAnUnknownVpc() {
+        firewall("GetFirewallConfig", "{}")
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        firewall("GetFirewallConfig", "{\"ResourceId\":\"  \"}")
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        firewall("GetFirewallConfig", "{\"ResourceId\":\"vpc-missing\"}")
+                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    @Test
+    void getFirewallConfig_idsDifferPerVpc() {
+        String first = ec2Ok("CreateVpc", "CidrBlock", "10.85.0.0/16")
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        String second = ec2Ok("CreateVpc", "CidrBlock", "10.86.0.0/16")
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        try {
+            String firstId = firewall("GetFirewallConfig", "{\"ResourceId\":\"" + first + "\"}")
+                    .statusCode(200).extract().path("FirewallConfig.Id");
+            String secondId = firewall("GetFirewallConfig", "{\"ResourceId\":\"" + second + "\"}")
+                    .statusCode(200).extract().path("FirewallConfig.Id");
+            assertNotEquals(firstId, secondId, "each VPC gets its own firewall configuration id");
+        } finally {
+            ec2Ok("DeleteVpc", "VpcId", first);
+            ec2Ok("DeleteVpc", "VpcId", second);
+        }
+    }
+
     @Test
     void listResolverDnssecConfigs_listsTheUpdatedConfiguration() {
         String vpc = ec2Ok("CreateVpc", "CidrBlock", "10.82.0.0/16")
@@ -211,6 +270,14 @@ class Route53ResolverIntegrationTest {
     }
 
     private static ValidatableResponse dnssec(String action, String body, String authorization) {
+        return Route53ResolverRequests.call(action, body, authorization);
+    }
+
+    private static ValidatableResponse firewall(String action, String body) {
+        return firewall(action, body, AUTH_HEADER);
+    }
+
+    private static ValidatableResponse firewall(String action, String body, String authorization) {
         return Route53ResolverRequests.call(action, body, authorization);
     }
 
