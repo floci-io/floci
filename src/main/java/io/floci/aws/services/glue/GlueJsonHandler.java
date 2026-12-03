@@ -54,11 +54,11 @@ public class GlueJsonHandler {
             "GetPartition", "GetPartitions", "BatchGetPartition", "GetPartitionIndexes",
             "GetTableVersion", "GetTableVersions", "GetColumnStatisticsForTable",
             "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions",
-            "SearchTables", "CreateConnection", "GetConnection", "GetConnections", "UpdateConnection",
+            "CreateConnection", "GetConnection", "GetConnections", "UpdateConnection",
             "DeleteConnection", "TestConnection", "GetDataCatalogEncryptionSettings",
             "PutDataCatalogEncryptionSettings");
     private static final Set<String> INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS = Set.of(
-            "CreateDatabase", "SearchTables", "CreateConnection",
+            "CreateDatabase", "CreateConnection",
             "GetDataCatalogEncryptionSettings", "PutDataCatalogEncryptionSettings");
 
     private final GlueService glueService;
@@ -256,7 +256,7 @@ public class GlueJsonHandler {
                 yield Response.ok(Map.of("Errors", glueService.batchDeleteTableVersions(
                         dbName, tableName, versionIds == null ? List.of() : versionIds))).build();
             }
-            case "SearchTables" -> handleSearchTables(request);
+            case "SearchTables" -> handleSearchTables(request, region);
             case "DeleteTable" -> {
                 String dbName = JsonNodes.asText(request.get("DatabaseName"));
                 String tableName = JsonNodes.asText(request.get("Name"));
@@ -905,16 +905,29 @@ public class GlueJsonHandler {
                 "Errors", glueService.batchDeletePartitions(dbName, tableName, partitionValues))).build();
     }
 
-    private Response handleSearchTables(JsonNode request) {
+    private Response handleSearchTables(JsonNode request, String region) {
         List<GlueService.SearchFilter> filters = request.hasNonNull("Filters")
                 ? mapper.convertValue(request.get("Filters"), new TypeReference<List<GlueService.SearchFilter>>() {})
                 : null;
         List<GlueService.SearchSort> sortCriteria = request.hasNonNull("SortCriteria")
                 ? mapper.convertValue(request.get("SortCriteria"), new TypeReference<List<GlueService.SearchSort>>() {})
                 : null;
-        GlueService.Page<Table> page = glueService.searchTables(
-                JsonNodes.asText(request.path("SearchText"), null), filters, sortCriteria,
-                readMaxResults(request), readNextToken(request));
+        String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+        boolean defaultCatalog;
+        try {
+            defaultCatalog = catalogService.isDefaultCatalog(catalogId);
+        } catch (AwsException e) {
+            if (!"EntityNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            throw new AwsException("InvalidInputException", "Catalog not found: " + catalogId, 400);
+        }
+        String searchText = JsonNodes.asText(request.path("SearchText"), null);
+        Integer maxResults = readMaxResults(request);
+        String nextToken = readNextToken(request);
+        GlueService.Page<Table> page = defaultCatalog
+                ? glueService.searchTables(searchText, filters, sortCriteria, maxResults, nextToken)
+                : catalogService.searchTables(catalogId, searchText, filters, sortCriteria, maxResults, nextToken, region);
         List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
         return Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
     }
