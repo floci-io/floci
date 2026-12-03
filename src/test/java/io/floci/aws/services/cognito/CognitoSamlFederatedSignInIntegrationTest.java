@@ -1,7 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +9,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Element;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -52,12 +52,12 @@ class CognitoSamlFederatedSignInIntegrationTest {
     private static Pool samlPool(String usernameConfiguration) throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"SamlFederationPool"%s}
-                """.formatted(usernameConfiguration)).path("UserPool").path("Id").asText();
+                """.formatted(usernameConfiguration)).path("UserPool").path("Id").asString();
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"saml-client","AllowedOAuthFlowsUserPoolClient":true,
                  "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
                  "SupportedIdentityProviders":["samlidp"],"CallbackURLs":["%s"]}
-                """.formatted(poolId, CALLBACK)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId, CALLBACK)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"samlidp","ProviderType":"SAML",
                  "ProviderDetails":{"MetadataFile":%s},
@@ -125,17 +125,17 @@ class CognitoSamlFederatedSignInIntegrationTest {
         JsonNode users = cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(pool.poolId())).path("Users");
         assertEquals(1, users.size());
         JsonNode user = users.get(0);
-        assertEquals("samlidp_SamlUser@Example.com", user.path("Username").asText());
-        assertEquals("EXTERNAL_PROVIDER", user.path("UserStatus").asText());
+        assertEquals("samlidp_SamlUser@Example.com", user.path("Username").asString());
+        assertEquals("EXTERNAL_PROVIDER", user.path("UserStatus").asString());
         JsonNode attributes = user.path("Attributes");
         assertEquals("saml.user@example.com", attributeValue(attributes, "email"));
         assertEquals("Saml", attributeValue(attributes, "given_name"));
         assertEquals("[admins, auditors]", attributeValue(attributes, "custom:groups"));
         JsonNode identity = OBJECT_MAPPER.readTree(attributeValue(attributes, "identities")).get(0);
-        assertEquals("samlidp", identity.path("providerName").asText());
-        assertEquals("SAML", identity.path("providerType").asText());
-        assertEquals("SamlUser@Example.com", identity.path("userId").asText());
-        assertEquals(SamlTestIdentityProvider.ENTITY_ID, identity.path("issuer").asText());
+        assertEquals("samlidp", identity.path("providerName").asString());
+        assertEquals("SAML", identity.path("providerType").asString());
+        assertEquals("SamlUser@Example.com", identity.path("userId").asString());
+        assertEquals(SamlTestIdentityProvider.ENTITY_ID, identity.path("issuer").asString());
     }
 
     @Test
@@ -149,7 +149,7 @@ class CognitoSamlFederatedSignInIntegrationTest {
                 .statusCode(302);
 
         JsonNode users = cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(pool.poolId())).path("Users");
-        assertEquals("samlidp_samluser@example.com", users.get(0).path("Username").asText());
+        assertEquals("samlidp_samluser@example.com", users.get(0).path("Username").asString());
     }
 
     @Test
@@ -201,8 +201,8 @@ class CognitoSamlFederatedSignInIntegrationTest {
 
     private static String attributeValue(JsonNode attributes, String name) {
         for (JsonNode attribute : attributes) {
-            if (name.equals(attribute.path("Name").asText())) {
-                return attribute.path("Value").asText();
+            if (name.equals(attribute.path("Name").asString())) {
+                return attribute.path("Value").asString();
             }
         }
         return null;
