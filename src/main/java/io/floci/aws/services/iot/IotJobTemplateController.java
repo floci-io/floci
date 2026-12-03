@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotJobTemplate;
 import jakarta.inject.Inject;
@@ -73,9 +74,10 @@ public class IotJobTemplateController {
     }
 
     @GET
-    public Response listJobTemplates(@Context HttpHeaders headers, @QueryParam("maxResults") Integer maxResults,
+    public Response listJobTemplates(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
                                      @QueryParam("nextToken") String nextToken) {
-        PaginatedResult<IotJobTemplate> page = templateService.listJobTemplates(maxResults, nextToken,
+        PaginatedResult<IotJobTemplate> page = templateService.listJobTemplates(
+                Pagination.parseMaxResults(maxResults, "InvalidRequestException"), nextToken,
                 regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode templates = response.putArray("jobTemplates");
