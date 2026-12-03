@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses.mime;
 
+import io.floci.aws.core.common.MimeMessages;
 import org.apache.james.mime4j.dom.Message;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +27,24 @@ class SesMimeParserTest {
                 .getBytes(StandardCharsets.US_ASCII);
 
         assertNull(SesMimeParser.parse(mime));
+    }
+
+    @Test
+    void nestingOverTheLimitIsNull() {
+        byte[] mime = NestedMime.rfc822Layers(MimeMessages.MAX_NESTING_DEPTH).getBytes(StandardCharsets.US_ASCII);
+
+        assertNull(SesMimeParser.parse(mime));
+    }
+
+    @Test
+    void morePartsThanTheLimitIsNull() {
+        StringBuilder mime = new StringBuilder("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
+        for (int i = 0; i <= MimeMessages.MAX_PART_COUNT; i++) {
+            mime.append("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n");
+        }
+        mime.append("--b--\r\n");
+
+        assertNull(SesMimeParser.parse(mime.toString().getBytes(StandardCharsets.US_ASCII)));
     }
 
     @Test

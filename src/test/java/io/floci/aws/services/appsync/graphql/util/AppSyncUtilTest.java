@@ -1,8 +1,9 @@
 package io.floci.aws.services.appsync.graphql.util;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AppSyncUtilTest {
 
-    private final AppSyncUtil util = new AppSyncUtil(new ObjectMapper());
+    private final AppSyncUtil util = new AppSyncUtil(JacksonConfig.jsonMapper());
 
     @Test
     void escapeJavaScript_null() {
@@ -534,8 +535,8 @@ class AppSyncUtilTest {
     void toJson_serializationFailureReturnsNull() {
         ObjectMapper failingMapper = new ObjectMapper() {
             @Override
-            public String writeValueAsString(Object value) throws JsonProcessingException {
-                throw new JsonProcessingException("test") {};
+            public String writeValueAsString(Object value) {
+                throw new JacksonException("test") {};
             }
         };
         AppSyncUtil failingUtil = new AppSyncUtil(failingMapper);

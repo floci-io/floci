@@ -1,19 +1,27 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.Identity;
+import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.aws.services.ses.model.TrackingOptions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +39,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -39,10 +48,11 @@ import static org.mockito.Mockito.when;
 
 class SesCfnProvisionerTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SesService ses = mock(SesService.class);
     private final SesIdentityService identities = mock(SesIdentityService.class);
-    private final SesCfnProvisioner provisioner = new SesCfnProvisioner(ses, identities);
+    private final SesConfigurationSetService configurationSets = mock(SesConfigurationSetService.class);
+    private final SesCfnProvisioner provisioner = new SesCfnProvisioner(ses, identities, configurationSets);
 
     @Test
     void domainCreationSetsRefAndAllDkimDnsAttributes() throws Exception {
@@ -594,6 +604,8 @@ class SesCfnProvisionerTest {
 
     @Test
     void generatedNameRemainsStableOnAnInPlaceUpdate() throws Exception {
+        when(configurationSets.get(anyString(), eq("us-east-1")))
+                .thenAnswer(call -> new ConfigurationSet(call.getArgument(0)));
         StackResource resource = configurationSetResource(null);
         JsonNode properties = props("{}");
         provisioner.provision(resource, properties, context(null));
@@ -713,14 +725,204 @@ class SesCfnProvisionerTest {
     }
 
     @Test
-    void unsupportedOptionsFailBeforeCreation() throws Exception {
+    void createForwardsTagsAndOptionsToTheConfigurationSet() throws Exception {
         StackResource resource = configurationSetResource(null);
+        ArgumentCaptor<ConfigurationSet> created = ArgumentCaptor.forClass(ConfigurationSet.class);
 
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource,
-                props("{\"Name\":\"delivery\",\"SendingOptions\":{\"SendingEnabled\":false}}"),
-                context(null)));
+        provisioner.provision(resource, props("""
+                {"Name":"delivery",
+                 "Tags":[{"Key":"team","Value":"mail"}],
+                 "SendingOptions":{"SendingEnabled":false},
+                 "ReputationOptions":{"ReputationMetricsEnabled":"false"},
+                 "SuppressionOptions":{"SuppressedReasons":["BOUNCE"],
+                   "ValidationOptions":{"ConditionThreshold":{"ConditionThresholdEnabled":"ENABLED"}}},
+                 "TrackingOptions":{"CustomRedirectDomain":"track.example.com","HttpsPolicy":"REQUIRE"},
+                 "DeliveryOptions":{"TlsPolicy":"REQUIRE","MaxDeliverySeconds":"600"},
+                 "VdmOptions":{"DashboardOptions":{"EngagementMetrics":"ENABLED"}},
+                 "ArchivingOptions":{"ArchiveArn":"arn:aws:ses:us-east-1:000000000000:mailmanager-archive/a"}}
+                """), context(null));
 
-        assertEquals("ValidationError", failure.getErrorCode());
+        verify(ses).createConfigurationSet(created.capture(), eq("us-east-1"));
+        ConfigurationSet set = created.getValue();
+        assertEquals("delivery", set.getName());
+        assertEquals(List.of(new Tag("team", "mail")), set.getTags());
+        assertEquals(Boolean.FALSE, set.getSendingEnabled());
+        assertEquals(Boolean.FALSE, set.getReputationMetricsEnabled());
+        assertEquals(List.of("BOUNCE"), set.getSuppressionOptions().getSuppressedReasons());
+        assertEquals("track.example.com", set.getTrackingOptions().getCustomRedirectDomain());
+        assertEquals("REQUIRE", set.getTrackingOptions().getHttpsPolicy());
+        assertEquals("REQUIRE", set.getDeliveryOptions().getTlsPolicy());
+        assertEquals(600L, set.getDeliveryOptions().getMaxDeliverySeconds());
+        assertEquals("ENABLED", set.getVdmOptions().getDashboardOptions().getEngagementMetrics());
+        assertEquals("arn:aws:ses:us-east-1:000000000000:mailmanager-archive/a",
+                set.getArchivingOptions().getArchiveArn());
+        assertEquals("[\"team\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
+    }
+
+    @Test
+    void inPlaceUpdateAppliesChangedOptionsAndResetsDroppedOnes() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setSendingEnabled(false);
+        TrackingOptions tracking = new TrackingOptions();
+        tracking.setCustomRedirectDomain("track.example.com");
+        live.setTrackingOptions(tracking);
+        SuppressionOptions suppression = new SuppressionOptions();
+        suppression.setSuppressedReasons(List.of("BOUNCE"));
+        live.setSuppressionOptions(suppression);
+        live.setTags(List.of(new Tag("team", "mail"), new Tag("outside", "kept")));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
+        JsonNode previous = props("""
+                {"Name":"delivery","Tags":[{"Key":"team","Value":"mail"}],
+                 "SendingOptions":{"SendingEnabled":false},
+                 "TrackingOptions":{"CustomRedirectDomain":"track.example.com"},
+                 "SuppressionOptions":{"SuppressedReasons":["BOUNCE"]}}
+                """);
+
+        provisioner.provision(resource, props("""
+                {"Name":"delivery","Tags":[{"Key":"owner","Value":"ops"}],
+                 "SuppressionOptions":{"SuppressedReasons":["BOUNCE","COMPLAINT"]}}
+                """), configurationSetUpdateContext("delivery", previous));
+
+        verify(ses, never()).createConfigurationSet(any(ConfigurationSet.class), any());
+        verify(configurationSets).setSendingEnabled("delivery", true, "us-east-1");
+        verify(ses).setConfigurationSetTrackingOptions("delivery", null, "us-east-1");
+        verify(configurationSets).putSuppressionOptions("delivery", List.of("BOUNCE", "COMPLAINT"), "us-east-1");
+        String arn = "arn:aws:ses:us-east-1:000000000000:configuration-set/delivery";
+        verify(ses).untagResource(arn, "us-east-1", List.of("team"));
+        verify(ses).tagResource(arn, "us-east-1", List.of(new Tag("owner", "ops")));
+        verify(configurationSets, never()).tag(any(), any(), any());
+        verify(configurationSets, never()).setReputationMetricsEnabled(anyString(), any(Boolean.class), any());
+        verify(configurationSets, never()).setVdmOptions(any(), any(), any());
+        assertEquals("[\"owner\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
+        assertTrue(resource.getAttributes().containsKey("__FlociSesUpdateSnapshot"));
+    }
+
+    @Test
+    void rollingBackAnInPlaceUpdateRestoresOnlyWhatTheUpdateChanged() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setSendingEnabled(false);
+        live.setTags(List.of(new Tag("team", "mail")));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
+        JsonNode previous = props("""
+                {"Name":"delivery","Tags":[{"Key":"team","Value":"mail"}],"SendingOptions":{"SendingEnabled":false}}
+                """);
+        provisioner.provision(resource, props("{\"Name\":\"delivery\"}"),
+                configurationSetUpdateContext("delivery", previous));
+        // What the update wrote, then changes made outside the stack before the rollback.
+        live.setSendingEnabled(true);
+        live.setTags(List.of(new Tag("outside", "kept")));
+        live.setReputationMetricsEnabled(false);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<ConfigurationSet> restored = ArgumentCaptor.forClass(ConfigurationSet.class);
+        verify(configurationSets).save(restored.capture(), eq("us-east-1"));
+        assertEquals(Boolean.FALSE, restored.getValue().getSendingEnabled());
+        assertEquals(Boolean.FALSE, restored.getValue().getReputationMetricsEnabled());
+        assertEquals(List.of(new Tag("outside", "kept"), new Tag("team", "mail")), restored.getValue().getTags());
+        assertEquals("[\"team\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
+        assertFalse(resource.getAttributes().containsKey("__FlociSesUpdateSnapshot"));
+    }
+
+    @Test
+    void aTagSesRefusesFailsTheUpdateBeforeAnyOtherWrite() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setTags(List.of(new Tag("team", "mail")));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        doThrow(new AwsException("BadRequestException", "Invalid tag key", 400))
+                .when(ses).checkTagChange(any(), any(), any());
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[\"team\"]");
+        JsonNode previous = props("{\"Name\":\"delivery\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"mail\"}]}");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"Name":"delivery","Tags":[{"Key":"aws:bad","Value":"x"}],"SendingOptions":{"SendingEnabled":false}}
+                """), configurationSetUpdateContext("delivery", previous)));
+
+        verify(ses, never()).untagResource(any(), any(), any());
+        verify(ses, never()).tagResource(any(), any(), any());
+        verify(configurationSets, never()).setSendingEnabled(any(), any(Boolean.class), any());
+        verify(configurationSets, never()).save(any(), any());
+    }
+
+    @Test
+    void swappingATagKeyAtTheFiftyTagCeilingUntagsBeforeTaggingAndRollsBackToTheOriginalSet()
+            throws Exception {
+        List<Tag> fifty = new ArrayList<>();
+        StringBuilder declared = new StringBuilder();
+        StringBuilder owned = new StringBuilder();
+        for (int index = 0; index < 50; index++) {
+            fifty.add(new Tag("k" + index, "v"));
+            declared.append(index == 0 ? "" : ",").append("{\"Key\":\"k").append(index).append("\",\"Value\":\"v\"}");
+            owned.append(index == 0 ? "" : ",").append("\"k").append(index).append('"');
+        }
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        live.setTags(new ArrayList<>(fifty));
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        resource.getAttributes().put("__FlociSesConfigurationSetTagKeys", "[" + owned + "]");
+        JsonNode previous = props("{\"Name\":\"delivery\",\"Tags\":[" + declared + "]}");
+        String swapped = declared.toString().replace("\"k0\"", "\"replacement\"");
+
+        provisioner.provision(resource, props("{\"Name\":\"delivery\",\"Tags\":[" + swapped + "]}"),
+                configurationSetUpdateContext("delivery", previous));
+
+        String arn = "arn:aws:ses:us-east-1:000000000000:configuration-set/delivery";
+        verify(ses).checkTagChange(fifty, List.of("k0"), List.of(new Tag("replacement", "v")));
+        InOrder order = inOrder(ses);
+        order.verify(ses).untagResource(arn, "us-east-1", List.of("k0"));
+        order.verify(ses).tagResource(arn, "us-east-1", List.of(new Tag("replacement", "v")));
+
+        // What the update wrote, then the rollback.
+        List<Tag> afterUpdate = new ArrayList<>(fifty.subList(1, 50));
+        afterUpdate.add(new Tag("replacement", "v"));
+        live.setTags(afterUpdate);
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<ConfigurationSet> restored = ArgumentCaptor.forClass(ConfigurationSet.class);
+        verify(configurationSets).save(restored.capture(), eq("us-east-1"));
+        assertEquals(50, restored.getValue().getTags().size());
+        assertEquals(new HashSet<>(fifty), new HashSet<>(restored.getValue().getTags()));
+    }
+
+    @Test
+    void booleanOptionsAcceptEveryFormCloudFormationAccepts() throws Exception {
+        ArgumentCaptor<ConfigurationSet> created = ArgumentCaptor.forClass(ConfigurationSet.class);
+
+        provisioner.provision(configurationSetResource(null), props("""
+                {"Name":"delivery","SendingOptions":{"SendingEnabled":"True"},
+                 "ReputationOptions":{"ReputationMetricsEnabled":"FALSE"}}
+                """), context(null));
+        provisioner.provision(configurationSetResource(null), props("""
+                {"Name":"other","SendingOptions":{"SendingEnabled":false},
+                 "ReputationOptions":{"ReputationMetricsEnabled":true}}
+                """), context(null));
+
+        verify(ses, times(2)).createConfigurationSet(created.capture(), eq("us-east-1"));
+        assertEquals(Boolean.TRUE, created.getAllValues().get(0).getSendingEnabled());
+        assertEquals(Boolean.FALSE, created.getAllValues().get(0).getReputationMetricsEnabled());
+        assertEquals(Boolean.FALSE, created.getAllValues().get(1).getSendingEnabled());
+        assertEquals(Boolean.TRUE, created.getAllValues().get(1).getReputationMetricsEnabled());
+    }
+
+    @Test
+    void unknownPropertiesAndMalformedOptionsFailBeforeCreation() throws Exception {
+        for (String body : List.of(
+                "{\"Name\":\"delivery\",\"Bogus\":true}",
+                "{\"Name\":\"delivery\",\"SendingOptions\":\"off\"}",
+                "{\"Name\":\"delivery\",\"SendingOptions\":{\"SendingEnabled\":\"maybe\"}}",
+                "{\"Name\":\"delivery\",\"TrackingOptions\":{\"Domain\":\"x\"}}",
+                "{\"Name\":\"delivery\",\"DeliveryOptions\":{\"MaxDeliverySeconds\":300.5}}",
+                "{\"Name\":\"delivery\",\"VdmOptions\":{\"GuardianOptions\":{}}}",
+                "{\"Name\":\"delivery\",\"Tags\":[{\"Key\":\"k\"}]}")) {
+            AwsException failure = assertThrows(AwsException.class,
+                    () -> provisioner.provision(configurationSetResource(null), props(body), context(null)), body);
+            assertEquals("ValidationError", failure.getErrorCode(), body);
+        }
         verify(ses, never()).createConfigurationSet(any(ConfigurationSet.class), any());
     }
 
@@ -778,6 +980,10 @@ class SesCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(call -> call.getArgument(0));
+        when(engine.resolve(any())).thenAnswer(call -> {
+            JsonNode node = call.getArgument(0);
+            return node == null ? null : JsonNodes.asText(node);
+        });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "ses-stack", priorPhysicalId);
     }
 

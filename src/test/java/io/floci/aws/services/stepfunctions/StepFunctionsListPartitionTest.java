@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -44,7 +44,7 @@ class StepFunctionsListPartitionTest {
         // aslExecutor stays null: neither CreateStateMachine nor CreateActivity reaches it, and
         // AslExecutor cannot be class-loaded in this sandbox because it needs Vert.x.
         return new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                new ObjectMapper(), mock(SfnMockLoader.class),
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class));
     }
 

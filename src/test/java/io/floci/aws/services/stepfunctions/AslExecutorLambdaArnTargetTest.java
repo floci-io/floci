@@ -1,8 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaAliasStore;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
@@ -20,6 +19,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -57,7 +58,7 @@ class AslExecutorLambdaArnTargetTest {
     private static final String STATE_MACHINE_ARN =
             "arn:aws:states:%s:%s:stateMachine:lambda-arn-target".formatted(REGION, ACCOUNT);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private LambdaExecutorService lambdaExecutor;
     private LambdaFunctionStore functionStore;
     private AslExecutor executor;
@@ -116,7 +117,7 @@ class AslExecutorLambdaArnTargetTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         assertEquals(functionArn(ACCOUNT, OTHER_REGION),
-                objectMapper.readTree(execution.getOutput()).path("invoked").asText());
+                objectMapper.readTree(execution.getOutput()).path("invoked").asString());
     }
 
     @Test
@@ -129,7 +130,7 @@ class AslExecutorLambdaArnTargetTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals(functionArn(OTHER_ACCOUNT, REGION), output.path("Payload").path("invoked").asText());
+        assertEquals(functionArn(OTHER_ACCOUNT, REGION), output.path("Payload").path("invoked").asString());
     }
 
     @Test
@@ -155,7 +156,7 @@ class AslExecutorLambdaArnTargetTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         assertEquals(functionArn(OTHER_ACCOUNT, REGION),
-                objectMapper.readTree(execution.getOutput()).path("invoked").asText());
+                objectMapper.readTree(execution.getOutput()).path("invoked").asString());
     }
 
     @Test
@@ -229,7 +230,7 @@ class AslExecutorLambdaArnTargetTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         assertEquals(functionArn(OTHER_ACCOUNT, REGION),
-                objectMapper.readTree(execution.getOutput()).path("invoked").asText());
+                objectMapper.readTree(execution.getOutput()).path("invoked").asString());
         verify(authorizer, never()).refusal(eq(ROLE_ARN), anyString());
     }
 

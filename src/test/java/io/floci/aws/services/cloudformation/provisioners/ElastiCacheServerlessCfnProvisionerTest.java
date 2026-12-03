@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
@@ -11,6 +10,9 @@ import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ServerlessCache;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,7 +32,7 @@ import static org.mockito.Mockito.when;
 
 class ElastiCacheServerlessCfnProvisionerTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElastiCacheServerlessService serverless = mock(ElastiCacheServerlessService.class);
     private final ElastiCacheServerlessCfnProvisioner serverlessProvisioner =
             new ElastiCacheServerlessCfnProvisioner(serverless);
@@ -39,14 +41,14 @@ class ElastiCacheServerlessCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             List<String> values = new ArrayList<>();
             if (node != null && node.isArray()) {
-                node.forEach(item -> values.add(item.asText()));
+                node.forEach(item -> values.add(item.asString()));
             }
             return values;
         });

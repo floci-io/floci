@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -102,7 +100,7 @@ class SwfLegacyProtocolIntegrationTest {
                 .extract().asByteArray();
 
         assertEquals("UnknownOperationException",
-                new ObjectMapper(new CBORFactory()).readTree(response).path("__type").asText());
+                JacksonConfig.cborMapper().readTree(response).path("__type").asString());
     }
 
     @Test

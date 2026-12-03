@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudtrail.CloudTrailSelectorJson;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Set;
@@ -47,35 +48,35 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
 
         Trail trail;
         if (isCreate) {
-            boolean includeGlobalServiceEvents = resolved.path("IncludeGlobalServiceEvents").asBoolean(true);
-            boolean isMultiRegionTrail = resolved.path("IsMultiRegionTrail").asBoolean(false);
-            boolean enableLogFileValidation = resolved.path("EnableLogFileValidation").asBoolean(false);
-            boolean isOrganizationTrail = resolved.path("IsOrganizationTrail").asBoolean(false);
+            boolean includeGlobalServiceEvents = JsonNodes.asBoolean(resolved.path("IncludeGlobalServiceEvents"), true);
+            boolean isMultiRegionTrail = JsonNodes.asBoolean(resolved.path("IsMultiRegionTrail"), false);
+            boolean enableLogFileValidation = JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false);
+            boolean isOrganizationTrail = JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false);
             trail = trailService.createTrail(ctx.region(), name, s3BucketName, s3KeyPrefix, snsTopicName,
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail);
             resource.setPhysicalId(trail.trailArn());
             applySelectors(resolved, ctx.region(), name);
-            if (resolved.path("IsLogging").asBoolean(false)) {
+            if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
                 trailService.startLogging(ctx.region(), name);
             }
         } else {
             Boolean includeGlobalServiceEvents = resolved.has("IncludeGlobalServiceEvents")
-                    ? resolved.path("IncludeGlobalServiceEvents").asBoolean() : null;
+                    ? JsonNodes.asBoolean(resolved.path("IncludeGlobalServiceEvents"), false) : null;
             Boolean isMultiRegionTrail = resolved.has("IsMultiRegionTrail")
-                    ? resolved.path("IsMultiRegionTrail").asBoolean() : null;
+                    ? JsonNodes.asBoolean(resolved.path("IsMultiRegionTrail"), false) : null;
             Boolean enableLogFileValidation = resolved.has("EnableLogFileValidation")
-                    ? resolved.path("EnableLogFileValidation").asBoolean() : null;
+                    ? JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false) : null;
             Boolean isOrganizationTrail = resolved.has("IsOrganizationTrail")
-                    ? resolved.path("IsOrganizationTrail").asBoolean() : null;
+                    ? JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false) : null;
             trail = trailService.updateTrail(ctx.region(), previousPhysicalId, s3BucketName, s3KeyPrefix,
                     snsTopicName, includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation,
                     isOrganizationTrail);
-            if (s3KeyPrefix == null && ctx.droppedProperties(props).contains("S3KeyPrefix")) {
+            if (s3KeyPrefix == null && ctx.changes(CLOUDTRAIL_TRAIL, props).dropped().contains("S3KeyPrefix")) {
                 trail = trailService.replaceTrailS3KeyPrefix(ctx.region(), previousPhysicalId, null);
             }
             applySelectors(resolved, ctx.region(), previousPhysicalId);
             if (resolved.has("IsLogging")) {
-                if (resolved.path("IsLogging").asBoolean()) {
+                if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
                     trailService.startLogging(ctx.region(), previousPhysicalId);
                 } else {
                     trailService.stopLogging(ctx.region(), previousPhysicalId);
@@ -124,6 +125,6 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

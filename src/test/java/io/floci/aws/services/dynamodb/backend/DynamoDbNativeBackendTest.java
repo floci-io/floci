@@ -1,10 +1,8 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -32,6 +30,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -58,7 +59,7 @@ class DynamoDbNativeBackendTest {
     private static final Scope SCOPE = new Scope(ACCOUNT, REGION);
     private static final String TABLE = "orders";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<StorageBackend<?, ?>> stores = new ArrayList<>();
     private final KinesisStreamingForwarder forwarder = mock(KinesisStreamingForwarder.class);
     private final DynamoDbTtlService ttl = mock(DynamoDbTtlService.class);
@@ -304,7 +305,7 @@ class DynamoDbNativeBackendTest {
 
     private static String keys(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return String.join(",", names);
     }
 
@@ -352,14 +353,14 @@ class DynamoDbNativeBackendTest {
 
         assertEquals(new TimeToLive(true, "expiresAt"), backend.timeToLive(owner, TABLE));
         JsonNode enabled = backend.execute(new Call(owner, Api.DYNAMODB, "DescribeTimeToLive", describe)).body();
-        assertEquals("ENABLED", enabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asText());
-        assertEquals("expiresAt", enabled.path("TimeToLiveDescription").path("AttributeName").asText());
+        assertEquals("ENABLED", enabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asString());
+        assertEquals("expiresAt", enabled.path("TimeToLiveDescription").path("AttributeName").asString());
 
         backend.updateTimeToLive(owner, TABLE, "expiresAt", false);
 
         assertEquals(new TimeToLive(false, null), backend.timeToLive(owner, TABLE));
         JsonNode disabled = backend.execute(new Call(owner, Api.DYNAMODB, "DescribeTimeToLive", describe)).body();
-        assertEquals("DISABLED", disabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asText());
+        assertEquals("DISABLED", disabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asString());
     }
 
     @Test
@@ -367,8 +368,8 @@ class DynamoDbNativeBackendTest {
         Reply reply = call(Api.DYNAMODB, "NoSuchAction", mapper.createObjectNode());
 
         assertEquals(400, reply.status());
-        assertEquals("UnknownOperationException", reply.body().path("__type").asText());
-        assertEquals("Operation NoSuchAction is not supported.", reply.body().path("message").asText());
+        assertEquals("UnknownOperationException", reply.body().path("__type").asString());
+        assertEquals("Operation NoSuchAction is not supported.", reply.body().path("message").asString());
     }
 
     @Test
@@ -395,7 +396,7 @@ class DynamoDbNativeBackendTest {
 
         assertEquals(200, reply.status());
         assertTrue(reply.body().path("Streams").isArray());
-        assertEquals(TABLE, reply.body().path("Streams").path(0).path("TableName").asText());
+        assertEquals(TABLE, reply.body().path("Streams").path(0).path("TableName").asString());
     }
 
     @Test

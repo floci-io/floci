@@ -1,7 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Checks every EMR on EKS request, its body with the members its path and query string bind,

@@ -1,9 +1,8 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.eks.model.Addon;
@@ -35,6 +34,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +51,7 @@ import java.util.Set;
  * or Query protocol.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class EksController {
 
@@ -63,11 +65,12 @@ public class EksController {
 
 
     private static final List<String> UPDATE_CONFIG_FAMILIES =
-            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy");
+            List.of("resourcesVpcConfig", "logging", "accessConfig", "upgradePolicy", "deletionProtection");
     /** The members that together make one EKS Auto Mode update. */
     private static final List<String> AUTO_MODE_MEMBERS = List.of("computeConfig", "storageConfig", "kubernetesNetworkConfig");
     private static final Set<String> UPDATE_CONFIG_MEMBERS = Set.of("name", "clientRequestToken", "resourcesVpcConfig",
-            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig");
+            "logging", "accessConfig", "upgradePolicy", "computeConfig", "storageConfig", "kubernetesNetworkConfig",
+            "deletionProtection");
 
     private final EksService eksService;
     private final EksAccessEntryService accessEntries;
@@ -101,7 +104,7 @@ public class EksController {
             EksRequestShapes.check("CreateCluster", body);
             try {
                 request = objectMapper.treeToValue(body, CreateClusterRequest.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
@@ -139,9 +142,11 @@ public class EksController {
      * across restarts and must not be included on the wire. Clearing it on a copy
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
-    private Cluster toClusterResponse(Cluster cluster) {
+    private Cluster toClusterResponse(Cluster stored) {
+        Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
         if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
-                && cluster.getNodePrivateIp() == null && cluster.getNodePodPrefixes() == null
+                && cluster.getNodePrivateIp() == null && cluster.getNodeSubnetId() == null
+                && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
@@ -153,6 +158,7 @@ public class EksController {
         response.setExplicitVersion(false);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
+        response.setNodeSubnetId(null);
         response.setNodePodPrefixes(null);
         response.setClusterArgs(null);
         response.setDefaultStorageClass(null);
@@ -370,14 +376,14 @@ public class EksController {
         UpdateClusterConfigRequest request = null;
         if (body != null) {
             EksRequestShapes.check("UpdateClusterConfig", body);
-            for (String member : (Iterable<String>) body::fieldNames) {
+            for (String member : body.propertyNames()) {
                 if (!UPDATE_CONFIG_MEMBERS.contains(member)) {
                     throw new AwsException("InvalidParameterException",
                             "Floci does not support updating " + member + " through UpdateClusterConfig yet", 400);
                 }
             }
             JsonNode network = body.path("kubernetesNetworkConfig");
-            for (String member : (Iterable<String>) network::fieldNames) {
+            for (String member : network.propertyNames()) {
                 // The Terraform AWS provider sends the cluster's current ipFamily and serviceIpv4Cidr with
                 // elasticLoadBalancing, as EKS accepts them unchanged; only a change is one Floci doesn't apply.
                 if (!"elasticLoadBalancing".equals(member)
@@ -387,7 +393,7 @@ public class EksController {
                                     + " through UpdateClusterConfig yet", 400);
                 }
             }
-            for (String member : (Iterable<String>) network.path("elasticLoadBalancing")::fieldNames) {
+            for (String member : network.path("elasticLoadBalancing").propertyNames()) {
                 if (!"enabled".equals(member)) {
                     throw new AwsException("InvalidParameterException",
                             "Floci does not support updating kubernetesNetworkConfig.elasticLoadBalancing." + member
@@ -401,7 +407,7 @@ public class EksController {
             }
             try {
                 request = objectMapper.treeToValue(body, UpdateClusterConfigRequest.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
             }
         }
@@ -413,7 +419,7 @@ public class EksController {
      * names the cluster's current value: {@code ipFamily} (case aside) or {@code serviceIpv4Cidr}.
      */
     private boolean unchangedNetworkMember(String name, String member, JsonNode value) {
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             return false;
         }
         KubernetesNetworkConfig current = eksService.requireClusterInRequestRegion(name).getKubernetesNetworkConfig();
@@ -421,10 +427,35 @@ public class EksController {
             return false;
         }
         return switch (member) {
-            case "ipFamily" -> value.asText().equalsIgnoreCase(current.getIpFamily());
-            case "serviceIpv4Cidr" -> value.asText().equals(current.getServiceIpv4Cidr());
+            case "ipFamily" -> JsonNodes.asText(value).equalsIgnoreCase(current.getIpFamily());
+            case "serviceIpv4Cidr" -> JsonNodes.asText(value).equals(current.getServiceIpv4Cidr());
             default -> false;
         };
+    }
+
+    @GET
+    @Path("/clusters/{name}/updates")
+    public Response listUpdates(@PathParam("name") String name,
+                                @QueryParam("addonName") String addonName,
+                                @QueryParam("nodegroupName") String nodegroupName,
+                                @QueryParam("maxResults") String maxResults,
+                                @QueryParam("nextToken") String nextToken) {
+        Cluster cluster = eksService.requireClusterInRequestRegion(name);
+        boolean nodegroupNamed = nodegroupName != null && !nodegroupName.isBlank();
+        boolean addonNamed = addonName != null && !addonName.isBlank();
+        if (nodegroupNamed && addonNamed) {
+            throw new AwsException("InvalidParameterException",
+                    "Only one of nodegroupName, addonName and capabilityName can be specified.", 400);
+        }
+        if ((nodegroupNamed && !eksService.listNodeGroups(name).contains(nodegroupName))
+                || (addonNamed && !addons.hasAddon(cluster, addonName))) {
+            throw new AwsException("ResourceNotFoundException", "The requested resource does not exist.", 404);
+        }
+        PaginatedResult<String> page = addons.listUpdateIds(cluster, addonName, nodegroupName,
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+        return Response.ok(page.nextToken() == null
+                ? Map.of("updateIds", page.items())
+                : Map.of("updateIds", page.items(), "nextToken", page.nextToken())).build();
     }
 
     @GET

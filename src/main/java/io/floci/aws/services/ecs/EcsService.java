@@ -1,13 +1,12 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -85,6 +84,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.UriBuilder;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -132,7 +134,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(EcsService.class);
-    private static final ObjectMapper IDENTITY_DOCUMENT_JSON = new ObjectMapper();
+    private static final ObjectMapper IDENTITY_DOCUMENT_JSON = JacksonConfig.jsonMapper();
     private static final String DEFAULT_CLUSTER = "default";
 
     private final RegionResolver regionResolver;
@@ -217,6 +219,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final String PROPAGATE_TAGS_SERVICE = "SERVICE";
     public static final String PROPAGATE_TAGS_TASK_DEFINITION = "TASK_DEFINITION";
     public static final String PROPAGATE_TAGS_NONE = "NONE";
+    /** The most tags ECS lets a resource carry, the limit a request's own tag list is held to as well. */
+    static final int MAX_TAGS_PER_RESOURCE = 50;
     /** A service deployment whose target revision's tasks are not all up yet. */
     public static final String DEPLOYMENT_STATUS_IN_PROGRESS = "IN_PROGRESS";
     /** A service deployment whose target revision is running at its requested task count. */
@@ -1586,6 +1590,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                   LaunchType launchType, String group, String startedBy,
                                   List<ContainerOverride> containerOverrides,
                                   NetworkConfiguration networkConfiguration, String region) {
+        return runTask(runTaskRequest(clusterRef, taskDefinitionRef, count, launchType, group, startedBy,
+                containerOverrides, networkConfiguration), region);
+    }
+
+    /**
+     * The RunTask request a caller other than the ECS API builds from its members (an EventBridge or Scheduler
+     * target, a Step Functions task), container overrides set only when there are any; a caller adds what else it
+     * sends, such as its tags.
+     */
+    public static RunTaskRequest runTaskRequest(String clusterRef, String taskDefinitionRef, int count,
+                                                LaunchType launchType, String group, String startedBy,
+                                                List<ContainerOverride> containerOverrides,
+                                                NetworkConfiguration networkConfiguration) {
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster(clusterRef);
         request.setTaskDefinition(taskDefinitionRef);
@@ -1599,7 +1616,36 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             overrides.setContainerOverrides(containerOverrides);
             request.setOverrides(overrides);
         }
-        return runTask(request, region);
+        return request;
+    }
+
+    /**
+     * The tags a launched task gets: the task definition's when the request propagates them, and the request's own
+     * on top. Propagating adds tags and drops none the request names, as the RunTask reference describes it, and a key
+     * in both keeps the request's value, the one authorized as the request's tags ({@code aws:RequestTag}), so the
+     * tags checked are the tags the task carries.
+     */
+    private static Map<String, String> taskTags(TaskDefinition taskDef, RunTaskRequest request) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags()) && taskDef.getTags() != null) {
+            tags.putAll(taskDef.getTags());
+        }
+        if (request.getTags() != null) {
+            tags.putAll(request.getTags());
+        }
+        return tags;
+    }
+
+    /**
+     * Refuses a request whose tasks would carry more tags than a resource takes, before any is launched: the tags it
+     * names and the task definition's it propagates, a key in both counted once, as {@link #taskTags} merges them.
+     * Every key counts, as the handler counts a request's own list, with the same refusal.
+     */
+    private static void checkTaskTagCount(TaskDefinition taskDef, RunTaskRequest request) {
+        if (taskTags(taskDef, request).size() > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidParameterException",
+                    "Too many tags specified. A resource takes at most " + MAX_TAGS_PER_RESOURCE + " tags.", 400);
+        }
     }
 
     public List<EcsTask> runTask(RunTaskRequest request, String region) {
@@ -1615,6 +1661,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        checkTaskTagCount(taskDef, request);
         return launchTasks(cluster, taskDef, request, null, null, region);
     }
 
@@ -1644,6 +1691,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        checkTaskTagCount(taskDef, request);
         List<EcsTask> result = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
         request.setCount(1);
@@ -1713,10 +1761,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             task.setAttributes(List.of(new Attribute(CPU_ARCHITECTURE_ATTRIBUTE, hostCpuArchitecture(),
                     null, null)));
             applyPlatform(task, taskDef, request);
-            Map<String, String> taskTags = PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags())
-                    ? taskDef.getTags() : request.getTags();
-            if (taskTags != null && !taskTags.isEmpty()) {
-                task.setTags(new LinkedHashMap<>(taskTags));
+            Map<String, String> taskTags = taskTags(taskDef, request);
+            if (!taskTags.isEmpty()) {
+                task.setTags(taskTags);
             }
             // Before the task is visible: an awsvpc task that cannot get its ENI (an unknown
             // subnet, say) never existed, the way AWS rejects the request rather than placing it.
@@ -4306,8 +4353,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         String instanceId;
         try {
-            instanceId = IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId").asText("");
-        } catch (JsonProcessingException e) {
+            instanceId = JsonNodes.asText(IDENTITY_DOCUMENT_JSON.readTree(identityDocument).path("instanceId"), "");
+        } catch (JacksonException e) {
             throw new AwsException("InvalidParameterException",
                     "instanceIdentityDocument is not a valid instance identity document.", 400);
         }

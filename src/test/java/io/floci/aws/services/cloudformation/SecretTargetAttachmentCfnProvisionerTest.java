@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.docdb.DocDbService;
@@ -23,6 +21,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -54,7 +55,7 @@ class SecretTargetAttachmentCfnProvisionerTest {
     private static final String SECRET_ARN =
             "arn:aws:secretsmanager:eu-west-1:000000000000:secret:database-secret-a1b2c3";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private SecretsManagerService secretsManagerService;
     private RdsService rdsService;
     private DocDbService docDbService;
@@ -105,20 +106,20 @@ class SecretTargetAttachmentCfnProvisionerTest {
                 eq(SECRET_ARN), values.capture(), isNull(), isNull(), eq(REGION), isNull());
 
         JsonNode attached = mapper.readTree(values.getAllValues().get(0));
-        assertEquals("admin", attached.path("username").asText());
-        assertEquals("secret", attached.path("password").asText());
-        assertEquals("keep", attached.path("custom").asText());
-        assertEquals("postgres", attached.path("engine").asText());
-        assertEquals("db.local", attached.path("host").asText());
+        assertEquals("admin", attached.path("username").asString());
+        assertEquals("secret", attached.path("password").asString());
+        assertEquals("keep", attached.path("custom").asString());
+        assertEquals("postgres", attached.path("engine").asString());
+        assertEquals("db.local", attached.path("host").asString());
         assertEquals(5432, attached.path("port").asInt());
-        assertEquals("app", attached.path("dbname").asText());
-        assertEquals("database", attached.path("dbInstanceIdentifier").asText());
+        assertEquals("app", attached.path("dbname").asString());
+        assertEquals("database", attached.path("dbInstanceIdentifier").asString());
         assertFalse(attached.has("dbClusterIdentifier"));
 
         JsonNode detached = mapper.readTree(values.getAllValues().get(1));
-        assertEquals("admin", detached.path("username").asText());
-        assertEquals("secret", detached.path("password").asText());
-        assertEquals("keep", detached.path("custom").asText());
+        assertEquals("admin", detached.path("username").asString());
+        assertEquals("secret", detached.path("password").asString());
+        assertEquals("keep", detached.path("custom").asString());
         assertFalse(detached.has("engine"));
         assertFalse(detached.has("host"));
         assertFalse(detached.has("port"));
@@ -169,11 +170,11 @@ class SecretTargetAttachmentCfnProvisionerTest {
         verify(secretsManagerService).putSecretValue(
                 eq(SECRET_ARN), value.capture(), isNull(), isNull(), eq(REGION), isNull());
         JsonNode attached = mapper.readTree(value.getValue());
-        assertEquals("mysql", attached.path("engine").asText());
-        assertEquals("cluster.local", attached.path("host").asText());
+        assertEquals("mysql", attached.path("engine").asString());
+        assertEquals("cluster.local", attached.path("host").asString());
         assertEquals(3306, attached.path("port").asInt());
-        assertEquals("orders", attached.path("dbname").asText());
-        assertEquals("cluster", attached.path("dbClusterIdentifier").asText());
+        assertEquals("orders", attached.path("dbname").asString());
+        assertEquals("cluster", attached.path("dbClusterIdentifier").asString());
         assertFalse(attached.has("dbInstanceIdentifier"));
     }
 
@@ -194,10 +195,10 @@ class SecretTargetAttachmentCfnProvisionerTest {
         verify(secretsManagerService).putSecretValue(
                 eq(SECRET_ARN), value.capture(), isNull(), isNull(), eq(REGION), isNull());
         JsonNode attached = mapper.readTree(value.getValue());
-        assertEquals("mongo", attached.path("engine").asText());
-        assertEquals("document.local", attached.path("host").asText());
+        assertEquals("mongo", attached.path("engine").asString());
+        assertEquals("document.local", attached.path("host").asString());
         assertEquals(27017, attached.path("port").asInt());
-        assertEquals("document-instance", attached.path("dbInstanceIdentifier").asText());
+        assertEquals("document-instance", attached.path("dbInstanceIdentifier").asString());
         assertTrue(attached.path("ssl").asBoolean());
         assertFalse(attached.has("dbClusterIdentifier"));
     }
@@ -219,10 +220,10 @@ class SecretTargetAttachmentCfnProvisionerTest {
         verify(secretsManagerService).putSecretValue(
                 eq(SECRET_ARN), value.capture(), isNull(), isNull(), eq(REGION), isNull());
         JsonNode attached = mapper.readTree(value.getValue());
-        assertEquals("mongo", attached.path("engine").asText());
-        assertEquals("document-cluster.local", attached.path("host").asText());
+        assertEquals("mongo", attached.path("engine").asString());
+        assertEquals("document-cluster.local", attached.path("host").asString());
         assertEquals(27017, attached.path("port").asInt());
-        assertEquals("document-cluster", attached.path("dbClusterIdentifier").asText());
+        assertEquals("document-cluster", attached.path("dbClusterIdentifier").asString());
         assertTrue(attached.path("ssl").asBoolean());
         assertFalse(attached.has("dbInstanceIdentifier"));
     }
@@ -300,11 +301,11 @@ class SecretTargetAttachmentCfnProvisionerTest {
         verify(secretsManagerService).putSecretValue(
                 eq(SECRET_ARN), value.capture(), isNull(), isNull(), eq(REGION), isNull());
         JsonNode updated = mapper.readTree(value.getValue());
-        assertEquals("replacement.local", updated.path("host").asText());
+        assertEquals("replacement.local", updated.path("host").asString());
         assertEquals(6432, updated.path("port").asInt());
-        assertEquals("replacement", updated.path("dbname").asText());
+        assertEquals("replacement", updated.path("dbname").asString());
         assertEquals("replacement-cluster",
-                updated.path("dbClusterIdentifier").asText());
+                updated.path("dbClusterIdentifier").asString());
         assertFalse(updated.has("dbInstanceIdentifier"));
         verify(secretsManagerService, never()).releaseTargetAttachment(
                 any(), any(), any());
@@ -398,13 +399,13 @@ class SecretTargetAttachmentCfnProvisionerTest {
         assertEquals(List.of(newArn, oldArn), ids.getAllValues());
 
         JsonNode attached = mapper.readTree(values.getAllValues().get(0));
-        assertEquals("new-user", attached.path("username").asText());
-        assertEquals("postgres", attached.path("engine").asText());
-        assertEquals("database", attached.path("dbInstanceIdentifier").asText());
+        assertEquals("new-user", attached.path("username").asString());
+        assertEquals("postgres", attached.path("engine").asString());
+        assertEquals("database", attached.path("dbInstanceIdentifier").asString());
 
         JsonNode detached = mapper.readTree(values.getAllValues().get(1));
-        assertEquals("old-user", detached.path("username").asText());
-        assertEquals("old-password", detached.path("password").asText());
+        assertEquals("old-user", detached.path("username").asString());
+        assertEquals("old-password", detached.path("password").asString());
         assertFalse(detached.has("engine"));
         assertFalse(detached.has("host"));
         assertFalse(detached.has("port"));
@@ -471,7 +472,7 @@ class SecretTargetAttachmentCfnProvisionerTest {
         verify(secretsManagerService, times(2)).putSecretValue(
                 eq(newArn), newValues.capture(), isNull(), isNull(), eq(REGION), isNull());
         assertEquals("postgres",
-                mapper.readTree(newValues.getAllValues().getFirst()).path("engine").asText());
+                mapper.readTree(newValues.getAllValues().getFirst()).path("engine").asString());
         assertEquals(mapper.readTree(newOriginal),
                 mapper.readTree(newValues.getAllValues().get(1)));
         verify(secretsManagerService).releaseTargetAttachment(

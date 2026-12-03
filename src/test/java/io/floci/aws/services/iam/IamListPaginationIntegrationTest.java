@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.common.XmlParser;
@@ -15,6 +14,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -787,7 +787,7 @@ class IamListPaginationIntegrationTest {
         try (InputStream in = Thread.currentThread().getContextClassLoader()
                 .getResourceAsStream("aws/iam-paginators.json")) {
             Map<String, JsonNode> found = new TreeMap<>();
-            new ObjectMapper().readTree(in).path("operations").properties().forEach(entry -> {
+            JacksonConfig.jsonMapper().readTree(in).path("operations").properties().forEach(entry -> {
                 if (entry.getValue().path("paginator").asBoolean()) {
                     found.put(entry.getKey(), entry.getValue());
                 }
@@ -820,15 +820,15 @@ class IamListPaginationIntegrationTest {
         }
         List<String> items = new ArrayList<>();
         for (JsonNode resultKey : paginator.path("resultKeys")) {
-            Element list = child(result, resultKey.asText());
+            Element list = child(result, resultKey.asString());
             for (Node item = list == null ? null : list.getFirstChild(); item != null; item = item.getNextSibling()) {
                 if (item instanceof Element member) {
-                    items.add(resultKey.asText() + ":" + member.getTextContent());
+                    items.add(resultKey.asString() + ":" + member.getTextContent());
                 }
             }
         }
-        Element next = child(result, paginator.path("outputToken").asText());
-        Element truncated = child(result, paginator.path("moreResults").asText());
+        Element next = child(result, paginator.path("outputToken").asString());
+        Element truncated = child(result, paginator.path("moreResults").asString());
         return new Listing(items, truncated != null && Boolean.parseBoolean(truncated.getTextContent()),
                 next == null || next.getTextContent().isEmpty() ? null : next.getTextContent());
     }

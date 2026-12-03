@@ -1,13 +1,8 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -23,6 +18,12 @@ import io.floci.aws.services.pipes.model.PipeState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -404,7 +405,7 @@ public class PipesService implements TagHandler, ResourceProvider {
     private void validateRedshiftTarget(JsonNode targetParameters) {
         JsonNode parameters = targetParameters == null
                 ? MissingNode.getInstance() : targetParameters.path("RedshiftDataParameters");
-        if (!parameters.path("Database").isTextual() || parameters.path("Database").asText().isBlank()) {
+        if (!parameters.path("Database").isString() || JsonNodes.asText(parameters.path("Database")).isBlank()) {
             throw new AwsException("ValidationException",
                     "TargetParameters.RedshiftDataParameters.Database is required for a Redshift target.", 400);
         }
@@ -415,7 +416,7 @@ public class PipesService implements TagHandler, ResourceProvider {
                             + " and " + MAX_REDSHIFT_SQLS + " statements for a Redshift target.", 400);
         }
         for (JsonNode sql : sqls) {
-            if (!sql.isTextual() || sql.asText().length() > MAX_REDSHIFT_SQL_LENGTH) {
+            if (!sql.isString() || JsonNodes.asText(sql).length() > MAX_REDSHIFT_SQL_LENGTH) {
                 throw new AwsException("ValidationException",
                         "Each entry of TargetParameters.RedshiftDataParameters.Sqls must be a string of at most "
                                 + MAX_REDSHIFT_SQL_LENGTH + " characters.", 400);
@@ -490,11 +491,11 @@ public class PipesService implements TagHandler, ResourceProvider {
             throw new AwsException("ValidationException",
                     "[object has missing required properties ([\"PartitionKey\"])]", 400);
         }
-        if (!partitionKey.isTextual()) {
+        if (!partitionKey.isString()) {
             throw new AwsException("ValidationException", "[instance type (" + jsonTypeName(partitionKey)
                     + ") does not match any allowed primitive type (allowed: [\"string\"])]", 400);
         }
-        String value = partitionKey.asText();
+        String value = JsonNodes.asText(partitionKey);
         int length = value.codePointCount(0, value.length());
         if (length > PipesTargetInvoker.MAX_PARTITION_KEY_LENGTH) {
             throw new AwsException("ValidationException", "[string \"" + value + "\" is too long (length: "
@@ -560,7 +561,7 @@ public class PipesService implements TagHandler, ResourceProvider {
             throw new AwsException("ValidationException",
                     "SourceParameters." + parameterBlock + " is required", 400);
         }
-        String topicName = sourceParameters.path(parameterBlock).path("TopicName").asText(null);
+        String topicName = JsonNodes.asText(sourceParameters.path(parameterBlock).path("TopicName"), null);
         if (topicName == null || topicName.isBlank()) {
             throw new AwsException("ValidationException",
                     "SourceParameters." + parameterBlock + ".TopicName is required", 400);
@@ -603,12 +604,12 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         // canConvertToInt keeps a value wider than an int out of the bounds check: asLong would
         // hand back the low 64 bits of a BigInteger, so 2^64 + 5 would read as 5 and be accepted.
-        if (!factor.canConvertToInt()
-                || factor.intValue() < MIN_PARALLELIZATION_FACTOR
-                || factor.intValue() > MAX_PARALLELIZATION_FACTOR) {
+        if (!JsonNodes.canConvertToInt(factor)
+                || JsonNodes.intValue(factor) < MIN_PARALLELIZATION_FACTOR
+                || JsonNodes.intValue(factor) > MAX_PARALLELIZATION_FACTOR) {
             throw new AwsException("ValidationException",
                     property + " must be between " + MIN_PARALLELIZATION_FACTOR + " and "
-                            + MAX_PARALLELIZATION_FACTOR + " (got " + factor.asText() + ")", 400);
+                            + MAX_PARALLELIZATION_FACTOR + " (got " + JsonNodes.asText(factor) + ")", 400);
         }
     }
 }

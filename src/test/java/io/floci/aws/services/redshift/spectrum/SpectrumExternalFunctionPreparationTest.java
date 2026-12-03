@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,7 +50,7 @@ class SpectrumExternalFunctionPreparationTest {
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory(ACCOUNT)), functions,
                 udfEvaluator, mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
-                new ExternalMetadataWriter(glue, new ObjectMapper()), new ExternalCatalogLocks(), views, mskViews,
+                new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()), new ExternalCatalogLocks(), views, mskViews,
                 (accountId, clusterIdentifier) -> null);
     }
 

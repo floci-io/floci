@@ -1,7 +1,5 @@
 package io.floci.aws.services.ssoadmin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
@@ -29,6 +27,8 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLDecoder;

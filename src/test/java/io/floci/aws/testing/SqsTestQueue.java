@@ -1,10 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -23,7 +24,7 @@ public final class SqsTestQueue {
     /** Longer than any test, so a received message never comes back and fails a later check. */
     private static final int VISIBILITY_TIMEOUT_SECONDS = 300;
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SqsService sqsService;
     private final String account;

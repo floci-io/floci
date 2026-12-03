@@ -1,6 +1,6 @@
 package io.floci.aws.services.iot.rules;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -19,7 +19,7 @@ class RuleSqlEvaluatorTest {
 
     private static final String SHADOW_TOPIC = "$aws/things/sensor-1/shadow/name/building/update/accepted";
 
-    private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(new ObjectMapper(), Clock.systemUTC());
+    private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(JacksonConfig.jsonMapper(), Clock.systemUTC());
 
     @Test
     void selectAllWithoutWhereForwardsTheOriginalBytes() {

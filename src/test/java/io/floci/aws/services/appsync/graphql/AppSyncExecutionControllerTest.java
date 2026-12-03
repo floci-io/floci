@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -83,7 +83,7 @@ class AppSyncExecutionControllerTest {
                 fieldAuthorizationPlanner,
                 sidecarClient,
                 new AppSyncErrorFormatter(),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 authMiddleware,
                 requestContext,
                 new RegionResolver("cn-north-1", "000000000000"),

@@ -23,8 +23,18 @@ This is a metadata-only subset for local SDK integration tests.
 | `CreateDataSource` | Stores data-source metadata |
 | `DescribeDataSource` | Reads data-source metadata |
 | `DeleteDataSource` | Deletes a data source |
+| `ListNamespaces` | Lists the default namespace and every namespace holding users or groups |
 | `RegisterUser` | Registers a QuickSight-native reader, author or administrator |
 | `DescribeUser` | Reads a registered user |
+| `ListUsers` | Lists one namespace's users ordered by user name with scoped pagination |
+| `DeleteUser` | Removes a registered user and its group memberships |
+| `CreateGroup` | Registers a QuickSight-native group inside a namespace |
+| `ListGroups` | Lists one namespace's groups ordered by group name with scoped pagination |
+| `DescribeGroup` | Reads a group |
+| `DeleteGroup` | Deletes a group and its memberships |
+| `CreateGroupMembership` | Adds a registered user to a group |
+| `ListGroupMemberships` | Lists one group's members ordered by user name with scoped pagination |
+| `DeleteGroupMembership` | Removes a user from a group |
 | `CreateIngestion` | Creates a completed metadata-only SPICE ingestion |
 | `ListIngestions` | Lists ingestion records newest first with scoped pagination |
 | `DescribeIngestion` | Reads an ingestion record |
@@ -68,6 +78,13 @@ Console analysis authoring, templates, federated registration, group-based dashb
 sharing, creation-tag IAM conditions, role passing, dataset transforms and scheduling
 are not implemented.
 QuickSight-native users become active immediately; there is no invitation flow.
+Groups and memberships are namespace-scoped metadata: a group keeps the description its
+caller supplied, a membership reports the member's user ARN, and deleting either side of a
+membership removes it. Adding a member twice reports that membership again instead of
+failing, matching the operation's idempotent PUT. Groups carry no permissions: dashboard
+sharing and embedding still resolve only the user principal. Namespaces have no create or delete
+operation; `ListNamespaces` answers with the `default` namespace plus every namespace that
+currently holds a user or a group, so an emptied namespace leaves the list.
 Search requires a registered user in the addressed account and region and enforces
 direct user sharing in addition to IAM policy checks when enforcement is enabled.
 Denied management requests return `AccessDeniedException` with HTTP 401; an embed
@@ -75,11 +92,15 @@ session lifetime outside 15 to 600 minutes returns
 `SessionLifetimeInMinutesInvalidException` with HTTP 400.
 
 Timestamp fields use epoch seconds as defined by the QuickSight REST JSON model and
-are verified by strict AWS SDK clients. `SearchDashboards` and `ListIngestions` validate
-limits of 1 to 100 and scope continuation tokens to account, region and query identity.
+are verified by strict AWS SDK clients. `SearchDashboards`, `ListIngestions`, `ListUsers`,
+`ListGroups`, `ListGroupMemberships` and `ListNamespaces` validate limits of 1 to 100 and scope
+continuation tokens to account, region and query identity.
 
 ## AWS references
 
 - [QuickSight API operations](https://docs.aws.amazon.com/quicksight/latest/APIReference/API_Operations.html)
 - [SearchDashboards](https://docs.aws.amazon.com/quicksight/latest/APIReference/API_SearchDashboards.html)
+- [CreateGroup](https://docs.aws.amazon.com/quicksight/latest/APIReference/API_CreateGroup.html)
+- [ListGroupMemberships](https://docs.aws.amazon.com/quicksight/latest/APIReference/API_ListGroupMemberships.html)
+- [ListNamespaces](https://docs.aws.amazon.com/quicksight/latest/APIReference/API_ListNamespaces.html)
 - [GenerateEmbedUrlForRegisteredUser](https://docs.aws.amazon.com/quicksight/latest/APIReference/API_GenerateEmbedUrlForRegisteredUser.html)

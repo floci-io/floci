@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
@@ -14,6 +12,10 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -38,7 +40,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(IamRoleCfnProvisioner.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DURATION_SNAPSHOT_ATTR = "__FlociRoleDurationSnapshot";
 
     private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
@@ -435,14 +437,14 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Invalid IAM role duration rollback snapshot", e);
         }
-        IamRole role = iamService.updateRole(snapshot.path("name").asText(), null,
-                snapshot.path("duration").asInt(), snapshot.path("id").asText());
+        IamRole role = iamService.updateRole(JsonNodes.asText(snapshot.path("name")), null,
+                JsonNodes.asInt(snapshot.path("duration"), 0), JsonNodes.asText(snapshot.path("id")));
         // Tags are put back from the snapshot the update took, like the duration: the touched keys
         // that the role had get their prior value again, and one the update added is removed.
-        reconcileTags(snapshot.path("name").asText(), CfnRollback.snapshotTagKeys(snapshot),
+        reconcileTags(JsonNodes.asText(snapshot.path("name")), CfnRollback.snapshotTagKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot));
         // Duration rollback must not report success for trust or policy changes it did not undo.
         if (!snapshot.path("otherConfiguration").equals(otherConfiguration(role))) {
@@ -450,7 +452,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         }
         resource.getAttributes().clear();
         snapshot.path("attributes").properties().forEach(attribute ->
-                resource.getAttributes().put(attribute.getKey(), attribute.getValue().asText()));
+                resource.getAttributes().put(attribute.getKey(), JsonNodes.asText(attribute.getValue())));
         return true;
     }
 

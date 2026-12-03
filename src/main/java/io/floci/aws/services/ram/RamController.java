@@ -1,13 +1,9 @@
 package io.floci.aws.services.ram;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -32,8 +28,14 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +51,7 @@ import java.util.Map;
  * produces an XML error a restJson1 client cannot parse.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class RamController {
 
@@ -93,8 +95,8 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response createResourceShare(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);
-        String name = request.path("name").asText();
-        boolean allowExternalPrincipals = request.path("allowExternalPrincipals").asBoolean(false);
+        String name = JsonNodes.asText(request.path("name"));
+        boolean allowExternalPrincipals = JsonNodes.asBoolean(request.path("allowExternalPrincipals"), false);
         ResourceShare share = service.createResourceShare(
                 name,
                 stringList(request.path("principals")),
@@ -114,14 +116,14 @@ public class RamController {
     public Response getResourceShares(String body) {
         JsonNode request = readTree(body);
         String resourceOwner = request.hasNonNull("resourceOwner")
-                ? request.path("resourceOwner").asText() : null;
+                ? JsonNodes.asText(request.path("resourceOwner")) : null;
         PaginatedResult<ResourceShare> page = service.getResourceSharesPage(
                 regionResolver.getAccountId(),
                 resourceOwner,
-                request.hasNonNull("name") ? request.path("name").asText() : null,
+                request.hasNonNull("name") ? JsonNodes.asText(request.path("name")) : null,
                 stringList(request.path("resourceShareArns")),
                 request.hasNonNull("resourceShareStatus")
-                        ? request.path("resourceShareStatus").asText() : null,
+                        ? JsonNodes.asText(request.path("resourceShareStatus")) : null,
                 regionResolver.getRegion(),
                 Pagination.parseMaxResults(request, "maxResults", "InvalidParameterException"),
                 Pagination.parseNextToken(request, "nextToken", "InvalidNextTokenException"));
@@ -159,10 +161,10 @@ public class RamController {
     public Response updateResourceShare(String body) {
         JsonNode request = readTree(body);
         ResourceShare updated = service.updateResourceShare(
-                request.path("resourceShareArn").asText(),
-                request.hasNonNull("name") ? request.path("name").asText() : null,
+                JsonNodes.asText(request.path("resourceShareArn")),
+                request.hasNonNull("name") ? JsonNodes.asText(request.path("name")) : null,
                 request.hasNonNull("allowExternalPrincipals")
-                        ? request.path("allowExternalPrincipals").asBoolean() : null,
+                        ? JsonNodes.asBoolean(request.path("allowExternalPrincipals"), false) : null,
                 regionResolver.getAccountId(), regionResolver.getRegion());
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -175,7 +177,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response associateResourceShare(String body) {
         JsonNode request = readTree(body);
-        String resourceShareArn = request.path("resourceShareArn").asText();
+        String resourceShareArn = JsonNodes.asText(request.path("resourceShareArn"));
         List<String> resourceArns = stringList(request.path("resourceArns"));
         List<String> principals = stringList(request.path("principals"));
         ResourceShare updated = service.associateResourceShare(
@@ -193,7 +195,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response disassociateResourceShare(String body) {
         JsonNode request = readTree(body);
-        String resourceShareArn = request.path("resourceShareArn").asText();
+        String resourceShareArn = JsonNodes.asText(request.path("resourceShareArn"));
         List<String> resourceArns = stringList(request.path("resourceArns"));
         List<String> principals = stringList(request.path("principals"));
         ResourceShare updated = service.disassociateResourceShare(
@@ -214,19 +216,19 @@ public class RamController {
         JsonNode maxResultsNode = request.get("maxResults");
         Integer maxResults = null;
         if (maxResultsNode != null && !maxResultsNode.isNull()) {
-            if (!maxResultsNode.isIntegralNumber() || !maxResultsNode.canConvertToInt()) {
+            if (!maxResultsNode.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResultsNode)) {
                 throw new AwsException("InvalidParameterException", "maxResults must be an integer.", 400);
             }
-            maxResults = maxResultsNode.intValue();
+            maxResults = JsonNodes.intValue(maxResultsNode);
         }
         PaginatedResult<ResourceShareAssociation> page = service.getResourceShareAssociations(
                 regionResolver.getAccountId(), regionResolver.getRegion(),
-                request.path("associationType").asText(),
-                request.hasNonNull("associationStatus") ? request.path("associationStatus").asText() : null,
+                JsonNodes.asText(request.path("associationType")),
+                request.hasNonNull("associationStatus") ? JsonNodes.asText(request.path("associationStatus")) : null,
                 stringList(request.path("resourceShareArns")),
-                request.hasNonNull("resourceArn") ? request.path("resourceArn").asText() : null,
-                request.hasNonNull("principal") ? request.path("principal").asText() : null,
-                maxResults, request.hasNonNull("nextToken") ? request.path("nextToken").asText() : null);
+                request.hasNonNull("resourceArn") ? JsonNodes.asText(request.path("resourceArn")) : null,
+                request.hasNonNull("principal") ? JsonNodes.asText(request.path("principal")) : null,
+                maxResults, request.hasNonNull("nextToken") ? JsonNodes.asText(request.path("nextToken")) : null);
 
         ArrayNode associations = objectMapper.createArrayNode();
         for (ResourceShareAssociation association : page.items()) {
@@ -255,7 +257,7 @@ public class RamController {
     public Response listPrincipals(String body) {
         JsonNode request = readTree(body);
         String resourceOwner = request.hasNonNull("resourceOwner")
-                ? request.path("resourceOwner").asText() : null;
+                ? JsonNodes.asText(request.path("resourceOwner")) : null;
         List<PrincipalAssociation> principals = service.listPrincipals(
                 regionResolver.getAccountId(), resourceOwner, stringList(request.path("resourceShareArns")),
                 regionResolver.getRegion());
@@ -281,7 +283,7 @@ public class RamController {
     public Response listResourceSharePermissions(String body) {
         JsonNode request = readTree(body);
         List<SharePermission> permissions = service.listResourceSharePermissions(
-                request.hasNonNull("resourceShareArn") ? request.path("resourceShareArn").asText() : null,
+                request.hasNonNull("resourceShareArn") ? JsonNodes.asText(request.path("resourceShareArn")) : null,
                 regionResolver.getAccountId(), regionResolver.getRegion());
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -312,8 +314,8 @@ public class RamController {
     public Response tagResource(String body) {
         JsonNode request = readTree(body);
         Map<String, String> tags = new LinkedHashMap<>();
-        request.path("tags").forEach(tag -> tags.put(tag.path("key").asText(), tag.path("value").asText()));
-        service.tagResource(request.path("resourceShareArn").asText(), tags,
+        request.path("tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
+        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tags,
                 regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -323,7 +325,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response untagResource(String body) {
         JsonNode request = readTree(body);
-        service.untagResource(request.path("resourceShareArn").asText(),
+        service.untagResource(JsonNodes.asText(request.path("resourceShareArn")),
                 stringList(request.path("tagKeys")), regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -351,9 +353,9 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response acceptResourceShareInvitation(String body) {
         JsonNode request = readTree(body);
-        String clientToken = request.hasNonNull("clientToken") ? request.path("clientToken").asText() : null;
+        String clientToken = request.hasNonNull("clientToken") ? JsonNodes.asText(request.path("clientToken")) : null;
         ResourceShareInvitation invitation = service.acceptResourceShareInvitation(
-                request.path("resourceShareInvitationArn").asText(), regionResolver.getAccountId(),
+                JsonNodes.asText(request.path("resourceShareInvitationArn")), regionResolver.getAccountId(),
                 regionResolver.getRegion());
         return invitationResponse(invitation, clientToken);
     }
@@ -363,9 +365,9 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response rejectResourceShareInvitation(String body) {
         JsonNode request = readTree(body);
-        String clientToken = request.hasNonNull("clientToken") ? request.path("clientToken").asText() : null;
+        String clientToken = request.hasNonNull("clientToken") ? JsonNodes.asText(request.path("clientToken")) : null;
         ResourceShareInvitation invitation = service.rejectResourceShareInvitation(
-                request.path("resourceShareInvitationArn").asText(), regionResolver.getAccountId(),
+                JsonNodes.asText(request.path("resourceShareInvitationArn")), regionResolver.getAccountId(),
                 regionResolver.getRegion());
         return invitationResponse(invitation, clientToken);
     }
@@ -399,7 +401,7 @@ public class RamController {
     public Response listResources(String body) {
         JsonNode request = readTree(body);
         String resourceOwner = request.hasNonNull("resourceOwner")
-                ? request.path("resourceOwner").asText() : null;
+                ? JsonNodes.asText(request.path("resourceOwner")) : null;
         List<SharedResource> resources = service.listResources(
                 regionResolver.getAccountId(), resourceOwner, stringList(request.path("resourceShareArns")),
                 regionResolver.getRegion());
@@ -481,7 +483,7 @@ public class RamController {
                     // Strict: Jackson's default stops at the first complete value, so
                     // "{} not-json" would parse as an empty object and the request would run.
                     : requestReader.readTree(body);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new AwsException("SerializationException",
                     "The request could not be parsed as valid JSON.", 400);
         }
@@ -489,7 +491,7 @@ public class RamController {
 
     private static List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
-        node.forEach(n -> values.add(n.asText()));
+        node.forEach(n -> values.add(JsonNodes.asText(n)));
         return values;
     }
 }

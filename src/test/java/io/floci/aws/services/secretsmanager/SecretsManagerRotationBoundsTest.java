@@ -1,6 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
@@ -48,7 +48,7 @@ class SecretsManagerRotationBoundsTest {
                 });
 
         SecretsManagerService svc = new SecretsManagerService(new InMemoryStorage<String, Secret>(), 30,
-                new RegionResolver(REGION, "000000000000"), mockLambda, new ObjectMapper());
+                new RegionResolver(REGION, "000000000000"), mockLambda, JacksonConfig.jsonMapper());
 
         int secretCount = 300;
         for (int i = 0; i < secretCount; i++) {

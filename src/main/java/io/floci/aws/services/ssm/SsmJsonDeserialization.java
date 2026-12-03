@@ -1,8 +1,8 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNumberCoercion;
+import tools.jackson.databind.JsonNode;
 
 final class SsmJsonDeserialization {
     private SsmJsonDeserialization() {
@@ -22,7 +22,7 @@ final class SsmJsonDeserialization {
         String token = switch (node.getNodeType()) {
             case STRING -> "STRING_VALUE";
             case NUMBER -> "NUMBER_VALUE";
-            case BOOLEAN -> node.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE";
+            case BOOLEAN -> node.booleanValue(false) ? "TRUE_VALUE" : "FALSE_VALUE";
             default -> node.getNodeType().name();
         };
         String message = switch (node.getNodeType()) {

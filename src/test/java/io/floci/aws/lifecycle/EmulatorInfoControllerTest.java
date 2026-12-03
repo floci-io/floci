@@ -5,7 +5,7 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -127,18 +127,6 @@ class EmulatorInfoControllerTest {
         controller.reset();
 
         verify(batchTeardown).stopManagedContainers();
-        verify(storageFactory).clearAll();
-    }
-
-    @Test
-    @DisplayName("nuke should stop managed containers just like reset")
-    void nuke_alsoStopsManagedContainers() {
-        when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
-        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
-
-        controller.nuke();
-
-        verify(sageMakerTeardown).stopManagedContainers();
         verify(storageFactory).clearAll();
     }
 

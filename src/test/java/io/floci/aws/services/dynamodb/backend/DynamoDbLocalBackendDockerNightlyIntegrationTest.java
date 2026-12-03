@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.CheckpointLifetime;
@@ -23,6 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -209,9 +209,9 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
 
         assertEquals(1, page.records().size());
         JsonNode record = page.records().get(0).awsRecord();
-        assertEquals("INSERT", record.path("eventName").asText());
-        assertEquals("eu-west-1", record.path("awsRegion").asText());
-        assertEquals("streamed", record.path("dynamodb").path("Keys").path("pk").path("S").asText());
+        assertEquals("INSERT", record.path("eventName").asString());
+        assertEquals("eu-west-1", record.path("awsRegion").asString());
+        assertEquals("streamed", record.path("dynamodb").path("Keys").path("pk").path("S").asString());
         assertEquals(CheckpointLifetime.STREAM, streamReader.checkpointLifetime());
     }
 

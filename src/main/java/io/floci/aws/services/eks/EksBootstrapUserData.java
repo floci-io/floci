@@ -1,13 +1,14 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MimeMessages;
 import org.apache.james.mime4j.dom.Entity;
 import org.apache.james.mime4j.dom.Message;
 import org.apache.james.mime4j.dom.Multipart;
 import org.apache.james.mime4j.dom.SingleBody;
-import org.apache.james.mime4j.message.DefaultMessageBuilder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -25,7 +26,7 @@ import java.util.Set;
  */
 public final class EksBootstrapUserData {
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
 
     private static final Set<String> FLAGS_WITH_ARG = Set.of(
             "--b64-cluster-ca", "--apiserver-endpoint", "--kubelet-extra-args",
@@ -76,7 +77,7 @@ public final class EksBootstrapUserData {
 
     private static Optional<String> extractFromNodeadm(String userData) {
         return nodeConfigs(userData).stream()
-                .map(root -> root.path("spec").path("cluster").path("name").asText().strip())
+                .map(root -> JsonNodes.asText(root.path("spec").path("cluster").path("name")).strip())
                 .filter(name -> !name.isEmpty())
                 .findFirst();
     }
@@ -131,7 +132,7 @@ public final class EksBootstrapUserData {
         }
         for (JsonNode root : nodeConfigs(userData)) {
             for (JsonNode entry : root.path("spec").path("kubelet").path("flags")) {
-                String text = entry.asText().strip();
+                String text = JsonNodes.asText(entry).strip();
                 if (text.startsWith(flag + "=")) {
                     values.add(stripQuotes(text.substring(flag.length() + 1)));
                 }
@@ -148,11 +149,11 @@ public final class EksBootstrapUserData {
         List<JsonNode> found = new ArrayList<>();
         if (userData.contains("Content-Type:") || userData.contains("MIME-Version:") || userData.contains("multipart/")) {
             try {
-                Message message = new DefaultMessageBuilder().parseMessage(
+                Message message = MimeMessages.parse(
                         new ByteArrayInputStream(userData.getBytes(StandardCharsets.UTF_8)));
                 collectNodeConfigs(message, found);
             } catch (Exception ignored) {
-                // Malformed MIME structure in user data is treated as non-multipart content.
+                // Malformed MIME, or MIME over the MimeMessages limits, is treated as non-multipart content.
             }
             if (!found.isEmpty()) {
                 return found;
@@ -187,10 +188,10 @@ public final class EksBootstrapUserData {
     private static void parseNodeConfigYaml(String yaml, List<JsonNode> found) {
         try {
             Iterator<JsonNode> it = YAML_MAPPER.readValues(
-                    YAML_MAPPER.getFactory().createParser(yaml), JsonNode.class);
+                    YAML_MAPPER.createParser(yaml), JsonNode.class);
             while (it.hasNext()) {
                 JsonNode root = it.next();
-                if (root != null && "NodeConfig".equals(root.path("kind").asText())) {
+                if (root != null && "NodeConfig".equals(JsonNodes.asText(root.path("kind")))) {
                     found.add(root);
                 }
             }

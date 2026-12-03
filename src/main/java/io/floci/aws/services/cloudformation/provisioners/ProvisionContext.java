@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -221,7 +221,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
             return tags;
         }
         if (resolved.isObject()) {
-            resolved.fields().forEachRemaining(entry -> {
+            resolved.properties().iterator().forEachRemaining(entry -> {
                 String value = engine.resolve(entry.getValue());
                 tags.put(entry.getKey(), value == null ? "" : value);
             });
@@ -258,7 +258,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public String resolveOptionalWritten(JsonNode props, String name) {
         String value = resolveOptional(props, name);
-        return value == null || (value.isBlank() && !props.get(name).isTextual()) ? null : value;
+        return value == null || (value.isBlank() && !props.get(name).isString()) ? null : value;
     }
 
     /**
@@ -306,7 +306,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public Boolean resolveOptionalBoolean(JsonNode props, String name) {
         String value = resolveOptional(props, name);
-        if (value == null || (value.isEmpty() && !props.get(name).isTextual())) {
+        if (value == null || (value.isEmpty() && !props.get(name).isString())) {
             return null;
         }
         String trimmed = value.trim();

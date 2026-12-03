@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -62,7 +62,7 @@ class StepFunctionsServiceExecutionEventsTest {
         publisher = mock(StepFunctionsEventPublisher.class);
         doAnswer(i -> publishedStatuses.add(i.<Execution>getArgument(0).getStatus()))
                 .when(publisher).emitStatusChange(any());
-        StepFunctionsService service = new StepFunctionsService(factory, region, executor, new ObjectMapper(),
+        StepFunctionsService service = new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(),
                 mock(SfnMockLoader.class), publisher);
 
         smStore.put(STANDARD_SM_ARN, stateMachine(STANDARD_SM_ARN, "standard-sm", "STANDARD"));

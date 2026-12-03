@@ -6,6 +6,7 @@ import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.Environment;
+import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
@@ -20,15 +21,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The update methods CloudFormation uses read an entity, change it and write it back. A delete the
- * AppConfig API runs on another thread in between must wait for the write and then remove the
- * entity, not finish first and have the update store it again. Each case parks the update inside
- * its write to the store and must see the delete waiting on the service.
+ * Holds one request inside a store write while another reaches the same resource. A delete that
+ * races an update must remove the entity. Concurrent hosted version creates must keep both payloads.
  */
 class AppConfigServiceUpdateRaceTest {
 
@@ -93,6 +94,42 @@ class AppConfigServiceUpdateRaceTest {
                 () -> service.deleteEnvironment(app.getId(), env.getId()));
 
         assertTrue(service.findEnvironment(env.getId()).isEmpty(), "the entity outlived its delete");
+    }
+
+    @Test
+    void concurrentHostedVersionCreatesKeepBothPayloads() throws Exception {
+        ParkingStore<HostedConfigurationVersion> store = new ParkingStore<>();
+        AppConfigService service = serviceWithStore("appconfig-versions.json", store);
+        String app = service.createApplication(Map.of("Name", "orders")).getId();
+        String profile = service.createConfigurationProfile(app,
+                Map.of("Name", "settings", "LocationUri", "hosted")).getId();
+        String contentType = "application/octet-stream";
+        byte[] firstContent = {1};
+        byte[] secondContent = {2};
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            store.parkNextWrite();
+            Future<HostedConfigurationVersion> first = pool.submit(() ->
+                    service.createHostedConfigurationVersion(app, profile, firstContent, contentType, null));
+            Future<HostedConfigurationVersion> second;
+            try {
+                assertTrue(store.awaitParked(), "the first create must reach the store");
+                AtomicReference<Thread> secondThread = new AtomicReference<>();
+                second = pool.submit(() -> {
+                    secondThread.set(Thread.currentThread());
+                    return service.createHostedConfigurationVersion(app, profile, secondContent, contentType, null);
+                });
+                awaitBlockedOrDone(secondThread, second);
+            } finally {
+                store.release();
+            }
+
+            int firstVersion = first.get(2, TimeUnit.SECONDS).getVersionNumber();
+            int secondVersion = second.get(2, TimeUnit.SECONDS).getVersionNumber();
+            assertNotEquals(firstVersion, secondVersion, "each successful create needs its own version number");
+            assertArrayEquals(firstContent, service.getHostedConfigurationVersion(app, profile, firstVersion).getContent());
+            assertArrayEquals(secondContent, service.getHostedConfigurationVersion(app, profile, secondVersion).getContent());
+        }
     }
 
     /**

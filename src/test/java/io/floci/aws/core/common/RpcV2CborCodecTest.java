@@ -1,10 +1,9 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 
@@ -15,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RpcV2CborCodecTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final String MODEL = """
             {
               "aliases":{"TestService":"test","TestAlias":"test"},
@@ -60,7 +59,7 @@ class RpcV2CborCodecTest {
         assertArrayEquals(new byte[]{1, 2, 3}, wire.at("/Nested/Items/0").binaryValue());
         assertArrayEquals(new byte[]{4, 5}, wire.at("/Nested/Items/1").binaryValue());
         assertArrayEquals(new byte[]{6, 7}, wire.at("/Nested/Lookup/Data").binaryValue());
-        assertTrue(wire.at("/UserStrings/Data").isTextual());
+        assertTrue(wire.at("/UserStrings/Data").isString());
         assertEquals(snapshot, original, "Encoding must not rewrite the JSON handler's payload");
         JsonNode wireSnapshot = wire.deepCopy();
         assertEquals(original, codec.decodeRequest("TestAlias", "RoundTrip", wire));
@@ -85,7 +84,7 @@ class RpcV2CborCodecTest {
             assertEquals(0, new BigDecimal("1700000000.125").compareTo(wire.path(member).decimalValue()));
         }
         assertEquals(-1, tagOf(encoded, "Timestamp"), "A user map key must not imply a timestamp shape");
-        assertTrue(wire.at("/UserStrings/Data").isTextual());
+        assertTrue(wire.at("/UserStrings/Data").isString());
         assertEquals(snapshot, response);
     }
 
@@ -100,8 +99,8 @@ class RpcV2CborCodecTest {
 
         JsonNode decoded = codec.decodeRequest("TestService", "RoundTrip", request);
 
-        assertEquals("2023-11-14T22:13:20.125Z", decoded.path("IsoCreated").asText());
-        assertEquals("2023-11-14T22:13:20.125Z", decoded.path("DefaultIso").asText());
+        assertEquals("2023-11-14T22:13:20.125Z", decoded.path("IsoCreated").asString());
+        assertEquals("2023-11-14T22:13:20.125Z", decoded.path("DefaultIso").asString());
         assertEquals(1700000000.125, decoded.path("CreatedDate").asDouble());
         assertEquals(1700000000.125, decoded.path("EpochOverride").asDouble());
         assertEquals(snapshot, request);

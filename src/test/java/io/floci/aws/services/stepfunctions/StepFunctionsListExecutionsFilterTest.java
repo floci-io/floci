@@ -1,15 +1,16 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.List;
@@ -25,7 +26,7 @@ import static org.mockito.Mockito.when;
 class StepFunctionsListExecutionsFilterTest {
 
     private static final String ARN = "arn:aws:states:us-east-2:000000000000:stateMachine:filter";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private StepFunctionsService service;
     private StepFunctionsJsonHandler handler;
 
@@ -57,8 +58,8 @@ class StepFunctionsListExecutionsFilterTest {
     void onlyMatchingCurrentStatusesAreReturned(String status) {
         JsonNode executions = list(request().put("statusFilter", status));
         assertEquals(1, executions.size());
-        assertEquals(status, executions.get(0).path("status").asText());
-        assertEquals(ARN + ":" + status, executions.get(0).path("executionArn").asText());
+        assertEquals(status, executions.get(0).path("status").asString());
+        assertEquals(ARN + ":" + status, executions.get(0).path("executionArn").asString());
     }
 
     @Test
@@ -82,7 +83,7 @@ class StepFunctionsListExecutionsFilterTest {
                         new StepFunctionsService.ExecutionSnapshot(execution, "RUNNING")), null));
         JsonNode executions = list(request().put("statusFilter", "RUNNING"));
         assertEquals(1, executions.size());
-        assertEquals("RUNNING", executions.get(0).path("status").asText());
+        assertEquals("RUNNING", executions.get(0).path("status").asString());
     }
 
     @ParameterizedTest

@@ -1,9 +1,8 @@
 package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.Image;
@@ -11,6 +10,8 @@ import io.floci.aws.services.eks.EksClusterManager;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,7 +28,7 @@ import java.util.Optional;
 public class Ec2ImageCatalog {
 
     private static final String CATALOG_RESOURCE_NAME = "ec2/image-catalog.yaml";
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
     private static final String K8S_VERSION_PLACEHOLDER = "{k8s-version}";
     private static final String EKS_AL2_MAX_K8S_VERSION = "1.32";
 
@@ -121,7 +122,7 @@ public class Ec2ImageCatalog {
     private static Catalog readFile(Path path) {
         try (InputStream input = Files.newInputStream(path)) {
             return YAML_MAPPER.readValue(input, Catalog.class);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Failed to load EC2 image catalog file: " + path, e);
         }
     }
@@ -133,7 +134,7 @@ public class Ec2ImageCatalog {
                 throw new IllegalStateException("Missing EC2 image catalog resource: " + resourceName);
             }
             return YAML_MAPPER.readValue(input, type);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Failed to load EC2 image catalog resource: " + resourceName, e);
         }
     }

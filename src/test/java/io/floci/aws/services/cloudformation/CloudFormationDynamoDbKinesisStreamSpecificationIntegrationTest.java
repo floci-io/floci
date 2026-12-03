@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.KinesisStreamingForwarder;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -10,6 +9,8 @@ import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Base64;
@@ -61,7 +62,7 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
     private static final String FORWARDED =
             ",\n\"KinesisStreamSpecification\": {\"StreamArn\": {\"Fn::GetAtt\": [\"Events\", \"Arn\"]}}";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     KinesisStreamingForwarder forwarder;
@@ -93,8 +94,8 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
         List<String> records = kinesisRecords(stream);
         assertFalse(records.isEmpty(), "Expected the PutItem to reach " + stream);
         JsonNode payload = mapper.readTree(Base64.getDecoder().decode(records.get(0)));
-        assertEquals("INSERT", payload.path("eventName").asText());
-        assertEquals(table, payload.path("tableName").asText());
+        assertEquals("INSERT", payload.path("eventName").asString());
+        assertEquals(table, payload.path("tableName").asString());
 
         deleteStack(stack);
     }
@@ -172,9 +173,9 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
         assertEquals(2, records.size(), "Both writes reach " + stream);
         JsonNode before = mapper.readTree(Base64.getDecoder().decode(records.get(0))).path("dynamodb");
         JsonNode after = mapper.readTree(Base64.getDecoder().decode(records.get(1))).path("dynamodb");
-        assertEquals("before", before.path("Keys").path("pk").path("S").asText());
+        assertEquals("before", before.path("Keys").path("pk").path("S").asString());
         assertEquals(13, Long.toString(before.path("ApproximateCreationDateTime").asLong()).length());
-        assertEquals("after", after.path("Keys").path("pk").path("S").asText());
+        assertEquals("after", after.path("Keys").path("pk").path("S").asString());
         assertEquals(16, Long.toString(after.path("ApproximateCreationDateTime").asLong()).length());
 
         deleteStack(stack);

@@ -1,10 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.StringNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class NestedExecutionInputTest {
 
-    private static final ObjectMapper OM = new ObjectMapper();
+    private static final ObjectMapper OM = JacksonConfig.jsonMapper();
 
     private static String j(String singleQuoted) {
         return singleQuoted.replace('\'', '"');
@@ -46,7 +47,7 @@ class NestedExecutionInputTest {
                 "wrapped: not top-level JsonToString");
         assertFalse(NestedExecutionInput.isJsonToStringInput(node(j("{'Input':{'a':1}}"))), "literal Input, no Input.$");
         assertFalse(NestedExecutionInput.isJsonToStringInput(null));
-        assertFalse(NestedExecutionInput.isJsonToStringInput(TextNode.valueOf("x")), "non-object");
+        assertFalse(NestedExecutionInput.isJsonToStringInput(StringNode.valueOf("x")), "non-object");
     }
 
     // ── childInput encoding matrix (assert the CHILD's parsed $ type) ──
@@ -59,24 +60,24 @@ class NestedExecutionInputTest {
         assertEquals(1, row12.get("a").asInt());
 
         // Row 3: States.JsonToString(object) -> the JSON text is used verbatim => child $ is an OBJECT (the fix)
-        JsonNode row3 = parse(NestedExecutionInput.childInput(TextNode.valueOf(j("{'a':1}")), true, OM));
+        JsonNode row3 = parse(NestedExecutionInput.childInput(StringNode.valueOf(j("{'a':1}")), true, OM));
         assertTrue(row3.isObject(), "JsonToString(object) must yield an object in the child");
         assertEquals(1, row3.get("a").asInt());
 
         // Row 4: plain string "hello" (not JsonToString) => child $ is the string "hello"
-        JsonNode row4 = parse(NestedExecutionInput.childInput(TextNode.valueOf("hello"), false, OM));
-        assertTrue(row4.isTextual());
-        assertEquals("hello", row4.asText());
+        JsonNode row4 = parse(NestedExecutionInput.childInput(StringNode.valueOf("hello"), false, OM));
+        assertTrue(row4.isString());
+        assertEquals("hello", row4.asString());
 
         // Row 5: string that LOOKS like JSON but is NOT from JsonToString => stays a string (distinct from row 3)
-        JsonNode row5 = parse(NestedExecutionInput.childInput(TextNode.valueOf(j("{'a':1}")), false, OM));
-        assertTrue(row5.isTextual(), "a JSON-looking string without JsonToString provenance must stay a string");
-        assertEquals(j("{'a':1}"), row5.asText());
+        JsonNode row5 = parse(NestedExecutionInput.childInput(StringNode.valueOf(j("{'a':1}")), false, OM));
+        assertTrue(row5.isString(), "a JSON-looking string without JsonToString provenance must stay a string");
+        assertEquals(j("{'a':1}"), row5.asString());
 
         // Row 6: States.JsonToString(string) -> JSON text of a string is a quoted string => child $ is that string
-        JsonNode row6 = parse(NestedExecutionInput.childInput(TextNode.valueOf(j("'hi'")), true, OM));
-        assertTrue(row6.isTextual());
-        assertEquals("hi", row6.asText());
+        JsonNode row6 = parse(NestedExecutionInput.childInput(StringNode.valueOf(j("'hi'")), true, OM));
+        assertTrue(row6.isString());
+        assertEquals("hi", row6.asString());
 
         // Row 7: missing Input => "{}"
         assertEquals("{}", NestedExecutionInput.childInput(MissingNode.getInstance(), true, OM));
@@ -87,9 +88,9 @@ class NestedExecutionInputTest {
     void childInput_provenanceTrueButNonJsonValueIsQuotedNotVerbatim() throws Exception {
         // Collision-template edge: provenance says JsonToString but the winning value isn't JSON text.
         // It must be quoted (a valid JSON string), never emitted verbatim (which parseInput would drop to {}).
-        JsonNode child = parse(NestedExecutionInput.childInput(TextNode.valueOf("hello"), true, OM));
-        assertTrue(child.isTextual());
-        assertEquals("hello", child.asText());
+        JsonNode child = parse(NestedExecutionInput.childInput(StringNode.valueOf("hello"), true, OM));
+        assertTrue(child.isString());
+        assertEquals("hello", child.asString());
     }
 
     private JsonNode node(String json) {

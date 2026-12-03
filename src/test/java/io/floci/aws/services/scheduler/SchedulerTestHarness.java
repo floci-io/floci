@@ -1,13 +1,14 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
 import io.restassured.response.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -35,7 +36,7 @@ final class SchedulerTestHarness {
     static final String ROLE_ARN = "arn:aws:iam::000000000000:role/scheduler-role";
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter SCHEDULE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC);
 

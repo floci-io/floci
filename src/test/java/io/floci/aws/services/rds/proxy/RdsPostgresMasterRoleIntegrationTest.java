@@ -59,6 +59,9 @@ class RdsPostgresMasterRoleIntegrationTest {
 
                 sql.execute("CREATE ROLE cdc LOGIN");
                 sql.execute("GRANT rds_replication TO cdc");
+                sql.execute("CREATE ROLE dba LOGIN");
+                sql.execute("GRANT rds_superuser TO dba");
+                assertEquals("true", row(sql, "SELECT pg_has_role('dba', 'rds_superuser', 'member')::text"));
                 sql.execute("CREATE ROLE app_user LOGIN");
                 sql.execute("GRANT rds_iam TO app_user");
             }

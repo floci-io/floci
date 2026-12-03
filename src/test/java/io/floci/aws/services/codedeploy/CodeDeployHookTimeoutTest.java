@@ -1,7 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsService;
@@ -83,7 +83,7 @@ class CodeDeployHookTimeoutTest {
     private CodeDeployService serverService(SsmCommandService ssm, String region) {
         CodeDeployService service = new CodeDeployService(
                 mock(LambdaService.class), mock(EcsService.class), mock(ElbV2Service.class),
-                ssm, mock(Ec2Service.class), new ObjectMapper(),
+                ssm, mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(region, "000000000000"), null);
         service.createApplication(region, "app", "Server", null);
         service.createDeploymentGroup(region, "app", "group", null, "role", null, null);

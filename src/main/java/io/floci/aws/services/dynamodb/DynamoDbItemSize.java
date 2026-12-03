@@ -1,9 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -192,7 +193,7 @@ final class DynamoDbItemSize {
     static int calculateItemSize(JsonNode item) {
         if (item == null || !item.isObject()) return 0;
         int total = 0;
-        Iterator<Map.Entry<String, JsonNode>> fields = item.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = item.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             total += utf8Length(entry.getKey());
@@ -203,28 +204,28 @@ final class DynamoDbItemSize {
 
     static int attributeValueSize(JsonNode attr) {
         if (attr == null) return 0;
-        if (attr.has("S")) return utf8Length(attr.get("S").asText());
+        if (attr.has("S")) return utf8Length(JsonNodes.asText(attr.get("S")));
         if (attr.has("N")) {
-            return numberSize(attr.get("N").asText());
+            return numberSize(JsonNodes.asText(attr.get("N")));
         }
-        if (attr.has("B")) return binarySize(attr.get("B").asText());
+        if (attr.has("B")) return binarySize(JsonNodes.asText(attr.get("B")));
         if (attr.has("BOOL")) return 1;
         if (attr.has("NULL")) return 1;
         if (attr.has("SS")) {
             int size = 0;
-            for (JsonNode e : attr.get("SS")) size += utf8Length(e.asText());
+            for (JsonNode e : attr.get("SS")) size += utf8Length(JsonNodes.asText(e));
             return size;
         }
         if (attr.has("NS")) {
             int size = 0;
             for (JsonNode e : attr.get("NS")) {
-                size += numberSize(e.asText());
+                size += numberSize(JsonNodes.asText(e));
             }
             return size;
         }
         if (attr.has("BS")) {
             int size = 0;
-            for (JsonNode e : attr.get("BS")) size += binarySize(e.asText());
+            for (JsonNode e : attr.get("BS")) size += binarySize(JsonNodes.asText(e));
             return size;
         }
         if (attr.has("L")) {
@@ -234,7 +235,7 @@ final class DynamoDbItemSize {
         }
         if (attr.has("M")) {
             int size = CONTAINER_COST;
-            Iterator<Map.Entry<String, JsonNode>> fields = attr.get("M").fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = attr.get("M").properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 size += utf8Length(entry.getKey()) + 1 + attributeValueSize(entry.getValue());

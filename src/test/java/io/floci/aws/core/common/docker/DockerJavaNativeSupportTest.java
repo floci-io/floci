@@ -23,4 +23,11 @@ class DockerJavaNativeSupportTest {
             assertTrue(registered.contains(type.getName()), type.getName());
         }
     }
+
+    @Test
+    void gatewayPriorityNetworkIsRegisteredForNativeReflection() {
+        RegisterForReflection registration = DockerJavaNativeSupport.class.getAnnotation(RegisterForReflection.class);
+        assertTrue(Arrays.asList(registration.classNames())
+                .contains("io.floci.aws.services.ec2.net.VpcNetworkManager$GatewayPriorityNetwork"));
+    }
 }

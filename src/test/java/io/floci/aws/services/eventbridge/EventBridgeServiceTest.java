@@ -1,9 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -33,6 +31,9 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -56,7 +57,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeServiceTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String DEFAULT_BUS = "arn:aws:events:us-east-1:000000000000:event-bus/default";
 
     private EventBridgeService service;
@@ -88,7 +89,7 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 null,
                 dispatcherMock,
                 replayDispatcherMock,
@@ -1349,11 +1350,11 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> eventJson = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(eq(rule.getArn()), eq(target), eventJson.capture(), eq(REGION), any());
         JsonNode event = OBJECT_MAPPER.readTree(eventJson.getValue());
-        assertEquals("aws.emr", event.path("source").asText());
-        assertEquals("EMR Cluster State Change", event.path("detail-type").asText());
-        assertEquals(REGION, event.path("region").asText());
+        assertEquals("aws.emr", event.path("source").asString());
+        assertEquals("EMR Cluster State Change", event.path("detail-type").asString());
+        assertEquals(REGION, event.path("region").asString());
         assertEquals(0, event.path("resources").size());
-        assertEquals("WAITING", event.path("detail").path("state").asText());
+        assertEquals("WAITING", event.path("detail").path("state").asString());
     }
 
     @Test
@@ -1627,7 +1628,7 @@ class EventBridgeServiceTest {
         JsonNode envelope = OBJECT_MAPPER.readTree(payloadCaptor.getValue());
         assertFalse(envelope.has("event-bus-name"));
         Set<String> fieldNames = new HashSet<>();
-        envelope.fieldNames().forEachRemaining(fieldNames::add);
+        envelope.propertyNames().iterator().forEachRemaining(fieldNames::add);
         assertEquals(Set.of("version", "id", "source", "detail-type", "account", "time", "region", "resources", "detail"),
                 fieldNames);
     }
@@ -1764,6 +1765,16 @@ class EventBridgeServiceTest {
         }
     }
 
+    private static Map<String, Object> executionStatusChange(String executionArn) {
+        try {
+            String detail = OBJECT_MAPPER.writeValueAsString(Map.of("executionArn", executionArn, "status", "SUCCEEDED"));
+            return Map.of("Source", "aws.states", "DetailType", "Step Functions Execution Status Change",
+                    "Detail", detail);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static String wildcardOnKey(String wildcardJson) {
         return "{\"detail\":{\"object\":{\"key\":[{\"wildcard\":\"" + wildcardJson + "\"}]}}}";
     }
@@ -1802,6 +1813,88 @@ class EventBridgeServiceTest {
     void matchesPatternByAnythingButPrefix_noMatch() {
         Map<String, Object> event = Map.of("Source", "aws.events", "DetailType", "Order");
         assertFalse(service.matchesPattern(event, "{\"source\":[{\"anything-but\":{\"prefix\":\"aws.\"}}]}"));
+    }
+
+    @Test
+    void matchesPatternByAnythingButPrefixList_excludesEveryListedPrefix() {
+        String pattern = "{\"source\":[{\"anything-but\":{\"prefix\":[\"aws.\",\"fds.\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "com.example.app", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "aws.events", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "fds.wm", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButSuffix_excludesTheSuffix() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"suffix\":\".txt\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.json"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.txt"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButSuffixList_excludesEveryListedSuffix() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"suffix\":[\".txt\",\".rtf\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.json"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.txt"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "order.rtf"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButEqualsIgnoreCase_excludesAnyCasing() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"equals-ignore-case\":\"initializing\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "running"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "INITIALIZING"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "initializing"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButEqualsIgnoreCaseList_excludesEveryListedValue() {
+        String pattern = "{\"detail-type\":[{\"anything-but\":{\"equals-ignore-case\":[\"initializing\",\"stopped\"]}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "running"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "Initializing"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "STOPPED"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_excludesTheKeysItsStarsCover() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":\"*/lib/*\"}}]}}}";
+        assertTrue(service.matchesPattern(objectCreated("app/src/main.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/lib/util.js"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_matchesAnExecutionArnWithoutASlash() {
+        // Step Functions publishes Distributed Map child executions as ...:execution:<machine>/<runLabel>:<id>.
+        // Rules exclude them with this pattern, so a top-level execution must still match.
+        String pattern = "{\"detail\":{\"executionArn\":[{\"anything-but\":{\"wildcard\":\"*:execution:*/*\"}}]}}";
+        assertTrue(service.matchesPattern(executionStatusChange(
+                "arn:aws:states:us-east-1:000000000000:execution:main-probe:abc"), pattern));
+        assertFalse(service.matchesPattern(executionStatusChange(
+                "arn:aws:states:us-east-1:000000000000:execution:main-probe/mapRun1:abc"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcardList_excludesEveryListedWildcard() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":[\"*/lib/*\",\"*/bin/*\"]}}]}}}";
+        assertTrue(service.matchesPattern(objectCreated("app/src/main.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/lib/util.js"), pattern));
+        assertFalse(service.matchesPattern(objectCreated("app/bin/run.sh"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButWildcard_honoursEscapedStars() {
+        String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":{\"wildcard\":\"dir/\\\\*.png\"}}]}}}";
+        assertFalse(service.matchesPattern(objectCreated("dir/*.png"), pattern));
+        assertTrue(service.matchesPattern(objectCreated("dir/a.png"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAnythingButObjectForms_requireAStringField() {
+        Map<String, Object> noKey = Map.of("Source", "aws.s3", "DetailType", "Object Created", "Detail", "{}");
+        for (String form : List.of(
+                "{\"prefix\":\"a\"}", "{\"suffix\":\"a\"}", "{\"equals-ignore-case\":\"a\"}", "{\"wildcard\":\"*a*\"}")) {
+            String pattern = "{\"detail\":{\"object\":{\"key\":[{\"anything-but\":" + form + "}]}}}";
+            assertFalse(service.matchesPattern(noKey, pattern), form + " must not match a missing field");
+        }
     }
 
     @Test
@@ -2048,9 +2141,9 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("eu-west-1"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("eu-west-1", envelope.path("region").asText(),
+        assertEquals("eu-west-1", envelope.path("region").asString(),
                 "envelope.region should reflect the PutEvents call's region, not the resolver default");
-        assertEquals("000000000000", envelope.path("account").asText());
+        assertEquals("000000000000", envelope.path("account").asString());
     }
 
     @Test
@@ -2076,9 +2169,9 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("us-west-2"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("ap-northeast-1", envelope.path("region").asText(),
+        assertEquals("ap-northeast-1", envelope.path("region").asString(),
                 "entry.Region should win over the PutEvents call region");
-        assertEquals("111111111111", envelope.path("account").asText(),
+        assertEquals("111111111111", envelope.path("account").asString(),
                 "entry.Account should win over the resolver default");
     }
 
@@ -2103,7 +2196,7 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq("eu-west-1"), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals("eu-west-1", envelope.path("region").asText(),
+        assertEquals("eu-west-1", envelope.path("region").asString(),
                 "envelope and pattern matching must agree on the entry's effective region");
     }
 
@@ -2146,8 +2239,8 @@ class EventBridgeServiceTest {
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
         verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
         JsonNode envelope = OBJECT_MAPPER.readTree(json.getValue());
-        assertEquals(REGION, envelope.path("region").asText());
-        assertEquals("000000000000", envelope.path("account").asText());
+        assertEquals(REGION, envelope.path("region").asString());
+        assertEquals("000000000000", envelope.path("account").asString());
     }
 
     @Test
@@ -2542,7 +2635,7 @@ class EventBridgeServiceTest {
 
         assertEquals(Map.of("Source", "aws.ssm", "DetailType", "Parameter Store Change",
                 "Detail", "{\"operation\":\"Create\"}",
-                "Resources", new ObjectMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
+                "Resources", JacksonConfig.jsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
                 entry);
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", null).get("Resources")).size());
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", " ").get("Resources")).size());

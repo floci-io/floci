@@ -1,10 +1,9 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -13,7 +12,6 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.Router;
@@ -27,6 +25,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 /**
  * Vert.x-based WebSocket handler for API Gateway v2 WebSocket APIs.
@@ -314,7 +315,7 @@ public class WebSocketHandler {
         final Integration finalIntegration = integration;
         final Map<String, String> finalStageVariables = stageVariables;
         vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, eventJson,
+            return integrationInvoker.invoke(region, finalIntegration, "$connect", eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
@@ -589,7 +590,7 @@ public class WebSocketHandler {
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
         vertx.executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, eventJson,
+            return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
             // Route response handling (Requirements 5.1–5.3)
@@ -597,7 +598,7 @@ public class WebSocketHandler {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
-                        String responseBody = responseJson.get("body").asText();
+                        String responseBody = JsonNodes.asText(responseJson.get("body"));
                         safeWriteTextMessage(ws, responseBody, finalConnectionId);
                     } else {
                         // If no "body" field, send the entire body as-is
@@ -687,7 +688,7 @@ public class WebSocketHandler {
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
             vertx.executeBlocking(() -> {
-                integrationInvoker.invoke(region, finalIntegration, eventJson,
+                integrationInvoker.invoke(region, finalIntegration, "$disconnect", eventJson,
                         finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
                 return null;
             }).onComplete(ar -> {
@@ -803,6 +804,19 @@ public class WebSocketHandler {
                 return List.of(authorizationHeader);
             }
             return Collections.emptyList();
+        }
+
+        /** Jakarta REST 4: whether any value of {@code name}, split on {@code valueSeparatorRegex} and trimmed, matches. */
+        @Override
+        public boolean containsHeaderString(String name, String valueSeparatorRegex, Predicate<String> valuePredicate) {
+            for (String value : getRequestHeader(name)) {
+                for (String part : value.split(valueSeparatorRegex)) {
+                    if (valuePredicate.test(part.trim())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         @Override

@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,6 +15,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Dispatcher for AWS services that share the REST {@code /tags/{resourceArn}} path
@@ -36,7 +36,7 @@ import jakarta.ws.rs.core.UriInfo;
  * {@code /v1/tags/{resourceArn}} instead.
  */
 @Path("/tags")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SharedTagsController extends AbstractTagsController {
 
     @Inject

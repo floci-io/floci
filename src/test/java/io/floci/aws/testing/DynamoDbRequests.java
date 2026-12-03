@@ -1,8 +1,9 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.ValidatableResponse;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 
@@ -13,7 +14,9 @@ public final class DynamoDbRequests {
 
     public static final String CONTENT_TYPE = "application/x-amz-json-1.0";
     // JsonPath reads numbers as float, which drops whole seconds at epoch magnitude.
-    private static final ObjectMapper EXACT = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private static final ObjectMapper EXACT = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     private DynamoDbRequests() {}
 

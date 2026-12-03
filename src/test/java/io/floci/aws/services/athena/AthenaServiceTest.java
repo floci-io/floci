@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -325,7 +326,8 @@ class AthenaServiceTest {
     /**
      * Athena (engine v3) renders a timestamp column as {@code 2026-03-14 09:30:00.000}; DuckDB writes
      * {@code 2026-03-14 09:30:00}. Every timestamp variant is padded to milliseconds, a longer
-     * fraction is kept, and other types, a timestamp with a time zone among them, are left alone.
+     * fraction is kept, and a timestamp with a time zone is padded the same way and names its zone,
+     * {@code UTC}, where DuckDB writes {@code +00}. Other types are left alone.
      */
     @Test
     void getQueryResultsRendersTimestampsWithAtLeastMilliseconds() throws Exception {
@@ -345,11 +347,28 @@ class AthenaServiceTest {
         assertEquals(List.of(
                 List.of("ts", "ts_ms", "ts_us", "ts_tz", "s"),
                 List.of("2026-03-14 09:30:00.000", "2026-11-12 20:22:54.300", "2026-11-12 20:22:54.385678",
-                        "2026-03-14 09:30:00+00", "2026-03-14 09:30:00"),
+                        "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
                 List.of("", "infinity", "", "", "")),
                 results.getRows().stream()
                         .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
                         .toList());
+    }
+
+    @Test
+    void aTimestampWithTimeZoneIsRenderedWithMillisecondsAndItsZone() {
+        assertEquals("2026-12-02 08:22:50.000 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50+00"));
+        assertEquals("2026-12-02 08:22:50.900 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.9+00"));
+        assertEquals("2026-12-02 08:22:50.946123 UTC",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.946123+00"));
+    }
+
+    @Test
+    void aTimestampWithTimeZoneThatIsNotAUtcTimeKeepsDuckDbsForm() {
+        assertEquals("2026-12-02 17:22:50+09", AthenaService.athenaTimestampWithTimeZone("2026-12-02 17:22:50+09"));
+        assertEquals("2026-12-02 13:52:50+05:30", AthenaService.athenaTimestampWithTimeZone("2026-12-02 13:52:50+05:30"));
+        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity"));
+        assertEquals("", AthenaService.athenaTimestampWithTimeZone(""));
+        assertNull(AthenaService.athenaTimestampWithTimeZone(null));
     }
 
     @Test

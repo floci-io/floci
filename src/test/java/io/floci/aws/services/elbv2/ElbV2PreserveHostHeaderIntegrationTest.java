@@ -241,7 +241,7 @@ class ElbV2PreserveHostHeaderIntegrationTest {
                     .toCompletionStage()
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
-            assertEquals(dnsName, request.getHost());
+            assertEquals(dnsName, request.authority().host());
             CompletableFuture<Buffer> bodyFuture = new CompletableFuture<>();
             CompletableFuture<HttpClientResponse> responseFuture = request.response()
                     .onSuccess(response -> response.bodyHandler(bodyFuture::complete))

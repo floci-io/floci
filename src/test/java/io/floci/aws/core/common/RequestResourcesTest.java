@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
@@ -9,9 +7,10 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +29,7 @@ import static org.mockito.Mockito.when;
 /** How {@link RequestResources} builds the ARNs of the resources a request names. */
 class RequestResourcesTest {
 
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final String MACHINE = "arn:aws:states:us-east-1:000000000000:stateMachine:orders";
     private static final RegionResolver US_EAST_1 = new RegionResolver("us-east-1", "000000000000");
 
@@ -222,7 +221,7 @@ class RequestResourcesTest {
                     "arn:aws-us-gov:ec2:us-gov-west-1:111111111111:network-interface/eni-11111111",
                     "arn:aws-us-gov:ec2:us-gov-west-1:111111111111:vpc-endpoint/vpce-22222222");
             assertEquals(expected, RequestResources.ofBody(operation,
-                    new ObjectMapper().readTree("{\"Resources\":[\"eni-11111111\",\"vpce-22222222\"]}"),
+                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"eni-11111111\",\"vpce-22222222\"]}"),
                     "aws-us-gov", "us-gov-west-1", "111111111111", null));
             assertEquals(expected, RequestResources.of(operation,
                     form("ResourceId.1=eni-11111111&ResourceId.2=vpce-22222222"),
@@ -239,7 +238,7 @@ class RequestResourcesTest {
                 "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-22222222");
         assertEquals(expected, of("ec2:DeleteVpcEndpoints", form("VpcEndpointId.1=vpce-11111111"
                 + "&VpcEndpointId.2=vpce-22222222&VpcEndpointId.3=vpce-11111111&ResourceId.1=vpce-33333333")));
-        assertEquals(expected, RequestResources.ofBody("ec2:DeleteVpcEndpoints", new ObjectMapper().readTree(
+        assertEquals(expected, RequestResources.ofBody("ec2:DeleteVpcEndpoints", JacksonConfig.jsonMapper().readTree(
                 "{\"VpcEndpointIds\":[\"vpce-11111111\",\"vpce-22222222\",\"vpce-11111111\"]}"),
                 "aws", "us-east-1", "000000000000", null));
     }
@@ -253,16 +252,16 @@ class RequestResourcesTest {
             assertEquals(List.of(instance, "*", instance), of(operation,
                     json("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}")));
             assertEquals(List.of(instance, "*", instance), RequestResources.ofBody(operation,
-                    new ObjectMapper().readTree("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}"),
+                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}"),
                     "aws", "us-east-1", "000000000000", null));
             assertEquals(List.of(), of(operation, json("{\"Resources\":\"i-one\"}")));
         }
         assertFalse(RequestResources.hasIndividualTargets("ec2:DescribeInstances"));
         assertEquals(List.of(instance), RequestResources.ofBody("ec2:TerminateInstances",
-                new ObjectMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
+                JacksonConfig.jsonMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
                 "000000000000", null));
         assertEquals(List.of(), RequestResources.ofBody("ec2:DescribeInstances",
-                new ObjectMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
+                JacksonConfig.jsonMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
                 "000000000000", null));
     }
 
@@ -270,7 +269,7 @@ class RequestResourcesTest {
     void anAssociationOnASharedDocumentGivenByItsArnIsCheckedOnThatArn() throws Exception {
         String shared = "arn:aws:ssm:us-east-1:100000008230:document/shared";
         List<String> arns = RequestResources.ofBody("ssm:CreateAssociation",
-                new ObjectMapper().readTree("{\"Name\":\"" + shared + "\"}"), "aws", "us-east-1", "000000000000",
+                JacksonConfig.jsonMapper().readTree("{\"Name\":\"" + shared + "\"}"), "aws", "us-east-1", "000000000000",
                 null);
         assertTrue(arns.contains(shared), arns.toString());
         assertFalse(arns.stream().anyMatch(arn -> arn.contains("document/arn:")), arns.toString());
@@ -1761,9 +1760,9 @@ class RequestResourcesTest {
     private static ContainerRequestContext v2(String body) {
         try {
             return RequestResourceMembersTest.servedBy(request("application/cbor",
-                    CBOR.writeValueAsBytes(new ObjectMapper().readTree(body))), "eventsv2");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+                    CBOR.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body))), "eventsv2");
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 

@@ -1,7 +1,8 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -13,7 +14,7 @@ import static org.mockito.Mockito.when;
 /** How {@link EcrJsonHandler} reads the requests it hands to {@link EcrService}. */
 class EcrJsonHandlerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * AWS's {@code BatchGetRepositoryScanningConfiguration} request has no {@code registryId}, so the repositories

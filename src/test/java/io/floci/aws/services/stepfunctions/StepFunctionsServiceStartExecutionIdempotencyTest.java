@@ -1,7 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -54,7 +54,7 @@ class StepFunctionsServiceStartExecutionIdempotencyTest {
         // null field is never dereferenced (AslExecutor cannot be class-loaded here: it needs Vert.x).
         eventPublisher = mock(StepFunctionsEventPublisher.class);
         StepFunctionsService svc =
-                new StepFunctionsService(factory, region, null, new ObjectMapper(), mock(SfnMockLoader.class),
+                new StepFunctionsService(factory, region, null, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
                 eventPublisher);
 
         StateMachine sm = new StateMachine();

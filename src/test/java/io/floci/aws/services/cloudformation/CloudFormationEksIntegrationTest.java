@@ -367,22 +367,37 @@ class CloudFormationEksIntegrationTest {
     }
 
     @Test
-    void aRefusedSubnetOrSecurityGroupChangeRollsTheStackBackAndAReorderingIsNoChange() {
+    void aSubnetOrSecurityGroupChangeIsAppliedInPlaceARefusedOneRollsBackAndAReorderingIsNoChange() {
         String stack = "cfn-eks-net-" + Long.toString(System.nanoTime(), 36);
-        // {subnets, security groups, expected status}: a replaced subnet and a dropped list are changes, an order is not
-        String[][] steps = {{"SubA, SubC", "Sg", "UPDATE_ROLLBACK_COMPLETE"},
-                {"SubA, SubB", "", "UPDATE_ROLLBACK_COMPLETE"}, {"SubB, SubA", "Sg", "UPDATE_COMPLETE"}};
+        // {subnets, security groups, status, subnets change, security groups change}: a replaced subnet and a
+        // dropped list are applied, a single subnet is refused and rolls back, an order is not a change
+        Object[][] steps = {{"SubA, SubC", "Sg", "UPDATE_COMPLETE", true, false},
+                {"SubC", "Sg", "UPDATE_ROLLBACK_COMPLETE", false, false},
+                {"SubA, SubC", "", "UPDATE_COMPLETE", false, true}, {"SubC, SubA", "", "UPDATE_COMPLETE", false, false}};
         try (CloudFormationClient client = AwsTestClients.create(
                 CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             CfnStackWaits.createStack(client, stack, netStack("SubA, SubB", "Sg"), "CREATE_COMPLETE");
-            JsonPath before = given().get("/clusters/" + physicalId(client, stack, "Subject")).jsonPath();
-            for (String[] step : steps) {
-                CfnStackWaits.updateStack(client, stack, netStack(step[0], step[1]), step[2]);
-                JsonPath after = given().get("/clusters/" + physicalId(client, stack, "Subject")).jsonPath();
-                for (String list : List.of("subnetIds", "securityGroupIds")) {
-                    assertEquals(before.getList("cluster.resourcesVpcConfig." + list).stream().sorted().toList(),
-                            after.getList("cluster.resourcesVpcConfig." + list).stream().sorted().toList(), step[0] + step[1]);
+            String id = physicalId(client, stack, "Subject");
+            JsonPath before = given().get("/clusters/" + id).jsonPath();
+            for (Object[] step : steps) {
+                CfnStackWaits.updateStack(client, stack, netStack((String) step[0], (String) step[1]), (String) step[2]);
+                assertEquals(id, physicalId(client, stack, "Subject"));
+                if ("UPDATE_ROLLBACK_COMPLETE".equals(step[2])) {
+                    assertTrue(client.describeStackEvents(r -> r.stackName(stack)).stackEvents().stream()
+                            .anyMatch(e -> "Subject".equals(e.logicalResourceId())
+                                    && "UPDATE_FAILED".equals(e.resourceStatusAsString())
+                                    && String.valueOf(e.resourceStatusReason()).contains("at least 2 subnets")),
+                            "the rollback is the single-subnet refusal");
                 }
+                JsonPath after = given().get("/clusters/" + id).jsonPath();
+                String[] lists = {"subnetIds", "securityGroupIds"};
+                for (int i = 0; i < lists.length; i++) {
+                    List<String> was = before.getList("cluster.resourcesVpcConfig." + lists[i]);
+                    List<String> now = after.getList("cluster.resourcesVpcConfig." + lists[i]);
+                    assertEquals(step[3 + i], !was.stream().sorted().toList().equals(now.stream().sorted().toList()),
+                            step[0] + " / " + step[1] + " " + lists[i]);
+                }
+                before = after;
             }
         } finally {
             CfnStackWaits.deleteStack(stack);

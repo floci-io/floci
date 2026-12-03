@@ -9,12 +9,18 @@ import io.vertx.ext.mail.MailAttachment;
 import io.vertx.ext.mail.MailClient;
 import io.vertx.ext.mail.MailMessage;
 import io.vertx.ext.mail.MailResult;
+import org.apache.james.mime4j.dom.Message;
+import org.apache.james.mime4j.message.DefaultMessageBuilder;
+import org.apache.james.mime4j.stream.MimeConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -46,14 +52,26 @@ class SmtpRelayTest {
     }
 
     /**
-     * Parses on a thread with a stack of its own, so the parse of a message the writer cannot serialize
-     * succeeds however small the test JVM's stack is: whether mime4j's recursive parser gets through
-     * {@link NestedMime#OVERFLOWS_THE_WRITER} layers depends on the stack it runs on, and a CI runner's
-     * default thread stack is not enough.
+     * Parses without the nesting limit, on a thread with a stack of its own, so the parse of a message the
+     * writer cannot serialize succeeds however small the test JVM's stack is: whether mime4j's recursive
+     * parser gets through {@link NestedMime#OVERFLOWS_THE_WRITER} layers depends on the stack it runs on,
+     * and a CI runner's default thread stack is not enough. SesMimeParser refuses such a message, so the
+     * relay's own guard is reached only by a message parsed some other way.
      */
     private static SmtpRelay.RawRelayMessage parsedOnALargeStack(String rawMime) throws InterruptedException {
         AtomicReference<SmtpRelay.RawRelayMessage> parsed = new AtomicReference<>();
-        Runnable parse = () -> parsed.set(raw("from@example.com", List.of("to@example.com"), rawMime));
+        Runnable parse = () -> {
+            DefaultMessageBuilder unlimited = new DefaultMessageBuilder();
+            unlimited.setMimeEntityConfig(MimeConfig.custom().setMaxNestingDepth(0).setMaxPartCount(0).build());
+            try {
+                Message message = unlimited.parseMessage(
+                        new ByteArrayInputStream(rawMime.getBytes(StandardCharsets.US_ASCII)));
+                parsed.set(new SmtpRelay.RawRelayMessage("from@example.com", null, List.of("to@example.com"),
+                        message, null));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        };
         Thread parser = new Thread(null, parse, "nested-mime-parse", PARSE_STACK_BYTES);
         parser.start();
         parser.join();

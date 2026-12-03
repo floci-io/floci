@@ -1,12 +1,12 @@
 package io.floci.aws.services.route53resolver;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -158,7 +158,7 @@ class Route53ResolverDnsForwardingRulesTest {
     }
 
     private String createRuleIn(ObjectNode ruleRequest, String region) {
-        String ruleId = resolverService.createResolverRule(ruleRequest, region, ACCOUNT).get("Id").asText();
+        String ruleId = resolverService.createResolverRule(ruleRequest, region, ACCOUNT).get("Id").asString();
         createdRules.put(ruleId, region);
         return ruleId;
     }

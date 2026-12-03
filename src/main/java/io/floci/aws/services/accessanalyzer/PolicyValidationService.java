@@ -1,21 +1,22 @@
 package io.floci.aws.services.accessanalyzer;
 
-import com.fasterxml.jackson.core.JsonLocation;
-import com.fasterxml.jackson.core.JsonParseException;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.core.exc.StreamReadException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.security.MessageDigest;
@@ -74,8 +75,8 @@ public class PolicyValidationService {
             Document source = new Document(document);
             checkDocument(source, type, resourceType);
             findings = source.findings;
-        } catch (JsonProcessingException e) {
-            JsonLocation location = e.getLocation();
+        } catch (JacksonException e) {
+            TokenStreamLocation location = e.getLocation();
             int offset = location == null ? 0 : (int) Math.clamp(location.getCharOffset(), 0, document.length());
             findings = List.of(new Finding("0000000000", "JSON_SYNTAX_ERROR", "ERROR",
                     "Correct the policy document's JSON syntax.", new Span(List.of(), offset, offset)));
@@ -120,12 +121,12 @@ public class PolicyValidationService {
         source.checkKeys(root, "", Set.of("Version", "Id", "Statement"));
         if (!root.has("Version")) {
             source.add("", "MISSING_VERSION", "WARNING", "Include a policy language Version for clarity.");
-        } else if (!root.path("Version").isTextual()) {
+        } else if (!root.path("Version").isString()) {
             source.dataType("/Version", "a string");
-        } else if (!Set.of("2012-10-17", "2008-10-17").contains(root.path("Version").asText())) {
+        } else if (!Set.of("2012-10-17", "2008-10-17").contains(JsonNodes.asText(root.path("Version")))) {
             source.add("/Version", "INVALID_VERSION", "ERROR", "Use a supported policy language version.");
         }
-        if (root.has("Id") && !root.path("Id").isTextual()) {
+        if (root.has("Id") && !root.path("Id").isString()) {
             source.dataType("/Id", "a string");
         }
         JsonNode statements = root.path("Statement");
@@ -155,9 +156,9 @@ public class PolicyValidationService {
                 "Action", "NotAction", "Resource", "NotResource", "Condition"));
         if (!statement.hasNonNull("Effect")) {
             source.add(path, "MISSING_EFFECT", "ERROR", "Specify the statement's Allow or Deny effect.");
-        } else if (!statement.path("Effect").isTextual()) {
+        } else if (!statement.path("Effect").isString()) {
             source.dataType(path + "/Effect", "a string");
-        } else if (!Set.of("Allow", "Deny").contains(statement.path("Effect").asText())) {
+        } else if (!Set.of("Allow", "Deny").contains(JsonNodes.asText(statement.path("Effect")))) {
             source.add(path + "/Effect", "INVALID_EFFECT", "ERROR", "The effect must be Allow or Deny.");
         }
         checkPair(source, statement, path, "Action", "NotAction", true, "MISSING_ACTION");
@@ -184,11 +185,11 @@ public class PolicyValidationService {
         }
         if (statement.has("Sid")) {
             JsonNode sid = statement.get("Sid");
-            if (!sid.isTextual()) {
+            if (!sid.isString()) {
                 source.dataType(path + "/Sid", "a string");
-            } else if (sid.asText().isEmpty()) {
+            } else if (JsonNodes.asText(sid).isEmpty()) {
                 source.add(path + "/Sid", "EMPTY_SID_VALUE", "SUGGESTION", "Choose a nonempty statement identifier.");
-            } else if (!sids.add(sid.asText())) {
+            } else if (!sids.add(JsonNodes.asText(sid))) {
                 source.add(path + "/Sid", resourcePolicy ? "UNIQUE_SIDS_RECOMMENDED" : "UNIQUE_SIDS_REQUIRED",
                         resourcePolicy ? "WARNING" : "ERROR", "Use a different Sid for each statement.");
             }
@@ -205,18 +206,18 @@ public class PolicyValidationService {
         if (statement.has("NotAction")) {
             source.add(path + "/NotAction", "RCP_SYNTAX_ERROR_NOTACTION", "ERROR", "Resource control policies require Action.");
         }
-        if (statement.has("NotPrincipal") || statement.has("Principal") && !"*".equals(statement.path("Principal").asText())) {
+        if (statement.has("NotPrincipal") || statement.has("Principal") && !"*".equals(JsonNodes.asText(statement.path("Principal")))) {
             source.add(path, "RCP_SYNTAX_ERROR_PRINCIPAL", "ERROR", "Resource control policies require the wildcard principal.");
         }
-        if ("Allow".equals(statement.path("Effect").asText()) && (statement.has("Condition")
-                || !onlyWildcard(statement.path("Resource")) || !"*".equals(statement.path("Principal").asText()))) {
+        if ("Allow".equals(JsonNodes.asText(statement.path("Effect"))) && (statement.has("Condition")
+                || !onlyWildcard(statement.path("Resource")) || !"*".equals(JsonNodes.asText(statement.path("Principal"))))) {
             source.add(path, "RCP_SYNTAX_ERROR_ALLOW", "ERROR", "Allow statements in resource control policies require "
                     + "wildcard principals and resources without conditions.");
         }
     }
 
     private static boolean onlyWildcard(JsonNode node) {
-        return node.isTextual() && "*".equals(node.asText())
+        return node.isString() && "*".equals(JsonNodes.asText(node))
                 || node.isArray() && node.size() == 1 && onlyWildcard(node.get(0));
     }
 
@@ -235,10 +236,10 @@ public class PolicyValidationService {
     }
 
     private static boolean hasAssumeRoleAction(JsonNode actions) {
-        if (actions.isTextual()) {
+        if (actions.isString()) {
             return Set.of("sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity",
                             "sts:TagSession", "sts:SetSourceIdentity")
-                    .stream().anyMatch(action -> action.equalsIgnoreCase(actions.asText()));
+                    .stream().anyMatch(action -> action.equalsIgnoreCase(JsonNodes.asText(actions)));
         }
         if (actions.isArray()) {
             for (JsonNode action : actions) {
@@ -260,7 +261,7 @@ public class PolicyValidationService {
     }
 
     private static void checkStringList(Document source, JsonNode node, String path, String emptyCode) {
-        if (node.isTextual()) {
+        if (node.isString()) {
             return;
         }
         if (!node.isArray()) {
@@ -269,7 +270,7 @@ public class PolicyValidationService {
             source.add(path, emptyCode, "SUGGESTION", "Replace the empty array with the intended values.");
         } else {
             for (int i = 0; i < node.size(); i++) {
-                if (!node.get(i).isTextual()) {
+                if (!node.get(i).isString()) {
                     source.dataType(path + "/" + i, "a string");
                 }
             }
@@ -277,7 +278,7 @@ public class PolicyValidationService {
     }
 
     private static void checkPrincipal(Document source, JsonNode node, String path) {
-        if (node.isTextual() && "*".equals(node.asText())) {
+        if (node.isString() && "*".equals(JsonNodes.asText(node))) {
             return;
         }
         if (!node.isObject()) {
@@ -333,13 +334,13 @@ public class PolicyValidationService {
 
         private Document(String text) throws IOException {
             this.text = text;
-            try (JsonParser parser = mapper.getFactory().createParser(text)) {
+            try (JsonParser parser = mapper.createParser(text)) {
                 if (parser.nextToken() == null) {
-                    throw new JsonParseException(parser, "The policy is empty.");
+                    throw new StreamReadException(parser, "The policy is empty.");
                 }
                 root = read(parser, "", List.of());
                 if (parser.nextToken() != null) {
-                    throw new JsonParseException(parser, "The policy has trailing JSON.");
+                    throw new StreamReadException(parser, "The policy has trailing JSON.");
                 }
             }
         }
@@ -371,7 +372,7 @@ public class PolicyValidationService {
                 }
                 node = array;
             } else if (token == JsonToken.VALUE_STRING) {
-                node = mapper.getNodeFactory().textNode(parser.getText());
+                node = mapper.getNodeFactory().textNode(parser.getString());
             } else if (token == JsonToken.VALUE_NUMBER_INT) {
                 node = mapper.getNodeFactory().numberNode(parser.getBigIntegerValue());
             } else if (token == JsonToken.VALUE_NUMBER_FLOAT) {
@@ -381,14 +382,14 @@ public class PolicyValidationService {
             } else if (token == JsonToken.VALUE_NULL) {
                 node = mapper.getNodeFactory().nullNode();
             } else {
-                throw new JsonParseException(parser, "Unexpected policy token.");
+                throw new StreamReadException(parser, "Unexpected policy token.");
             }
             spans.put(pointer, new Span(path, start, (int) parser.currentLocation().getCharOffset()));
             return node;
         }
 
         private void checkKeys(JsonNode node, String path, Set<String> allowed) {
-            node.fieldNames().forEachRemaining(key -> {
+            node.propertyNames().iterator().forEachRemaining(key -> {
                 if (!allowed.contains(key)) {
                     addKey(child(path, key), "INVALID_POLICY_ELEMENT", "ERROR", "Remove the unsupported policy element " + key + ".");
                 }
@@ -488,10 +489,10 @@ public class PolicyValidationService {
             }
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw invalid(key + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static AwsException invalid(String message) {

@@ -1,8 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageBackend;
@@ -10,6 +7,9 @@ import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -190,7 +190,7 @@ public class SesPolicyService {
         try {
             // AWS returns the policy with insignificant whitespace stripped; compact it to match.
             return objectMapper.readTree(policy).toString();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             // Floci does not validate policy semantics; keep an unparseable document verbatim.
             LOG.debugv("Identity policy is not valid JSON, storing as-is: {0}", e.getMessage());
             return policy;

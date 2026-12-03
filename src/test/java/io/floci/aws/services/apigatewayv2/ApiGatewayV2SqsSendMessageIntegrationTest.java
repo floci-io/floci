@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -17,6 +15,8 @@ import software.amazon.awssdk.services.apigatewayv2.model.Route;
 import software.amazon.awssdk.services.apigatewayv2.model.UpdateIntegrationResponse;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -130,21 +130,21 @@ class ApiGatewayV2SqsSendMessageIntegrationTest {
                 JsonNode integration = json("CreateIntegration", Map.of("ApiId", api,
                         "IntegrationType", "AWS_PROXY", "IntegrationSubtype", SUBTYPE,
                         "RequestParameters", parameters("http://localhost/000000000000/json")), 201);
-                assertEquals(SUBTYPE, integration.path("IntegrationSubtype").asText());
-                assertEquals("$request.body", integration.path("RequestParameters").path("MessageBody").asText());
-                assertEquals("0", integration.path("RequestParameters").path("DelaySeconds").asText());
+                assertEquals(SUBTYPE, integration.path("IntegrationSubtype").asString());
+                assertEquals("$request.body", integration.path("RequestParameters").path("MessageBody").asString());
+                assertEquals("0", integration.path("RequestParameters").path("DelaySeconds").asString());
 
                 JsonNode numeric = json("CreateIntegration", Map.of("ApiId", api,
                         "IntegrationType", "AWS_PROXY", "IntegrationSubtype", SUBTYPE,
                         "RequestParameters", Map.of("QueueUrl", "http://localhost/000000000000/json",
                                 "MessageBody", "$request.body", "DelaySeconds", 5)), 201);
-                assertEquals("5", numeric.path("RequestParameters").path("DelaySeconds").asText());
+                assertEquals("5", numeric.path("RequestParameters").path("DelaySeconds").asString());
 
                 JsonNode nested = json("CreateIntegration", Map.of("ApiId", api,
                         "IntegrationType", "AWS_PROXY", "IntegrationSubtype", SUBTYPE,
                         "RequestParameters", Map.of("QueueUrl", "http://localhost/000000000000/json",
                                 "MessageBody", Map.of("nested", "value"))), 400);
-                assertEquals("BadRequestException", nested.path("__type").asText());
+                assertEquals("BadRequestException", nested.path("__type").asString());
 
                 Map<String, Object> nullQueue = new HashMap<>();
                 nullQueue.put("QueueUrl", null);
@@ -152,7 +152,7 @@ class ApiGatewayV2SqsSendMessageIntegrationTest {
                 JsonNode absent = json("CreateIntegration", Map.of("ApiId", api,
                         "IntegrationType", "AWS_PROXY", "IntegrationSubtype", SUBTYPE,
                         "RequestParameters", nullQueue), 400);
-                assertEquals("BadRequestException", absent.path("__type").asText());
+                assertEquals("BadRequestException", absent.path("__type").asString());
             } finally {
                 client.deleteApi(b -> b.apiId(api));
             }

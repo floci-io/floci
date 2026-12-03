@@ -15,8 +15,11 @@
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <quarkus.platform.version>3.40.1.1</quarkus.platform.version>
-        <jackson.version>2.22.4</jackson.version>
+        <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <jackson.version>3.1.9</jackson.version>
+        <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
+             apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
+        <jackson2.version>2.22.4</jackson2.version>
         <apicurio.version>2.6.13.Final</apicurio.version>
         <everit.json.schema.version>1.14.6</everit.json.schema.version>
         <wire.version>7.1.2</wire.version>
@@ -35,9 +38,16 @@
     <dependencyManagement>
         <dependencies>
             <dependency>
-                <groupId>com.fasterxml.jackson</groupId>
+                <groupId>tools.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>
                 <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson2.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -47,6 +57,20 @@
                 <version>${quarkus.platform.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <!-- mime4j 0.8.15 caps the part count, the nesting depth and the header fields of a whole
+                 message, where earlier releases capped none of them. SES and EKS user data parse
+                 client-supplied MIME through the limits in MimeMessages, which need this release; the
+                 Quarkus BOM manages it too, and the pin keeps a platform change from moving it. -->
+            <dependency>
+                <groupId>org.apache.james</groupId>
+                <artifactId>apache-mime4j-core</artifactId>
+                <version>0.8.15</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.james</groupId>
+                <artifactId>apache-mime4j-dom</artifactId>
+                <version>0.8.15</version>
             </dependency>
             <dependency>
                 <groupId>com.google.protobuf</groupId>
@@ -122,6 +146,12 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>codedeploy</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>quicksight</artifactId>
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
@@ -174,19 +204,21 @@
 
         <!-- Jackson for JSON storage serialization -->
         <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <!-- Jackson 2, for the libraries whose APIs take its types: docker-java's InvocationBuilder
+             and the JSON Schema validator API Gateway request validation uses. -->
+        <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jsr310</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <groupId>tools.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-cbor</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.fasterxml.jackson.dataformat</groupId>
+            <groupId>tools.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-yaml</artifactId>
         </dependency>
         <!-- Filter expressions and recursive descent for Step Functions JSONPath evaluation. -->
@@ -439,6 +471,12 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>eventbridgev2</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>iot</artifactId>
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>

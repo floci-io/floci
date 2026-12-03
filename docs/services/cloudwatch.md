@@ -310,13 +310,19 @@ with `InvalidParameterException`. Supported commands:
 |---|---|
 | `fields a, b, ...` | Projection. Defaults to `@timestamp, @message`. `display` is an alias |
 | `filter <field> = 'v'` | Equality. `!=` and `==` are also accepted; `where` is an alias. An unquoted value must be a number and compares by value, so `n = 2` matches `2` and `2.0`. Comparisons can be joined with `or` (any case) and grouped with parentheses, for example `filter (type = 'A' or type = 'B')` |
+| `filter ispresent(field)` | Keeps events whose field exists and is not JSON `null` |
+| `filter field like /regex/` | Matches with a regular expression; `like 'text'` matches a substring, and `not like` negates either form |
+| `stats ... [by field, bin(1h)]` | Supports `count(*)`, `count(field)`, `count_distinct(field)`, and `latest(field)`, with optional aliases and grouping fields or time bins. Place `stats` after any filters and before `sort` or `limit` |
 | `sort <field> [asc\|desc]` | `order` is an alias |
 | `dedup <field, ...>` | Keeps the first row per unique tuple, applied after sorting |
 | `limit N` | The effective cap is the smallest of this value, the `StartQuery` `limit` parameter, and `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` |
 
 Fields may be `@timestamp`, `@message`, `@ingestionTime`, `@ptr`, or a dotted path into
-a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is always
-included in each result row, appended unless `fields` already names it.
+a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is included
+in each nonaggregated result row, appended unless `fields` already names it. A `stats`
+result contains only its aggregate and grouping columns. For `stats` queries,
+`statistics.recordsMatched` counts matching log events, not aggregate result rows. For
+nonaggregated queries, it counts rows returned after `dedup` and `limit`.
 
 A command or filter operator outside this subset fails the query instead of being dropped:
 `StartQuery` still returns a query id, and `GetQueryResults` reports `status: Failed` with no
@@ -326,16 +332,16 @@ degrade silently, so it is worth knowing how each case behaves:
 
 | Input | Result |
 |---|---|
-| An unsupported command (`stats`, `parse`, ...) | The query fails. Logged as `Unsupported command: stats` |
-| A `filter` whose operator is not `=`, `!=` or `==`, for example `<`, `<=`, `>`, `>=`, `like /ERROR/` or `=~ /ERROR/` | The query fails. Logged as `Unsupported filter expression: ...` |
-| A `filter` using `and`, `not` or `\|\|`, or with text after the value, as in `filter level = 'ERROR' x` | The query fails. AWS evaluates `and` and `not`, ignores the trailing text, and rejects an unparenthesized `\|\|` at `StartQuery` with `MalformedQueryException` (use `or`) |
+| An unsupported command (`parse`, ...) | The query fails. Logged as `Unsupported command: parse` |
+| A `filter` whose operator is not supported, for example `<`, `<=`, `>`, `>=` or `=~ /ERROR/` | The query fails. Logged as `Unsupported filter expression: ...` |
+| A `filter` using `and`, a standalone `not` or `\|\|`, or with text after the value, as in `filter level = 'ERROR' x` | The query fails. AWS evaluates `and` and `not`, ignores the trailing text, and rejects an unparenthesized `\|\|` at `StartQuery` with `MalformedQueryException` (use `or`) |
 | A blank query, or an empty stage as in a trailing `\|` | The query fails. AWS rejects it at `StartQuery` |
-| A `filter` with a backslash escape, a backtick-quoted field name, an expression such as `1+1` in place of the field, or an unquoted value that is not a number, such as `level = ERROR` or `n = 1+1` | The query fails. AWS interprets them |
+| A quoted filter value with a backslash escape, a backtick-quoted field name, an expression such as `1+1` in place of the field, or an unquoted value that is not a number, such as `level = ERROR` or `n = 1+1` | The query fails. Backslash escapes within `like /regex/` are supported |
 | A projected field that does not exist | Rendered as an empty string. No warning |
 | A `sort` direction other than `asc` / `desc` | Treated as ascending. No warning |
 
-For matching events by a pattern, `FilterLogEvents` is the more predictable option today: it
-applies the filter pattern syntax (`?ERROR ?WARN`, `{ $.level = "ERROR" }`, and so on) as AWS does.
+For CloudWatch filter pattern syntax (`?ERROR ?WARN`, `{ $.level = "ERROR" }`, and so on),
+use `FilterLogEvents`.
 
 ### Reading events past the limit
 
@@ -430,7 +436,7 @@ aws logs put-retention-policy \
 
 ## CloudWatch Metrics {#metrics}
 
-**Protocol:** Query (XML), JSON 1.0, and OTLP/HTTP.
+**Protocol:** Query (XML), JSON 1.0, OTLP/HTTP, and the Prometheus HTTP API ([PromQL](#promql)).
 
 `GetMetricStatistics` and `GetMetricData` exclude samples exactly at `EndTime`, so
 adjacent query windows do not count their shared boundary twice. A whole-second sample
@@ -441,9 +447,10 @@ The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
 limit is 5 MiB and a request may contain at most 1,000 data points. Floci checks each datapoint's
 timestamp, the limit of 150 resource, scope and datapoint attributes combined, and the 40,000-byte
-metadata limit. Attribute strings are limited to 1,024 UTF-16 code units. Storage follows the
-`cloudwatchmetrics` storage configuration. Metric querying through PromQL is not yet supported, and
-the endpoint does not yet implement every CloudWatch OTLP validation rule. Invalid requests return OTLP `google.rpc.Status`
+metadata limit, which counts the resource and scope schema URLs as well, since PromQL reads them as
+labels of the series. Attribute strings are limited to 1,024 UTF-16 code units. Storage follows the
+`cloudwatchmetrics` storage configuration. The ingested metrics can be discovered through
+[PromQL](#promql), and the endpoint does not yet implement every CloudWatch OTLP validation rule. Invalid requests return OTLP `google.rpc.Status`
 bodies. When only part of a request is invalid, Floci returns an OTLP partial-success response and
 stores only the accepted datapoints. Empty or untyped metrics produce a partial-success message
 without increasing the rejected datapoint count.
@@ -584,6 +591,217 @@ keep them all.
 
 Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
 `PutMetricData` under its own namespace stays.
+
+### PromQL {#promql}
+
+CloudWatch serves PromQL through Prometheus-compatible HTTP endpoints on the monitoring host, over the
+metrics the OTLP endpoint ingested. Floci serves instant and range queries and the two discovery
+operations.
+
+| Operation | Path | Methods | IAM action |
+|---|---|---|---|
+| `QueryMetrics` | `/api/v1/query` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
+| `QueryMetrics` | `/api/v1/query_range` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
+| `GetSeries` | `/api/v1/series` | GET, POST | `cloudwatch:ListMetrics` |
+| `GetLabels` | `/api/v1/labels` | GET, POST | `cloudwatch:ListMetrics` |
+| `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
+
+Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
+of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
+returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
+(`query`, `time`, `match[]`, `start`, `end`, `step` and `limit`) go in the URL query string of a GET or as
+form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
+Go's form parser, which Prometheus reads them with, a POST body is read only with the
+`application/x-www-form-urlencoded` content type, and one longer than 10 MiB returns HTTP 400
+`bad_data` (`error parsing form values: http: POST too large`). A
+time is a Unix timestamp in seconds, which may have a fraction, or an RFC 3339 timestamp.
+`GetSeries` needs `match[]`, `start` and `end`, and each of its selectors an exact match (`=`) on the
+metric name. `GetLabels` takes all four as optional, and without `start` and `end` reads every
+stored batch. Every answer uses the Prometheus JSON envelope, `{"status":"success","data":...}`.
+
+`QueryMetrics` evaluates its `query` at `time`, the current time when the request gives none, and
+answers its `resultType` (`vector`, `scalar`, `string`, or `matrix` for a range selector or subquery)
+and `result`, each sample's time in seconds with three decimals as the guide's sample response writes
+it (`[1780000000.000, "42"]`), and its value as Prometheus writes one, with an exponent below 1e-6
+and from 1e21 on (`1e-07`). Each series selector of the
+query has to match the metric name exactly ("Selecting series only by labels, without a metric name,
+is not supported").
+
+Over a range, `QueryMetrics` evaluates its `query` at each `step` from `start` to `end`, both
+included, and answers a `matrix`: each series' values at the steps it has one, a scalar's as a series
+with no labels, the series in order of their labels as Prometheus sorts them, and `@ start()` and
+`@ end()` reading at `start` and `end`. All three are required. A `step` is seconds, which may have a
+fraction, or a duration such as `1m30s`, and the query a scalar or an instant vector. Prometheus's API
+checks come first, with its messages and HTTP 400 `bad_data`: a missing or unreadable time
+(`invalid parameter "start": cannot parse "" to a valid timestamp`), an `end` before `start`, a step
+it cannot read or of no time, and more than 11,000 points a series (`exceeded maximum resolution of
+11,000 points per timeseries. Try decreasing the query resolution (?step=XX)`); then the guide's
+30-day range, as for discovery.
+
+Evaluation follows Prometheus 3.0 over float samples: a selector takes each
+series' latest sample in the 5 minutes up to the time it reads, a range selector or subquery the
+samples in its range, left-open, and a subquery without a step steps every minute. The operators
+(arithmetic, comparison with or without `bool`, `and`, `or`, `unless`, with `on`, `ignoring`,
+`group_left` and `group_right`), the aggregations (`sum`, `avg`, `min`, `max`, `count`, `group`,
+`stddev`, `stdvar`, `topk`, `bottomk`, `quantile`, `count_values`), the `offset` and `@` modifiers, and
+every function Prometheus 3.0 has that is neither experimental nor of native histograms are served,
+each dropping the metric name where Prometheus does, and so are the histogram functions
+`histogram_count`, `histogram_sum`, `histogram_avg`, `histogram_stddev`, `histogram_stdvar`,
+`histogram_quantile` and `histogram_fraction`. The experimental functions and aggregations
+Prometheus serves only behind `--enable-feature=promql-experimental-functions` are refused as
+unknown. `quantile`, `quantile_over_time` and `histogram_quantile` warn of a quantile outside 0 to 1
+(`PromQL warning: quantile value should be between 0 and 1, got 2`), as Prometheus does.
+
+A series carries the labels the user guide's "PromQL querying" page gives an OTLP data point:
+`__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
+`@instrumentation.@name`, `@instrumentation.@version`, `@instrumentation.@schema_url` and
+`@instrumentation.<attribute>`; each data point attribute under its bare key; and `@aws.account` and
+`@aws.region`, the account and Region it was ingested in. A selector can also name a data point
+attribute as `@datapoint.<attribute>` and the metric name as `@datapoint.@name`. A label with an
+empty value is no label. A data point attribute whose key starts with `@` or `__` is not kept, as
+it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
+the OpenTelemetry Collector renders one: `true` or `false`, a decimal integer, a double as
+JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON. Gauge and sum
+data points become float samples, and exponential histogram data points histogram samples; explicit
+bucket histograms and summaries are not queryable yet, and a data point flagged as having no recorded
+value carries no sample.
+
+An exponential histogram becomes a native histogram as Prometheus's OTLP translator converts one: a
+scale above 8 is lowered to 8, merging the buckets it joins, a scale below -4 carries no sample, as
+does a data point whose buckets lie past the bucket of infinite observations, which no double can
+bound, and the zero bucket's
+threshold is Prometheus's `1e-128`, a bucket wholly within it counted in the zero bucket. Its series is labelled `__type__="histogram"`
+and `__temporality__` `cumulative` or `delta`, the labels the guide's "Querying histogram metrics"
+reads; float series carry neither. `__type__` is dropped with the metric name, as Prometheus drops
+it. A histogram sample comes back under `histogram` (`value` for a float), and a range's under
+`histograms` beside its floats' `values`, as Prometheus writes them: `{"count": ..., "sum": ...,
+"buckets": [[rule, lower, upper, count], ...]}`, the buckets with a count lowest first. As
+Prometheus's documentation says, a function that does not mention native histograms ignores histogram
+samples: `count`, `group`, `count_values`, `count_over_time`, `present_over_time`, `last_over_time`,
+`timestamp`, `label_replace` and `label_join` take them, `histogram_count`, `histogram_sum` and
+`histogram_avg` read them, and `min`, `max`, `stddev`, `stdvar`, `quantile`, `topk` and `bottomk` skip
+them with Prometheus's informational annotation (`PromQL info: ignored histogram in min aggregation
+(1:5)`) in the response's `infos`, as do the float-only range functions for a range holding both
+kinds.
+
+Histograms are added and subtracted, multiplied by a float and divided by one, negated, and
+compared with `==` and `!=`, as Prometheus does it: two histograms are first brought to the coarser
+schema, merging the finer one's buckets, and to the larger zero threshold, the zero bucket taking the
+buckets it then covers. Any other pairing of a histogram with a float or a histogram keeps nothing,
+with `bool` too, and Prometheus's `incompatible sample types encountered for binary operator` info
+says so. `sum` and `avg` add histograms with Kahan compensation, `avg` falling back to a running mean
+when the sum overflows, and so do `sum_over_time` and `avg_over_time`; a group or a range of both
+floats and histograms has no result, with Prometheus's warning (`PromQL warning: encountered a mix of
+histograms and floats for aggregation`) in the response's `warnings`.
+
+`rate`, `increase` and `delta` over a histogram's range take its last histogram, at the coarsest
+schema of the range, less its first, extrapolated as a float's change is, the count standing in for
+the value; for `rate` and `increase` each histogram before a counter reset is added back, a reset
+being a fall in the count, the zero bucket or a bucket, or a finer schema, as Prometheus detects one;
+an OTLP data point's start time is not read, as Prometheus reads start times only behind its
+experimental `st-storage` feature.
+`irate` and `idelta` take the last two samples, `resets` and `changes` count over floats and
+histograms in time order, and a range of both kinds has no `rate` or `irate`, with Prometheus's
+`encountered a mix of histograms and floats` warning. A histogram keeps no counter reset hint, which
+the guide's "every histogram, including delta histograms" also says, so `rate` treats each as a
+counter, and `delta` and `idelta`, which expect gauge histograms, give Prometheus's `this native
+histogram metric is not a gauge` warning.
+
+`histogram_quantile` and `histogram_fraction` estimate from a native histogram's buckets as
+Prometheus does: the rank is found from the lowest bucket for a quantile below 0.5 and from the
+highest otherwise, and interpolated within its bucket exponentially, linearly in the zero bucket,
+which reaches only to zero when the histogram has buckets on one side only. `histogram_stddev` and
+`histogram_stdvar` take each bucket's observations at the geometric mean of its bounds. Float series
+with an `le` label are read as the buckets of a classic histogram, grouped by their other labels:
+sorted, buckets of the same bound added together, and counts that fall raised to the count before,
+with Prometheus's `input to histogram_quantile needed to be fixed for monotonicity` info, merged over
+the samples it was given for. A float series whose `le` is missing, or is no number or `NaN` as Go
+reads one, is left out with Prometheus's `bucket label "le" is missing or has a malformed value`
+warning, and a native and a classic histogram of the same labels both are, with its `vector contains
+a mix of classic and native histograms` warning. Histogram behavior follows Prometheus's latest
+release, 3.16, whose histogram behavior the guide describes, such as the `ignored histogram`
+annotation that 3.0 does not have.
+
+Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
+to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is
+`=`, `!=`, `=~` or `!~`. A regular expression is RE2's, as in Prometheus, and matches the whole
+value: a backreference or a lookaround returns HTTP 400 `bad_data`, and matching takes time linear
+in the value. Series,
+label names and label values come back sorted, as Prometheus sorts them.
+
+These limits from the user guide's "PromQL limits and restrictions" apply:
+
+- A query's result holds at most 500 series, or `limit` (1 to 500) of them; a longer one is truncated
+  with the guide's warning, `result truncated to the maximum of 500 series; refine the query or use
+  the limit parameter`, the number being the cap applied.
+- A discovery answer holds at most 10,000 series, label names or values, or `limit` (1 to 10,000)
+  of them. A longer result is truncated and the envelope carries the warning
+  `results truncated due to limit`, which Prometheus gives a result its limit truncated; the guide
+  gives no wording for it. The status stays 200.
+- A matcher whose value or label name is longer than 5,000 bytes returns HTTP 400 `bad_data`, as does
+  a `label_name` in the path of `/api/v1/label/<label_name>/values` that is.
+- A `start` and `end` more than 30 days apart return HTTP 422 `execution`.
+- A request that would scan more than 100,000 series, or 300,000,000 samples, in one 24-hour window
+  returns HTTP 422 `execution`. A series or sample is scanned when the request's selectors select it
+  within its time range, and the windows are UTC days.
+- A request still running after 20 seconds, the guide's execution timeout, returns HTTP 422
+  `execution`, whatever its selectors select.
+
+Beyond the guide's limits, a query holding more than 50,000,000 samples in memory, those it loads and
+those it computes for a range, returns HTTP 422 `execution` with Prometheus's message for its
+`--query.max-samples` default, as does one that would take what the requests running at once hold
+between them past a quarter of the JVM's heap. A query reads the store once for all its selectors,
+keeping a sample only when a selector selecting its series reads at its time, so `m + m offset 1d`
+keeps two five-minute windows, not the day between them. What a request holds is counted as:
+
+- the text of its parameters, about 24 bytes a character for what parsing it builds, while it runs;
+- a sample it loads as its 16 bytes, twice that again while it is gathered, and a series as its labels
+  and about 256 bytes more; the read's own record of the series and 24-hour windows it has seen,
+  about 96 bytes for each series and 256 for each window, for discovery too;
+- a vector it computes as about 40 bytes a sample, and each label set it holds once, however many
+  series and vectors carry it on, as a selector, `sort` or a filter does, with the labels
+  `label_replace` and `label_join` write; these count until the query is evaluated, or until the end
+  of the subquery step they are computed in, the subquery then counting the samples and label sets it
+  keeps;
+- the signatures a vector matching or set operator keeps while it runs, and the copy of the values
+  `quantile_over_time` sorts while it sorts it;
+- a stored histogram as about 32 bytes a bucket while it is converted, which happens only once a
+  query keeps it, and its buckets as 8 bytes each after, each histogram counted once in a result
+  however many samples share it; a histogram the engine builds as it is built, and the sum of
+  histograms as its buckets and their compensation grow, every bucket between two histograms'
+  included; the text `count_values` labels a histogram with, before it is
+  written; and each informational annotation kept.
+
+A range's samples are given back once the function reading them has reduced them. Once a query is
+evaluated it gives back all it holds but its result, which counts until its response has been
+written, or the client has gone; a response not written within 20 seconds, the guide's execution
+timeout, is reset, so a client that stops reading cannot keep it counted.
+`label_replace` writes only to a name of letters, digits and underscores, not starting with
+a digit, and `label_join` reads and writes only names that are not empty, as Prometheus 3.0 checks
+them, refusing others with HTTP 422 `execution`. An expression nested more
+than 256 levels deep, counting operators chained left to right, returns HTTP 400 `bad_data`, as does a
+string literal longer than 5,000 bytes, the limit the guide gives a matcher's value. A regular
+expression Go's `regexp` would refuse as too large (over 128 MiB of compiled program) or nested more
+than 1,000 levels deep is refused before it is compiled, in a selector as `bad_data` and in
+`label_replace` as `execution`, a pattern being sized as Go's parser sizes it, an empty group or
+alternative included. As the regular expression library Floci uses builds about 110 bytes for each
+instruction Go would compile, and copies a Unicode class's ranges into each class naming it (a `\p`
+class counts as 128 instructions, a bracket class more as it grows), the regular expressions of one
+request, its selectors' and `label_replace`'s, may compile to 100,000 such instructions between them,
+and a query compiles each of its patterns once.
+
+An account runs at most 30 query requests (`/query`, `/query_range`) and 30 discovery requests at
+once, the guide's concurrency limits, a request holding its place while it is read, parsed and
+evaluated; one past that returns HTTP 429 with `errorType` `unavailable` and Floci's own message, as
+the guide gives none. The per-account TPS limits are not enforced, and neither are the samples
+processed per 24-hour window (3,000,000,000), which the execution timeout reaches first. Errors use the Prometheus
+error envelope, `{"status":"error","errorType":"bad_data","error":"..."}`. Where Prometheus has a
+message for a failure (`no match[] parameter provided`, `end timestamp must not be before start
+time`, a timestamp it `cannot parse`, a query's parse and type errors, a vector matching that finds
+duplicate series), Floci answers with it; the guide gives no messages, so the others are Floci's own.
+A query Prometheus cannot parse returns HTTP 400 `bad_data`, its message after `invalid parameter
+"query": ` as Prometheus's API gives it (`invalid parameter "query": 1:1: parse error: no expression
+found in input`), and one it cannot evaluate HTTP 422 `execution`.
 
 ### Metric alarm updates
 

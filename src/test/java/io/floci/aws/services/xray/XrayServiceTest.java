@@ -1,12 +1,13 @@
 package io.floci.aws.services.xray;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.xray.model.SamplingRule;
 import io.floci.aws.services.xray.model.Trace;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -33,7 +34,7 @@ class XrayServiceTest {
     /** A segment id is a 64 bit hex identifier, so the fixture cannot invent a readable one. */
     private static final String SEGMENT_ID = "0f1e2d3c4b5a6978";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private XrayService service;
 
     @BeforeEach

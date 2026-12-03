@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
@@ -9,6 +7,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -81,7 +80,7 @@ public class AlarmSnsNotifier {
         }
     }
 
-    private String message(MetricAlarm alarm, String oldState) throws JsonProcessingException {
+    private String message(MetricAlarm alarm, String oldState) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(alarm.getAlarmArn());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("AlarmName", alarm.getAlarmName());

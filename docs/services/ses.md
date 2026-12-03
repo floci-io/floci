@@ -133,7 +133,21 @@ networks:
 #### Raw message fidelity
 
 Raw MIME messages are parsed with Apache Mime4j and relayed as a
-re-encoded message that preserves the original content:
+re-encoded message that preserves the original content.
+
+The parser caps a message's shape: at most 500 MIME parts (body parts and
+embedded messages, the top level not counted), SES's
+[quota](https://docs.aws.amazon.com/ses/latest/dg/quotas.html), which is not
+adjustable; nesting at most 64 levels deep; and at most 16,384 header fields
+and 1 MB of header bytes across all parts. SES documents no counterpart for the
+last three, and real mail stays far below them. A raw send
+over one is refused like any message the parser cannot read, with a 400
+`InvalidParameterValue` (`BadRequestException` on v2) "Raw message could not be
+parsed.". Such a message has no headers to read a sender or recipients from, so
+unless the request supplies them the send fails first on the missing `From` or
+`To` header.
+
+What is relayed:
 
 - The first `text/plain` and `text/html` parts become the message body.
 - Attachments are preserved with their filename, content type,
@@ -257,7 +271,10 @@ refused with `MessageRejected` and nothing is recorded, for a Simple send with
 attachments and a raw send alike. The name is read from `Content-Disposition`,
 or from the `name` parameter of `Content-Type`, in every MIME part, including
 a forwarded message. AWS does not document the error, so the message text is
-Floci's own.
+Floci's own. A Simple send whose assembled message is over the MIME parser's
+limits (more than about 500 attachments) cannot be screened, so it is refused
+with a 400 `BadRequestException` "Message could not be parsed." rather than
+sent.
 
 ## Examples
 

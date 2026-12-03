@@ -1,11 +1,8 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
@@ -33,6 +30,11 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -54,7 +56,7 @@ import static io.floci.aws.services.ses.SesV2Json.remapV1Exception;
  * through {@link SesAccountService} for the account-level sending switch.
  */
 @Path("/v2/email")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesSendController {
 
@@ -98,7 +100,7 @@ public class SesSendController {
             // FromEmailAddress is optional per the AWS v2 contract. Each content type below
             // enforces the sender requirement the way AWS does: Raw can take its From from the
             // MIME message, while Simple and Templated require FromEmailAddress.
-            String fromEmailAddress = request.path("FromEmailAddress").asText(null);
+            String fromEmailAddress = JsonNodes.asText(request.path("FromEmailAddress"), null);
 
             JsonNode destination = request.path("Destination");
             List<String> toAddresses = addressList(destination, "ToAddresses");
@@ -106,12 +108,12 @@ public class SesSendController {
             List<String> bccAddresses = addressList(destination, "BccAddresses");
             List<String> replyToAddresses = addressList(request, "ReplyToAddresses");
             String feedbackForwardingAddress =
-                    request.path("FeedbackForwardingEmailAddress").asText(null);
+                    JsonNodes.asText(request.path("FeedbackForwardingEmailAddress"), null);
             // "For Raw emails, the FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN
             // and X-SES-FROM-ARN headers", so it stands for both ARNs of a raw send.
-            String fromIdentityArn = request.path("FromEmailAddressIdentityArn").asText(null);
-            String configurationSetName = request.path("ConfigurationSetName").asText(null);
-            String tenantName = request.path("TenantName").asText(null);
+            String fromIdentityArn = JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null);
+            String configurationSetName = JsonNodes.asText(request.path("ConfigurationSetName"), null);
+            String tenantName = JsonNodes.asText(request.path("TenantName"), null);
             JsonNode content = request.path("Content");
             JsonNode template = content.path("Template");
             TemplateSelector selector = TemplateSelector.of(template);
@@ -131,7 +133,7 @@ public class SesSendController {
                     .returnPath(feedbackForwardingAddress)
                     .sourceArn(fromIdentityArn)
                     .fromArn(fromIdentityArn)
-                    .returnPathArn(request.path("FeedbackForwardingEmailAddressIdentityArn").asText(null))
+                    .returnPathArn(JsonNodes.asText(request.path("FeedbackForwardingEmailAddressIdentityArn"), null))
                     .configurationSetName(configurationSetName)
                     .emailTags(emailTags)
                     .listManagement(listManagement)
@@ -140,7 +142,7 @@ public class SesSendController {
             String messageId;
 
             if (content.has("Raw")) {
-                String rawData = content.path("Raw").path("Data").asText(null);
+                String rawData = JsonNodes.asText(content.path("Raw").path("Data"), null);
                 if (rawData == null || rawData.isBlank()) {
                     throw new AwsException("BadRequestException",
                             "Content.Raw.Data is required.", 400);
@@ -154,9 +156,9 @@ public class SesSendController {
                     throw new AwsException("BadRequestException", null, 400);
                 }
                 JsonNode simple = content.path("Simple");
-                String subject = simple.path("Subject").path("Data").asText("");
-                String bodyText = simple.path("Body").path("Text").path("Data").asText(null);
-                String bodyHtml = simple.path("Body").path("Html").path("Data").asText(null);
+                String subject = JsonNodes.asText(simple.path("Subject").path("Data"), "");
+                String bodyText = JsonNodes.asText(simple.path("Body").path("Text").path("Data"), null);
+                String bodyHtml = JsonNodes.asText(simple.path("Body").path("Html").path("Data"), null);
                 List<MessageHeader> additionalHeaders =
                         parseHeadersArray(simple.path("Headers"), "content.simple.headers");
                 List<MessageAttachment> attachments =
@@ -195,9 +197,9 @@ public class SesSendController {
                     messageId = sesService.sendEmail(templateRequest);
                 } else {
                     JsonNode inline = template.path("TemplateContent");
-                    String subject = inline.path("Subject").asText(null);
-                    String text = inline.path("Text").asText(null);
-                    String html = inline.path("Html").asText(null);
+                    String subject = JsonNodes.asText(inline.path("Subject"), null);
+                    String text = JsonNodes.asText(inline.path("Text"), null);
+                    String html = JsonNodes.asText(inline.path("Html"), null);
                     requireNoNullAddress(toAddresses, ccAddresses, bccAddresses, replyToAddresses);
                     SendEmailRequest inlineRequest = sendRequest
                             .content(new EmailContent.InlineTemplate(subject, text, html, templateData,
@@ -232,7 +234,7 @@ public class SesSendController {
             SesV2RequestShapes.check("SendBulkEmail", request);
             validateTrackingOverrides(request);
             JsonNode defaultTemplateName = request.path("DefaultContent").path("Template").path("TemplateName");
-            if (defaultTemplateName.isTextual() && defaultTemplateName.textValue().isEmpty()) {
+            if (defaultTemplateName.isString() && defaultTemplateName.stringValue(null).isEmpty()) {
                 throw SmithyValidationErrors.badRequest(SmithyValidationErrors.Violations.WITHOUT_VALUES
                         .lengthTooShort("defaultContent.template.templateName", "", 1));
             }
@@ -245,17 +247,17 @@ public class SesSendController {
                 requireSupportedHeaderNames(entry.path("ReplacementHeaders"));
             }
             requireInlineTemplateFields(request.path("DefaultContent").path("Template"));
-            String fromEmailAddress = request.path("FromEmailAddress").asText(null);
+            String fromEmailAddress = JsonNodes.asText(request.path("FromEmailAddress"), null);
             if (fromEmailAddress == null || fromEmailAddress.isBlank()) {
                 throw new AwsException("BadRequestException", "Email address not specified.", 400);
             }
             SesAddressSyntax.requireBulkAddress(fromEmailAddress);
             List<String> replyToAddresses = addressList(request, "ReplyToAddresses");
             String feedbackForwardingAddress =
-                    request.path("FeedbackForwardingEmailAddress").asText(null);
+                    JsonNodes.asText(request.path("FeedbackForwardingEmailAddress"), null);
             SesAddressSyntax.requireBulkAddress(feedbackForwardingAddress);
-            String configurationSetName = request.path("ConfigurationSetName").asText(null);
-            String tenantName = request.path("TenantName").asText(null);
+            String configurationSetName = JsonNodes.asText(request.path("ConfigurationSetName"), null);
+            String tenantName = JsonNodes.asText(request.path("TenantName"), null);
 
             JsonNode template = request.path("DefaultContent").path("Template");
             if (template.isMissingNode() || template.isNull()) {
@@ -284,9 +286,9 @@ public class SesSendController {
             String storedTemplateName = null;
             if (selector.inline()) {
                 JsonNode inline = template.path("TemplateContent");
-                subject = inline.path("Subject").asText(null);
-                text = inline.path("Text").asText(null);
-                html = inline.path("Html").asText(null);
+                subject = JsonNodes.asText(inline.path("Subject"), null);
+                text = JsonNodes.asText(inline.path("Text"), null);
+                html = JsonNodes.asText(inline.path("Html"), null);
             } else {
                 storedTemplateName = selector.storedName(region);
             }
@@ -310,7 +312,7 @@ public class SesSendController {
                 List<String> bcc = addressList(dest, "BccAddresses");
                 JsonNode replacementTemplate = node.path("ReplacementEmailContent").path("ReplacementTemplate");
                 JsonNode replacementData =
-                        templateDataObject(replacementTemplate.path("ReplacementTemplateData").asText(null));
+                        templateDataObject(JsonNodes.asText(replacementTemplate.path("ReplacementTemplateData"), null));
                 List<MessageTag> replacementTags = parseEmailTagsArray(node.path("ReplacementTags"), "ReplacementTags");
                 List<MessageHeader> entryReplacementHeaders = parseHeadersArray(node.path("ReplacementHeaders"),
                         "bulkEmailEntries." + entryIndex + ".replacementHeaders");
@@ -336,10 +338,10 @@ public class SesSendController {
 
             List<BulkEmailEntryResult> results = sesService.sendBulkEmail(SendBulkEmailRequest.builder()
                     .source(fromEmailAddress)
-                    .sourceArn(request.path("FromEmailAddressIdentityArn").asText(null))
+                    .sourceArn(JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null))
                     .replyToAddresses(replyToAddresses)
                     .returnPath(feedbackForwardingAddress)
-                    .returnPathArn(request.path("FeedbackForwardingEmailAddressIdentityArn").asText(null))
+                    .returnPathArn(JsonNodes.asText(request.path("FeedbackForwardingEmailAddressIdentityArn"), null))
                     .configurationSetName(configurationSetName)
                     .defaultEmailTags(defaultEmailTags)
                     .tenantName(tenantName)
@@ -383,10 +385,10 @@ public class SesSendController {
             accountService.requireAccountSendingEnabled(region);
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendCustomVerificationEmail", request);
-            templateName = request.path("TemplateName").asText(null);
+            templateName = JsonNodes.asText(request.path("TemplateName"), null);
             String messageId = sesService.sendCustomVerificationEmail(
-                    request.path("EmailAddress").asText(null), templateName,
-                    request.path("ConfigurationSetName").asText(null), region);
+                    JsonNodes.asText(request.path("EmailAddress"), null), templateName,
+                    JsonNodes.asText(request.path("ConfigurationSetName"), null), region);
             ObjectNode result = objectMapper.createObjectNode();
             result.put("MessageId", messageId);
             return Response.ok(result).build();
@@ -402,7 +404,7 @@ public class SesSendController {
     private static List<String> addressList(JsonNode parent, String field) {
         List<String> addresses = new ArrayList<>();
         for (JsonNode item : parent.path(field)) {
-            addresses.add(item.isNull() ? null : item.textValue());
+            addresses.add(item.isNull() ? null : item.stringValue(null));
         }
         return addresses;
     }
@@ -426,8 +428,8 @@ public class SesSendController {
     private static void requireInlineTemplateFields(JsonNode template) {
         if (template.hasNonNull("TemplateContent")) {
             JsonNode inline = template.path("TemplateContent");
-            SesService.requireInlineTemplateContent(inline.path("Subject").asText(null),
-                    inline.path("Text").asText(null), inline.path("Html").asText(null));
+            SesService.requireInlineTemplateContent(JsonNodes.asText(inline.path("Subject"), null),
+                    JsonNodes.asText(inline.path("Text"), null), JsonNodes.asText(inline.path("Html"), null));
         }
     }
 
@@ -450,8 +452,8 @@ public class SesSendController {
     private record TemplateSelector(String name, String arn, boolean inline) {
 
         static TemplateSelector of(JsonNode template) {
-            return new TemplateSelector(template.path("TemplateName").asText(null),
-                    template.path("TemplateArn").asText(null), template.hasNonNull("TemplateContent"));
+            return new TemplateSelector(JsonNodes.asText(template.path("TemplateName"), null),
+                    JsonNodes.asText(template.path("TemplateArn"), null), template.hasNonNull("TemplateContent"));
         }
 
         boolean hasName() {
@@ -489,7 +491,7 @@ public class SesSendController {
     // against the configuration set follow SendBulkEmail. Both
     // run the TemplateArn checks first, which is a choice.
     private String requireTemplateData(JsonNode template, String missingMessage) {
-        String raw = template.path("TemplateData").asText(null);
+        String raw = JsonNodes.asText(template.path("TemplateData"), null);
         if (raw == null || raw.isEmpty()) {
             throw new AwsException("BadRequestException", missingMessage, 400);
         }
@@ -506,7 +508,7 @@ public class SesSendController {
         JsonNode node;
         try {
             node = objectMapper.readTree(raw);
-        } catch (JsonProcessingException expected) {
+        } catch (JacksonException expected) {
             // AWS names no detail of the parse failure either.
             throw new AwsException("BadRequestException", "Unable to parse template data (invalid JSON).", 400);
         }
@@ -525,7 +527,7 @@ public class SesSendController {
         try {
             JsonNode node = objectMapper.readTree(raw);
             return node.isObject() ? node : null;
-        } catch (JsonProcessingException expected) {
+        } catch (JacksonException expected) {
             // Malformed JSON is the same per-entry failure as a non-object value.
             return null;
         }
@@ -555,12 +557,12 @@ public class SesSendController {
             if (valueNode == null || valueNode.isNull()) {
                 throw missingHeaderMember(location, index, "value");
             }
-            String name = nameNode.asText();
+            String name = JsonNodes.asText(nameNode);
             if (name.isBlank()) {
                 throw new AwsException("BadRequestException",
                         "The header name must be specified.", 400);
             }
-            out.add(new MessageHeader(name, valueNode.asText()));
+            out.add(new MessageHeader(name, JsonNodes.asText(valueNode)));
             index++;
         }
         return out;
@@ -581,8 +583,8 @@ public class SesSendController {
     private static void requireSupportedHeaderNames(JsonNode headersNode) {
         for (JsonNode header : headersNode) {
             JsonNode name = header.path("Name");
-            if (name.isTextual() && !MessageHeader.isSupportedName(name.textValue())) {
-                throw unsupportedHeader(name.textValue());
+            if (name.isString() && !MessageHeader.isSupportedName(name.stringValue(null))) {
+                throw unsupportedHeader(name.stringValue(null));
             }
         }
     }
@@ -618,7 +620,7 @@ public class SesSendController {
             }
             byte[] rawContent;
             try {
-                rawContent = Base64.getDecoder().decode(rawNode.textValue());
+                rawContent = Base64.getDecoder().decode(rawNode.stringValue(null));
             } catch (IllegalArgumentException e) {
                 throw new AwsException("BadRequestException",
                         "RawContent is not valid base64: " + e.getMessage(), 400);
@@ -644,7 +646,7 @@ public class SesSendController {
         if (value == null || value.isNull()) {
             return null;
         }
-        String text = value.textValue();
+        String text = value.stringValue(null);
         if (text.length() < min) {
             throw constraintViolation(text, path, "Member must have length greater than or equal to " + min);
         }
@@ -701,8 +703,8 @@ public class SesSendController {
      */
     private static void validateTrackingOverrides(JsonNode request) {
         JsonNode tracking = request.path("ConfigurationOverrides").path("Tracking");
-        String open = tracking.path("OpenTrackingEnabled").asText(null);
-        String click = tracking.path("ClickTrackingEnabled").asText(null);
+        String open = JsonNodes.asText(tracking.path("OpenTrackingEnabled"), null);
+        String click = JsonNodes.asText(tracking.path("ClickTrackingEnabled"), null);
         List<String> violations = new ArrayList<>();
         if (click != null && !TRACKING_VALUES.contains(click)) {
             violations.add(trackingViolation("clickTrackingEnabled"));
@@ -726,11 +728,11 @@ public class SesSendController {
             return null;
         }
         JsonNode listNode = node.path("ContactListName");
-        if (!listNode.isTextual() || listNode.textValue().isBlank()) {
+        if (!listNode.isString() || listNode.stringValue(null).isBlank()) {
             throw new AwsException("BadRequestException",
                     "ListManagementOptions.ContactListName is required.", 400);
         }
-        return new ListManagementOptions(listNode.textValue(), node.path("TopicName").asText(null));
+        return new ListManagementOptions(listNode.stringValue(null), JsonNodes.asText(node.path("TopicName"), null));
     }
 
     /**
@@ -750,8 +752,8 @@ public class SesSendController {
                 throw new AwsException("BadRequestException",
                         fieldName + " entries must be JSON objects.", 400);
             }
-            String name = t.path("Name").asText(null);
-            String value = t.path("Value").asText(null);
+            String name = JsonNodes.asText(t.path("Name"), null);
+            String value = JsonNodes.asText(t.path("Value"), null);
             if (name == null || name.isBlank()) {
                 throw new AwsException("BadRequestException",
                         "The tag name must be specified.", 400);

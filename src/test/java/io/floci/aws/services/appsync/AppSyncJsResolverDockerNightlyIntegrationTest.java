@@ -1,6 +1,5 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import io.floci.aws.testing.AppSyncRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.core.io.JsonStringEncoder;
 
 import java.util.UUID;
 
@@ -1069,6 +1069,6 @@ class AppSyncJsResolverDockerNightlyIntegrationTest {
     }
 
     static String escape(String value) {
-        return new String(JsonStringEncoder.getInstance().quoteAsString(value));
+        return new String(JsonStringEncoder.getInstance().quoteAsCharArray(value));
     }
 }

@@ -1,9 +1,8 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -13,6 +12,8 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -51,7 +52,7 @@ class LambdaUdfInvokerTest {
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:sum";
     private static final SpectrumSession SESSION = new SpectrumSession(ACCOUNT, ACCOUNT + ":cluster-1", "dev",
             List.of(), false);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
 
     private LambdaService lambda;
@@ -135,14 +136,14 @@ class LambdaUdfInvokerTest {
 
         assertThat(results, equalTo(Arrays.asList("3", null, "10")));
         JsonNode request = lastRequest();
-        assertThat(request.get("cluster").textValue(),
+        assertThat(request.get("cluster").stringValue(),
                 equalTo("arn:aws:redshift:us-east-1:000000000000:cluster:cluster-1"));
-        assertThat(request.get("user").textValue(), equalTo("analyst"));
-        assertThat(request.get("database").textValue(), equalTo("dev"));
-        assertThat(request.get("external_function").textValue(), equalTo("public.exfunc_sum"));
+        assertThat(request.get("user").stringValue(), equalTo("analyst"));
+        assertThat(request.get("database").stringValue(), equalTo("dev"));
+        assertThat(request.get("external_function").stringValue(), equalTo("public.exfunc_sum"));
         assertThat(request.get("query_id").longValue(), equalTo(5678234L));
         assertThat(request.get("num_records").intValue(), equalTo(3));
-        assertThat(request.get("request_id").textValue().length(), equalTo(36));
+        assertThat(request.get("request_id").stringValue().length(), equalTo(36));
         assertThat(request.get("arguments").toString(), equalTo("[[1,2],[3,null],[4,6]]"));
     }
 
@@ -156,7 +157,7 @@ class LambdaUdfInvokerTest {
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(lambda).invokeArn(eq(euFunctionArn), payload.capture(), eq(InvocationType.RequestResponse));
-        assertThat(JSON.readTree(payload.getValue()).get("cluster").textValue(),
+        assertThat(JSON.readTree(payload.getValue()).get("cluster").stringValue(),
                 equalTo("arn:aws:redshift:eu-west-1:000000000000:cluster:cluster-1"));
     }
 

@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
@@ -12,6 +10,10 @@ import io.floci.aws.services.ses.model.ReceiptAction;
 import io.floci.aws.services.ses.model.ReceiptRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +29,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     private static final String AFTER_ATTR = "__FlociSesReceiptRuleAfter";
     private static final String UPDATE_ATTR = "__FlociSesReceiptRuleUpdate";
     private static final String CLEANUP_ATTR = "__FlociSesReceiptRuleCleanup";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final SesReceiptRuleService rules;
     private final SesIdentityService identities;
 
@@ -127,7 +129,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Identity identity(JsonNode address) {
-        return new Identity(address.path("set").asText(), address.path("name").asText());
+        return new Identity(JsonNodes.asText(address.path("set")), JsonNodes.asText(address.path("name")));
     }
 
     private static ObjectNode address(Identity identity, String region) {
@@ -165,7 +167,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     private void deletePending(StackResource resource) {
         ObjectNode pending = read(resource, CLEANUP_ATTR);
         CfnLifecycleRecords.deletePending(resource, CLEANUP_ATTR, pending, true,
-                record -> delete(identity(record), record.path("region").asText()));
+                record -> delete(identity(record), JsonNodes.asText(record.path("region"))));
     }
 
     @Override
@@ -174,15 +176,15 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        String region = snapshot.path("region").asText();
-        if (snapshot.path("replacement").asBoolean()) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        if (JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
             // Ref is name-only, so both addresses must survive even when their names are equal.
-            if (!snapshot.path("rollbackStarted").asBoolean()) {
+            if (!JsonNodes.asBoolean(snapshot.path("rollbackStarted"), false)) {
                 setCleanup(resource, identity(snapshot.path("target")), region, false);
                 snapshot.put("rollbackStarted", true);
                 resource.getAttributes().put(UPDATE_ATTR, snapshot.toString());
             }
-            resource.setPhysicalId(snapshot.path("physicalId").asText());
+            resource.setPhysicalId(JsonNodes.asText(snapshot.path("physicalId")));
             if (snapshot.has("set")) {
                 setIdentity(resource, identity(snapshot));
             } else {
@@ -193,17 +195,17 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             ReceiptRule previous;
             try {
                 previous = MAPPER.treeToValue(snapshot.path("rule"), ReceiptRule.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid SES receipt rule snapshot", e);
             }
-            rules.updateReceiptRule(snapshot.path("set").asText(), previous, region,
+            rules.updateReceiptRule(JsonNodes.asText(snapshot.path("set")), previous, region,
                     sender -> identities.isVerifiedSender(sender, region));
-            rules.setReceiptRulePosition(snapshot.path("set").asText(), previous.getName(),
-                    snapshot.path("after").asText(null), region);
+            rules.setReceiptRulePosition(JsonNodes.asText(snapshot.path("set")), previous.getName(),
+                    JsonNodes.asText(snapshot.path("after"), null), region);
         }
         resource.getAttributes().clear();
-        snapshot.path("attributes").fields().forEachRemaining(e ->
-                resource.getAttributes().put(e.getKey(), e.getValue().asText()));
+        snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
+                resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
         return true;
     }
 
@@ -240,7 +242,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource) {
         ObjectNode pending = read(resource, CLEANUP_ATTR);
         return CfnLifecycleRecords.completePending(resource, CLEANUP_ATTR, UPDATE_ATTR, pending, true,
-                record -> delete(identity(record), record.path("region").asText()));
+                record -> delete(identity(record), JsonNodes.asText(record.path("region"))));
     }
 
     @Override
@@ -266,10 +268,10 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
                 throw invalid("Recipients must be an array of strings.");
             }
             for (JsonNode recipient : recipients) {
-                if (!recipient.isTextual()) {
+                if (!recipient.isString()) {
                     throw invalid("Recipients must be an array of strings.");
                 }
-                rule.getRecipients().add(recipient.textValue());
+                rule.getRecipients().add(recipient.stringValue(null));
             }
         }
         JsonNode actions = node.get("Actions");
@@ -286,17 +288,17 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
                     parsed.add(new ReceiptAction());
                     continue;
                 }
-                Map.Entry<String, JsonNode> entry = action.fields().next();
+                Map.Entry<String, JsonNode> entry = action.properties().iterator().next();
                 List<String> fields = ReceiptAction.ACTION_FIELDS.get(entry.getKey());
                 if (fields == null || !entry.getValue().isObject()) {
                     throw invalid("Unsupported receipt action: " + entry.getKey());
                 }
                 ReceiptAction parsedAction = new ReceiptAction(entry.getKey());
-                entry.getValue().fields().forEachRemaining(member -> {
-                    if (!fields.contains(member.getKey()) || !member.getValue().isTextual()) {
+                entry.getValue().properties().iterator().forEachRemaining(member -> {
+                    if (!fields.contains(member.getKey()) || !member.getValue().isString()) {
                         throw invalid("Invalid " + entry.getKey() + " property: " + member.getKey());
                     }
-                    parsedAction.getProperties().put(member.getKey(), member.getValue().textValue());
+                    parsedAction.getProperties().put(member.getKey(), member.getValue().stringValue(null));
                 });
                 parsed.add(parsedAction);
             }
@@ -313,10 +315,10 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             }
             return null;
         }
-        if (!value.isTextual() || value.textValue().isBlank()) {
+        if (!value.isString() || value.stringValue(null).isBlank()) {
             throw invalid(key + " must be a nonempty string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static boolean bool(JsonNode node, String key) {
@@ -324,11 +326,11 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
         if (value == null || value.isNull()) {
             return false;
         }
-        if (!value.isBoolean() && !(value.isTextual()
-                && Set.of("true", "false").contains(value.textValue()))) {
+        if (!value.isBoolean() && !(value.isString()
+                && Set.of("true", "false").contains(value.stringValue(null)))) {
             throw invalid(key + " must be a boolean.");
         }
-        return value.asBoolean();
+        return JsonNodes.asBoolean(value, false);
     }
 
     private static AwsException invalid(String message) {
@@ -336,7 +338,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static void validateKeys(JsonNode node, Set<String> allowed) {
-        node.fieldNames().forEachRemaining(key -> {
+        node.propertyNames().iterator().forEachRemaining(key -> {
             if (!allowed.contains(key)) {
                 throw invalid("Unknown property: " + key);
             }

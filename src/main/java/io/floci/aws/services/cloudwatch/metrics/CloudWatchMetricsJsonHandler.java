@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
@@ -26,6 +23,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -153,7 +154,7 @@ public class CloudWatchMetricsJsonHandler {
             }
         }
         if ("PutMetricData".equals(action)) {
-            if (!served.path("Namespace").isTextual() || !served.path("MetricData").isArray()
+            if (!served.path("Namespace").isString() || !served.path("MetricData").isArray()
                     || served.path("MetricData").isEmpty()) {
                 return unsupportedWithConsoleTarget("PutMetricData request shape");
             }
@@ -168,7 +169,7 @@ public class CloudWatchMetricsJsonHandler {
             for (JsonNode alarm : body.path("MetricAlarms")) {
                 if (alarm.has("Metrics")) {
                     return unsupportedWithConsoleTarget("DescribeAlarms of alarm "
-                            + alarm.path("AlarmName").asText() + ", which is defined with Metrics,");
+                            + JsonNodes.asText(alarm.path("AlarmName")) + ", which is defined with Metrics,");
                 }
             }
         }
@@ -177,7 +178,7 @@ public class CloudWatchMetricsJsonHandler {
 
     private boolean isSupportedConsoleMetricDatum(JsonNode datum) {
         if (!hasOnlyConsoleMembers(datum, CONSOLE_METRIC_DATUM_MEMBERS)
-                || !datum.path("MetricName").isTextual()) {
+                || !datum.path("MetricName").isString()) {
             return false;
         }
         boolean scalar = datum.hasNonNull("Value");
@@ -189,13 +190,13 @@ public class CloudWatchMetricsJsonHandler {
             JsonNode values = datum.path("StatisticValues");
             if (!hasOnlyConsoleMembers(values, CONSOLE_STATISTIC_MEMBERS)
                     || !CONSOLE_STATISTIC_MEMBERS.stream().allMatch(name -> isConsoleNumber(values.path(name)))
-                    || values.path("SampleCount").doubleValue() <= 0) {
+                    || JsonNodes.doubleValue(values.path("SampleCount")) <= 0) {
                 return false;
             }
         }
         if (datum.hasNonNull("Timestamp")) {
             JsonNode timestamp = datum.path("Timestamp");
-            if (!timestamp.isTextual() && !isConsoleNumber(timestamp)) {
+            if (!timestamp.isString() && !isConsoleNumber(timestamp)) {
                 return false;
             }
             try {
@@ -214,12 +215,12 @@ public class CloudWatchMetricsJsonHandler {
             }
             for (JsonNode dimension : dimensions) {
                 if (!hasOnlyConsoleMembers(dimension, CONSOLE_DIMENSION_MEMBERS)
-                        || !dimension.path("Name").isTextual() || !dimension.path("Value").isTextual()) {
+                        || !dimension.path("Name").isString() || !dimension.path("Value").isString()) {
                     return false;
                 }
             }
         }
-        return !datum.hasNonNull("Unit") || datum.path("Unit").isTextual();
+        return !datum.hasNonNull("Unit") || datum.path("Unit").isString();
     }
 
     private static boolean hasOnlyConsoleMembers(JsonNode node, Set<String> supported) {
@@ -248,7 +249,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handlePutMetricData(JsonNode request, String region) {
-        String namespace = request.path("Namespace").asText();
+        String namespace = JsonNodes.asText(request.path("Namespace"));
         List<MetricDatum> datums = parseMetricDataJson(request.path("MetricData"), "MetricData");
         int entityIndex = 0;
         for (JsonNode entityMetricData : request.path("EntityMetricData")) {
@@ -262,15 +263,15 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleListMetrics(JsonNode request, String region) {
-        String namespace = request.has("Namespace") ? request.path("Namespace").asText() : null;
-        String metricName = request.has("MetricName") ? request.path("MetricName").asText() : null;
+        String namespace = request.has("Namespace") ? JsonNodes.asText(request.path("Namespace")) : null;
+        String metricName = request.has("MetricName") ? JsonNodes.asText(request.path("MetricName")) : null;
         List<Dimension> dimensions = parseDimensionsJson(request.path("Dimensions"));
 
         JsonNode tokenNode = request.get("NextToken");
-        if (tokenNode != null && !tokenNode.isNull() && !tokenNode.isTextual()) {
+        if (tokenNode != null && !tokenNode.isNull() && !tokenNode.isString()) {
             throw CloudWatchMetricsException.invalidParameterValue("Invalid NextToken.");
         }
-        String nextToken = tokenNode == null || tokenNode.isNull() ? null : tokenNode.textValue();
+        String nextToken = tokenNode == null || tokenNode.isNull() ? null : tokenNode.stringValue(null);
         PaginatedResult<CloudWatchMetricsService.MetricIdentity> page =
                 metricsService.listMetricsPage(namespace, metricName, dimensions, nextToken, region);
 
@@ -294,20 +295,20 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleGetMetricStatistics(JsonNode request, String region) {
-        String namespace = request.path("Namespace").asText();
-        String metricName = request.path("MetricName").asText();
+        String namespace = JsonNodes.asText(request.path("Namespace"));
+        String metricName = JsonNodes.asText(request.path("MetricName"));
         List<Dimension> dimensions = parseDimensionsJson(request.path("Dimensions"));
-        int period = request.path("Period").asInt(60);
+        int period = JsonNodes.asInt(request.path("Period"), 60);
         Instant startTime = parseInstantNode(request.path("StartTime"));
         Instant endTime = parseInstantNode(request.path("EndTime"));
 
         List<String> statistics = new ArrayList<>();
         JsonNode statsNode = request.path("Statistics");
         if (statsNode.isArray()) {
-            statsNode.forEach(s -> statistics.add(s.asText()));
+            statsNode.forEach(s -> statistics.add(JsonNodes.asText(s)));
         }
 
-        String unit = request.hasNonNull("Unit") ? request.path("Unit").asText() : null;
+        String unit = request.hasNonNull("Unit") ? JsonNodes.asText(request.path("Unit")) : null;
 
         List<CloudWatchMetricsService.Datapoint> datapoints =
                 metricsService.getMetricStatistics(namespace, metricName, dimensions,
@@ -332,24 +333,24 @@ public class CloudWatchMetricsJsonHandler {
     private Response handlePutMetricAlarm(JsonNode request, String region) {
         MetricAlarm alarm = new MetricAlarm();
         parseAlarmFields(request, alarm);
-        alarm.setMetricName(request.path("MetricName").asText(null));
-        alarm.setNamespace(request.path("Namespace").asText(null));
-        alarm.setStatistic(request.path("Statistic").asText(null));
-        alarm.setExtendedStatistic(request.path("ExtendedStatistic").asText(null));
+        alarm.setMetricName(JsonNodes.asText(request.path("MetricName"), null));
+        alarm.setNamespace(JsonNodes.asText(request.path("Namespace"), null));
+        alarm.setStatistic(JsonNodes.asText(request.path("Statistic"), null));
+        alarm.setExtendedStatistic(JsonNodes.asText(request.path("ExtendedStatistic"), null));
         JsonNode metrics = request.path("Metrics");
         if (metrics.isArray()) {
             for (JsonNode query : metrics) {
                 alarm.getMetrics().add(objectMapper.convertValue(query, AlarmMetricDataQuery.class));
             }
         }
-        alarm.setPeriod(alarm.getMetrics().isEmpty() ? request.path("Period").asInt(60) : null);
-        alarm.setUnit(request.path("Unit").asText(null));
-        alarm.setEvaluationPeriods(request.path("EvaluationPeriods").asInt(1));
+        alarm.setPeriod(alarm.getMetrics().isEmpty() ? JsonNodes.asInt(request.path("Period"), 60) : null);
+        alarm.setUnit(JsonNodes.asText(request.path("Unit"), null));
+        alarm.setEvaluationPeriods(JsonNodes.asInt(request.path("EvaluationPeriods"), 1));
         alarm.setDatapointsToAlarm(request.hasNonNull("DatapointsToAlarm")
-                ? request.path("DatapointsToAlarm").asInt() : null);
-        alarm.setThreshold(request.path("Threshold").asDouble(0));
-        alarm.setComparisonOperator(request.path("ComparisonOperator").asText(null));
-        alarm.setTreatMissingData(request.path("TreatMissingData").asText(null));
+                ? JsonNodes.asInt(request.path("DatapointsToAlarm"), 0) : null);
+        alarm.setThreshold(JsonNodes.asDouble(request.path("Threshold"), 0));
+        alarm.setComparisonOperator(JsonNodes.asText(request.path("ComparisonOperator"), null));
+        alarm.setTreatMissingData(JsonNodes.asText(request.path("TreatMissingData"), null));
         alarm.setDimensions(parseDimensionsJson(request.path("Dimensions")));
 
         metricsService.putMetricAlarm(alarm, region, evaluationInterval(request));
@@ -362,7 +363,7 @@ public class CloudWatchMetricsJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
             throw new AwsException("SerializationException", "EvaluationInterval must be an integer", 400);
         }
         return node.bigIntegerValue();
@@ -372,7 +373,7 @@ public class CloudWatchMetricsJsonHandler {
         rejectSuppressor(request);
         CompositeAlarm alarm = new CompositeAlarm();
         parseAlarmFields(request, alarm);
-        alarm.setAlarmRule(request.path("AlarmRule").asText(null));
+        alarm.setAlarmRule(JsonNodes.asText(request.path("AlarmRule"), null));
         metricsService.putCompositeAlarm(alarm, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -385,27 +386,27 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private void parseAlarmFields(JsonNode request, Alarm alarm) {
-        alarm.setAlarmName(request.path("AlarmName").asText());
-        alarm.setAlarmDescription(request.path("AlarmDescription").asText(null));
-        alarm.setActionsEnabled(request.path("ActionsEnabled").asBoolean(true));
+        alarm.setAlarmName(JsonNodes.asText(request.path("AlarmName")));
+        alarm.setAlarmDescription(JsonNodes.asText(request.path("AlarmDescription"), null));
+        alarm.setActionsEnabled(JsonNodes.asBoolean(request.path("ActionsEnabled"), true));
 
         JsonNode alarmActions = request.path("AlarmActions");
         if (alarmActions.isArray()) {
-            alarmActions.forEach(a -> alarm.getAlarmActions().add(a.asText()));
+            alarmActions.forEach(a -> alarm.getAlarmActions().add(JsonNodes.asText(a)));
         }
         JsonNode okActions = request.path("OKActions");
         if (okActions.isArray()) {
-            okActions.forEach(a -> alarm.getOkActions().add(a.asText()));
+            okActions.forEach(a -> alarm.getOkActions().add(JsonNodes.asText(a)));
         }
         JsonNode insufficientDataActions = request.path("InsufficientDataActions");
         if (insufficientDataActions.isArray()) {
-            insufficientDataActions.forEach(a -> alarm.getInsufficientDataActions().add(a.asText()));
+            insufficientDataActions.forEach(a -> alarm.getInsufficientDataActions().add(JsonNodes.asText(a)));
         }
 
         JsonNode tagsNode = request.has("Tags") ? request.path("Tags") : request.path("tags");
         if (tagsNode.isArray()) {
             Map<String, String> tags = new LinkedHashMap<>();
-            tagsNode.forEach(t -> tags.put(t.path("Key").asText(), t.path("Value").asText()));
+            tagsNode.forEach(t -> tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"))));
             alarm.setTags(tags);
         }
 
@@ -415,17 +416,17 @@ public class CloudWatchMetricsJsonHandler {
         List<String> alarmNames = new ArrayList<>();
         JsonNode namesNode = request.path("AlarmNames");
         if (namesNode.isArray()) {
-            namesNode.forEach(n -> alarmNames.add(n.asText()));
+            namesNode.forEach(n -> alarmNames.add(JsonNodes.asText(n)));
         }
-        String prefix = request.path("AlarmNamePrefix").asText(null);
+        String prefix = JsonNodes.asText(request.path("AlarmNamePrefix"), null);
 
         List<String> types = new ArrayList<>();
-        request.path("AlarmTypes").forEach(value -> types.add(value.asText()));
-        String childrenOf = request.path("ChildrenOfAlarmName").asText(null);
-        String parentsOf = request.path("ParentsOfAlarmName").asText(null);
+        request.path("AlarmTypes").forEach(value -> types.add(JsonNodes.asText(value)));
+        String childrenOf = JsonNodes.asText(request.path("ChildrenOfAlarmName"), null);
+        String parentsOf = JsonNodes.asText(request.path("ParentsOfAlarmName"), null);
         CloudWatchMetricsService.DescribedAlarms alarms = metricsService.describeAlarms(
                 new CloudWatchMetricsService.AlarmFilter(alarmNames, prefix, types,
-                        request.path("StateValue").asText(null), request.path("ActionPrefix").asText(null),
+                        JsonNodes.asText(request.path("StateValue"), null), JsonNodes.asText(request.path("ActionPrefix"), null),
                         childrenOf, parentsOf), region);
         boolean related = childrenOf != null || parentsOf != null;
 
@@ -539,7 +540,7 @@ public class CloudWatchMetricsJsonHandler {
         List<String> alarmNames = new ArrayList<>();
         JsonNode namesNode = request.path("AlarmNames");
         if (namesNode.isArray()) {
-            namesNode.forEach(n -> alarmNames.add(n.asText()));
+            namesNode.forEach(n -> alarmNames.add(JsonNodes.asText(n)));
         }
         metricsService.deleteAlarms(alarmNames, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -554,10 +555,10 @@ public class CloudWatchMetricsJsonHandler {
             }
             alarmNames = new ArrayList<>();
             for (JsonNode name : names) {
-                if (!name.isTextual() && !name.isNull()) {
+                if (!name.isString() && !name.isNull()) {
                     throw new AwsException("SerializationException", "AlarmNames members must be strings", 400);
                 }
-                alarmNames.add(name.asText(null));
+                alarmNames.add(JsonNodes.asText(name, null));
             }
         }
         metricsService.setAlarmActionsEnabled(alarmNames, enabled, region);
@@ -565,22 +566,22 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleSetAlarmState(JsonNode request, String region) {
-        String name = request.path("AlarmName").asText();
-        String state = request.path("StateValue").asText();
-        String reason = request.path("StateReason").asText(null);
-        String reasonData = request.path("StateReasonData").asText(null);
+        String name = JsonNodes.asText(request.path("AlarmName"));
+        String state = JsonNodes.asText(request.path("StateValue"));
+        String reason = JsonNodes.asText(request.path("StateReason"), null);
+        String reasonData = JsonNodes.asText(request.path("StateReasonData"), null);
         metricsService.setAlarmState(name, state, reason, reasonData, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeAlarmHistory(JsonNode request, String region) {
         List<String> types = new ArrayList<>();
-        request.path("AlarmTypes").forEach(value -> types.add(value.asText()));
+        request.path("AlarmTypes").forEach(value -> types.add(JsonNodes.asText(value)));
         PaginatedResult<AlarmHistoryItem> page = metricsService.describeAlarmHistory(
-                request.path("AlarmName").asText(null), types, request.path("HistoryItemType").asText(null),
+                JsonNodes.asText(request.path("AlarmName"), null), types, JsonNodes.asText(request.path("HistoryItemType"), null),
                 parseInstantNode(request.path("StartDate")), parseInstantNode(request.path("EndDate")),
                 Pagination.parseMaxResults(request, "MaxRecords", "MalformedInput"),
-                request.path("NextToken").asText(null), request.path("ScanBy").asText(null), region);
+                JsonNodes.asText(request.path("NextToken"), null), JsonNodes.asText(request.path("ScanBy"), null), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("AlarmHistoryItems");
         for (AlarmHistoryItem item : page.items()) {
@@ -599,8 +600,8 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        String arn = request.has("ResourceARN") ? request.path("ResourceARN").asText() : request.path("ResourceArn").asText();
-        if (arn.isEmpty()) arn = request.path("resourceArn").asText();
+        String arn = request.has("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
+        if (arn.isEmpty()) arn = JsonNodes.asText(request.path("resourceArn"));
 
         Map<String, String> tags;
         if (CloudWatchDashboardsService.isDashboardArn(arn)) {
@@ -616,13 +617,13 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String arn = request.has("ResourceARN") ? request.path("ResourceARN").asText() : request.path("ResourceArn").asText();
-        if (arn.isEmpty()) arn = request.path("resourceArn").asText();
+        String arn = request.has("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
+        if (arn.isEmpty()) arn = JsonNodes.asText(request.path("resourceArn"));
 
         Map<String, String> tags = new LinkedHashMap<>();
         JsonNode tagsNode = request.has("Tags") ? request.path("Tags") : request.path("tags");
         if (tagsNode.isArray()) {
-            tagsNode.forEach(t -> tags.put(t.path("Key").asText(), t.path("Value").asText()));
+            tagsNode.forEach(t -> tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"))));
         }
         if (CloudWatchDashboardsService.isDashboardArn(arn)) {
             dashboardsService.tagResource(arn, tags, region);
@@ -635,13 +636,13 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String arn = request.has("ResourceARN") ? request.path("ResourceARN").asText() : request.path("ResourceArn").asText();
-        if (arn.isEmpty()) arn = request.path("resourceArn").asText();
+        String arn = request.has("ResourceARN") ? JsonNodes.asText(request.path("ResourceARN")) : JsonNodes.asText(request.path("ResourceArn"));
+        if (arn.isEmpty()) arn = JsonNodes.asText(request.path("resourceArn"));
 
         List<String> keys = new ArrayList<>();
         JsonNode keysNode = request.has("TagKeys") ? request.path("TagKeys") : request.path("tagKeys");
         if (keysNode.isArray()) {
-            keysNode.forEach(k -> keys.add(k.asText()));
+            keysNode.forEach(k -> keys.add(JsonNodes.asText(k)));
         }
         if (CloudWatchDashboardsService.isDashboardArn(arn)) {
             dashboardsService.untagResource(arn, keys, region);
@@ -661,20 +662,20 @@ public class CloudWatchMetricsJsonHandler {
         JsonNode queriesNode = request.path("MetricDataQueries");
         if (queriesNode.isArray()) {
             for (JsonNode qNode : queriesNode) {
-                String id = qNode.path("Id").asText();
-                String expression = qNode.has("Expression") ? qNode.path("Expression").asText() : null;
-                String label = qNode.has("Label") ? qNode.path("Label").asText() : null;
-                boolean returnData = qNode.path("ReturnData").asBoolean(true);
+                String id = JsonNodes.asText(qNode.path("Id"));
+                String expression = qNode.has("Expression") ? JsonNodes.asText(qNode.path("Expression")) : null;
+                String label = qNode.has("Label") ? JsonNodes.asText(qNode.path("Label")) : null;
+                boolean returnData = JsonNodes.asBoolean(qNode.path("ReturnData"), true);
 
                 CloudWatchMetricsService.MetricStat metricStat = null;
                 JsonNode msNode = qNode.path("MetricStat");
                 if (!msNode.isMissingNode()) {
                     JsonNode metricNode = msNode.path("Metric");
-                    String namespace = metricNode.path("Namespace").asText();
-                    String metricName = metricNode.path("MetricName").asText();
-                    int period = msNode.path("Period").asInt(60);
-                    String stat = msNode.path("Stat").asText();
-                    String unit = msNode.hasNonNull("Unit") ? msNode.path("Unit").asText() : null;
+                    String namespace = JsonNodes.asText(metricNode.path("Namespace"));
+                    String metricName = JsonNodes.asText(metricNode.path("MetricName"));
+                    int period = JsonNodes.asInt(msNode.path("Period"), 60);
+                    String stat = JsonNodes.asText(msNode.path("Stat"));
+                    String unit = msNode.hasNonNull("Unit") ? JsonNodes.asText(msNode.path("Unit")) : null;
                     List<Dimension> dims = parseDimensionsJson(metricNode.path("Dimensions"));
 
                     metricStat = new CloudWatchMetricsService.MetricStat(
@@ -716,11 +717,11 @@ public class CloudWatchMetricsJsonHandler {
         Map<String, String> tags = new LinkedHashMap<>();
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
-            tagsNode.forEach(t -> tags.put(t.path("Key").asText(), t.path("Value").asText()));
+            tagsNode.forEach(t -> tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"))));
         }
         dashboardsService.putDashboard(
-                request.path("DashboardName").asText(null),
-                request.path("DashboardBody").asText(null),
+                JsonNodes.asText(request.path("DashboardName"), null),
+                JsonNodes.asText(request.path("DashboardBody"), null),
                 tags,
                 region);
         // DashboardValidationMessages is optional on the response shape, but AWS always
@@ -733,7 +734,7 @@ public class CloudWatchMetricsJsonHandler {
 
     private Response handleGetDashboard(JsonNode request, String region) {
         Dashboard dashboard = dashboardsService.getDashboard(
-                request.path("DashboardName").asText(null), region);
+                JsonNodes.asText(request.path("DashboardName"), null), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("DashboardArn", dashboard.getDashboardArn());
@@ -744,7 +745,7 @@ public class CloudWatchMetricsJsonHandler {
 
     private Response handleListDashboards(JsonNode request, String region) {
         String prefix = request.has("DashboardNamePrefix")
-                ? request.path("DashboardNamePrefix").asText() : null;
+                ? JsonNodes.asText(request.path("DashboardNamePrefix")) : null;
         PaginatedResult<Dashboard> page = dashboardsService.listDashboardsPage(prefix,
                 Pagination.parseNextToken(request, "NextToken", "InvalidParameterValue"), region);
 
@@ -767,7 +768,7 @@ public class CloudWatchMetricsJsonHandler {
         List<String> names = new ArrayList<>();
         JsonNode namesNode = request.path("DashboardNames");
         if (namesNode.isArray()) {
-            namesNode.forEach(n -> names.add(n.asText()));
+            namesNode.forEach(n -> names.add(JsonNodes.asText(n)));
         }
         dashboardsService.deleteDashboards(names, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -777,18 +778,18 @@ public class CloudWatchMetricsJsonHandler {
 
     private Response handlePutMetricStream(JsonNode request, String region) {
         MetricStream stream = new MetricStream();
-        stream.setName(request.path("Name").asText(null));
-        stream.setFirehoseArn(request.path("FirehoseArn").asText(null));
-        stream.setRoleArn(request.path("RoleArn").asText(null));
-        stream.setOutputFormat(request.path("OutputFormat").asText(null));
-        stream.setIncludeLinkedAccountsMetrics(request.path("IncludeLinkedAccountsMetrics").asBoolean(false));
+        stream.setName(JsonNodes.asText(request.path("Name"), null));
+        stream.setFirehoseArn(JsonNodes.asText(request.path("FirehoseArn"), null));
+        stream.setRoleArn(JsonNodes.asText(request.path("RoleArn"), null));
+        stream.setOutputFormat(JsonNodes.asText(request.path("OutputFormat"), null));
+        stream.setIncludeLinkedAccountsMetrics(JsonNodes.asBoolean(request.path("IncludeLinkedAccountsMetrics"), false));
         stream.setIncludeFilters(parseStreamFiltersJson(request.path("IncludeFilters")));
         stream.setExcludeFilters(parseStreamFiltersJson(request.path("ExcludeFilters")));
         stream.setStatisticsConfigurations(parseStatisticsConfigurationsJson(request.path("StatisticsConfigurations")));
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
             Map<String, String> tags = new LinkedHashMap<>();
-            tagsNode.forEach(t -> tags.put(t.path("Key").asText(), t.path("Value").asText()));
+            tagsNode.forEach(t -> tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"))));
             stream.setTags(tags);
         }
 
@@ -797,7 +798,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleGetMetricStream(JsonNode request, String region) {
-        MetricStream stream = metricStreamsService.getMetricStream(request.path("Name").asText(null), region);
+        MetricStream stream = metricStreamsService.getMetricStream(JsonNodes.asText(request.path("Name"), null), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Arn", stream.getArn());
         response.put("Name", stream.getName());
@@ -822,9 +823,9 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleListMetricStreams(JsonNode request, String region) {
-        Integer maxResults = request.hasNonNull("MaxResults") ? request.path("MaxResults").asInt() : null;
+        Integer maxResults = request.hasNonNull("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         PaginatedResult<MetricStream> page = metricStreamsService.listMetricStreams(
-                maxResults, request.path("NextToken").asText(null), region);
+                maxResults, JsonNodes.asText(request.path("NextToken"), null), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode entries = response.putArray("Entries");
         for (MetricStream stream : page.items()) {
@@ -844,7 +845,7 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleDeleteMetricStream(JsonNode request, String region) {
-        metricStreamsService.deleteMetricStream(request.path("Name").asText(null), region);
+        metricStreamsService.deleteMetricStream(JsonNodes.asText(request.path("Name"), null), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -861,7 +862,7 @@ public class CloudWatchMetricsJsonHandler {
     private List<String> parseNamesJson(JsonNode node) {
         List<String> names = new ArrayList<>();
         if (node.isArray()) {
-            node.forEach(n -> names.add(n.asText()));
+            node.forEach(n -> names.add(JsonNodes.asText(n)));
         }
         return names;
     }
@@ -902,8 +903,8 @@ public class CloudWatchMetricsJsonHandler {
         }
         for (JsonNode entry : node) {
             List<String> metricNames = new ArrayList<>();
-            entry.path("MetricNames").forEach(n -> metricNames.add(n.asText()));
-            filters.add(new MetricStreamFilter(entry.path("Namespace").asText(null), metricNames));
+            entry.path("MetricNames").forEach(n -> metricNames.add(JsonNodes.asText(n)));
+            filters.add(new MetricStreamFilter(JsonNodes.asText(entry.path("Namespace"), null), metricNames));
         }
         return filters;
     }
@@ -918,10 +919,10 @@ public class CloudWatchMetricsJsonHandler {
             List<MetricStreamStatisticsConfiguration.IncludeMetric> includeMetrics = new ArrayList<>();
             entry.path("IncludeMetrics").forEach(m -> includeMetrics.add(
                     new MetricStreamStatisticsConfiguration.IncludeMetric(
-                            m.path("Namespace").asText(null), m.path("MetricName").asText(null))));
+                            JsonNodes.asText(m.path("Namespace"), null), JsonNodes.asText(m.path("MetricName"), null))));
             configuration.setIncludeMetrics(includeMetrics);
             List<String> additionalStatistics = new ArrayList<>();
-            entry.path("AdditionalStatistics").forEach(s -> additionalStatistics.add(s.asText()));
+            entry.path("AdditionalStatistics").forEach(s -> additionalStatistics.add(JsonNodes.asText(s)));
             configuration.setAdditionalStatistics(additionalStatistics);
             configurations.add(configuration);
         }
@@ -935,16 +936,16 @@ public class CloudWatchMetricsJsonHandler {
         for (JsonNode item : node) {
             index++;
             JsonNode metricName = item.path("MetricName");
-            if (!metricName.isTextual() || metricName.asText().isEmpty()) {
+            if (!metricName.isString() || JsonNodes.asText(metricName).isEmpty()) {
                 throw CloudWatchMetricsException.missingParameter(listPath + ".member." + index + ".MetricName");
             }
             MetricDatum datum = new MetricDatum();
-            datum.setMetricName(metricName.asText());
+            datum.setMetricName(JsonNodes.asText(metricName));
             String memberPath = listPath + ".member." + index;
             if (item.hasNonNull("Value")) {
                 datum.setValue(MetricNumberValidation.parse(item.get("Value"), memberPath + ".Value"));
             }
-            datum.setUnit(item.path("Unit").asText(null));
+            datum.setUnit(JsonNodes.asText(item.path("Unit"), null));
             JsonNode ts = item.path("Timestamp");
             if (!ts.isMissingNode()) {
                 Instant parsed = parseInstantNode(ts);
@@ -977,7 +978,7 @@ public class CloudWatchMetricsJsonHandler {
         List<Dimension> dims = new ArrayList<>();
         if (!node.isArray()) return dims;
         for (JsonNode d : node) {
-            dims.add(new Dimension(d.path("Name").asText(), d.path("Value").asText()));
+            dims.add(new Dimension(JsonNodes.asText(d.path("Name")), JsonNodes.asText(d.path("Value"))));
         }
         return dims;
     }
@@ -992,7 +993,7 @@ public class CloudWatchMetricsJsonHandler {
             return Instant.ofEpochSecond(seconds.longValue(),
                     seconds.remainder(BigDecimal.ONE).movePointRight(9).longValue());
         }
-        return parseInstant(node.asText(null));
+        return parseInstant(JsonNodes.asText(node, null));
     }
 
     private Instant parseInstant(String value) {

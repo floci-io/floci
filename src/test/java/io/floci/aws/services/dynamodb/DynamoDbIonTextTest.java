@@ -4,9 +4,10 @@ import com.amazon.ion.IonType;
 import com.amazon.ion.IonWriter;
 import com.amazon.ion.system.IonTextWriterBuilder;
 import com.amazon.ion.system.IonWriterBuilder.InitialIvmHandling;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class DynamoDbIonTextTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void exportLineIsTheLineAwsWrites() throws IOException {
@@ -97,9 +98,9 @@ class DynamoDbIonTextTest {
         Map.Entry<String, JsonNode> typed = value.properties().iterator().next();
         JsonNode content = typed.getValue();
         switch (typed.getKey()) {
-            case "S" -> writer.writeString(content.asText());
-            case "N" -> writer.writeDecimal(new BigDecimal(content.asText()).stripTrailingZeros());
-            case "B" -> writer.writeBlob(Base64.getDecoder().decode(content.asText()));
+            case "S" -> writer.writeString(content.asString());
+            case "N" -> writer.writeDecimal(new BigDecimal(content.asString()).stripTrailingZeros());
+            case "B" -> writer.writeBlob(Base64.getDecoder().decode(content.asString()));
             case "BOOL" -> writer.writeBool(content.asBoolean());
             case "NULL" -> writer.writeNull();
             case "SS", "NS", "BS" -> {

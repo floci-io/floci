@@ -1,11 +1,12 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ssm.model.Parameter;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -22,7 +23,7 @@ class SsmJsonHandlerSecretReferenceTest {
     private static final String CHECKED_ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:app-AAAAAA";
     private static final String REPLACEMENT_ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:app-BBBBBB";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aSecretReplacedBetweenTheCheckAndTheReadIsCheckedOnItsOwnArn() {

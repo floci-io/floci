@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.LongNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -44,11 +45,11 @@ public interface CfnResourceProvisioner {
         if (jsonAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
             try {
                 return StoredJson.MAPPER.readTree(value);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid stored " + resourceType + " attribute " + attributeName, e);
             }
         }
-        return TextNode.valueOf(value);
+        return StringNode.valueOf(value);
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
@@ -194,7 +195,7 @@ public interface CfnResourceProvisioner {
 
     /** Keeps the mapper private, which an interface field cannot be. */
     final class StoredJson {
-        private static final ObjectMapper MAPPER = new ObjectMapper();
+        private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
         private StoredJson() {
         }

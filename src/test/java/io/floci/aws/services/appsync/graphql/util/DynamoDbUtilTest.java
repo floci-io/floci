@@ -1,6 +1,6 @@
 package io.floci.aws.services.appsync.graphql.util;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DynamoDbUtilTest {
 
-    private final DynamoDbUtil dynamoDb = new DynamoDbUtil(new ObjectMapper());
+    private final DynamoDbUtil dynamoDb = new DynamoDbUtil(JacksonConfig.jsonMapper());
 
     @Test
     void toDynamoDB_string() {

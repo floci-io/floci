@@ -299,6 +299,35 @@ def test_an_arn_inside_a_structure_or_a_lists_structures_is_read_by_its_path():
     assert r.creates_for("svc:CreateThing", ["thing"], FORMATS, {"Parts[].ThingArn": "Parts[].ThingArn"}) == []
 
 
+def test_a_create_makes_no_resource_its_request_names_by_arn():
+    # Glue's CreateCatalog links the catalog it makes to a Redshift catalog its CatalogInput names by ARN: that one
+    # exists already, so its tags are not the create's to check, while the catalog and root catalog rows are made.
+    formats = {"catalog": "arn:${Partition}:glue:${Region}:${Account}:catalog/${CatalogName}",
+               "rootcatalog": "arn:${Partition}:glue:${Region}:${Account}:catalog"}
+    target = {"types": ["catalog", "rootcatalog"], "arn": "CatalogInput.TargetRedshiftCatalog.CatalogArn"}
+    catalog = {"type": "catalog", "fill": {"CatalogName": "Name"}}
+    root = {"type": "rootcatalog", "fill": {}}
+    assert r.with_made([target, catalog, root], "glue:CreateCatalog", formats) == [
+        target, dict(catalog, made=True), dict(root, made=True)]
+
+
+def test_a_create_named_with_a_version_makes_what_its_subject_names():
+    # MSK's CreateClusterV2 makes a cluster, as CreateCluster does, and names the configuration its brokers start from:
+    # read past its version, the cluster is what it makes. A subject naming a type with the version keeps it.
+    formats = {"cluster": "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${Uuid}",
+               "configuration":
+                   "arn:${Partition}:kafka:${Region}:${Account}:configuration/${ConfigurationName}/${Uuid}",
+               "event-busv2": "arn:${Partition}:events:${Region}:${Account}:event-bus/${EventBusName}",
+               "rule": "arn:${Partition}:events:${Region}:${Account}:rule/${RuleName}"}
+    configuration = {"types": ["cluster", "configuration"], "arn": "provisioned.configurationInfo.arn"}
+    cluster = {"type": "cluster", "fill": {"ClusterName": "clusterName"}}
+    assert r.with_made([configuration, cluster], "kafka:CreateClusterV2", formats) == [configuration,
+                                                                                       dict(cluster, made=True)]
+    bus = {"type": "event-busv2", "fill": {"EventBusName": "Name"}}
+    rule = {"type": "rule", "fill": {"RuleName": "Rule"}}
+    assert r.with_made([bus, rule], "events:CreateEventBusV2", formats) == [dict(bus, made=True), rule]
+
+
 def test_a_create_naming_others_marks_what_it_makes():
     formats = {"webhook": "arn:${Partition}:svc:${Region}:${Account}:webhook:${WebhookName}",
                "pipeline": "arn:${Partition}:svc:${Region}:${Account}:${PipelineName}",
@@ -1601,11 +1630,12 @@ def test_the_vendored_file_is_well_formed():
     assert without_apis(operations["config:DeleteConformancePack"]["resources"]) == [
         {"type": "ConformancePack", "fill": {"ConformancePackName": "ConformancePackName"}}]
     # An aggregation authorization is the caller's, its path the account and Region it authorizes; a recorder put
-    # names its recorder in the ConfigurationRecorder structure.
+    # names its recorder in the ConfigurationRecorder structure, the one it makes, not one an ARN there names.
     assert without_apis(operations["config:PutAggregationAuthorization"]["resources"]) == [
         {"type": "AggregationAuthorization",
          "fill": {"AggregatorAccount": "AuthorizedAccountId", "AggregatorRegion": "AuthorizedAwsRegion"}}]
-    assert {"type": "ConfigurationRecorder", "fill": {"RecorderName": "ConfigurationRecorder.name"}} in operations[
+    assert {"type": "ConfigurationRecorder", "fill": {"RecorderName": "ConfigurationRecorder.name"},
+            "made": True} in operations[
         "config:PutConfigurationRecorder"]["resources"]
     # DMS is read whole: an existing resource by the ARN its request names it by, each format the DMS User Guide's
     # syntax gives where the Service Reference ends it in a wildcard (`ARN_FORMAT_SOURCES`), and a subnet group by its
@@ -1620,8 +1650,8 @@ def test_the_vendored_file_is_well_formed():
     # create makes is left open, though its request names it; a subnet group's ARN ends in the identifier it is given.
     assert {"type": "ReplicationInstance", "fill": {}, "made": True} in without_apis(
         operations["dms:CreateReplicationInstance"]["resources"])
-    assert {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"}} in \
-        without_apis(operations["dms:CreateReplicationSubnetGroup"]["resources"])
+    assert {"type": "ReplicationSubnetGroup", "fill": {"resourcename": "ReplicationSubnetGroupIdentifier"},
+            "made": True} in without_apis(operations["dms:CreateReplicationSubnetGroup"]["resources"])
     # So is the task whose tags a CreateReplicationTask checks, which its action does not act on.
     assert without_apis(operations["dms:CreateReplicationTask"]["makes"]) == [{"type": "ReplicationTask", "fill": {}}]
     # An endpoint written with no CertificateArn names the certificate DMS uses for one naming none, which the reader
@@ -1930,6 +1960,46 @@ def test_a_member_two_clients_locate_apart_is_read_under_each_client(monkeypatch
     monkeypatch.setattr(r, "REST_MODELS", {"one": "svc", "two": "svc"})
     assert r.located_members({"one": one, "two": two}, "GetThing") == (
         {"Marker": "?marker"}, {"one": {"ThingName": "{ThingName}"}, "two": {"ThingName": "{name}"}})
+
+
+def _wire_model(protocol: str = "rest-json", name_on_wire: str = "name") -> dict:
+    return {"metadata": {"protocol": protocol},
+            "operations": {"CreateThing": {"input": {"shape": "CreateThingRequest"}}},
+            "shapes": {
+                "CreateThingRequest": {"type": "structure", "members": {
+                    "Name": {"shape": "String", "locationName": name_on_wire},
+                    "ClusterArn": {"shape": "String", "location": "uri", "locationName": "clusterArn"},
+                    "ConfigurationInfo": {"shape": "ConfigurationInfo", "locationName": "configurationInfo"},
+                    "Items": {"shape": "Items", "locationName": "items"},
+                    "Kept": {"shape": "String"}}},
+                "ConfigurationInfo": {"type": "structure",
+                                      "members": {"Arn": {"shape": "String", "locationName": "arn"}}},
+                "Items": {"type": "list", "member": {"shape": "Item"}},
+                "Item": {"type": "structure", "members": {"ItemArn": {"shape": "String", "locationName": "itemArn"}}},
+                "String": {"type": "string"}}}
+
+
+def test_a_json_body_member_is_read_by_the_name_its_request_carries_it_by():
+    # MSK's Name is `name` on the wire, and its handler reads `name`: a rule reading `Name` would find nothing.
+    models = {"kafka": _wire_model()}
+    assert r.wire_path("Name", models, "CreateThing") == "name"
+    assert r.wire_path("ConfigurationInfo.Arn", models, "CreateThing") == "configurationInfo.arn"
+    assert r.wire_path("Items[].ItemArn", models, "CreateThing") == "items[].itemArn"
+    assert r.wire_path("Kept", models, "CreateThing") == "Kept"
+    # A member its path locates keeps the name `located` gives it, and a path of no member is left as it is.
+    assert r.wire_path("ClusterArn", models, "CreateThing") == "ClusterArn"
+    assert r.wire_path("Missing.Arn", models, "CreateThing") == "Missing.Arn"
+    # A client that is not JSON, or clients naming the member apart, leave it as botocore names it.
+    assert r.wire_path("Name", {"kafka": _wire_model(), "xml": _wire_model("rest-xml")}, "CreateThing") == "Name"
+    assert r.wire_path("Name", {"one": _wire_model(), "two": _wire_model(name_on_wire="thingName")},
+                       "CreateThing") == "Name"
+    entry = {"action": "kafka:CreateThing", "types": ["thing"], "resources": [
+        {"type": "thing", "fill": {"ThingName": "Name"}, "fixed": {"Name": ""}, "when": {"Name": [None]}},
+        {"types": ["thing"], "arn": "ConfigurationInfo.Arn"}], "unread": ["Items[].ItemArn"]}
+    assert r.wire_named(entry, models, "CreateThing") == {
+        "action": "kafka:CreateThing", "types": ["thing"], "resources": [
+            {"type": "thing", "fill": {"ThingName": "name"}, "fixed": {"Name": ""}, "when": {"name": [None]}},
+            {"types": ["thing"], "arn": "configurationInfo.arn"}], "unread": ["items[].itemArn"]}
 
 
 def test_a_member_one_client_locates_and_another_carries_in_a_body_it_reads_is_located_for_the_first_alone(monkeypatch):
@@ -2722,6 +2792,23 @@ def test_a_nested_member_documented_as_an_arn_holds_one():
     assert r._nested_arns(model, "computeEnvironmentOrder", shapes["Orders"]) == ["computeEnvironmentOrder[].computeEnvironment"]
 
 
+def test_an_arn_two_structures_deep_is_read_as_one_one_deep_is():
+    # Glue's CreateCatalog names its Redshift catalog at CatalogInput.TargetRedshiftCatalog.CatalogArn, and MSK's
+    # CreateClusterV2 its configuration at Provisioned.ConfigurationInfo.Arn: a structure's structure's member ending in
+    # Arn holding a string is read. A list of them there, or one a list reaches, is not.
+    shapes = {"String": {"type": "string"},
+              "Strings": {"type": "list", "member": {"shape": "String"}},
+              "Target": {"type": "structure", "members": {"CatalogArn": {"shape": "String"},
+                                                           "SecondaryArns": {"shape": "Strings"},
+                                                           "Name": {"shape": "String"}}},
+              "Input": {"type": "structure", "members": {"TargetRedshiftCatalog": {"shape": "Target"},
+                                                          "Description": {"shape": "String"}}},
+              "Inputs": {"type": "list", "member": {"shape": "Input"}}}
+    model = {"shapes": shapes}
+    assert r._nested_arns(model, "CatalogInput", shapes["Input"]) == ["CatalogInput.TargetRedshiftCatalog.CatalogArn"]
+    assert r._nested_arns(model, "CatalogInputs", shapes["Inputs"]) == []
+
+
 def test_a_spelled_form_wins_over_the_name_its_member_fills():
     # Batch's job definition revision: a variable sharing words with its type's name is spelled by what is left, and
     # a bare name by its kind, so its documentation's "(name:revision)" names the type whole, where the member's name
@@ -2994,6 +3081,52 @@ def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
         "aws:ResourceTag/${TagKey}", "rds:pg-tag/${TagKey}", "rds:pg-tag/tag-key",
         "rds:req-tag/${TagKey}", "rds:db-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
+
+
+def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
+    # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
+    # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
+    # and in no bucket's; a key of another namespace, or naming no type, is not read.
+    formats = {"s3": {
+        "bucket": "arn:${Partition}:s3:::${BucketName}",
+        "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+        "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+        "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/"
+                             "${ObjectName}"}}
+    tagged = ["aws:ResourceTag/${TagKey}", "s3:BucketTag/${TagKey}"]
+    documents = [{"Name": "s3", "Resources": [
+        {"Name": "bucket", "ConditionKeys": tagged + ["s3:WidgetTag/${TagKey}", "other:BucketTag/${TagKey}"]},
+        {"Name": "object", "ConditionKeys": tagged},
+        {"Name": "accesspoint", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "s3:AccessPointTag/tag-key"]},
+        {"Name": "accesspointobject", "ConditionKeys": tagged + ["s3:AccessPointTag/${TagKey}"]}]}]
+    assert r.resource_tag_keys(documents, formats) == {"s3": {
+        "accesspoint": ["aws:ResourceTag/", "s3:AccessPointTag/"], "accesspointobject": ["aws:ResourceTag/"],
+        "bucket": ["aws:ResourceTag/", "s3:BucketTag/"], "object": ["aws:ResourceTag/"]}}
+    assert r.container_tag_keys(documents, formats) == {"s3": {
+        "accesspointobject": {"s3:AccessPointTag/": {
+            "type": "accesspoint", "arn": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}},
+        "object": {"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}}}
+
+
+def test_the_vendored_table_reads_the_bucket_tag_keys_of_s3_s3_tables_and_s3_vectors():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["resourceTagKeys"]["s3"]["bucket"] == ["aws:ResourceTag/", "s3:BucketTag/"]
+    assert table["containerTagKeys"]["s3"]["object"] == {
+        "s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}
+    assert table["containerTagKeys"]["s3tables"]["Table"]["s3tables:TableBucketTag/"]["type"] == "TableBucket"
+    assert table["containerTagKeys"]["s3vectors"]["Index"]["s3vectors:VectorBucketTag/"]["type"] == "VectorBucket"
+
+
+def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = "containerTagKeys is not the prefixes of keys naming a type a supported type lies in"
+    assert refused not in r.validate(table)
+    for wrong in ({"s3:BucketTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::other"}},
+                  {"s3:ObjectTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}},
+                  {"s3:ObjectTag/": {"type": "object", "arn": "arn:${Partition}:s3:::${BucketName}/${ObjectName}"}}):
+        changed = json.loads(json.dumps(table))
+        changed["containerTagKeys"]["s3"]["object"] = wrong
+        assert refused in r.validate(changed)
 
 
 def test_distinct_qualified_parameter_groups_do_not_collapse_to_one_ambiguous_member():

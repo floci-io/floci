@@ -1,13 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,7 +35,7 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
     private static final String EVENTS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String DETAIL_TYPE = "Step Functions Execution Status Change";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -55,19 +56,19 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         assertEquals(List.of("RUNNING", "SUCCEEDED"), statuses(events));
 
         JsonNode running = events.get(0);
-        assertEquals("aws.states", running.path("source").asText());
-        assertEquals(DETAIL_TYPE, running.path("detail-type").asText());
-        assertEquals("000000000000", running.path("account").asText());
-        assertEquals("us-east-1", running.path("region").asText());
-        assertEquals(execArn, running.path("resources").get(0).asText());
-        assertEquals(execArn, running.path("detail").path("executionArn").asText());
-        assertEquals(smArn, running.path("detail").path("stateMachineArn").asText());
-        assertEquals("{\"job\":1}", running.path("detail").path("input").asText());
+        assertEquals("aws.states", running.path("source").asString());
+        assertEquals(DETAIL_TYPE, running.path("detail-type").asString());
+        assertEquals("000000000000", running.path("account").asString());
+        assertEquals("us-east-1", running.path("region").asString());
+        assertEquals(execArn, running.path("resources").get(0).asString());
+        assertEquals(execArn, running.path("detail").path("executionArn").asString());
+        assertEquals(smArn, running.path("detail").path("stateMachineArn").asString());
+        assertEquals("{\"job\":1}", running.path("detail").path("input").asString());
         assertTrue(running.path("detail").path("stopDate").isNull());
         assertTrue(running.path("detail").path("output").isNull());
 
         JsonNode succeeded = events.get(1).path("detail");
-        assertEquals("{\"done\":true}", succeeded.path("output").asText());
+        assertEquals("{\"done\":true}", succeeded.path("output").asString());
         assertTrue(succeeded.path("outputDetails").path("included").asBoolean());
         assertTrue(succeeded.path("stopDate").asLong() >= succeeded.path("startDate").asLong());
         // Epoch milliseconds, as AWS sends, not DescribeExecution's epoch seconds.
@@ -86,8 +87,8 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         List<JsonNode> events = receiveEvents(queueUrl, 2);
         assertEquals(List.of("RUNNING", "FAILED"), statuses(events));
         JsonNode failed = events.get(1).path("detail");
-        assertEquals("Job.Broken", failed.path("error").asText());
-        assertEquals("boom", failed.path("cause").asText());
+        assertEquals("Job.Broken", failed.path("error").asString());
+        assertEquals("boom", failed.path("cause").asString());
     }
 
     @Test
@@ -102,9 +103,9 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         List<JsonNode> events = receiveEvents(queueUrl, 2);
         assertEquals(List.of("RUNNING", "TIMED_OUT"), statuses(events));
         JsonNode timedOut = events.get(1).path("detail");
-        assertEquals("States.Timeout", timedOut.path("error").asText());
-        assertEquals("REDRIVABLE", timedOut.path("redriveStatus").asText());
-        assertEquals("Execution is TIMED_OUT and is redrivable", timedOut.path("redriveStatusReason").asText());
+        assertEquals("States.Timeout", timedOut.path("error").asString());
+        assertEquals("REDRIVABLE", timedOut.path("redriveStatus").asString());
+        assertEquals("Execution is TIMED_OUT and is redrivable", timedOut.path("redriveStatusReason").asString());
     }
 
     @Test
@@ -126,13 +127,13 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
 
         List<JsonNode> events = receiveEvents(queueUrl, 2);
         assertEquals(List.of("RUNNING", "ABORTED"), statuses(events));
-        assertEquals("Halted", events.get(1).path("detail").path("error").asText());
+        assertEquals("Halted", events.get(1).path("detail").path("error").asString());
     }
 
     private static List<String> statuses(List<JsonNode> events) {
         List<String> statuses = new ArrayList<>();
         for (JsonNode event : events) {
-            statuses.add(event.path("detail").path("status").asText());
+            statuses.add(event.path("detail").path("status").asString());
         }
         return statuses;
     }
@@ -191,8 +192,8 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         }
         // A standard SQS queue does not promise order, so order by the status lifecycle.
         events.sort((a, b) -> Boolean.compare(
-                !"RUNNING".equals(a.path("detail").path("status").asText()),
-                !"RUNNING".equals(b.path("detail").path("status").asText())));
+                !"RUNNING".equals(a.path("detail").path("status").asString()),
+                !"RUNNING".equals(b.path("detail").path("status").asString())));
         return events;
     }
 
@@ -206,7 +207,7 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         resp.then().statusCode(200);
         List<JsonNode> events = new ArrayList<>();
         for (JsonNode message : mapper.readTree(resp.body().asString()).path("Messages")) {
-            events.add(mapper.readTree(message.path("Body").asText()));
+            events.add(mapper.readTree(message.path("Body").asString()));
         }
         return events;
     }

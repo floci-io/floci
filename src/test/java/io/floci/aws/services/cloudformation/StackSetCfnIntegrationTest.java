@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.OrganizationsFixture;
@@ -15,6 +13,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
 
@@ -148,7 +148,7 @@ class StackSetCfnIntegrationTest {
     @Test
     void missingPermissionModelFailsStackCreation() {
         String stack = "missing-permission-model-" + UUID.randomUUID().toString().substring(0, 8);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         String body = mapper.createObjectNode().set("Resources", mapper.createObjectNode().set("StackSet",
                 mapper.createObjectNode().put("Type", "AWS::CloudFormation::StackSet")
                         .set("Properties", mapper.createObjectNode().put("StackSetName", stack).put("TemplateBody",
@@ -179,7 +179,7 @@ class StackSetCfnIntegrationTest {
     void removingDeclaredCollectionsAndDescriptionClearsTheirStackSetValues() {
         String stack = "removed-settings-" + UUID.randomUUID().toString().substring(0, 8);
         String name = "set-" + stack;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(name);
         ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
         properties.put("TemplateBody", "{\"Parameters\":{\"Value\":{\"Type\":\"String\",\"Default\":\"default\"}},"
@@ -235,7 +235,7 @@ class StackSetCfnIntegrationTest {
         organizationsFixture.createWithTrustedAccess(MANAGEMENT);
         String stack = "removed-deployment-" + UUID.randomUUID().toString().substring(0, 8);
         String name = "set-" + stack;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(name);
         ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
         properties.put("PermissionModel", "SERVICE_MANAGED");
@@ -265,7 +265,7 @@ class StackSetCfnIntegrationTest {
     void removingRequiredParameterFailsBeforeChangingTheStackSet() {
         String stack = "removed-required-" + UUID.randomUUID().toString().substring(0, 8);
         String name = "set-" + stack;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(name);
         ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
         properties.put("TemplateBody", "{\"Parameters\":{\"Value\":{\"Type\":\"String\"}},"
@@ -292,7 +292,7 @@ class StackSetCfnIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String stack = "conditional-stackset-" + suffix;
         String stackSet = "conditional-set-" + suffix;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = (ObjectNode) mapper.readTree(template(stackSet, "conditional-q-" + suffix));
         body.set("Conditions", mapper.createObjectNode().set("Enabled", mapper.createObjectNode()
                 .set("Fn::Equals", mapper.createArrayNode().add("yes").add("yes"))));
@@ -363,7 +363,7 @@ class StackSetCfnIntegrationTest {
     }
 
     private static ObjectNode simpleStackSetTemplate(String name) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode properties = mapper.createObjectNode().put("StackSetName", name)
                 .put("PermissionModel", "SELF_MANAGED").put("Description", "original")
                 .put("TemplateBody", "{\"Resources\":{\"Queue\":{\"Type\":\"AWS::SQS::Queue\"}}}");
@@ -429,7 +429,7 @@ class StackSetCfnIntegrationTest {
         String original = output(stack, "Id");
         properties.put("PermissionModel", "SERVICE_MANAGED");
         properties.put("StackSetName", "after-" + stack);
-        properties.set("AutoDeployment", new ObjectMapper().createObjectNode().put("Enabled", false));
+        properties.set("AutoDeployment", JacksonConfig.jsonMapper().createObjectNode().put("Enabled", false));
         cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
         String replacement = output(stack, "Id");
@@ -451,7 +451,7 @@ class StackSetCfnIntegrationTest {
         String original = output(stack, "Id");
         ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
         properties.put("PermissionModel", "SERVICE_MANAGED").put("Description", "must-not-apply");
-        properties.set("AutoDeployment", new ObjectMapper().createObjectNode().put("Enabled", false));
+        properties.set("AutoDeployment", JacksonConfig.jsonMapper().createObjectNode().put("Enabled", false));
         cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", auth(MANAGEMENT, "cloudformation"));
         assertEquals(original, output(stack, "Id"));
@@ -465,7 +465,7 @@ class StackSetCfnIntegrationTest {
     void inPlaceRollbackFailureCanBeRetried() {
         String stack = "inplace-retry-" + UUID.randomUUID().toString().substring(0, 8);
         String name = "set-" + stack;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(name);
         ObjectNode resources = (ObjectNode) body.path("Resources");
         ObjectNode obstacle = mapper.createObjectNode().put("Type", "AWS::SSM::Parameter");
@@ -503,7 +503,7 @@ class StackSetCfnIntegrationTest {
     void inPlaceRollbackRestoresConfigurationAfterALaterResourceFails() {
         String stack = "inplace-config-" + UUID.randomUUID().toString().substring(0, 8);
         String name = "set-" + stack;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(name);
         ObjectNode resources = (ObjectNode) body.path("Resources");
         ObjectNode obstacle = mapper.createObjectNode().put("Type", "AWS::SSM::Parameter");
@@ -548,7 +548,7 @@ class StackSetCfnIntegrationTest {
         String name = "set-" + stack;
         String oldAccount = "515151515151";
         String newAccount = "525252525252";
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(name);
         ObjectNode resources = (ObjectNode) body.path("Resources");
         ObjectNode properties = (ObjectNode) resources.path("Set").path("Properties");
@@ -611,7 +611,7 @@ class StackSetCfnIntegrationTest {
         String stack = "replace-rollback-" + UUID.randomUUID().toString().substring(0, 8);
         String oldName = "old-" + stack;
         String newName = "new-" + stack;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = simpleStackSetTemplate(oldName);
         ObjectNode resources = (ObjectNode) body.path("Resources");
         ObjectNode parameter = mapper.createObjectNode().put("Type", "AWS::SSM::Parameter");
@@ -638,7 +638,7 @@ class StackSetCfnIntegrationTest {
         organizationsFixture.cleanup();
     }
 
-    private static String template(String stackSet, String queue) throws JsonProcessingException {
+    private static String template(String stackSet, String queue) {
         String instanceTemplate = "{\"Parameters\":{\"QueueName\":{\"Type\":\"String\"}},"
                 + "\"Resources\":{\"Q\":{\"Type\":\"AWS::SQS::Queue\",\"Properties\":{\"QueueName\":{\"Ref\":\"QueueName\"}}}}}";
         return """
@@ -669,7 +669,7 @@ class StackSetCfnIntegrationTest {
                 "StackSetId": { "Value": { "Fn::GetAtt": ["StackSet", "StackSetId"] } }
               }
             }
-            """.formatted(stackSet, queue, new ObjectMapper().writeValueAsString(instanceTemplate));
+            """.formatted(stackSet, queue, JacksonConfig.jsonMapper().writeValueAsString(instanceTemplate));
     }
 
 

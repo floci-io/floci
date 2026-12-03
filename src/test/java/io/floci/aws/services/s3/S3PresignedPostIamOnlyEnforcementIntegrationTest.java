@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -256,10 +256,10 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
             trailWriter.flushNow();
 
             List<JsonNode> records = trailRecords(logBucket, region);
-            assertTrue(records.stream().anyMatch(record -> "PostObject".equals(record.path("eventName").asText())
-                            && "AccessDenied".equals(record.path("errorCode").asText())
-                            && bucket.equals(record.path("requestParameters").path("bucketName").asText())
-                            && "trailed.txt".equals(record.path("requestParameters").path("key").asText())),
+            assertTrue(records.stream().anyMatch(record -> "PostObject".equals(record.path("eventName").asString())
+                            && "AccessDenied".equals(record.path("errorCode").asString())
+                            && bucket.equals(record.path("requestParameters").path("bucketName").asString())
+                            && "trailed.txt".equals(record.path("requestParameters").path("key").asString())),
                     "Expected a PostObject AccessDenied record for " + bucket + "/trailed.txt: " + records);
         } finally {
             cloudTrail(region, "DeleteTrail", "{\"Name\":\"" + trail + "\"}");
@@ -398,7 +398,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                     .statusCode(200)
                     .extract().asByteArray();
             try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
-                new ObjectMapper().readTree(in.readAllBytes()).path("Records").forEach(records::add);
+                JacksonConfig.jsonMapper().readTree(in.readAllBytes()).path("Records").forEach(records::add);
             }
         }
         return records;

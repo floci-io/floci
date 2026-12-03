@@ -1,11 +1,10 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORGenerator;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORGenerator;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Instant;
@@ -50,8 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class AwsJsonCborKinesisAtTimestampIntegrationTest {
 
     private static final String CBOR_CONTENT_TYPE = "application/x-amz-cbor-1.1";
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @Test
     void atTimestampShardIteratorOverCborFindsAnAlreadyWrittenRecord() throws Exception {
@@ -72,7 +71,7 @@ class AwsJsonCborKinesisAtTimestampIntegrationTest {
         byte[] getShardIteratorRequest = cborTag1MillisTimestampRequest(
                 streamName, "shardId-000000000000", cutoff.toEpochMilli());
         JsonNode shardIteratorResponse = cborCall("Kinesis_20131202.GetShardIterator", getShardIteratorRequest);
-        String shardIterator = shardIteratorResponse.path("ShardIterator").asText();
+        String shardIterator = shardIteratorResponse.path("ShardIterator").asString();
         assertFalse(shardIterator.isEmpty(), "GetShardIterator must actually return an iterator");
 
         JsonNode records = cborCall("Kinesis_20131202.GetRecords", AwsJsonCborController.nodeToSmithyCbor(
@@ -101,16 +100,15 @@ class AwsJsonCborKinesisAtTimestampIntegrationTest {
 
         byte[] payload = "hello-cbor".getBytes();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CBORFactory factory = (CBORFactory) CBOR.getFactory();
-        try (CBORGenerator gen = factory.createGenerator(out)) {
+        try (CBORGenerator gen = (CBORGenerator) CBOR.createGenerator(out)) {
             gen.writeStartObject();
-            gen.writeStringField("StreamName", streamName);
-            gen.writeBinaryField("Data", payload);
-            gen.writeStringField("PartitionKey", "pk");
+            gen.writeStringProperty("StreamName", streamName);
+            gen.writeBinaryProperty("Data", payload);
+            gen.writeStringProperty("PartitionKey", "pk");
             gen.writeEndObject();
         }
         JsonNode putResponse = cborCall("Kinesis_20131202.PutRecord", out.toByteArray());
-        assertFalse(putResponse.path("SequenceNumber").asText().isEmpty(),
+        assertFalse(putResponse.path("SequenceNumber").asString().isEmpty(),
                 "PutRecord with a CBOR byte-string Data must succeed");
 
         JsonNode iteratorResponse = cborCall("Kinesis_20131202.GetShardIterator",
@@ -119,11 +117,11 @@ class AwsJsonCborKinesisAtTimestampIntegrationTest {
                         .put("ShardId", "shardId-000000000000")
                         .put("ShardIteratorType", "TRIM_HORIZON")));
         JsonNode records = cborCall("Kinesis_20131202.GetRecords", AwsJsonCborController.nodeToSmithyCbor(
-                JSON.createObjectNode().put("ShardIterator", iteratorResponse.path("ShardIterator").asText())));
+                JSON.createObjectNode().put("ShardIterator", iteratorResponse.path("ShardIterator").asString())));
 
         assertEquals(1, records.path("Records").size());
         assertEquals(Base64.getEncoder().encodeToString(payload),
-                records.path("Records").get(0).path("Data").asText(),
+                records.path("Records").get(0).path("Data").asString(),
                 "the byte-string payload must land byte-exact");
     }
 
@@ -137,13 +135,12 @@ class AwsJsonCborKinesisAtTimestampIntegrationTest {
     private static byte[] cborTag1MillisTimestampRequest(String streamName, String shardId, long epochMillis)
             throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CBORFactory factory = (CBORFactory) CBOR.getFactory();
-        try (CBORGenerator gen = factory.createGenerator(out)) {
+        try (CBORGenerator gen = (CBORGenerator) CBOR.createGenerator(out)) {
             gen.writeStartObject();
-            gen.writeStringField("StreamName", streamName);
-            gen.writeStringField("ShardId", shardId);
-            gen.writeStringField("ShardIteratorType", "AT_TIMESTAMP");
-            gen.writeFieldName("Timestamp");
+            gen.writeStringProperty("StreamName", streamName);
+            gen.writeStringProperty("ShardId", shardId);
+            gen.writeStringProperty("ShardIteratorType", "AT_TIMESTAMP");
+            gen.writeName("Timestamp");
             gen.writeTag(1);
             gen.writeNumber(epochMillis);
             gen.writeEndObject();

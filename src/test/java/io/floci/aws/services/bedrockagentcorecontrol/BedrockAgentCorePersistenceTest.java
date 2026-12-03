@@ -1,8 +1,6 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -13,6 +11,9 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -34,7 +35,7 @@ import static org.mockito.Mockito.mock;
 class BedrockAgentCorePersistenceTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void agentRuntimeSurvivesPersistentStorageRoundTrip(@TempDir Path dir) {
@@ -76,9 +77,9 @@ class BedrockAgentCorePersistenceTest {
         assertNotNull(loaded.getCreatedAt());
         // JsonNode config blobs survive.
         assertEquals("x:latest", loaded.getAgentRuntimeArtifact()
-                .path("containerConfiguration").path("containerUri").asText());
+                .path("containerConfiguration").path("containerUri").asString());
         assertEquals("https://issuer/.well-known", loaded.getAuthorizerConfiguration()
-                .path("customJWTAuthorizer").path("discoveryUrl").asText());
+                .path("customJWTAuthorizer").path("discoveryUrl").asString());
         // Per-version snapshot JsonNode survives.
         assertNotNull(loaded.getVersions().get(0).getAgentRuntimeArtifact());
         // Env vars + tags + endpoints (DEFAULT + prod) survive.
@@ -113,7 +114,7 @@ class BedrockAgentCorePersistenceTest {
                       "tags": {"team": "ml"}
                     }""");
             assertEquals(202, response.getStatus());
-            String id = ((ObjectNode) response.getEntity()).path("agentRuntimeId").asText();
+            String id = ((ObjectNode) response.getEntity()).path("agentRuntimeId").asString();
 
             // A copy of the WAL is what a crash leaves behind: nothing later rewrites the runtime.
             Files.copy(wal, walAfterCrash);
@@ -175,11 +176,11 @@ class BedrockAgentCorePersistenceTest {
         ObjectNode request = mapper.createObjectNode();
         request.put("name", "persistBrowser");
         request.putObject("networkConfiguration").put("networkMode", "PUBLIC");
-        String browserId = beforeRestart.createBrowser(request, REGION).path("browserId").asText();
+        String browserId = beforeRestart.createBrowser(request, REGION).path("browserId").asString();
         String clientToken = "persist-delete-browser-token-00000001";
 
         ObjectNode firstDelete = beforeRestart.deleteBrowser(browserId, clientToken, REGION);
-        assertEquals("DELETING", firstDelete.path("status").asText());
+        assertEquals("DELETING", firstDelete.path("status").asString());
         writer.flush();
 
         PersistentStorage<String, ObjectNode> reader = new PersistentStorage<>(file, ref);
@@ -187,7 +188,7 @@ class BedrockAgentCorePersistenceTest {
         BedrockAgentCoreToolsService afterRestart = new BedrockAgentCoreToolsService(reader, regionResolver);
 
         ObjectNode replayedDelete = afterRestart.deleteBrowser(browserId, clientToken, REGION);
-        assertEquals("DELETING", replayedDelete.path("status").asText());
-        assertEquals(browserId, replayedDelete.path("browserId").asText());
+        assertEquals("DELETING", replayedDelete.path("status").asString());
+        assertEquals(browserId, replayedDelete.path("browserId").asString());
     }
 }

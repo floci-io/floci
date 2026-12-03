@@ -1,13 +1,12 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -27,8 +26,8 @@ import static org.hamcrest.Matchers.notNullValue;
 @QuarkusTest
 class SmithyRpcV2RoutingIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
-    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureContentTypes() {
@@ -60,7 +59,7 @@ class SmithyRpcV2RoutingIntegrationTest {
             .extract().asByteArray();
 
         assertThat(CBOR_MAPPER.readTree(created)
-                .path("TableDescription").path("TableName").asText(), equalTo("RpcV2WireTable"));
+                .path("TableDescription").path("TableName").asString(), equalTo("RpcV2WireTable"));
 
         given()
             .contentType("application/cbor")
@@ -206,7 +205,7 @@ class SmithyRpcV2RoutingIntegrationTest {
             .extract().asByteArray();
 
         assertThat(CBOR_MAPPER.readTree(response)
-                .path("TranslatedText").asText(), equalTo("Ciao"));
+                .path("TranslatedText").asString(), equalTo("Ciao"));
     }
 
     @Test
@@ -237,7 +236,7 @@ class SmithyRpcV2RoutingIntegrationTest {
         JsonNode content = decoded.path("TranslatedDocument").path("Content");
         assertThat(content.isBinary(), equalTo(true));
         assertThat(content.binaryValue(), equalTo(document));
-        assertThat(decoded.path("SourceLanguageCode").asText(), equalTo("en"));
-        assertThat(decoded.path("TargetLanguageCode").asText(), equalTo("es"));
+        assertThat(decoded.path("SourceLanguageCode").asString(), equalTo("en"));
+        assertThat(decoded.path("TargetLanguageCode").asString(), equalTo("es"));
     }
 }
