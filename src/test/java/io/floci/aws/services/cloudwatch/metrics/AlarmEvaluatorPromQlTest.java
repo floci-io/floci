@@ -128,10 +128,12 @@ class AlarmEvaluatorPromQlTest {
                 new AccountAwareStorageBackend.AccountEntry<>("222222222222", REGION + "::quick", quick)))
                 .when(metricsService).metricAlarmsInEveryAccount();
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch slowStarted = new CountDownLatch(1);
         CountDownLatch quickRan = new CountDownLatch(1);
         AtomicInteger slowRuns = new AtomicInteger();
         answers.put("{\"slow\"} > 5", millis -> {
             slowRuns.incrementAndGet();
+            slowStarted.countDown();
             try {
                 assertTrue(release.await(10, TimeUnit.SECONDS), "the slow query was not released");
             } catch (InterruptedException e) {
@@ -148,6 +150,9 @@ class AlarmEvaluatorPromQlTest {
             assertTimeoutPreemptively(Duration.ofSeconds(10), evaluator::evaluateAll,
                     "the tick waited for a PromQL query");
             assertTrue(quickRan.await(10, TimeUnit.SECONDS), "another account's alarm waited for the slow one");
+            // The slow account's query runs on a pool thread, so it may not have started yet; the second tick
+            // only tests the one-run-per-account rule once it has.
+            assertTrue(slowStarted.await(10, TimeUnit.SECONDS), "the slow account's query never started");
             evaluator.evaluateAll();
 
             assertEquals(1, slowRuns.get(), "an account's alarms ran again while they were still running");
