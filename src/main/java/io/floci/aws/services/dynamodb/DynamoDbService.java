@@ -5512,7 +5512,7 @@ public class DynamoDbService {
                 .filter(d -> clientToken.equals(d.getClientToken()))
                 .findFirst()
                 .orElse(null);
-        if (existing != null && !sameExportParameters(existing, request, exportTime, incremental)) {
+        if (existing != null && !sameExportParameters(existing, request, exportTime, incremental, regionResolver.getRegion())) {
             throw new AwsException("ExportConflictException",
                     "Export conflict: Duplicate request detected with conflicting parameters", 400);
         }
@@ -5525,8 +5525,9 @@ public class DynamoDbService {
      * ExportViewType is NEW_AND_OLD_IMAGES, as exportTable stores it.
      */
     private static boolean sameExportParameters(ExportDescription existing, Map<String, Object> request,
-                                                Instant exportTime, IncrementalExportRequest incremental) {
-        return Objects.equals(existing.getTableArn(), request.get("TableArn"))
+                                                Instant exportTime, IncrementalExportRequest incremental,
+                                                String region) {
+        return sameTable(existing.getTableArn(), request.get("TableArn"), region)
                 && Objects.equals(existing.getS3Bucket(), request.get("S3Bucket"))
                 && Objects.equals(existing.getS3Prefix(), request.get("S3Prefix"))
                 && Objects.equals(existing.getS3BucketOwner(), request.get("S3BucketOwner"))
@@ -5537,6 +5538,16 @@ public class DynamoDbService {
                 && Objects.equals(existing.getS3SseKmsKeyId(), request.get("S3SseKmsKeyId"))
                 && (exportTime == null || incremental != null || sameTime(existing.getExportTime(), exportTime))
                 && sameIncrementalExport(existing.getIncrementalExportSpecification(), incremental);
+    }
+
+    /**
+     * exportTable resolves TableArn by table name, from a name or any ARN of the table, and stores the
+     * table's own ARN. A retry therefore compares the resolved name, not the text of TableArn.
+     */
+    private static boolean sameTable(String exportedTableArn, Object requestedTable, String region) {
+        return requestedTable instanceof String table
+                && DynamoDbTableNames.resolve(exportedTableArn)
+                        .equals(DynamoDbTableNames.resolveWithRegion(table, region).name());
     }
 
     private static boolean sameIncrementalExport(IncrementalExportSpecification existing,

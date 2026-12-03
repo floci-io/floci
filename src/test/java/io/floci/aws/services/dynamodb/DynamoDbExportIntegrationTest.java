@@ -145,6 +145,22 @@ class DynamoDbExportIntegrationTest {
             .body("ExportDescription.ClientToken", equalTo("export-token-1"));
     }
 
+    /** TableArn resolves by table name, so a retry may name the table by name or by another ARN of it. */
+    @Test
+    void exportTableToPointInTime_retryNamingTheTableDifferently_returnsTheSameExport() {
+        String body = """
+            {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-name", "ClientToken": "export-token-name"}
+            """;
+        String first = ddb("ExportTableToPointInTime", body.formatted(TABLE_NAME, BUCKET_NAME))
+            .statusCode(200).extract().path("ExportDescription.ExportArn");
+
+        for (String table : List.of(TABLE_NAME, TABLE_ARN, "arn:aws:dynamodb:us-east-1:111111111111:table/" + TABLE_NAME)) {
+            ddb("ExportTableToPointInTime", body.formatted(table, BUCKET_NAME))
+                .statusCode(200)
+                .body("ExportDescription.ExportArn", equalTo(first));
+        }
+    }
+
     @Test
     void exportTableToPointInTime_sameClientTokenOtherParameters_conflicts() {
         ddb("ExportTableToPointInTime", """
