@@ -191,6 +191,15 @@ AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requir
 AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored version stays
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
+AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
+AWS::SES::ConfigurationSet	Name	create-only
+AWS::SES::ConfigurationSet	ReputationOptions	default:true
+AWS::SES::ConfigurationSet	SendingOptions	default:true
+AWS::SES::ConfigurationSet	SuppressionOptions	clear	the set falls back to the account-level suppression list
+AWS::SES::ConfigurationSet	Tags	clear	only the tag keys the stack declared are removed
+AWS::SES::ConfigurationSet	TrackingOptions	clear	GetConfigurationSet reads back no TrackingOptions
+AWS::SES::ConfigurationSet	VdmOptions	clear	GetConfigurationSet reads back no VdmOptions
 AWS::SNS::Topic	ContentBasedDeduplication	default:false	on a FIFO topic
 AWS::SNS::Topic	DisplayName	clear	a declared-then-dropped name goes back to the empty value GetTopicAttributes reports; one the stack never declared is left alone
 AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
