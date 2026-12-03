@@ -431,6 +431,11 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private static final Pattern RATE = Pattern.compile("rate\\(\\s*(\\d+)\\s+(minutes?|hours?|days?)\\s*\\)");
 
     private static void validateScheduleSyntax(String schedule) {
+        // AWS caps Schedule at 1024 characters; checking first keeps the repeated-group patterns off huge input.
+        if (schedule.length() > 1024) {
+            throw new AwsException("ValidationException", "1 validation error detected: Value at 'schedule' failed to "
+                    + "satisfy constraint: Member must have length less than or equal to 1024", 400);
+        }
         if (schedule.startsWith("at(")) {
             if (!schedule.matches("at\\(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\)")) {
                 throw new AwsException("ValidationException", SCHEDULE_SYNTAX, 400);

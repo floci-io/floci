@@ -810,7 +810,10 @@ class ApplicationAutoScalingIntegrationTest {
                 assertTrue(refused.apply("scale-up/weekday", b -> b.schedule("cron(0 6 * * ? *)"))
                         .startsWith("1 validation error detected: Value 'scale-up/weekday' at 'scheduledActionName' "
                                 + "failed to satisfy constraint: Member must satisfy regular expression pattern: "));
-                assertTrue(ScheduledActionFixtures.describe(client, resource).scheduledActions().isEmpty());
+                assertTrue(refused.apply("a", b -> b.schedule("rate(" + "1".repeat(100_000) + " minutes)"))
+                        .startsWith("1 validation error detected: Value at 'schedule'"));
+                assertTrue(client.describeScheduledActions(b -> b.serviceNamespace("dynamodb").resourceId(resource)
+                        .scalableDimension(read)).scheduledActions().isEmpty());
                 assertEquals("No scalable target registered for service namespace: dynamodb, resource ID: " + resource
                                 + ", scalable dimension: " + write,
                         assertThrows(ObjectNotFoundException.class, () -> client.putScheduledAction(b -> b
