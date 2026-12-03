@@ -4094,6 +4094,9 @@ public interface EmulatorConfig {
         /** Optional full EC2 catalog file for locally built guest images. */
         Optional<String> imageCatalogPath();
 
+        /** Optional EC2 catalog file merged over the catalog in effect, adding or replacing its entries. */
+        Optional<String> imageCatalogOverlayPath();
+
         /** Optional JSON file of additional regional AWS-managed prefix lists. */
         Optional<String> managedPrefixListCatalogPath();
 

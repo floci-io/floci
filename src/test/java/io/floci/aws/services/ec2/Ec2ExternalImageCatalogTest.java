@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -69,5 +70,122 @@ class Ec2ExternalImageCatalogTest {
         Path invalid = directory.resolve("invalid.yaml");
         Files.writeString(invalid, "images: [not-valid");
         assertThrows(IllegalStateException.class, () -> new Ec2ImageCatalog(invalid).images());
+    }
+
+    @Test
+    void overlayReplacesKnownEntriesAndAppendsNewOnes() throws Exception {
+        Path base = directory.resolve("base.yaml");
+        Files.writeString(base, """
+                defaultDockerImage: example/base:1
+                images:
+                  - imageId: ami-built
+                    aliases: [ami-built-alias]
+                    dockerImage: example/built:1
+                    name: built
+                    description: built image
+                    architecture: x86_64
+                    creationDate: '2025-11-05T00:00:00.000Z'
+                  - imageId: ami-untouched
+                    dockerImage: example/untouched:1
+                    name: untouched
+                    description: untouched image
+                    architecture: x86_64
+                    creationDate: '2025-11-05T00:00:00.000Z'
+                """);
+        Path overlay = directory.resolve("overlay.yaml");
+        Files.writeString(overlay, """
+                images:
+                  - imageId: ami-built
+                    dockerImage: example/local:2
+                    name: locally-built
+                    description: local rebuild
+                    architecture: arm64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                  - imageId: ami-added
+                    dockerImage: example/added:1
+                    name: added
+                    description: added image
+                    architecture: x86_64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                """);
+
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog(base, overlay);
+
+        assertEquals(List.of("ami-built", "ami-untouched", "ami-added"),
+                catalog.images().stream().map(image -> image.imageId).toList());
+        Ec2ImageCatalog.CatalogImage rebuilt = catalog.findByIdOrAlias("ami-built").orElseThrow();
+        assertEquals("example/local:2", rebuilt.dockerImage);
+        assertEquals("locally-built", rebuilt.name);
+        assertEquals("arm64", rebuilt.architecture);
+        assertTrue(catalog.findByIdOrAlias("ami-built-alias").isEmpty(), "a replaced entry loses the base aliases");
+        assertEquals("example/added:1", catalog.findByIdOrAlias("ami-added").orElseThrow().dockerImage);
+        assertEquals("example/untouched:1", catalog.findByIdOrAlias("ami-untouched").orElseThrow().dockerImage);
+        assertEquals("example/base:1", catalog.defaultDockerImage(), "an overlay without a default keeps the base one");
+    }
+
+    @Test
+    void overlayAddsOneImageToTheBundledCatalogWithoutRecopyingIt() throws Exception {
+        Path overlay = directory.resolve("one-image.yaml");
+        Files.writeString(overlay, """
+                defaultDockerImage: example/default:2
+                images:
+                  - imageId: ami-mine
+                    dockerImage: example/mine:1
+                    name: mine
+                    description: my image
+                    architecture: x86_64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                """);
+
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog(null, overlay);
+
+        assertEquals("example/mine:1", catalog.findByIdOrAlias("ami-mine").orElseThrow().dockerImage);
+        assertTrue(catalog.findByIdOrAlias("ami-amazonlinux2023").isPresent(), "the bundled entries stay");
+        assertEquals("example/default:2", catalog.defaultDockerImage());
+    }
+
+    @Test
+    void overlayThatCollidesWithTheCatalogItOverlaysFailsOnFirstUse() throws Exception {
+        Path base = directory.resolve("colliding-base.yaml");
+        Files.writeString(base, """
+                defaultDockerImage: example/base:1
+                images:
+                  - imageId: ami-built
+                    aliases: [ami-shared]
+                    dockerImage: example/built:1
+                    name: built
+                    description: built image
+                    architecture: x86_64
+                    creationDate: '2025-11-05T00:00:00.000Z'
+                """);
+        Path colliding = directory.resolve("colliding.yaml");
+        Files.writeString(colliding, """
+                images:
+                  - imageId: ami-shared
+                    dockerImage: example/other:1
+                    name: other
+                    description: other image
+                    architecture: x86_64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                """);
+        Path incomplete = directory.resolve("incomplete.yaml");
+        Files.writeString(incomplete, """
+                images:
+                  - imageId: ami-without-a-docker-image
+                    name: incomplete
+                    description: incomplete image
+                    architecture: x86_64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                """);
+
+        assertThrows(IllegalStateException.class,
+                () -> new Ec2ImageCatalog(base, colliding).images());
+        assertThrows(IllegalStateException.class,
+                () -> new Ec2ImageCatalog(base, incomplete).images());
+
+        Path defaultOnly = directory.resolve("default-only.yaml");
+        Files.writeString(defaultOnly, "defaultDockerImage: example/default:9\n");
+        assertEquals("example/default:9", new Ec2ImageCatalog(base, defaultOnly).defaultDockerImage());
+        assertEquals(1, new Ec2ImageCatalog(base, defaultOnly).images().size());
     }
 }
