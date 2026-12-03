@@ -434,7 +434,9 @@ public class AppConfigService {
         int currentVersion = versionStore.scan(k -> k.startsWith(prefix))
                 .stream().mapToInt(HostedConfigurationVersion::getVersionNumber).max().orElse(0);
         if (latestVersionNumber != null && latestVersionNumber != currentVersion) {
-            throw new AwsException("ConflictException", "The latest hosted configuration version is " + currentVersion, 409);
+            String message = "Expected latest version " + latestVersionNumber
+                    + " does not match actual latest version " + currentVersion;
+            throw new AwsException("ConflictException", message, 409);
         }
         int nextVersion = currentVersion + 1;
 

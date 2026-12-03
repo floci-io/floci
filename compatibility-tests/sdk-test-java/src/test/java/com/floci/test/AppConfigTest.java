@@ -123,6 +123,8 @@ class AppConfigTest {
             ConflictException stale = assertThrows(ConflictException.class,
                     () -> appConfig.createHostedConfigurationVersion(update));
             assertThat(stale.statusCode()).isEqualTo(409);
+            assertThat(stale.awsErrorDetails().errorMessage())
+                    .isEqualTo("Expected latest version 1 does not match actual latest version 2");
             assertThat(appConfig.getHostedConfigurationVersion(r -> r.applicationId(app)
                     .configurationProfileId(profile).versionNumber(second)).content().asUtf8String()).isEqualTo("second");
 
