@@ -1971,7 +1971,7 @@ public class CloudFrontController {
     public Response getFieldLevelEncryptionConfig(@PathParam("Id") String id) {
         try {
             FieldLevelEncryptionConfig cfg = service.getFieldLevelEncryptionConfig(id);
-            return Response.ok(withNamespace(fleConfigXml(cfg)), XML)
+            return Response.ok(withNamespace(fleConfigXml(cfg), "FieldLevelEncryptionConfig"), XML)
                     .header("ETag", cfg.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -2077,7 +2077,7 @@ public class CloudFrontController {
     public Response getFieldLevelEncryptionProfileConfig(@PathParam("Id") String id) {
         try {
             FieldLevelEncryptionProfile profile = service.getFieldLevelEncryptionProfile(id);
-            return Response.ok(withNamespace(fleProfileConfigXml(profile)), XML)
+            return Response.ok(withNamespace(fleProfileConfigXml(profile), "FieldLevelEncryptionProfileConfig"), XML)
                     .header("ETag", profile.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -4415,18 +4415,23 @@ public class CloudFrontController {
     }
 
     private static String xmlTree(XmlParser.XmlElement element) {
+        return xmlTree(element, null);
+    }
+
+    /** Serializes the tree; a non-null {@code xmlns} goes on the root element only. */
+    private static String xmlTree(XmlParser.XmlElement element, String xmlns) {
         XmlBuilder xml = new XmlBuilder();
-        writeXmlTree(xml, element);
+        writeXmlTree(xml, element, xmlns);
         return xml.build();
     }
 
-    private static void writeXmlTree(XmlBuilder xml, XmlParser.XmlElement element) {
-        if (element.children().isEmpty()) {
+    private static void writeXmlTree(XmlBuilder xml, XmlParser.XmlElement element, String xmlns) {
+        if (element.children().isEmpty() && xmlns == null) {
             xml.elem(element.name(), element.rawText());
             return;
         }
-        xml.start(element.name());
-        element.children().forEach(child -> writeXmlTree(xml, child));
+        xml.start(element.name(), xmlns);
+        element.children().forEach(child -> writeXmlTree(xml, child, null));
         xml.end(element.name());
     }
 
@@ -4549,8 +4554,8 @@ public class CloudFrontController {
     }
 
     /** Puts the CloudFront namespace on a stored config element served as a response root. */
-    private static String withNamespace(String configXml) {
-        return configXml.replaceFirst("^<(\\w+)", "<$1 xmlns=\"" + NS + "\"");
+    private static String withNamespace(String configXml, String element) {
+        return xmlTree(XmlParser.extractElementTree(configXml, element), NS);
     }
 
     /** Records stored before the config was kept whole carry only these fields; rebuild what that build kept. */

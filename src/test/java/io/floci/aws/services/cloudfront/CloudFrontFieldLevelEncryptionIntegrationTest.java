@@ -11,6 +11,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 
 /** Verifies field-level encryption configs and profiles return the full stored configuration. */
@@ -102,13 +103,14 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
 
     @Test
     void replayedConfigDoesNotCarryTheRequestsNamespaceOrWhitespace() {
-        String created = post("field-level-encryption", configBody(UUID.randomUUID().toString(), "ws", "P1"))
-                .asString();
-        String id = created.replaceAll("(?s).*<Id>([^<]+)</Id>.*", "$1");
+        Response createdResponse = post("field-level-encryption", configBody(UUID.randomUUID().toString(), "ws", "P1"));
+        String created = createdResponse.asString();
+        String id = createdResponse.xmlPath().getString("FieldLevelEncryption.Id");
 
-        String profile = post("field-level-encryption-profile",
-                profileBody("ws-" + UUID.randomUUID(), UUID.randomUUID().toString(), "ws")).asString();
-        String profileId = profile.replaceAll("(?s).*<Id>([^<]+)</Id>.*", "$1");
+        Response profileResponse = post("field-level-encryption-profile",
+                profileBody("ws-" + UUID.randomUUID(), UUID.randomUUID().toString(), "ws"));
+        String profile = profileResponse.asString();
+        String profileId = profileResponse.xmlPath().getString("FieldLevelEncryptionProfile.Id");
 
         for (String doc : new String[] {
                 created,
@@ -220,5 +222,14 @@ class CloudFrontFieldLevelEncryptionIntegrationTest {
                 .body(containsString("NoSuchFieldLevelEncryptionConfig"));
         given().get(API + "field-level-encryption-profile/nope/config").then().statusCode(404)
                 .body(containsString("NoSuchFieldLevelEncryptionProfile"));
+    }
+
+    @Test
+    void deeplyNestedConfigDoesNotFailTheRequestThread() {
+        String nest = "<A>".repeat(50_000) + "</A>".repeat(50_000);
+        String body = "<FieldLevelEncryptionConfig xmlns=\"http://cloudfront.amazonaws.com/doc/2020-05-31/\">"
+                + "<CallerReference>" + UUID.randomUUID() + "</CallerReference>" + nest
+                + "</FieldLevelEncryptionConfig>";
+        post("field-level-encryption", body).then().statusCode(lessThan(500));
     }
 }
