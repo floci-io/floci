@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.RuleState;
@@ -12,6 +10,8 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -59,7 +59,7 @@ class RedshiftDataEventsIntegrationTest {
             String id = RequestScopes.callAs(ACCOUNT, REGION, () -> service.executeStatement(
                     mapper.createObjectNode().put("Sql", "SELECT 1").put("WithEvent", true)
                             .put("StatementName", name), REGION, "arn:aws:iam::" + ACCOUNT + ":role/etl"))
-                    .path("Id").asText();
+                    .path("Id").asString();
             AtomicReference<JsonNode> delivered = new AtomicReference<>();
             await().atMost(Duration.ofSeconds(10)).until(() -> {
                 List<Message> messages = RequestScopes.callAs(ACCOUNT, REGION,
@@ -70,14 +70,14 @@ class RedshiftDataEventsIntegrationTest {
                 delivered.set(mapper.readTree(messages.getFirst().getBody()));
                 return true;
             });
-            assertEquals(ACCOUNT, delivered.get().path("account").asText());
-            assertEquals(REGION, delivered.get().path("region").asText());
-            assertEquals(id, delivered.get().path("detail").path("statementId").asText());
-            assertEquals("FAILED", delivered.get().path("detail").path("state").asText());
+            assertEquals(ACCOUNT, delivered.get().path("account").asString());
+            assertEquals(REGION, delivered.get().path("region").asString());
+            assertEquals(id, delivered.get().path("detail").path("statementId").asString());
+            assertEquals("FAILED", delivered.get().path("detail").path("state").asString());
             assertEquals("arn:aws:iam::" + ACCOUNT + ":role/etl",
-                    delivered.get().path("detail").path("principal").asText());
+                    delivered.get().path("detail").path("principal").asString());
             assertEquals("FAILED", RequestScopes.callAs(ACCOUNT, REGION, () ->
-                    service.describeStatement(mapper.createObjectNode().put("Id", id))).path("Status").asText());
+                    service.describeStatement(mapper.createObjectNode().put("Id", id))).path("Status").asString());
             assertTrue(RequestScopes.callAs(OTHER_ACCOUNT, REGION,
                     () -> sqs.receiveMessage(otherQueue, 1, 30, 0, REGION)).isEmpty());
         } finally {

@@ -1,8 +1,8 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -94,7 +95,7 @@ class AppSyncDataSourceInvokersTest {
         when(config.services()).thenReturn(services);
         when(services.iam()).thenReturn(iamConfig);
         when(iamConfig.enforcementEnabled()).thenReturn(true);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
         AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
                 new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
@@ -138,7 +139,7 @@ class AppSyncDataSourceInvokersTest {
         when(services.iam()).thenReturn(iamConfig);
         when(iamConfig.enforcementEnabled()).thenReturn(false);
         IamService iam = mock(IamService.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
         AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
                 new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,

@@ -1,7 +1,7 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.iam.IamService;
@@ -19,6 +19,7 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -49,7 +50,9 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class FirehoseRedshiftDeliveryTest {
 
-    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .findAndAddModules()
+            .build();
     private RedshiftService redshift;
     private RedshiftServerlessService serverless;
     private SecretsManagerService secrets;

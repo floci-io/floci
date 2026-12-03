@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -46,7 +47,7 @@ public final class HeldWorkerProbes {
     /** How long all probes together may take, which is what a held worker pool would exceed. */
     public static final long PROBE_DEADLINE_SECONDS = 5;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static {
         if (SCOPES.size() != FourWorkerThreadsProfile.WORKER_THREADS) {
@@ -99,7 +100,7 @@ public final class HeldWorkerProbes {
                 probe("GET /health", client, HttpRequest.newBuilder(endpoint.resolve("health")).GET().build(),
                         response -> {
                             assertEquals(200, response.statusCode());
-                            assertEquals("community", MAPPER.readTree(response.body()).path("edition").asText());
+                            assertEquals("community", MAPPER.readTree(response.body()).path("edition").asString());
                         }),
                 probe("SSM DescribeParameters", client, signed(endpoint, scope, "ssm")
                         .header("Content-Type", "application/x-amz-json-1.1")

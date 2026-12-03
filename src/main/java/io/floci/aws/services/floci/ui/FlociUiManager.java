@@ -1,11 +1,10 @@
 package io.floci.aws.services.floci.ui;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -18,11 +17,13 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.Closeable;
 import java.io.InputStream;
@@ -671,7 +672,7 @@ public class FlociUiManager {
             try (InputStream input = conn.getInputStream()) {
                 health = objectMapper.readTree(input);
             }
-            String reported = health.path(console.healthReadyField()).asText("");
+            String reported = JsonNodes.asText(health.path(console.healthReadyField()), "");
             if (console.healthReadyValue().equalsIgnoreCase(reported)) {
                 return new RuntimeProbe(true, null);
             }
@@ -764,8 +765,8 @@ public class FlociUiManager {
      * optional, and a console that omits them still gets a usable sentence.
      */
     private static String unavailableMessage(ConsoleProfile console, JsonNode health) {
-        String endpoint = health.path("endpoint").asText("");
-        String error = health.path("error").asText("");
+        String endpoint = JsonNodes.asText(health.path("endpoint"), "");
+        String error = JsonNodes.asText(health.path("error"), "");
         StringBuilder message = new StringBuilder(capitalize(console.displayName()))
                 .append(" cannot reach Floci");
         if (!endpoint.isBlank()) {

@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.scheduler.SchedulerService;
@@ -15,6 +14,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -46,7 +48,7 @@ import static org.mockito.Mockito.when;
 class SchedulerScheduleCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SchedulerService scheduler = mock(SchedulerService.class);
     private final SchedulerScheduleCfnProvisioner provisioner = new SchedulerScheduleCfnProvisioner(scheduler);
 
@@ -89,7 +91,7 @@ class SchedulerScheduleCfnProvisionerTest {
         assertEquals(Instant.parse("2031-01-01T00:00:00Z"), request.getValue().getEndDate());
         assertEquals("description", request.getValue().getDescription());
         assertEquals("Europe/Paris", request.getValue().getScheduleExpressionTimezone());
-        assertEquals(props.get("KmsKeyArn").asText(), request.getValue().getKmsKeyArn());
+        assertEquals(props.get("KmsKeyArn").asString(), request.getValue().getKmsKeyArn());
         assertEquals("DISABLED", request.getValue().getState());
         assertEquals(3, request.getValue().getTarget().getRetryPolicy().getMaximumRetryAttempts());
         assertEquals("orders", request.getValue().getTarget().getSqsParameters().getMessageGroupId());
@@ -235,7 +237,7 @@ class SchedulerScheduleCfnProvisionerTest {
         resource.setUpdateReplacePolicy("Retain");
         provisioner.provision(resource, properties("new", "b"), context("old"));
         JsonNode cleanup = mapper.readTree(resource.getAttributes().get("__FlociReplacementCleanup"));
-        assertEquals("a/old", cleanup.path("priorPhysicalId").asText());
+        assertEquals("a/old", cleanup.path("priorPhysicalId").asString());
         assertTrue(cleanup.path("displaced").get(0).path("retainable").asBoolean());
         assertNull(provisioner.updateCleanupPhysicalId(resource));
 
@@ -293,7 +295,7 @@ class SchedulerScheduleCfnProvisionerTest {
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
         JsonNode merged = mapper.readTree(previous.getAttributes().get("__FlociReplacementCleanup"));
         assertEquals(1, merged.path("displaced").size());
-        assertEquals("default/reused", merged.path("displaced").get(0).path("physicalId").asText());
+        assertEquals("default/reused", merged.path("displaced").get(0).path("physicalId").asString());
         assertEquals(0, merged.path("displaced").get(0).path("cleanupAttempts").asInt());
         doNothing().when(scheduler).deleteSchedule("reused", "default", REGION);
         assertTrue(provisioner.completeDeleteCleanup(previous).complete());
@@ -316,7 +318,7 @@ class SchedulerScheduleCfnProvisionerTest {
 
         JsonNode merged = mapper.readTree(previous.getAttributes().get("__FlociReplacementCleanup"));
         assertEquals(1, merged.path("displaced").size());
-        assertEquals("default/unrelated", merged.path("displaced").get(0).path("physicalId").asText());
+        assertEquals("default/unrelated", merged.path("displaced").get(0).path("physicalId").asString());
         assertEquals(3, merged.path("displaced").get(0).path("cleanupAttempts").asInt());
         verify(scheduler, never()).deleteSchedule(any(), any(), eq(REGION));
     }
@@ -1011,11 +1013,11 @@ class SchedulerScheduleCfnProvisionerTest {
                 .path("displaced");
         assertAll(
                 () -> assertEquals(1, debt.size()),
-                () -> assertEquals("c/pending", debt.get(0).path("physicalId").asText()),
+                () -> assertEquals("c/pending", debt.get(0).path("physicalId").asString()),
                 () -> assertEquals(1, debt.get(0).path("cleanupAttempts").asInt()),
-                () -> assertEquals("pending failure", debt.get(0).path("cleanupFailureReason").asText()),
-                () -> assertEquals("eu-west-1", debt.get(0).path("region").asText()),
-                () -> assertEquals(resource.getResourceType(), debt.get(0).path("resourceType").asText()),
+                () -> assertEquals("pending failure", debt.get(0).path("cleanupFailureReason").asString()),
+                () -> assertEquals("eu-west-1", debt.get(0).path("region").asString()),
+                () -> assertEquals(resource.getResourceType(), debt.get(0).path("resourceType").asString()),
                 () -> assertFalse(debt.get(0).path("retainable").asBoolean()),
                 () -> assertEquals(snapshot, resource.getAttributes().get("__FlociSchedulerUpdateSnapshot")),
                 () -> assertEquals("unchanged", resource.getAttributes().get("ExistingAttribute")),
@@ -1048,9 +1050,9 @@ class SchedulerScheduleCfnProvisionerTest {
                 () -> assertEquals("fresh failure", result.failureReason()),
                 () -> assertEquals(3, debt.size()),
                 () -> assertEquals(3, debt.get(0).path("cleanupAttempts").asInt()),
-                () -> assertEquals("historical failure", debt.get(0).path("cleanupFailureReason").asText()),
+                () -> assertEquals("historical failure", debt.get(0).path("cleanupFailureReason").asString()),
                 () -> assertEquals(2, debt.get(1).path("cleanupAttempts").asInt()),
-                () -> assertEquals("pending failure", debt.get(1).path("cleanupFailureReason").asText()),
+                () -> assertEquals("pending failure", debt.get(1).path("cleanupFailureReason").asString()),
                 () -> assertEquals(1, debt.get(2).path("cleanupAttempts").asInt()),
                 () -> verify(scheduler, never()).deleteSchedule("exhausted", "b", REGION),
                 () -> verify(scheduler, times(1)).deleteSchedule("pending", "c", "eu-west-1"),
@@ -1183,7 +1185,7 @@ class SchedulerScheduleCfnProvisionerTest {
             throws Exception {
         ObjectNode cleanup = (ObjectNode) mapper.readTree(resource.getAttributes().get("__FlociReplacementCleanup"));
         for (JsonNode entry : cleanup.path("displaced")) {
-            if (physicalId.equals(entry.path("physicalId").asText())) {
+            if (physicalId.equals(entry.path("physicalId").asString())) {
                 ((ObjectNode) entry).put("cleanupAttempts", attempts).put("cleanupFailureReason", reason);
             }
         }
@@ -1226,7 +1228,7 @@ class SchedulerScheduleCfnProvisionerTest {
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, REGION, "000000000000", "stack", prior, event -> {}, priorProperties);
     }

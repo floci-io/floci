@@ -1,9 +1,11 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SqlParameterParser;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -85,18 +87,18 @@ final class RdsDataSqlParameters {
     private static void bindValue(PreparedStatement statement, int index, String name, JsonNode parameter)
             throws SQLException {
         JsonNode value = parameter.get("value");
-        if (value == null || value.isNull() || value.path("isNull").asBoolean(false)) {
+        if (value == null || value.isNull() || JsonNodes.asBoolean(value.path("isNull"), false)) {
             statement.setNull(index, Types.NULL);
             return;
         }
         String typeHint = text(parameter, "typeHint");
 
         if (value.has("booleanValue")) {
-            statement.setBoolean(index, value.get("booleanValue").asBoolean());
+            statement.setBoolean(index, JsonNodes.asBoolean(value.get("booleanValue"), false));
         } else if (value.has("longValue")) {
-            statement.setLong(index, value.get("longValue").asLong());
+            statement.setLong(index, JsonNodes.asLong(value.get("longValue"), 0L));
         } else if (value.has("doubleValue")) {
-            statement.setDouble(index, value.get("doubleValue").asDouble());
+            statement.setDouble(index, JsonNodes.asDouble(value.get("doubleValue"), 0.0));
         } else if (value.has("blobValue")) {
             statement.setBytes(index, blobBytes(name, value.get("blobValue")));
         } else if (value.has("arrayValue")) {
@@ -104,7 +106,7 @@ final class RdsDataSqlParameters {
                     "arrayValue is not supported for parameter :" + name
                             + " by this local RDS Data API implementation.", 400);
         } else if (value.has("stringValue")) {
-            bindString(statement, index, name, value.get("stringValue").asText(), typeHint);
+            bindString(statement, index, name, JsonNodes.asText(value.get("stringValue")), typeHint);
         } else {
             throw new AwsException("BadRequestException",
                     "Parameter :" + name + " has no supported value field.", 400);
@@ -145,7 +147,7 @@ final class RdsDataSqlParameters {
     private static byte[] blobBytes(String name, JsonNode blob) {
         try {
             return blob.binaryValue();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new AwsException("BadRequestException",
                     "Parameter :" + name + " blobValue is not valid base64: " + e.getMessage(), 400);
         }
@@ -153,6 +155,6 @@ final class RdsDataSqlParameters {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

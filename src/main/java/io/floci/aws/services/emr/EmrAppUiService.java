@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AppUiHost;
 import io.floci.aws.core.common.AppUiRoute;
@@ -20,6 +19,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;

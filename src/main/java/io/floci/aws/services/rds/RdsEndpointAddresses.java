@@ -1,6 +1,5 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.ContainerTeardown;
@@ -20,6 +19,7 @@ import io.floci.aws.services.rds.model.DbInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.List;
 import java.util.Locale;

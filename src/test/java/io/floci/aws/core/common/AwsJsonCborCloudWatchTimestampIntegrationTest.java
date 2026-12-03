@@ -1,13 +1,12 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
@@ -38,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class AwsJsonCborCloudWatchTimestampIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @Test
     void getMetricStatisticsFindsADatapointPublishedJustNow() throws Exception {
@@ -102,9 +101,9 @@ class AwsJsonCborCloudWatchTimestampIntegrationTest {
         assertEquals(400, response.statusCode());
         assertEquals("MissingParameter;Sender", response.header("x-amzn-query-error"));
         JsonNode body = CBOR.readTree(response.asByteArray());
-        assertEquals("MissingRequiredParameterException", body.path("__type").asText(), body.toString());
+        assertEquals("MissingRequiredParameterException", body.path("__type").asString(), body.toString());
         assertEquals("The parameter MetricData.member.1.MetricName is required.",
-                body.path("message").asText(), body.toString());
+                body.path("message").asString(), body.toString());
     }
 
     private static JsonNode rpcV2Call(String action, ObjectNode body) throws Exception {

@@ -425,6 +425,67 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     /**
+     * Propagating the task definition's tags adds them to the ones the request names rather than replacing them, and
+     * a key in both keeps the request's value: the request's tags are the ones a RunTask is authorized for.
+     */
+    @Test
+    void propagatedTaskDefinitionTagsJoinTheRequestsOwn() {
+        call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200);
+        call("RegisterTaskDefinition", "{\"family\":\"edge-td-tags-both\","
+                + "\"requiresCompatibilities\":[\"FARGATE\"],\"networkMode\":\"awsvpc\","
+                + "\"cpu\":\"256\",\"memory\":\"512\",\"tags\":[{\"key\":\"owner\",\"value\":\"platform\"},"
+                + "{\"key\":\"team\",\"value\":\"definition\"}],"
+                + "\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"nginx:latest\"}]}", 200);
+
+        call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"edge-td-tags-both\","
+                + "\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"TASK_DEFINITION\","
+                + "\"tags\":[{\"key\":\"team\",\"value\":\"data\"},{\"key\":\"run\",\"value\":\"7\"}]}", 200)
+                .then()
+                .body("tasks[0].tags.size()", equalTo(3))
+                .body("tasks[0].tags.find { it.key == 'owner' }.value", equalTo("platform"))
+                .body("tasks[0].tags.find { it.key == 'team' }.value", equalTo("data"))
+                .body("tasks[0].tags.find { it.key == 'run' }.value", equalTo("7"));
+    }
+
+    /**
+     * The tags a task would carry, its own and the task definition's it propagates, are held to the 50 a resource
+     * takes, a key in both counted once: two lists within the limit whose union is over it are refused and launch
+     * nothing, and a union of exactly 50 runs.
+     */
+    @Test
+    void propagatedAndOwnTagsTogetherAreHeldToTheResourceLimit() {
+        call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200);
+        call("RegisterTaskDefinition", "{\"family\":\"edge-td-tag-limit\","
+                + "\"requiresCompatibilities\":[\"FARGATE\"],\"networkMode\":\"awsvpc\","
+                + "\"cpu\":\"256\",\"memory\":\"512\",\"tags\":" + tagList("d", 0, 30) + ","
+                + "\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"nginx:latest\"}]}", 200);
+        String run = "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"edge-td-tag-limit\","
+                + "\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"TASK_DEFINITION\",\"tags\":";
+        int before = call("ListTasks", "{\"cluster\":\"" + CLUSTER + "\"}", 200).jsonPath()
+                .getList("taskArns").size();
+
+        call("RunTask", run + tagList("r", 0, 30) + "}", 400)
+                .then().body("__type", containsString("InvalidParameterException"))
+                .body("message", containsString("Too many tags"));
+        assertEquals(before, call("ListTasks", "{\"cluster\":\"" + CLUSTER + "\"}", 200).jsonPath()
+                .getList("taskArns").size());
+
+        // 10 of the request's keys are the definition's own: 30 + 30 - 10 = 50.
+        call("RunTask", run + tagList("d", 20, 30) + "}", 200)
+                .then().body("tasks[0].tags.size()", equalTo(50));
+    }
+
+    /** {@code count} tags {@code <prefix><n>}, n from {@code from}, each valued by its key. */
+    private static String tagList(String prefix, int from, int count) {
+        StringBuilder tags = new StringBuilder("[");
+        for (int i = from; i < from + count; i++) {
+            tags.append(i == from ? "" : ",").append("{\"key\":\"").append(prefix).append(i)
+                    .append("\",\"value\":\"v\"}");
+        }
+        return tags.append("]").toString();
+    }
+
+    /**
      * The ENI allocation reaches into EC2, whose not-found codes RunTask does not declare. An SDK
      * given {@code InvalidSubnetID.NotFound} sees an unmodelled failure instead of the
      * InvalidParameterException AWS returns for a subnet that is not there.

@@ -1,8 +1,5 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.services.ecs.model.Attribute;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
@@ -46,6 +43,9 @@ import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;

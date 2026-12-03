@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -12,6 +10,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -892,7 +893,7 @@ class CloudFormationEventBusIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "resolved-policy-bus-" + suffix;
         String stackName = "resolved-policy-stack-" + suffix;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode template = (ObjectNode) mapper.readTree(eventBusWithPolicyTemplate(busName, "AllowEvents"));
         ObjectNode properties = (ObjectNode) template.path("Resources").path("Bus").path("Properties");
         JsonNode policy = properties.get("Policy");
@@ -909,10 +910,10 @@ class CloudFormationEventBusIntegrationTest {
         try {
             assertStackStatus(stackName, "CREATE_COMPLETE");
             JsonNode stored = mapper.readTree((String) describeBus(busName).get("Policy"));
-            assertEquals("AllowEvents", stored.path("Statement").get(0).path("Sid").asText());
+            assertEquals("AllowEvents", stored.path("Statement").get(0).path("Sid").asString());
             if ("substitution".equals(form)) {
                 assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/" + busName,
-                        stored.path("Statement").get(0).path("Resource").asText());
+                        stored.path("Statement").get(0).path("Resource").asString());
             }
             updateStack(stackName, CfnUpdates.forceUpdate(body));
             assertStackStatus(stackName, "UPDATE_COMPLETE");

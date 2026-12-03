@@ -846,6 +846,29 @@ class Ec2IntegrationTest {
     @ParameterizedTest
     @Order(9)
     @CsvSource({
+        "arm64, arm64, ami-ubuntu2604-arm64",
+        "x86_64, amd64, ami-ubuntu2604-amd64"
+    })
+    void describeImagesFindsUbuntu2604ByCanonicalNamePattern(String arch, String pa, String imageId) {
+        given()
+            .formParam("Action", "DescribeImages")
+            .formParam("Owner.1", "099720109477")
+            .formParam("Filter.1.Name", "name")
+            .formParam("Filter.1.Value.1", "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-" + pa + "-server-*")
+            .formParam("Filter.2.Name", "architecture")
+            .formParam("Filter.2.Value.1", arch)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeImagesResponse.imagesSet.item.size()", equalTo(1))
+            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo(imageId));
+    }
+
+    @ParameterizedTest
+    @Order(9)
+    @CsvSource({
         "679593333241, openSUSE-Leap-16-0-*, ami-opensuse-leap160",
         "679593333241, suse-sles-15-sp6-byos-v*-hvm-ssd-x86_64, ami-sles15sp6-byos",
         "013907871322, suse-sles-15-sp6-v*-hvm-ssd-x86_64, ami-sles15sp6",

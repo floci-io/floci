@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
@@ -20,6 +18,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -49,7 +48,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     static final Set<String> COVERED_PACKAGES = Set.of(
             "accessanalyzer", "acm", "amazonmq", "apigateway", "apigatewayv2", "applicationautoscaling", "appsync",
             "aps", "autoscaling", "backup", "batch", "bcmdataexports", "bedrock", "bedrockagentcorecontrol", "ce",
-            "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito",
+            "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito", "cognitoidentity",
             "configservice", "connect", "controlcatalog", "controltower", "datasync", "dlm", "dms", "dsql", "dynamodb", "ec2",
             "ec2instanceconnect", "ecr", "ecs", "efs", "eks", "elasticache", "elasticbeanstalk", "elb", "elbv2", "emr", "emrcontainers", "emrserverless",
             "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
@@ -718,6 +717,26 @@ class PartitionCrossServiceSmokeIntegrationTest {
 
     @ParameterizedTest
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void cognitoIdentityDeveloperOpenIdIssuer(PartitionCase partitionCase) throws Exception {
+        String region = offered(partitionCase, "cognito-identity");
+        String name = unique("smoke-id-pool", partitionCase);
+        String poolId = json11(region, "cognito-identity", "AWSCognitoIdentityService.CreateIdentityPool",
+                "{\"IdentityPoolName\":\"" + name + "\",\"AllowUnauthenticatedIdentities\":false,"
+                        + "\"DeveloperProviderName\":\"login.example.com\"}")
+        .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+        cleanup.register(() -> json11(region, "cognito-identity", "AWSCognitoIdentityService.DeleteIdentityPool",
+                "{\"IdentityPoolId\":\"" + poolId + "\"}").when().post("/"));
+        String token = json11(region, "cognito-identity",
+                "AWSCognitoIdentityService.GetOpenIdTokenForDeveloperIdentity",
+                "{\"IdentityPoolId\":\"" + poolId + "\",\"Logins\":{\"login.example.com\":\"workload-1\"}}")
+        .when().post("/").then().statusCode(200).extract().path("Token");
+        String payloadJson = Base64Url.decode(token.split("\\.")[1]);
+        String issuer = new ObjectMapper().readTree(payloadJson).get("iss").asString();
+        assertEquals("https://cognito-identity." + region + "." + partitionCase.dnsSuffix(), issuer);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void appSyncGraphqlApiArn(PartitionCase partitionCase) {
         String region = offered(partitionCase, "appsync");
         Response created = signed(region, "appsync")
@@ -1216,7 +1235,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void eventBridgeV2EventBusArn(PartitionCase partitionCase) throws Exception {
         String region = offered(partitionCase, "events");
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         byte[] body = signed(region, "events")
             .header("smithy-protocol", "rpc-v2-cbor")
             .contentType("application/cbor")
@@ -1224,7 +1243,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             .body(cbor.writeValueAsBytes(Map.of("Name", unique("smoke-busv2", partitionCase))))
         .when().post("/service/AWSEventsV2/operation/CreateEventBus").then().statusCode(200)
             .extract().asByteArray();
-        PartitionMatrix.assertArnIn(partitionCase, cbor.readTree(body).path("EventBusArn").asText());
+        PartitionMatrix.assertArnIn(partitionCase, cbor.readTree(body).path("EventBusArn").asString());
     }
 
     @ParameterizedTest

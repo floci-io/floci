@@ -1,8 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.sqs.SqsService;
@@ -20,6 +19,8 @@ import software.amazon.awssdk.services.eventbridge.model.ApiDestinationHttpMetho
 import software.amazon.awssdk.services.eventbridge.model.ConnectionAuthorizationType;
 import software.amazon.awssdk.services.eventbridge.model.Target;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SecretsManagerEventsResetIntegrationTest {
     private static final String ACCOUNT = "661100000007";
     private static final String REGION = "eu-west-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PATTERN = "{\"source\":[\"aws.secretsmanager\"],"
             + "\"detail-type\":[\"AWS API Call via CloudTrail\"]}";
 
@@ -114,9 +115,9 @@ class SecretsManagerEventsResetIntegrationTest {
             List<Message> messages = receive(queueUrl, 2);
             assertEquals(1, messages.size(), "new rules must receive only writes made after reset");
             JsonNode event = MAPPER.readTree(messages.getFirst().getBody());
-            assertEquals(freshArn, event.path("detail").path("responseElements").path("arn").asText());
-            assertEquals(ACCOUNT, event.path("account").asText());
-            assertEquals(REGION, event.path("region").asText());
+            assertEquals(freshArn, event.path("detail").path("responseElements").path("arn").asString());
+            assertEquals(ACCOUNT, event.path("account").asString());
+            assertEquals(REGION, event.path("region").asString());
             assertTrue(receive(queueUrl, 1).isEmpty(),
                     "queued events from deleted secrets must not reach the recreated rule");
         } finally {

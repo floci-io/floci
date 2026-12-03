@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -13,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class CloudFormationCompositeAlarmIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestHTTPResource
     URI baseUri;
@@ -167,8 +167,7 @@ class CloudFormationCompositeAlarmIntegrationTest {
         CfnStackWaits.deleteStack(stack);
     }
 
-    private String template(String name, String rule, Map<String, String> tags, boolean fail, boolean retain)
-            throws JsonProcessingException {
+    private String template(String name, String rule, Map<String, String> tags, boolean fail, boolean retain) {
         cleanup.register(() -> cw("DeleteAlarms", Map.of("AlarmNames", List.of(name))).then().statusCode(200));
         Map<String, Object> resources = new LinkedHashMap<>();
         resources.put("Alarm", Map.of("Type", "AWS::CloudWatch::CompositeAlarm",
@@ -205,7 +204,7 @@ class CloudFormationCompositeAlarmIntegrationTest {
                 .body(MAPPER.valueToTree(body).toString()).post("/");
     }
 
-    private Map<String, Object> alarm(String name) throws JsonProcessingException {
+    private Map<String, Object> alarm(String name) {
         List<Map<String, Object>> alarms = cw("DescribeAlarms", Map.of("AlarmNames", List.of(name),
                 "AlarmTypes", List.of("CompositeAlarm"))).then().statusCode(200)
                 .extract().jsonPath().getList("CompositeAlarms");
@@ -213,7 +212,7 @@ class CloudFormationCompositeAlarmIntegrationTest {
         return alarms.getFirst();
     }
 
-    private void assertMissing(String name) throws JsonProcessingException {
+    private void assertMissing(String name) {
         assertEquals(List.of(), cw("DescribeAlarms", Map.of("AlarmNames", List.of(name),
                 "AlarmTypes", List.of("CompositeAlarm"))).then().statusCode(200)
                 .extract().jsonPath().getList("CompositeAlarms"));

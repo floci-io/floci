@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -8,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -68,6 +68,8 @@ class CloudFormationStackPersistenceTest {
         changeSet.setStackName("my-stack");
         changeSet.setStatus("CREATE_COMPLETE");
         changeSet.setStackPolicyBody(PENDING_POLICY);
+        changeSet.setTemplateBody("submitted template");
+        changeSet.setIncludedTemplateBody("template with the S3 snippet");
         stack.getChangeSets().put("initial-create", changeSet);
 
         PersistentStorage<String, Stack> writer = new PersistentStorage<>(
@@ -103,9 +105,12 @@ class CloudFormationStackPersistenceTest {
 
         assertEquals(1, loaded.getEvents().size());
         assertEquals("CREATE_COMPLETE", loaded.getEvents().get(0).getResourceStatus());
-        assertTrue(loaded.getChangeSets().containsKey("initial-create"));
-        assertEquals("CREATE_COMPLETE", loaded.getChangeSets().get("initial-create").getStatus());
-        assertEquals(PENDING_POLICY, loaded.getChangeSets().get("initial-create").getStackPolicyBody());
+        ChangeSet pending = loaded.getChangeSets().get("initial-create");
+        assertNotNull(pending);
+        assertEquals("CREATE_COMPLETE", pending.getStatus());
+        assertEquals(PENDING_POLICY, pending.getStackPolicyBody());
+        assertEquals("submitted template", pending.getTemplateBody());
+        assertEquals("template with the S3 snippet", pending.templateForExecution());
     }
 
     @Test
@@ -119,7 +124,12 @@ class CloudFormationStackPersistenceTest {
                     "stackName" : "legacy-stack",
                     "region" : "us-east-1",
                     "status" : "CREATE_COMPLETE",
-                    "fieldFromFutureVersion" : "whatever"
+                    "fieldFromFutureVersion" : "whatever",
+                    "changeSets" : {
+                      "preview" : {
+                        "templateBody" : "legacy template"
+                      }
+                    }
                   }
                 }
                 """.formatted(KEY);
@@ -131,6 +141,7 @@ class CloudFormationStackPersistenceTest {
 
         Optional<Stack> loaded = store.get(KEY);
         assertTrue(loaded.isPresent(), "Stacks with unknown extra fields should still load");
+        assertEquals("legacy template", loaded.get().getChangeSets().get("preview").templateForExecution());
         assertEquals("legacy-stack", loaded.get().getStackName());
         assertEquals("CREATE_COMPLETE", loaded.get().getStatus());
     }

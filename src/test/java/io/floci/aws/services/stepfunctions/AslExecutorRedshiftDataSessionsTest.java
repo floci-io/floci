@@ -1,15 +1,16 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 
@@ -25,7 +26,7 @@ import static org.mockito.Mockito.when;
 class AslExecutorRedshiftDataSessionsTest {
     @Test
     void listSessionsRendersEveryLifecycleTimestampWithoutChangingTheWireResponse() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.isServiceEnabled("redshift-data")).thenReturn(true);
@@ -61,9 +62,9 @@ class AslExecutorRedshiftDataSessionsTest {
 
             assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
             JsonNode rendered = mapper.readTree(execution.getOutput()).path("Sessions").get(0);
-            assertEquals("2023-11-14T22:13:20.500Z", rendered.path("CreatedAt").asText());
-            assertEquals("2023-11-14T22:13:21.000Z", rendered.path("UpdatedAt").asText());
-            assertEquals("2023-11-14T22:14:20.250Z", rendered.path("SessionTtl").asText());
+            assertEquals("2023-11-14T22:13:20.500Z", rendered.path("CreatedAt").asString());
+            assertEquals("2023-11-14T22:13:21.000Z", rendered.path("UpdatedAt").asString());
+            assertEquals("2023-11-14T22:14:20.250Z", rendered.path("SessionTtl").asString());
             assertEquals(60, rendered.path("SessionAliveSeconds").asInt());
             assertTrue(session.path("CreatedAt").isNumber());
             assertTrue(session.path("UpdatedAt").isNumber());

@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -28,7 +30,7 @@ public final class S3DataEvents {
 
     static final String RESOURCE_NAME = "aws/cloudtrail-s3-data-events.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The name CloudTrail records an S3 operation's data event under, and whether it records it read-only. */
     public record Event(String name, boolean readOnly) {
@@ -50,11 +52,11 @@ public final class S3DataEvents {
         events.properties().forEach(entry -> {
             JsonNode name = entry.getValue().path("eventName");
             JsonNode readOnly = entry.getValue().path("readOnly");
-            if (!name.isTextual() || !readOnly.isBoolean()) {
+            if (!name.isString() || !readOnly.isBoolean()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + entry.getKey()
                         + " no eventName or no readOnly flag");
             }
-            Event event = new Event(name.asText(), readOnly.asBoolean());
+            Event event = new Event(JsonNodes.asText(name), JsonNodes.asBoolean(readOnly, false));
             byOperation.put(entry.getKey(), event);
             Boolean recorded = readOnlyByName.putIfAbsent(event.name(), event.readOnly());
             if (recorded != null && recorded != event.readOnly()) {

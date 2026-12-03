@@ -443,7 +443,7 @@ public final class CopyStatementParser {
     private static final Pattern IGNOREALLERRORS_PATTERN = Pattern.compile("(?i)\\bIGNOREALLERRORS\\b");
     private static final int MAX_MAXERROR = 100_000;
     private static final Pattern CREDENTIALS_PATTERN = Pattern.compile(
-            "(?i)\\bCREDENTIALS\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
+            "(?i)(?:\\bWITH\\s+)?\\bCREDENTIALS\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
     private static final Pattern ACCESS_KEY_ID_PATTERN = Pattern.compile(
             "(?i)\\bACCESS_KEY_ID\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
     private static final Pattern SECRET_ACCESS_KEY_PATTERN = Pattern.compile(
@@ -519,6 +519,7 @@ public final class CopyStatementParser {
         if (!isSafeUnloadSubquery(select)) {
             return null;
         }
+        select = DerivedTableAliases.nameUnnamed(select);
         String bucket = matcher.group(2);
         String prefix = matcher.group(3) != null ? matcher.group(3) : "";
         String options = matcher.group(4) != null ? matcher.group(4) : "";

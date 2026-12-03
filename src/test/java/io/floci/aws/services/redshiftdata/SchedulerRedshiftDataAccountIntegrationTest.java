@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
@@ -13,6 +11,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -66,11 +66,11 @@ class SchedulerRedshiftDataAccountIntegrationTest {
         JsonNode scheduledStatements = RequestScopes.callAs(SCHEDULE_ACCOUNT,
                 () -> redshiftDataService.listStatements(JsonNodeFactory.instance.objectNode()));
         assertEquals(1, scheduledStatements.path("Statements").size());
-        String statementId = scheduledStatements.path("Statements").path(0).path("Id").asText();
+        String statementId = scheduledStatements.path("Statements").path(0).path("Id").asString();
 
         JsonNode described = RequestScopes.callAs(SCHEDULE_ACCOUNT,
                 () -> redshiftDataService.describeStatement(JsonNodeFactory.instance.objectNode().put("Id", statementId)));
-        assertEquals(statementId, described.path("Id").asText());
+        assertEquals(statementId, described.path("Id").asString());
         awaitFailed(statementId);
 
         // Statement is not visible under default account
@@ -92,11 +92,11 @@ class SchedulerRedshiftDataAccountIntegrationTest {
         JsonNode scheduledStatements = RequestScopes.callAs(SCHEDULE_ACCOUNT,
                 () -> redshiftDataService.listStatements(JsonNodeFactory.instance.objectNode()));
         assertEquals(1, scheduledStatements.path("Statements").size());
-        String statementId = scheduledStatements.path("Statements").path(0).path("Id").asText();
+        String statementId = scheduledStatements.path("Statements").path(0).path("Id").asString();
 
         JsonNode described = RequestScopes.callAs(SCHEDULE_ACCOUNT,
                 () -> redshiftDataService.describeStatement(JsonNodeFactory.instance.objectNode().put("Id", statementId)));
-        assertEquals(statementId, described.path("Id").asText());
+        assertEquals(statementId, described.path("Id").asString());
         awaitFailed(statementId);
 
         // Statement is not visible under default account
@@ -113,7 +113,7 @@ class SchedulerRedshiftDataAccountIntegrationTest {
     private void awaitFailed(String statementId) {
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("FAILED",
                 RequestScopes.callAs(SCHEDULE_ACCOUNT, () -> redshiftDataService.describeStatement(
-                        JsonNodeFactory.instance.objectNode().put("Id", statementId))).path("Status").asText()));
+                        JsonNodeFactory.instance.objectNode().put("Id", statementId))).path("Status").asString()));
     }
 
     private static Schedule scheduleFor(String targetArn, String input) {

@@ -701,6 +701,9 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
   `dynamodb:EnclosingOperation` available to the policy. A table named by ARN counts for its name, as
   execution reads it in the state machine's account.
 - **`listTables`:** its action on the Region's `table/*` collection.
+- **`createTable` with `Tags`:** `dynamodb:TagResource` on the table as well, and `dynamodb:CreateTable` with
+  each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`, beside its DynamoDB condition keys, as the
+  generated tag-on-create table gives a direct `CreateTable`.
 - **`executeStatement`:** `dynamodb:PartiQLSelect`, `PartiQLInsert`, `PartiQLUpdate` or `PartiQLDelete`,
   by what the statement does. `batchExecuteStatement` and `executeTransaction` are checked under their
   own names on each table a statement names, as a direct request is.
@@ -784,8 +787,19 @@ calls, and it is what the CDK's policies for these two tasks grant.
 `.sync` authorizes the starting call only: a job cannot fail midway through its wait for lack of a
 Describe permission, and the best-effort cancel of an abandoned job is not evaluated either. What the
 CDK grants a `.sync` task beyond that, such as `elasticmapreduce:DescribeStep` or `ecs:DescribeTasks`,
-is accepted but not needed here. `iam:PassRole` is not evaluated for the roles `runTask` or `createCluster`
-pass, nor a tagging action such as `elasticmapreduce:AddTags` for what they tag.
+is accepted but not needed here.
+
+The roles and tags an ECS or EMR API sends are checked from the same generated tables a direct request is.
+`runTask` needs `iam:PassRole`, passed to `ecs-tasks.amazonaws.com`, on its task definition's task role and
+execution role and on a `TaskRoleArn` or `ExecutionRoleArn` override. `createCluster` needs it on its
+`ServiceRole`, the role of its `JobFlowRole` instance profile and its `AutoScalingRole`, each passed to the
+service the generated data names. The `Tags` of a `runTask` need `ecs:TagResource`, with `ecs:CreateAction`
+set to `RunTask`, on the task definition the call is checked on, and the `Tags` of a `createCluster` need
+`elasticmapreduce:AddTags` on `*`, since `RunJobFlow` has no resource type. Both calls are checked with each tag as
+`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The tags checked are the ones the resource gets:
+`runTask` passes its `Tags`, `PropagateTags` and `EnableECSManagedTags` to ECS as a direct `RunTask` does, and
+`createCluster` its `Tags` to `RunJobFlow`. The generated data gives `AddJobFlowSteps` no role, so `addStep`
+needs no `iam:PassRole`.
 
 An EMR Serverless API is checked as the same request made directly is, from the generated tables, on the
 request the integration sends: `startJobRun` also needs `iam:PassRole` on its `ExecutionRoleArn`, passed to
@@ -801,9 +815,10 @@ its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR 
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
-`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Only
-global condition keys are available to the policies: `ecs:cluster` and the like are absent, so an Allow
-conditioned on them does not apply. With enforcement off nothing here is evaluated.
+`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Apart from
+`iam:PassedToService`, the tag keys and `ecs:CreateAction` above, only global condition keys are available to the
+policies: `ecs:cluster` and the like are absent, so an Allow conditioned on them does not apply. With
+enforcement off nothing here is evaluated.
 
 ## Control tasks under IAM enforcement
 
@@ -834,6 +849,17 @@ alone, a `describeStackResources` by `PhysicalResourceId` alone, a `describeStac
 none) is on `*`, as are `validateTemplate`, `listStacks`, `listExports`, `createStackSet`, `listStackSets`,
 `describeOrganizationsAccess` and `activateOrganizationsAccess`, which have no resource type. An API the handler
 does not serve is evaluated the same way, and CloudFormation then answers it with `UnknownAction`.
+
+The roles and tags a Scheduler or CloudFormation API sends are checked from the same generated tables a direct
+request is. `createSchedule` and `updateSchedule` need `iam:PassRole` on their `Target`'s `RoleArn`, passed to
+`scheduler.amazonaws.com`. A stack operation needs it on the `RoleARN` it names, and `createStackSet` and
+`updateStackSet` on the administration role, the default `AWSCloudFormationStackSetAdministrationRole` of a
+self-managed StackSet naming none among them, each passed to `cloudformation.amazonaws.com`. The `Tags` of
+`createStack`, `updateStack`, `createChangeSet`, `createStackSet` and `updateStackSet` need
+`cloudformation:TagResource`, with `cloudformation:CreateAction` set to the operation, on the stack or stack set
+it acts on or the one it makes: the stack a `createStack` makes, `stack/<StackName>/*`, the stack set a
+`createStackSet` makes or the change set a `createChangeSet` makes. The operation
+itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
 
 `states:InvokeHTTPEndpoint` has no resource type in the Service Authorization Reference, and the CDK grants
 it on `*`, while the Developer Guide's example scopes it to the state machine, so the state machine is what is
@@ -867,8 +893,7 @@ An activity task is not evaluated: the CDK's own task needs no permission for it
 `<prefix>.AccessDeniedException` and `States.Http.AccessDeniedException` are Floci's reading and have not
 been verified against AWS; a nested task with `Credentials` reports a refused action as
 `StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
-name both. `iam:PassRole` is not evaluated for the roles a schedule or a stack names, and only
-the condition keys above and global ones are available to the policies. With enforcement off nothing here is
+name both. Only the condition keys above, `iam:PassedToService` and global ones are available to the policies. With enforcement off nothing here is
 evaluated.
 
 ## Distributed Map S3 calls under IAM enforcement

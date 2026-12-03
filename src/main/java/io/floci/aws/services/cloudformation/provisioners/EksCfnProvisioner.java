@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eks.EksService;
@@ -25,6 +23,11 @@ import io.floci.aws.services.eks.model.UpgradePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -56,7 +59,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> CLUSTER_ATTRIBUTES =
             List.of("Arn", "Endpoint", "CertificateAuthorityData", "OpenIdConnectIssuerUrl",
                     "ClusterSecurityGroupId");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** Every attribute {@code publishNodegroup} writes for a nodegroup. */
     private static final List<String> NODEGROUP_ATTRIBUTES = List.of("Id", "ClusterName", "NodegroupName", "Arn");
     private static final String SNAPSHOT_ATTR = CfnRollback.EKS_CLUSTER_UPDATE_SNAPSHOT_ATTR;
@@ -170,7 +173,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         try {
             return MAPPER.convertValue(CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES),
                     type);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw new AwsException("ValidationError", "AWS::EKS::Cluster " + name + " is not valid: "
                     + e.getMessage(), 400);
         }
@@ -195,7 +198,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         List<String> enabled = new ArrayList<>();
         JsonNode types = resolved.path("ClusterLogging").path("EnabledTypes");
         types.forEach(entry -> {
-            String type = entry.path("Type").asText("");
+            String type = JsonNodes.asText(entry.path("Type"), "");
             if (type.isBlank()) {
                 throw new AwsException("ValidationError",
                         "AWS::EKS::Cluster Logging.ClusterLogging.EnabledTypes entry has no Type", 400);
@@ -353,8 +356,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> templateTags = ctx.resolveTags(props, "Tags");
         Map<String, String> desired = ReservedTags.stripReservedTags(templateTags);
         Map<String, String> liveTags = currentTags == null ? Map.of() : currentTags;
-        // The keys the last deployment wrote, as it resolved them: the previous template read with
-        // this update's parameters would name the key a parameter has since changed.
+        // The keys the last deployment wrote, as it resolved them; see Ec2Tags.ownedKeys.
         Set<String> recorded = Ec2Tags.ownedKeys(r, keysAttr, ctx);
         Set<String> owned = userKeys(recorded);
         if (warnReserved) {
@@ -595,7 +597,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
         List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asText()));
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
@@ -603,7 +605,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             eksService.restoreClusterConfig(name,
                     snapshot.has("endpoint") ? MAPPER.convertValue(snapshot.get("endpoint"), ResourcesVpcConfig.class) : null,
                     snapshot.has("logging") ? MAPPER.convertValue(snapshot.get("logging"), Logging.class) : null,
-                    snapshot.has("authenticationMode") ? snapshot.get("authenticationMode").asText() : null,
+                    snapshot.has("authenticationMode") ? JsonNodes.asText(snapshot.get("authenticationMode")) : null,
                     snapshot.has("upgradePolicy")
                             ? MAPPER.convertValue(snapshot.get("upgradePolicy"), UpgradePolicy.class) : null);
         }

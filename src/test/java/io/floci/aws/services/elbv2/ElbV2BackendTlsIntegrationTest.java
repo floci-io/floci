@@ -14,6 +14,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
@@ -296,9 +297,9 @@ class ElbV2BackendTlsIntegrationTest {
         HttpServer health = backend(false);
         createTarget("HTTPS", application.actualPort(), "HTTP", health.actualPort(), "200");
         awaitHealth("healthy", null);
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         cleanup.add(() -> client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
-        WebSocket socket = client.webSocket(new WebSocketConnectOptions().setHost("127.0.0.1")
+        WebSocket socket = client.connect(new WebSocketConnectOptions().setHost("127.0.0.1")
                         .setPort(listenerPort).setURI("/socket.io/?transport=websocket").addHeader("Host", dns))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         cleanup.add(() -> socket.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
@@ -338,7 +339,7 @@ class ElbV2BackendTlsIntegrationTest {
         if (tls) {
             CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
                     .generateSelfSignedCertificate("backend.example.test", List.of(), KeyAlgorithm.RSA_2048);
-            options.setSsl(true).setPemKeyCertOptions(new PemKeyCertOptions()
+            options.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
                     .setCertValue(Buffer.buffer(certificate.certificatePem()))
                     .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
         }
@@ -381,10 +382,10 @@ class ElbV2BackendTlsIntegrationTest {
                     .then().statusCode(status);
             return;
         }
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         cleanup.add(() -> client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
         ExecutionException failure = assertThrows(ExecutionException.class, () ->
-                client.webSocket(new WebSocketConnectOptions().setHost("127.0.0.1")
+                client.connect(new WebSocketConnectOptions().setHost("127.0.0.1")
                                 .setPort(listenerPort).setURI("/socket.io/").addHeader("Host", dns))
                         .toCompletionStage().toCompletableFuture().get(15, TimeUnit.SECONDS));
         assertEquals(status, assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus());
@@ -403,7 +404,7 @@ class ElbV2BackendTlsIntegrationTest {
         if (tls) {
             CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
                     .generateSelfSignedCertificate("backend.example.test", List.of(), KeyAlgorithm.RSA_2048);
-            options.setSsl(true).setPemKeyCertOptions(new PemKeyCertOptions()
+            options.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
                     .setCertValue(Buffer.buffer(certificate.certificatePem()))
                     .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
         }

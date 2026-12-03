@@ -1,7 +1,5 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateNetworkResponse;
@@ -11,10 +9,12 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
+import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -34,12 +34,13 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
@@ -77,7 +78,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
             "arn:aws:secretsmanager:us-east-1:000000000000:secret:data-refresh";
     private static final int POSTGRES_PORT = 5432;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final List<RdsAuthProxy> proxies = new ArrayList<>();
     private DockerClient dockerClient;
     private ContainerLifecycleManager lifecycleManager;
@@ -257,7 +258,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
         request.put("database", DATABASE);
         request.put("sql", "SELECT system_identifier::text FROM pg_control_system()");
         ObjectNode response = dataService.executeStatement(request, REGION);
-        String value = response.path("records").path(0).path(0).path("stringValue").asText();
+        String value = response.path("records").path(0).path(0).path("stringValue").asString();
         assertFalse(value.isBlank(), "PostgreSQL must return its system identifier");
         return value;
     }
@@ -304,7 +305,7 @@ class RdsBackendEndpointRefreshIntegrationTest {
         properties.setProperty("user", USER);
         properties.setProperty("password", PASSWORD);
         properties.setProperty("sslmode", "disable");
-        try (Connection connection = DriverManager.getConnection(
+        try (Connection connection = JdbcConnections.open(
                 "jdbc:postgresql://127.0.0.1:" + proxyPort + "/" + DATABASE, properties);
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery(

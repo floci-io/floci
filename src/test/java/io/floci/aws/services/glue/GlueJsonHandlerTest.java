@@ -1,12 +1,7 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -18,6 +13,11 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.List;
@@ -39,8 +39,7 @@ class GlueJsonHandlerTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ObjectMapper();
-        mapper.registerModule(new JavaTimeModule());
+        mapper = JacksonConfig.jsonMapper();
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         GlueSchemaRegistryService schemaRegistryService =
@@ -69,14 +68,14 @@ class GlueJsonHandlerTest {
         JsonNode first = mapper.valueToTree(body(handler.handle("GetDatabases",
                 mapper.createObjectNode().put("MaxResults", 2), REGION)));
         assertEquals(2, first.get("DatabaseList").size());
-        assertEquals("first", first.get("DatabaseList").get(0).get("Name").asText());
-        assertEquals("description-first", first.get("DatabaseList").get(0).get("Description").asText());
-        assertEquals(ACCOUNT_ID, first.get("DatabaseList").get(0).get("CatalogId").asText());
+        assertEquals("first", first.get("DatabaseList").get(0).get("Name").asString());
+        assertEquals("description-first", first.get("DatabaseList").get(0).get("Description").asString());
+        assertEquals(ACCOUNT_ID, first.get("DatabaseList").get(0).get("CatalogId").asString());
         JsonNode last = mapper.valueToTree(body(handler.handle("GetDatabases",
                 mapper.createObjectNode().put("MaxResults", 2)
-                        .put("NextToken", first.get("NextToken").asText()), REGION)));
+                        .put("NextToken", first.get("NextToken").asString()), REGION)));
         assertEquals(1, last.get("DatabaseList").size());
-        assertEquals("third", last.get("DatabaseList").get(0).get("Name").asText());
+        assertEquals("third", last.get("DatabaseList").get(0).get("Name").asString());
         assertFalse(last.has("NextToken"));
     }
 
@@ -90,7 +89,7 @@ class GlueJsonHandlerTest {
         JsonNode first = mapper.valueToTree(body(handler.handle("GetDatabases", mapper.createObjectNode(), REGION)));
         assertEquals(100, first.get("DatabaseList").size());
         JsonNode last = mapper.valueToTree(body(handler.handle("GetDatabases",
-                mapper.createObjectNode().put("NextToken", first.get("NextToken").asText()), REGION)));
+                mapper.createObjectNode().put("NextToken", first.get("NextToken").asString()), REGION)));
         assertEquals(1, last.get("DatabaseList").size());
         assertFalse(last.has("NextToken"));
     }
@@ -433,11 +432,11 @@ class GlueJsonHandlerTest {
         JsonNode getBody = mapper.valueToTree(getResponse.getEntity());
         assertTrue(getBody.has("Crawler"));
         JsonNode crawler = getBody.get("Crawler");
-        assertEquals("test-crawler", crawler.get("Name").asText());
-        assertEquals("READY", crawler.get("State").asText());
+        assertEquals("test-crawler", crawler.get("Name").asString());
+        assertEquals("READY", crawler.get("State").asString());
         assertEquals(1, crawler.get("Version").asInt());
         assertTrue(crawler.has("Schedule"));
-        assertEquals("cron(15 12 * * ? *)", crawler.get("Schedule").get("ScheduleExpression").asText());
+        assertEquals("cron(15 12 * * ? *)", crawler.get("Schedule").get("ScheduleExpression").asString());
     }
 
     @Test
@@ -462,10 +461,73 @@ class GlueJsonHandlerTest {
         assertEquals(200, getResponse.getStatus());
         JsonNode getBody = mapper.valueToTree(getResponse.getEntity());
         JsonNode crawler = getBody.get("Crawler");
-        assertEquals("test-crawler-update", crawler.get("Name").asText());
+        assertEquals("test-crawler-update", crawler.get("Name").asString());
         assertEquals(2, crawler.get("Version").asInt());
         assertTrue(crawler.has("Schedule"));
-        assertEquals("cron(0 0 * * ? *)", crawler.get("Schedule").get("ScheduleExpression").asText());
+        assertEquals("cron(0 0 * * ? *)", crawler.get("Schedule").get("ScheduleExpression").asString());
+    }
+
+    @Test
+    void createCrawlerRejectsUnsupportedOutputCatalogBeforeSavingDefinition() throws Exception {
+        ObjectNode catalog = mapper.createObjectNode();
+        catalog.put("Name", "other-catalog");
+        catalog.putObject("CatalogInput");
+        assertEquals(200, handler.handle("CreateCatalog", catalog, REGION).getStatus());
+
+        ObjectNode request = mapper.createObjectNode();
+        request.put("Name", "catalog-scoped-crawler");
+        request.put("Role", "arn:aws:iam::000000000000:role/role");
+        request.put("CatalogId", "other-catalog");
+        request.putObject("Targets").putArray("S3Targets").addObject().put("Path", "s3://bucket/path/");
+
+        AwsException error = assertThrows(AwsException.class, () -> handler.handle("CreateCrawler", request, REGION));
+        assertEquals("InvalidInputException", error.getErrorCode());
+        AwsException absent = assertThrows(AwsException.class, () -> handler.handle("GetCrawler",
+                mapper.createObjectNode().put("Name", "catalog-scoped-crawler"), REGION));
+        assertEquals("EntityNotFoundException", absent.getErrorCode());
+    }
+
+    @Test
+    void updateCrawlerRejectsUnsupportedOutputCatalogWithoutChangingDefinition() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        create.put("Name", "catalog-scoped-update");
+        create.put("Role", "arn:aws:iam::000000000000:role/role");
+        create.put("Description", "before");
+        create.putObject("Targets").putArray("S3Targets").addObject().put("Path", "s3://bucket/path/");
+        assertEquals(200, handler.handle("CreateCrawler", create, REGION).getStatus());
+
+        ObjectNode update = mapper.createObjectNode();
+        update.put("Name", "catalog-scoped-update");
+        update.put("CatalogId", "unknown");
+        update.put("Description", "after");
+        AwsException error = assertThrows(AwsException.class, () -> handler.handle("UpdateCrawler", update, REGION));
+        assertEquals("InvalidInputException", error.getErrorCode());
+
+        JsonNode crawler = mapper.valueToTree(handler.handle("GetCrawler",
+                mapper.createObjectNode().put("Name", "catalog-scoped-update"), REGION).getEntity()).get("Crawler");
+        assertEquals("before", crawler.get("Description").asString());
+        assertEquals(1, crawler.get("Version").asInt());
+    }
+
+    @Test
+    void crawlerAcceptsExplicitDefaultOutputCatalog() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        create.put("Name", "default-catalog-crawler");
+        create.put("Role", "arn:aws:iam::000000000000:role/role");
+        create.put("CatalogId", ACCOUNT_ID);
+        create.putObject("Targets").putArray("S3Targets").addObject().put("Path", "s3://bucket/path/");
+        assertEquals(200, handler.handle("CreateCrawler", create, REGION).getStatus());
+
+        ObjectNode update = mapper.createObjectNode();
+        update.put("Name", "default-catalog-crawler");
+        update.put("CatalogId", ACCOUNT_ID);
+        update.put("Description", "updated");
+        assertEquals(200, handler.handle("UpdateCrawler", update, REGION).getStatus());
+
+        JsonNode crawler = mapper.valueToTree(handler.handle("GetCrawler",
+                mapper.createObjectNode().put("Name", "default-catalog-crawler"), REGION).getEntity()).get("Crawler");
+        assertEquals("updated", crawler.get("Description").asString());
+        assertEquals(2, crawler.get("Version").asInt());
     }
 
     @Test
@@ -494,9 +556,9 @@ class GlueJsonHandlerTest {
         JsonNode updated = mapper.valueToTree(body(handler.handle(
                 "GetClassifier", mapper.createObjectNode().put("Name", "access-logs"), REGION)))
                 .get("Classifier").get("GrokClassifier");
-        assertEquals("apache-updated", updated.get("Classification").asText());
-        assertEquals("%{COMMONAPACHELOG}", updated.get("GrokPattern").asText());
-        assertEquals("ORIGINAL value", updated.get("CustomPatterns").asText());
+        assertEquals("apache-updated", updated.get("Classification").asString());
+        assertEquals("%{COMMONAPACHELOG}", updated.get("GrokPattern").asString());
+        assertEquals("ORIGINAL value", updated.get("CustomPatterns").asString());
         assertEquals(created.get("CreationTime"), updated.get("CreationTime"));
         assertEquals(2, updated.get("Version").asLong());
 
@@ -537,15 +599,15 @@ class GlueJsonHandlerTest {
         ObjectNode firstRequest = mapper.createObjectNode().put("MaxResults", 2);
         JsonNode first = mapper.valueToTree(body(handler.handle("GetClassifiers", firstRequest, REGION)));
         assertEquals(2, first.get("Classifiers").size());
-        assertEquals("a-xml", first.get("Classifiers").get(0).get("XMLClassifier").get("Name").asText());
-        assertEquals("b-json", first.get("Classifiers").get(1).get("JsonClassifier").get("Name").asText());
-        assertEquals("2", first.get("NextToken").asText());
+        assertEquals("a-xml", first.get("Classifiers").get(0).get("XMLClassifier").get("Name").asString());
+        assertEquals("b-json", first.get("Classifiers").get(1).get("JsonClassifier").get("Name").asString());
+        assertEquals("2", first.get("NextToken").asString());
 
         ObjectNode secondRequest = mapper.createObjectNode().put("MaxResults", 2).put("NextToken", "2");
         JsonNode second = mapper.valueToTree(body(handler.handle("GetClassifiers", secondRequest, REGION)));
         assertEquals(2, second.get("Classifiers").size());
-        assertEquals("c-csv", second.get("Classifiers").get(0).get("CsvClassifier").get("Name").asText());
-        assertEquals("d-grok", second.get("Classifiers").get(1).get("GrokClassifier").get("Name").asText());
+        assertEquals("c-csv", second.get("Classifiers").get(0).get("CsvClassifier").get("Name").asString());
+        assertEquals("d-grok", second.get("Classifiers").get(1).get("GrokClassifier").get("Name").asString());
         assertTrue(!second.has("NextToken"));
     }
 
@@ -613,8 +675,8 @@ class GlueJsonHandlerTest {
         JsonNode getBody = mapper.valueToTree(getResponse.getEntity());
         assertTrue(getBody.has("Job"));
         JsonNode job = getBody.get("Job");
-        assertEquals("test-job", job.get("Name").asText());
-        assertEquals("glueetl", job.get("Command").get("Name").asText());
+        assertEquals("test-job", job.get("Name").asString());
+        assertEquals("glueetl", job.get("Command").get("Name").asString());
     }
 
     @SuppressWarnings("unchecked")
@@ -731,16 +793,16 @@ class GlueJsonHandlerTest {
 
         Response created = handler.handle("CreateConnection", create, REGION);
         assertEquals(200, created.getStatus());
-        assertEquals("READY", mapper.valueToTree(created.getEntity()).get("CreateConnectionStatus").asText());
+        assertEquals("READY", mapper.valueToTree(created.getEntity()).get("CreateConnectionStatus").asString());
 
         Response got = handler.handle("GetConnection", mapper.createObjectNode().put("Name", "orders"), REGION);
         assertEquals(200, got.getStatus());
         JsonNode connection = mapper.valueToTree(got.getEntity()).get("Connection");
-        assertEquals("orders", connection.get("Name").asText());
-        assertEquals("JDBC", connection.get("ConnectionType").asText());
-        assertEquals("s3cret", connection.get("ConnectionProperties").get("PASSWORD").asText());
-        assertEquals("subnet-0123456789abcdef0", connection.get("PhysicalConnectionRequirements").get("SubnetId").asText());
-        assertEquals("READY", connection.get("Status").asText());
+        assertEquals("orders", connection.get("Name").asString());
+        assertEquals("JDBC", connection.get("ConnectionType").asString());
+        assertEquals("s3cret", connection.get("ConnectionProperties").get("PASSWORD").asString());
+        assertEquals("subnet-0123456789abcdef0", connection.get("PhysicalConnectionRequirements").get("SubnetId").asString());
+        assertEquals("READY", connection.get("Status").asString());
         assertEquals(1, connection.get("ConnectionSchemaVersion").asInt());
         assertTrue(connection.get("CreationTime").isNumber());
         assertTrue(connection.get("LastUpdatedTime").isNumber());
@@ -750,7 +812,7 @@ class GlueJsonHandlerTest {
         ObjectNode tags = mapper.createObjectNode();
         tags.put("ResourceArn", "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":connection/orders");
         JsonNode tagBody = mapper.valueToTree(handler.handle("GetTags", tags, REGION).getEntity());
-        assertEquals("dev", tagBody.get("Tags").get("env").asText());
+        assertEquals("dev", tagBody.get("Tags").get("env").asString());
     }
 
     @Test
@@ -771,9 +833,9 @@ class GlueJsonHandlerTest {
         JsonNode body = mapper.valueToTree(handler.handle("GetConnections", list, REGION).getEntity());
         assertEquals(1, body.get("ConnectionList").size());
         JsonNode orders = body.get("ConnectionList").get(0);
-        assertEquals("orders", orders.get("Name").asText());
+        assertEquals("orders", orders.get("Name").asString());
         assertFalse(orders.get("ConnectionProperties").has("PASSWORD"));
-        assertEquals("app", orders.get("ConnectionProperties").get("USERNAME").asText());
+        assertEquals("app", orders.get("ConnectionProperties").get("USERNAME").asString());
         assertFalse(body.has("NextToken"));
     }
 
@@ -799,8 +861,8 @@ class GlueJsonHandlerTest {
         ObjectNode batch = mapper.createObjectNode();
         batch.putArray("ConnectionNameList").add("orders").add("absent");
         JsonNode batchBody = mapper.valueToTree(handler.handle("BatchDeleteConnection", batch, REGION).getEntity());
-        assertEquals("orders", batchBody.get("Succeeded").get(0).asText());
-        assertEquals("EntityNotFoundException", batchBody.get("Errors").get("absent").get("ErrorCode").asText());
+        assertEquals("orders", batchBody.get("Succeeded").get(0).asString());
+        assertEquals("EntityNotFoundException", batchBody.get("Errors").get("absent").get("ErrorCode").asString());
 
         AwsException gone = assertThrows(AwsException.class, () -> handler.handle(
                 "DeleteConnection", mapper.createObjectNode().put("ConnectionName", "orders"), REGION));
@@ -814,24 +876,50 @@ class GlueJsonHandlerTest {
     }
 
     @Test
+    void missingCatalogRefusalsUseConsistentMessages() throws Exception {
+        for (String catalogId : List.of("missing-catalog", "111122223333:s3tablescatalog/no-such-bucket")) {
+            String expected = "Catalog not found: " + catalogId;
+            for (String action : List.of("SearchTables", "CreateConnection")) {
+                AwsException error = assertThrows(AwsException.class, () -> handler.handle(action,
+                        mapper.createObjectNode().put("CatalogId", catalogId), REGION));
+                assertEquals("InvalidInputException", error.getErrorCode());
+                assertEquals(expected, error.getMessage());
+            }
+
+            ObjectNode batch = mapper.createObjectNode();
+            batch.put("CatalogId", catalogId);
+            batch.putArray("ConnectionNameList").add("first").add("second");
+            Response batchResponse = handler.handle("BatchDeleteConnection", batch, REGION);
+            assertEquals(200, batchResponse.getStatus());
+            JsonNode result = mapper.valueToTree(batchResponse.getEntity());
+            assertEquals(0, result.get("Succeeded").size());
+            for (String name : List.of("first", "second")) {
+                JsonNode error = result.get("Errors").get(name);
+                assertEquals("EntityNotFoundException", error.get("ErrorCode").asString());
+                assertEquals(expected, error.get("ErrorMessage").asString());
+            }
+        }
+    }
+
+    @Test
     void resourcePolicyOperationsAnswerWithTheDocumentedBodies() throws Exception {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
         ObjectNode put = mapper.createObjectNode();
         put.put("PolicyInJson", policy);
         put.put("PolicyExistsCondition", "NOT_EXIST");
         JsonNode putBody = mapper.valueToTree(handler.handle("PutResourcePolicy", put, REGION).getEntity());
-        String hash = putBody.get("PolicyHash").asText();
+        String hash = putBody.get("PolicyHash").asString();
         assertFalse(hash.isBlank());
 
         JsonNode got = mapper.valueToTree(handler.handle("GetResourcePolicy", mapper.createObjectNode(), REGION).getEntity());
-        assertEquals(policy, got.get("PolicyInJson").asText());
-        assertEquals(hash, got.get("PolicyHash").asText());
+        assertEquals(policy, got.get("PolicyInJson").asString());
+        assertEquals(hash, got.get("PolicyHash").asString());
         assertTrue(got.get("CreateTime").isNumber());
         assertTrue(got.get("UpdateTime").isNumber());
 
         JsonNode list = mapper.valueToTree(handler.handle("GetResourcePolicies", mapper.createObjectNode(), REGION).getEntity());
         assertEquals(1, list.get("GetResourcePoliciesResponseList").size());
-        assertEquals(hash, list.get("GetResourcePoliciesResponseList").get(0).get("PolicyHash").asText());
+        assertEquals(hash, list.get("GetResourcePoliciesResponseList").get(0).get("PolicyHash").asString());
         assertFalse(list.has("NextToken"));
 
         AwsException conflict = assertThrows(AwsException.class, () -> handler.handle("PutResourcePolicy", put, REGION));
@@ -849,7 +937,7 @@ class GlueJsonHandlerTest {
         JsonNode defaults = mapper.valueToTree(
                 handler.handle("GetDataCatalogEncryptionSettings", mapper.createObjectNode(), REGION).getEntity());
         JsonNode settings = defaults.get("DataCatalogEncryptionSettings");
-        assertEquals("DISABLED", settings.get("EncryptionAtRest").get("CatalogEncryptionMode").asText());
+        assertEquals("DISABLED", settings.get("EncryptionAtRest").get("CatalogEncryptionMode").asString());
         assertFalse(settings.get("EncryptionAtRest").has("SseAwsKmsKeyId"));
         assertFalse(settings.get("ConnectionPasswordEncryption").get("ReturnConnectionPasswordEncrypted").asBoolean());
 
@@ -863,8 +951,8 @@ class GlueJsonHandlerTest {
                 handler.handle("GetDataCatalogEncryptionSettings", mapper.createObjectNode(), REGION).getEntity())
                 .get("DataCatalogEncryptionSettings");
         assertTrue(after.get("ConnectionPasswordEncryption").get("ReturnConnectionPasswordEncrypted").asBoolean());
-        assertEquals("alias/glue", after.get("ConnectionPasswordEncryption").get("AwsKmsKeyId").asText());
-        assertEquals("DISABLED", after.get("EncryptionAtRest").get("CatalogEncryptionMode").asText());
+        assertEquals("alias/glue", after.get("ConnectionPasswordEncryption").get("AwsKmsKeyId").asString());
+        assertEquals("DISABLED", after.get("EncryptionAtRest").get("CatalogEncryptionMode").asString());
     }
 
     private void createJobWithTags(String name, Map<String, String> tags) throws Exception {
@@ -891,14 +979,14 @@ class GlueJsonHandlerTest {
         start.putObject("Arguments").put("--day", "2026-09-25");
         JsonNode started = mapper.valueToTree(handler.handle("StartJobRun", start, REGION).getEntity());
         assertEquals(1, started.size());
-        String runId = started.get("JobRunId").asText();
+        String runId = started.get("JobRunId").asString();
 
         ObjectNode get = mapper.createObjectNode().put("JobName", "nightly").put("RunId", runId);
         JsonNode run = mapper.valueToTree(handler.handle("GetJobRun", get, REGION).getEntity()).get("JobRun");
-        assertEquals(runId, run.get("Id").asText());
-        assertEquals("nightly", run.get("JobName").asText());
-        assertEquals("SUCCEEDED", run.get("JobRunState").asText());
-        assertEquals("2026-09-25", run.get("Arguments").get("--day").asText());
+        assertEquals(runId, run.get("Id").asString());
+        assertEquals("nightly", run.get("JobName").asString());
+        assertEquals("SUCCEEDED", run.get("JobRunState").asString());
+        assertEquals("2026-09-25", run.get("Arguments").get("--day").asString());
         assertTrue(run.get("StartedOn").isNumber());
         assertTrue(run.get("CompletedOn").isNumber());
         assertFalse(run.has("ErrorMessage"));
@@ -913,9 +1001,9 @@ class GlueJsonHandlerTest {
         JsonNode stopped = mapper.valueToTree(handler.handle("BatchStopJobRun", stop, REGION).getEntity());
         assertEquals(0, stopped.get("SuccessfulSubmissions").size());
         JsonNode error = stopped.get("Errors").get(0);
-        assertEquals("nightly", error.get("JobName").asText());
-        assertEquals(runId, error.get("JobRunId").asText());
-        assertEquals("InvalidInputException", error.get("ErrorDetail").get("ErrorCode").asText());
+        assertEquals("nightly", error.get("JobName").asString());
+        assertEquals(runId, error.get("JobRunId").asString());
+        assertEquals("InvalidInputException", error.get("ErrorDetail").get("ErrorCode").asString());
 
         handler.handle("DeleteJob", mapper.createObjectNode().put("JobName", "nightly"), REGION);
         AwsException gone = assertThrows(AwsException.class, () -> handler.handle(
@@ -941,8 +1029,8 @@ class GlueJsonHandlerTest {
         batch.putArray("JobNames").add("tagged").add("absent");
         JsonNode got = mapper.valueToTree(handler.handle("BatchGetJobs", batch, REGION).getEntity());
         assertEquals(1, got.get("Jobs").size());
-        assertEquals("tagged", got.get("Jobs").get(0).get("Name").asText());
-        assertEquals("absent", got.get("JobsNotFound").get(0).asText());
+        assertEquals("tagged", got.get("Jobs").get(0).get("Name").asString());
+        assertEquals("absent", got.get("JobsNotFound").get(0).asString());
     }
 
     private void createCrawlerWithTags(String name, Map<String, String> tags) throws Exception {
@@ -967,14 +1055,14 @@ class GlueJsonHandlerTest {
         ObjectNode byName = mapper.createObjectNode().put("Name", "raw");
 
         JsonNode before = mapper.valueToTree(handler.handle("GetCrawler", byName, REGION).getEntity()).get("Crawler");
-        assertEquals("READY", before.get("State").asText());
+        assertEquals("READY", before.get("State").asString());
 
         Response started = handler.handle("StartCrawler", byName, REGION);
         assertEquals(0, mapper.valueToTree(started.getEntity()).size());
 
         JsonNode crawler = mapper.valueToTree(handler.handle("GetCrawler", byName, REGION).getEntity()).get("Crawler");
-        assertEquals("READY", crawler.get("State").asText());
-        assertEquals("SUCCEEDED", crawler.get("LastCrawl").get("Status").asText());
+        assertEquals("READY", crawler.get("State").asString());
+        assertEquals("SUCCEEDED", crawler.get("LastCrawl").get("Status").asString());
         assertTrue(crawler.get("LastCrawl").get("StartTime").isNumber());
 
         AwsException idle = assertThrows(AwsException.class, () -> handler.handle("StopCrawler", byName, REGION));
@@ -984,7 +1072,7 @@ class GlueJsonHandlerTest {
         metricsRequest.putArray("CrawlerNameList").add("raw");
         JsonNode metrics = mapper.valueToTree(handler.handle("GetCrawlerMetrics", metricsRequest, REGION).getEntity())
                 .get("CrawlerMetricsList").get(0);
-        assertEquals("raw", metrics.get("CrawlerName").asText());
+        assertEquals("raw", metrics.get("CrawlerName").asString());
         assertTrue(metrics.get("TimeLeftSeconds").isNumber());
         assertTrue(metrics.get("MedianRuntimeSeconds").isNumber());
         assertFalse(metrics.get("StillEstimating").asBoolean());
@@ -992,7 +1080,7 @@ class GlueJsonHandlerTest {
         ObjectNode schedule = mapper.createObjectNode().put("CrawlerName", "raw");
         assertEquals(0, mapper.valueToTree(handler.handle("StopCrawlerSchedule", schedule, REGION).getEntity()).size());
         JsonNode stopped = mapper.valueToTree(handler.handle("GetCrawler", byName, REGION).getEntity()).get("Crawler");
-        assertEquals("NOT_SCHEDULED", stopped.get("Schedule").get("State").asText());
+        assertEquals("NOT_SCHEDULED", stopped.get("Schedule").get("State").asString());
     }
 
     @Test
@@ -1011,9 +1099,9 @@ class GlueJsonHandlerTest {
         ObjectNode batch = mapper.createObjectNode();
         batch.putArray("CrawlerNames").add("tagged").add("absent");
         JsonNode got = mapper.valueToTree(handler.handle("BatchGetCrawlers", batch, REGION).getEntity());
-        assertEquals("tagged", got.get("Crawlers").get(0).get("Name").asText());
-        assertEquals("READY", got.get("Crawlers").get(0).get("State").asText());
-        assertEquals("absent", got.get("CrawlersNotFound").get(0).asText());
+        assertEquals("tagged", got.get("Crawlers").get(0).get("Name").asString());
+        assertEquals("READY", got.get("Crawlers").get(0).get("State").asString());
+        assertEquals("absent", got.get("CrawlersNotFound").get(0).asString());
     }
 
     /**
@@ -1036,30 +1124,30 @@ class GlueJsonHandlerTest {
         create.putObject("Tags").put("team", "data");
 
         JsonNode created = mapper.valueToTree(handler.handle("CreateTrigger", create, REGION).getEntity());
-        assertEquals("after-extract", created.get("Name").asText());
+        assertEquals("after-extract", created.get("Name").asString());
 
         ObjectNode byName = mapper.createObjectNode().put("Name", "after-extract");
         JsonNode trigger = mapper.valueToTree(handler.handle("GetTrigger", byName, REGION).getEntity()).get("Trigger");
-        assertEquals("CONDITIONAL", trigger.get("Type").asText());
-        assertEquals("ACTIVATED", trigger.get("State").asText());
-        assertEquals("load", trigger.get("Actions").get(0).get("JobName").asText());
-        assertEquals("SUCCEEDED", trigger.get("Predicate").get("Conditions").get(0).get("State").asText());
+        assertEquals("CONDITIONAL", trigger.get("Type").asString());
+        assertEquals("ACTIVATED", trigger.get("State").asString());
+        assertEquals("load", trigger.get("Actions").get(0).get("JobName").asString());
+        assertEquals("SUCCEEDED", trigger.get("Predicate").get("Conditions").get(0).get("State").asString());
         assertFalse(trigger.has("Schedule"));
 
         ObjectNode tags = mapper.createObjectNode();
         tags.put("ResourceArn", "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":trigger/after-extract");
         assertEquals("data", mapper.valueToTree(handler.handle("GetTags", tags, REGION).getEntity())
-                .get("Tags").get("team").asText());
+                .get("Tags").get("team").asString());
 
         ObjectNode update = mapper.createObjectNode().put("Name", "after-extract");
         update.putObject("TriggerUpdate").put("Description", "load after extract");
         JsonNode updated = mapper.valueToTree(handler.handle("UpdateTrigger", update, REGION).getEntity());
-        assertEquals("load after extract", updated.get("Trigger").get("Description").asText());
+        assertEquals("load after extract", updated.get("Trigger").get("Description").asString());
 
         assertEquals("after-extract", mapper.valueToTree(
-                handler.handle("StopTrigger", byName, REGION).getEntity()).get("Name").asText());
+                handler.handle("StopTrigger", byName, REGION).getEntity()).get("Name").asString());
         assertEquals("after-extract", mapper.valueToTree(
-                handler.handle("DeleteTrigger", byName, REGION).getEntity()).get("Name").asText());
+                handler.handle("DeleteTrigger", byName, REGION).getEntity()).get("Name").asString());
         JsonNode names = mapper.valueToTree(handler.handle("ListTriggers", mapper.createObjectNode(), REGION).getEntity());
         assertEquals(0, names.get("TriggerNames").size());
     }
@@ -1083,7 +1171,7 @@ class GlueJsonHandlerTest {
         JsonNode runs = mapper.valueToTree(handler.handle(
                 "GetJobRuns", mapper.createObjectNode().put("JobName", "load"), REGION).getEntity()).get("JobRuns");
         assertEquals(1, runs.size());
-        assertEquals("after-extract", runs.get(0).get("TriggerName").asText());
+        assertEquals("after-extract", runs.get(0).get("TriggerName").asString());
     }
 
     /**
@@ -1100,7 +1188,7 @@ class GlueJsonHandlerTest {
         create.putObject("DefaultRunProperties").put("env", "dev");
         create.putObject("Tags").put("team", "data");
         assertEquals("etl", mapper.valueToTree(handler.handle("CreateWorkflow", create, REGION).getEntity())
-                .get("Name").asText());
+                .get("Name").asString());
         ObjectNode start = mapper.createObjectNode();
         start.put("Name", "start");
         start.put("Type", "ON_DEMAND");
@@ -1119,22 +1207,22 @@ class GlueJsonHandlerTest {
 
         ObjectNode startRun = mapper.createObjectNode().put("Name", "etl");
         String runId = mapper.valueToTree(handler.handle("StartWorkflowRun", startRun, REGION).getEntity())
-                .get("RunId").asText();
+                .get("RunId").asString();
 
         ObjectNode getRun = mapper.createObjectNode().put("Name", "etl").put("RunId", runId);
         JsonNode run = mapper.valueToTree(handler.handle("GetWorkflowRun", getRun, REGION).getEntity()).get("Run");
-        assertEquals("COMPLETED", run.get("Status").asText());
-        assertEquals("etl", run.get("Name").asText());
+        assertEquals("COMPLETED", run.get("Status").asString());
+        assertEquals("etl", run.get("Name").asString());
         assertTrue(run.get("StartedOn").isNumber());
         assertTrue(run.get("CompletedOn").isNumber());
         assertEquals(2, run.get("Statistics").get("SucceededActions").asInt());
-        assertEquals("dev", run.get("WorkflowRunProperties").get("env").asText());
+        assertEquals("dev", run.get("WorkflowRunProperties").get("env").asString());
         assertFalse(run.has("Graph"));
 
         ObjectNode getWorkflow = mapper.createObjectNode().put("Name", "etl").put("IncludeGraph", true);
         JsonNode workflow = mapper.valueToTree(handler.handle("GetWorkflow", getWorkflow, REGION).getEntity())
                 .get("Workflow");
-        assertEquals(runId, workflow.get("LastRun").get("WorkflowRunId").asText());
+        assertEquals(runId, workflow.get("LastRun").get("WorkflowRunId").asString());
         assertEquals(4, workflow.get("Graph").get("Nodes").size());
         assertEquals(3, workflow.get("Graph").get("Edges").size());
         assertTrue(workflow.get("CreatedOn").isNumber());
@@ -1143,26 +1231,26 @@ class GlueJsonHandlerTest {
                 "GetWorkflowRuns", mapper.createObjectNode().put("Name", "etl"), REGION).getEntity());
         assertEquals(1, runs.get("Runs").size());
         JsonNode names = mapper.valueToTree(handler.handle("ListWorkflows", mapper.createObjectNode(), REGION).getEntity());
-        assertEquals("etl", names.get("Workflows").get(0).asText());
+        assertEquals("etl", names.get("Workflows").get(0).asString());
 
         ObjectNode put = mapper.createObjectNode().put("Name", "etl").put("RunId", runId);
         put.putObject("RunProperties").put("rows", "42");
         assertEquals(0, mapper.valueToTree(handler.handle("PutWorkflowRunProperties", put, REGION).getEntity()).size());
         JsonNode properties = mapper.valueToTree(handler.handle("GetWorkflowRunProperties", getRun, REGION).getEntity());
-        assertEquals("42", properties.get("RunProperties").get("rows").asText());
+        assertEquals("42", properties.get("RunProperties").get("rows").asString());
 
         ObjectNode tags = mapper.createObjectNode();
         tags.put("ResourceArn", "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":workflow/etl");
         assertEquals("data", mapper.valueToTree(handler.handle("GetTags", tags, REGION).getEntity())
-                .get("Tags").get("team").asText());
+                .get("Tags").get("team").asString());
 
         ObjectNode batch = mapper.createObjectNode();
         batch.putArray("Names").add("etl").add("absent");
         JsonNode got = mapper.valueToTree(handler.handle("BatchGetWorkflows", batch, REGION).getEntity());
-        assertEquals("etl", got.get("Workflows").get(0).get("Name").asText());
-        assertEquals("absent", got.get("MissingWorkflows").get(0).asText());
+        assertEquals("etl", got.get("Workflows").get(0).get("Name").asString());
+        assertEquals("absent", got.get("MissingWorkflows").get(0).asString());
 
         assertEquals("etl", mapper.valueToTree(handler.handle(
-                "DeleteWorkflow", mapper.createObjectNode().put("Name", "etl"), REGION).getEntity()).get("Name").asText());
+                "DeleteWorkflow", mapper.createObjectNode().put("Name", "etl"), REGION).getEntity()).get("Name").asString());
     }
 }

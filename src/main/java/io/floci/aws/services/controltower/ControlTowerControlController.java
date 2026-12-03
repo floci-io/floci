@@ -1,10 +1,8 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.controltower.model.EnabledControl;
@@ -17,11 +15,15 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ControlTowerControlController {
     private final ControlTowerControlService service;
@@ -125,8 +127,8 @@ public class ControlTowerControlController {
 
     private static String requireText(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || !value.isTextual()) throw validation(field + " must be a string.");
-        return value.asText();
+        if (value == null || !value.isString()) throw validation(field + " must be a string.");
+        return JsonNodes.asText(value);
     }
 
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }

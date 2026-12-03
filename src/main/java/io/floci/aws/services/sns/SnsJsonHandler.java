@@ -1,11 +1,8 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.sns.model.PlatformApplication;
@@ -17,6 +14,10 @@ import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -88,13 +89,13 @@ public class SnsJsonHandler {
     }
 
     private Response handleCreateTopic(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                tags.put(tag.path("Key").asText(), tag.path("Value").asText());
+                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
             }
         }
         Topic topic = snsService.createTopic(name, attributes, tags, region);
@@ -104,7 +105,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleDeleteTopic(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         snsService.deleteTopic(topicArn, region);
         return Response.ok().build();
     }
@@ -122,7 +123,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleGetTopicAttributes(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         Map<String, String> attrs = snsService.getTopicAttributes(topicArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode attrsNode = response.putObject("Attributes");
@@ -133,21 +134,21 @@ public class SnsJsonHandler {
     }
 
     private Response handleSetTopicAttributes(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
-        String attributeName = request.path("AttributeName").asText(null);
-        String attributeValue = request.path("AttributeValue").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
+        String attributeName = JsonNodes.asText(request.path("AttributeName"), null);
+        String attributeValue = JsonNodes.asText(request.path("AttributeValue"), null);
         snsService.setTopicAttributes(topicArn, attributeName, attributeValue, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleAddPermission(JsonNode request, String region) {
-        snsService.addPermission(request.path("TopicArn").asText(null), request.path("Label").asText(null),
+        snsService.addPermission(JsonNodes.asText(request.path("TopicArn"), null), JsonNodes.asText(request.path("Label"), null),
                 stringList(request.path("AWSAccountId")), stringList(request.path("ActionName")), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleRemovePermission(JsonNode request, String region) {
-        snsService.removePermission(request.path("TopicArn").asText(null), request.path("Label").asText(null),
+        snsService.removePermission(JsonNodes.asText(request.path("TopicArn"), null), JsonNodes.asText(request.path("Label"), null),
                 region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -166,7 +167,7 @@ public class SnsJsonHandler {
         JsonNode requested = request.path("attributes");
         if (requested.isArray()) {
             for (JsonNode name : requested) {
-                names.add(name.asText());
+                names.add(JsonNodes.asText(name));
             }
         }
         ObjectNode response = objectMapper.createObjectNode();
@@ -184,26 +185,26 @@ public class SnsJsonHandler {
     }
 
     private Response handleCreateSmsSandboxPhoneNumber(JsonNode request, String region) {
-        snsService.createSmsSandboxPhoneNumber(request.path("PhoneNumber").asText(null),
-                request.path("LanguageCode").asText(null), region);
+        snsService.createSmsSandboxPhoneNumber(JsonNodes.asText(request.path("PhoneNumber"), null),
+                JsonNodes.asText(request.path("LanguageCode"), null), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleVerifySmsSandboxPhoneNumber(JsonNode request, String region) {
-        snsService.verifySmsSandboxPhoneNumber(request.path("PhoneNumber").asText(null),
-                request.path("OneTimePassword").asText(null), region);
+        snsService.verifySmsSandboxPhoneNumber(JsonNodes.asText(request.path("PhoneNumber"), null),
+                JsonNodes.asText(request.path("OneTimePassword"), null), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteSmsSandboxPhoneNumber(JsonNode request, String region) {
-        snsService.deleteSmsSandboxPhoneNumber(request.path("PhoneNumber").asText(null), region);
+        snsService.deleteSmsSandboxPhoneNumber(JsonNodes.asText(request.path("PhoneNumber"), null), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListSmsSandboxPhoneNumbers(JsonNode request, String region) {
         PaginatedResult<SmsSandboxPhoneNumber> page = snsService.listSmsSandboxPhoneNumbers(
-                Pagination.parseMaxResults(request.path("MaxResults").asText(null), "InvalidParameter"),
-                request.path("NextToken").asText(null), region);
+                Pagination.parseMaxResults(JsonNodes.asText(request.path("MaxResults"), null), "InvalidParameter"),
+                JsonNodes.asText(request.path("NextToken"), null), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode numbers = response.putArray("PhoneNumbers");
         for (SmsSandboxPhoneNumber number : page.items()) {
@@ -219,7 +220,7 @@ public class SnsJsonHandler {
 
     private Response handleCheckIfPhoneNumberIsOptedOut(JsonNode request) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("isOptedOut", snsService.isPhoneNumberOptedOut(request.path("phoneNumber").asText(null)));
+        response.put("isOptedOut", snsService.isPhoneNumberOptedOut(JsonNodes.asText(request.path("phoneNumber"), null)));
         return Response.ok(response).build();
     }
 
@@ -231,14 +232,14 @@ public class SnsJsonHandler {
     }
 
     private Response handleOptInPhoneNumber(JsonNode request) {
-        snsService.optInPhoneNumber(request.path("phoneNumber").asText(null));
+        snsService.optInPhoneNumber(JsonNodes.asText(request.path("phoneNumber"), null));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSubscribe(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
-        String protocol = request.path("Protocol").asText(null);
-        String endpoint = request.path("Endpoint").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
+        String protocol = JsonNodes.asText(request.path("Protocol"), null);
+        String endpoint = JsonNodes.asText(request.path("Endpoint"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
         ObjectNode response = objectMapper.createObjectNode();
@@ -247,7 +248,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleUnsubscribe(JsonNode request, String region) {
-        String subscriptionArn = request.path("SubscriptionArn").asText(null);
+        String subscriptionArn = JsonNodes.asText(request.path("SubscriptionArn"), null);
         snsService.unsubscribe(subscriptionArn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -263,7 +264,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleListSubscriptionsByTopic(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         List<Subscription> subs = snsService.listSubscriptionsByTopic(topicArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode subsArray = response.putArray("Subscriptions");
@@ -274,14 +275,14 @@ public class SnsJsonHandler {
     }
 
     private Response handlePublish(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
-        String targetArn = request.path("TargetArn").asText(null);
-        String phoneNumber = request.path("PhoneNumber").asText(null);
-        String message = request.path("Message").asText(null);
-        String subject = request.path("Subject").asText(null);
-        String messageStructure = request.path("MessageStructure").asText(null);
-        String messageGroupId = request.path("MessageGroupId").asText(null);
-        String messageDeduplicationId = request.path("MessageDeduplicationId").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
+        String targetArn = JsonNodes.asText(request.path("TargetArn"), null);
+        String phoneNumber = JsonNodes.asText(request.path("PhoneNumber"), null);
+        String message = JsonNodes.asText(request.path("Message"), null);
+        String subject = JsonNodes.asText(request.path("Subject"), null);
+        String messageStructure = JsonNodes.asText(request.path("MessageStructure"), null);
+        String messageGroupId = JsonNodes.asText(request.path("MessageGroupId"), null);
+        String messageDeduplicationId = JsonNodes.asText(request.path("MessageDeduplicationId"), null);
 
         Map<String, MessageAttributeValue> attributes = SnsMessageAttributes.parse(request.path("MessageAttributes"));
 
@@ -293,12 +294,12 @@ public class SnsJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceArn").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceArn"), null);
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                tags.put(tag.path("Key").asText(), tag.path("Value").asText());
+                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
             }
         }
         snsService.tagResource(resourceArn, tags, region);
@@ -306,12 +307,12 @@ public class SnsJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceArn").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceArn"), null);
         List<String> tagKeys = new ArrayList<>();
         JsonNode keysNode = request.path("TagKeys");
         if (keysNode.isArray()) {
             for (JsonNode key : keysNode) {
-                tagKeys.add(key.asText());
+                tagKeys.add(JsonNodes.asText(key));
             }
         }
         snsService.untagResource(resourceArn, tagKeys, region);
@@ -319,7 +320,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceArn").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceArn"), null);
         Map<String, String> tags = snsService.listTagsForResource(resourceArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode tagsArray = response.putArray("Tags");
@@ -333,20 +334,20 @@ public class SnsJsonHandler {
     }
 
     private Response handlePublishBatch(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         List<Map<String, Object>> entries = new ArrayList<>();
         List<String[]> entryAttributeFailures = new ArrayList<>();
 
         JsonNode entriesNode = request.path("PublishBatchRequestEntries");
         if (entriesNode.isArray()) {
             for (JsonNode entryNode : entriesNode) {
-                String id = entryNode.path("Id").asText(null);
+                String id = JsonNodes.asText(entryNode.path("Id"), null);
                 Map<String, Object> entry = new HashMap<>();
                 entry.put("Id", id);
-                entry.put("Message", entryNode.path("Message").asText(null));
-                entry.put("Subject", entryNode.path("Subject").asText(null));
-                entry.put("MessageGroupId", entryNode.path("MessageGroupId").asText(null));
-                entry.put("MessageDeduplicationId", entryNode.path("MessageDeduplicationId").asText(null));
+                entry.put("Message", JsonNodes.asText(entryNode.path("Message"), null));
+                entry.put("Subject", JsonNodes.asText(entryNode.path("Subject"), null));
+                entry.put("MessageGroupId", JsonNodes.asText(entryNode.path("MessageGroupId"), null));
+                entry.put("MessageDeduplicationId", JsonNodes.asText(entryNode.path("MessageDeduplicationId"), null));
 
                 JsonNode attrsNode = entryNode.path("MessageAttributes");
                 if (attrsNode.isObject()) {
@@ -390,7 +391,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleGetSubscriptionAttributes(JsonNode request, String region) {
-        String subscriptionArn = request.path("SubscriptionArn").asText(null);
+        String subscriptionArn = JsonNodes.asText(request.path("SubscriptionArn"), null);
         Map<String, String> attrs = snsService.getSubscriptionAttributes(subscriptionArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode attrsNode = response.putObject("Attributes");
@@ -401,16 +402,16 @@ public class SnsJsonHandler {
     }
 
     private Response handleSetSubscriptionAttributes(JsonNode request, String region) {
-        String subscriptionArn = request.path("SubscriptionArn").asText(null);
-        String attributeName = request.path("AttributeName").asText(null);
-        String attributeValue = request.path("AttributeValue").asText(null);
+        String subscriptionArn = JsonNodes.asText(request.path("SubscriptionArn"), null);
+        String attributeName = JsonNodes.asText(request.path("AttributeName"), null);
+        String attributeValue = JsonNodes.asText(request.path("AttributeValue"), null);
         snsService.setSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleConfirmSubscription(JsonNode request, String region) {
-        String topicArn = request.path("TopicArn").asText(null);
-        String token = request.path("Token").asText(null);
+        String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
+        String token = JsonNodes.asText(request.path("Token"), null);
         String subscriptionArn = snsService.confirmSubscription(topicArn, token, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("SubscriptionArn", subscriptionArn);
@@ -429,8 +430,8 @@ public class SnsJsonHandler {
 
 
     private Response handleCreatePlatformApplication(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String platform = request.path("Platform").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String platform = JsonNodes.asText(request.path("Platform"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         PlatformApplication app = snsService.createPlatformApplication(name, platform, attributes, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -439,13 +440,13 @@ public class SnsJsonHandler {
     }
 
     private Response handleDeletePlatformApplication(JsonNode request, String region) {
-        String arn = request.path("PlatformApplicationArn").asText(null);
+        String arn = JsonNodes.asText(request.path("PlatformApplicationArn"), null);
         snsService.deletePlatformApplication(arn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleGetPlatformApplicationAttributes(JsonNode request, String region) {
-        String arn = request.path("PlatformApplicationArn").asText(null);
+        String arn = JsonNodes.asText(request.path("PlatformApplicationArn"), null);
         Map<String, String> attrs = snsService.getPlatformApplicationAttributes(arn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode attrsNode = response.putObject("Attributes");
@@ -456,7 +457,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleSetPlatformApplicationAttributes(JsonNode request, String region) {
-        String arn = request.path("PlatformApplicationArn").asText(null);
+        String arn = JsonNodes.asText(request.path("PlatformApplicationArn"), null);
         Map<String, String> attrs = jsonNodeToMap(request.path("Attributes"));
         snsService.setPlatformApplicationAttributes(arn, attrs, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -479,9 +480,9 @@ public class SnsJsonHandler {
     }
 
     private Response handleCreatePlatformEndpoint(JsonNode request, String region) {
-        String appArn = request.path("PlatformApplicationArn").asText(null);
-        String token = request.path("Token").asText(null);
-        String customUserData = request.path("CustomUserData").asText(null);
+        String appArn = JsonNodes.asText(request.path("PlatformApplicationArn"), null);
+        String token = JsonNodes.asText(request.path("Token"), null);
+        String customUserData = JsonNodes.asText(request.path("CustomUserData"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
         PlatformEndpoint endpoint = snsService.createPlatformEndpoint(appArn, token, customUserData, attributes, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -490,13 +491,13 @@ public class SnsJsonHandler {
     }
 
     private Response handleDeleteEndpoint(JsonNode request, String region) {
-        String arn = request.path("EndpointArn").asText(null);
+        String arn = JsonNodes.asText(request.path("EndpointArn"), null);
         snsService.deleteEndpoint(arn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleGetEndpointAttributes(JsonNode request, String region) {
-        String arn = request.path("EndpointArn").asText(null);
+        String arn = JsonNodes.asText(request.path("EndpointArn"), null);
         Map<String, String> attrs = snsService.getEndpointAttributes(arn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode attrsNode = response.putObject("Attributes");
@@ -507,14 +508,14 @@ public class SnsJsonHandler {
     }
 
     private Response handleSetEndpointAttributes(JsonNode request, String region) {
-        String arn = request.path("EndpointArn").asText(null);
+        String arn = JsonNodes.asText(request.path("EndpointArn"), null);
         Map<String, String> attrs = jsonNodeToMap(request.path("Attributes"));
         snsService.setEndpointAttributes(arn, attrs, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListEndpointsByPlatformApplication(JsonNode request, String region) {
-        String appArn = request.path("PlatformApplicationArn").asText(null);
+        String appArn = JsonNodes.asText(request.path("PlatformApplicationArn"), null);
         List<PlatformEndpoint> endpoints = snsService.listEndpointsByPlatformApplication(appArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Endpoints");
@@ -534,7 +535,7 @@ public class SnsJsonHandler {
         List<String> values = new ArrayList<>();
         if (node.isArray()) {
             for (JsonNode value : node) {
-                values.add(value.asText());
+                values.add(JsonNodes.asText(value));
             }
         }
         return values;
@@ -543,7 +544,7 @@ public class SnsJsonHandler {
     private Map<String, String> jsonNodeToMap(JsonNode node) {
         Map<String, String> map = new HashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(entry -> map.put(entry.getKey(), entry.getValue().asText()));
+            node.properties().iterator().forEachRemaining(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return map;
     }

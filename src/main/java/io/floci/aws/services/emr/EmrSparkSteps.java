@@ -1,11 +1,12 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -290,7 +291,7 @@ final class EmrSparkSteps {
             return false;
         }
         for (JsonNode application : stored(applications, objectMapper)) {
-            if (!EmrTrino.APPLICATION.equalsIgnoreCase(application.path("Name").asText())) {
+            if (!EmrTrino.APPLICATION.equalsIgnoreCase(JsonNodes.asText(application.path("Name")))) {
                 return false;
             }
         }
@@ -313,7 +314,7 @@ final class EmrSparkSteps {
         String prefix = engine.prefix() + "-connector-";
         Map<String, Map<String, String>> connectors = new LinkedHashMap<>();
         for (JsonNode configuration : stored(configurations, objectMapper)) {
-            String classification = configuration.path("Classification").asText();
+            String classification = JsonNodes.asText(configuration.path("Classification"));
             if (!classification.startsWith(prefix)) {
                 continue;
             }
@@ -323,7 +324,7 @@ final class EmrSparkSteps {
             }
             Map<String, String> properties = connectors.computeIfAbsent(catalog, name -> new LinkedHashMap<>());
             configuration.path("Properties").properties()
-                    .forEach(property -> properties.put(property.getKey(), property.getValue().asText()));
+                    .forEach(property -> properties.put(property.getKey(), JsonNodes.asText(property.getValue())));
         }
         return connectors;
     }
@@ -385,7 +386,7 @@ final class EmrSparkSteps {
     /** Whether a cluster's stored {@code Applications} name any of {@code names}, in any case. */
     static boolean names(String applications, ObjectMapper objectMapper, String... names) {
         for (JsonNode application : stored(applications, objectMapper)) {
-            String name = application.path("Name").asText();
+            String name = JsonNodes.asText(application.path("Name"));
             for (String installed : names) {
                 if (installed.equalsIgnoreCase(name)) {
                     return true;
@@ -577,9 +578,9 @@ final class EmrSparkSteps {
         Map<String, String> variables = new LinkedHashMap<>();
         for (JsonNode configuration : classified(configurations, objectMapper, classification)) {
             for (JsonNode nested : configuration.path("Configurations")) {
-                if (EXPORT.equals(nested.path("Classification").asText())) {
+                if (EXPORT.equals(JsonNodes.asText(nested.path("Classification")))) {
                     nested.path("Properties").properties()
-                            .forEach(property -> variables.put(property.getKey(), property.getValue().asText()));
+                            .forEach(property -> variables.put(property.getKey(), JsonNodes.asText(property.getValue())));
                 }
             }
         }
@@ -592,7 +593,7 @@ final class EmrSparkSteps {
         Map<String, String> properties = new LinkedHashMap<>();
         for (JsonNode configuration : classified(configurations, objectMapper, classification)) {
             configuration.path("Properties").properties()
-                    .forEach(property -> properties.put(property.getKey(), property.getValue().asText()));
+                    .forEach(property -> properties.put(property.getKey(), JsonNodes.asText(property.getValue())));
         }
         return properties;
     }
@@ -610,7 +611,7 @@ final class EmrSparkSteps {
                                              String classification) {
         List<JsonNode> matching = new ArrayList<>();
         for (JsonNode configuration : stored(configurations, objectMapper)) {
-            if (classification.equals(configuration.path("Classification").asText())) {
+            if (classification.equals(JsonNodes.asText(configuration.path("Classification")))) {
                 matching.add(configuration);
             }
         }
@@ -625,7 +626,7 @@ final class EmrSparkSteps {
         }
         try {
             return objectMapper.readTree(json);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             return objectMapper.createArrayNode();
         }
     }

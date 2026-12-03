@@ -358,8 +358,11 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
@@ -422,6 +425,7 @@ floci:
       enabled: true
       mock: true
     elbv2:
+      max-health-check-interval-millis: 0
       enabled: true
       mock: true
       backend-keep-alive: true
@@ -624,6 +628,7 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
     ram:

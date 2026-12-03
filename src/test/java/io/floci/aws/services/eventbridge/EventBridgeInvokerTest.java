@@ -1,9 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.batch.BatchService;
@@ -31,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -80,14 +80,14 @@ class EventBridgeInvokerTest {
                 firehoseService,
                 eventBridgeService,
                 ecsService,
-                new EcsJsonHandler(ecsService, new ObjectMapper(),
+                new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(),
                         new HostVolumePolicy(emulatorConfig)),
                 stepFunctionsService,
                 redshiftDataService,
                 null,
                 serviceRegistry,
                 regionResolver,
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 emulatorConfig
         );
     }
@@ -163,7 +163,7 @@ class EventBridgeInvokerTest {
 
     @Test
     void invokeTarget_batchTarget_submitsBatchJobWithParametersFromPayload() throws Exception {
-        JsonNode retryStrategy = new ObjectMapper().readTree("{\"Attempts\":2}");
+        JsonNode retryStrategy = JacksonConfig.jsonMapper().readTree("{\"Attempts\":2}");
         Target target = new Target("id1",
                 "arn:aws:batch:us-west-2:000000000000:job-queue/my-queue",
                 "{\"Parameters\":{\"inputKey\":\"inputs/1.json\",\"count\":2}}",
@@ -430,7 +430,7 @@ class EventBridgeInvokerTest {
         transformer.setInputTemplate("{\"name\":<name>}");
         assertEquals("{\"name\":\"first\"}", invoker.applyInputTransformer(transformer, event));
         assertTrue(invoker.extractNode("$.detail.items[2]", event).isMissingNode());
-        assertEquals("value", invoker.extractNode("$[0][0]", "[[\"value\"]]").asText());
+        assertEquals("value", invoker.extractNode("$[0][0]", "[[\"value\"]]").asString());
     }
 
     @Test
@@ -672,7 +672,7 @@ class EventBridgeInvokerTest {
                 mock(LambdaService.class),
                 sqsService,
                 mock(SnsService.class),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(EmulatorConfig.class));
         Target target = new Target("id1",
                 "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
@@ -800,6 +800,6 @@ class EventBridgeInvokerTest {
         return new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), batchService,
                 firehoseService, null, eventBridgeService, ecsService, null, stepFunctionsService,
                 mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), regionResolver,
-                new ObjectMapper(), config, null, eventBridgeV2Service);
+                JacksonConfig.jsonMapper(), config, null, eventBridgeV2Service);
     }
 }

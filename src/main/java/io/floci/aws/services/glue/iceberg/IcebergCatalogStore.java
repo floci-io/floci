@@ -1,6 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;

@@ -1,10 +1,16 @@
 package io.floci.aws.services.apigateway;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class ApiGatewayUpdateMethodIntegrationTest {
@@ -62,5 +68,214 @@ class ApiGatewayUpdateMethodIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("authorizationType", equalTo("AWS_IAM"));
+    }
+
+    private String newMethod() {
+        return newMethod("NONE");
+    }
+
+    private String newMethod(String authorizationType) {
+        String apiId = given().contentType("application/json").body("{\"name\":\"method-patch\"}")
+                .post("/restapis").then().statusCode(201).extract().path("id");
+        String rootId = given().get("/restapis/" + apiId + "/resources").then().extract().path("item[0].id");
+        given().contentType("application/json").body("{\"authorizationType\":\"" + authorizationType + "\"}")
+                .put("/restapis/" + apiId + "/resources/" + rootId + "/methods/GET").then().statusCode(201);
+        return "/restapis/" + apiId + "/resources/" + rootId + "/methods/GET";
+    }
+
+    private ValidatableResponse patch(String url, String ops) {
+        return given().contentType("application/json").body("{\"patchOperations\":[" + ops + "]}")
+                .patch(url).then();
+    }
+
+    @Test
+    void unknownPatchPathRejectedAndNothingApplied() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/httpMethod\",\"value\":\"POST\"}")
+                .statusCode(400).body("message", equalTo("Invalid patch path /httpMethod"));
+        given().get(url).then().statusCode(200).body("apiKeyRequired", equalTo(false));
+    }
+
+    @Test
+    void customAuthorizationTypeWithoutAuthorizerRejected() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"CUSTOM\"}")
+                .statusCode(400).body("message", equalTo("Invalid authorizer ID specified. Setting the "
+                        + "authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer."));
+        given().get(url).then().body("authorizationType", equalTo("NONE"));
+        String apiId = url.split("/")[2];
+        String authorizerId = given().contentType("application/json")
+                .body("{\"name\":\"auth\",\"type\":\"COGNITO_USER_POOLS\","
+                        + "\"providerARNs\":[\"arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_abc\"],"
+                        + "\"identitySource\":\"method.request.header.Authorization\"}")
+                .post("/restapis/" + apiId + "/authorizers").then().statusCode(201).extract().path("id");
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"COGNITO_USER_POOLS\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizerId\",\"value\":\"" + authorizerId + "\"}")
+                .statusCode(200).body("authorizationType", equalTo("COGNITO_USER_POOLS"));
+    }
+
+    @Test
+    void authorizationScopesPatchedPerEntry() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/a\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationScopes/b\"}").statusCode(200);
+        patch(url, "{\"op\":\"remove\",\"path\":\"/authorizationScopes/a\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", contains("b"));
+    }
+
+    @Test
+    void authorizationScopeInValueAddedAndRemoved() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", contains("x"));
+        patch(url, "{\"op\":\"remove\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void replaceOnOneScopeRefusedAndNothingApplied() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizationScopes/a\",\"value\":\"a\"}")
+                .statusCode(400);
+        given().get(url).then().body("apiKeyRequired", equalTo(false))
+                .body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void operationTheApplyLoopWouldSkipRefusedAndNothingApplied() {
+        String url = newMethod();
+        for (String skipped : new String[] {
+                "{\"op\":\"move\",\"path\":\"/authorizationScopes\"}",
+                "{\"op\":\"remove\",\"path\":\"/authorizationType\"}",
+                "{\"op\":\"remove\",\"path\":\"/apiKeyRequired\"}",
+                "{\"op\":\"add\",\"path\":\"/requestModels/application~1json\"}"}) {
+            patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}," + skipped)
+                    .statusCode(400);
+            given().get(url).then().body("apiKeyRequired", equalTo(false));
+        }
+    }
+
+    @Test
+    void malformedAuthorizationScopesRejectedAndNothingApplied() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizationScopes\",\"value\":\"not json\"}")
+                .statusCode(400);
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"replace\",\"path\":\"/authorizationScopes\",\"value\":\"[\\\"a\\\"] {}\"}")
+                .statusCode(400);
+        given().get(url).then().statusCode(200).body("apiKeyRequired", equalTo(false));
+    }
+
+    @Test
+    void bareScopeAddWithoutValueRefusedAndNothingApplied() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationScopes\"}")
+                .statusCode(400);
+        given().get(url).then().body("apiKeyRequired", equalTo(false))
+                .body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void bareScopeAddWithBlankValueRefused() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"\"}").statusCode(400);
+        given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void duplicateBareScopeAddKeepsOneEntry() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationScopes\",\"value\":\"x\"}").statusCode(200);
+        given().get(url).then().body("authorizationScopes", contains("x"));
+    }
+
+    @Test
+    void patchNotTouchingAuthorizationAllowedOnCustomMethodWithoutAuthorizer() {
+        String url = newMethod("CUSTOM");
+        patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"}").statusCode(200);
+        given().get(url).then().body("apiKeyRequired", equalTo(true));
+    }
+
+    @Test
+    void nullPathRefusedAsBadRequest() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":null,\"value\":\"x\"}").statusCode(400);
+    }
+
+    @Test
+    void emptyScopeNameRefusedAndNothingStored() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationScopes/\"}").statusCode(400);
+        given().get(url).then().body("authorizationScopes", anyOf(nullValue(), empty()));
+    }
+
+    @Test
+    void addOnScalarPathsActsAsReplace() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"AWS_IAM\"},"
+                + "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
+                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"}").statusCode(200);
+        given().get(url).then().body("apiKeyRequired", equalTo(true))
+                .body("authorizationType", equalTo("AWS_IAM")).body("operationName", equalTo("getIt"))
+                .body("requestValidatorId", equalTo("v1"));
+    }
+
+    @Test
+    void valueLessOrEmptyAuthorizationTypeRefusedAndTypeUnchanged() {
+        String url = newMethod("AWS_IAM");
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationType\"}").statusCode(400)
+                .body("message", containsString("a add of /authorizationType requires a value"));
+        patch(url, "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"\"}").statusCode(400)
+                .body("message", containsString("/authorizationType must not be empty"));
+        given().get(url).then().body("authorizationType", equalTo("AWS_IAM"));
+    }
+
+    @Test
+    void valueLessAddOnRequestModelsRefusedWithRequiresAValue() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/requestModels/application~1json\"}").statusCode(400)
+                .body("message", containsString("a add of /requestModels/application~1json requires a value"));
+    }
+
+    @Test
+    void replaceOperationNameStored() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"replace\",\"path\":\"/operationName\",\"value\":\"getIt\"}").statusCode(200);
+        given().get(url).then().body("operationName", equalTo("getIt"));
+    }
+
+    @Test
+    void removeClearsOptionalScalars() {
+        String url = newMethod();
+        patch(url, "{\"op\":\"add\",\"path\":\"/operationName\",\"value\":\"getIt\"},"
+                + "{\"op\":\"add\",\"path\":\"/requestValidatorId\",\"value\":\"v1\"},"
+                + "{\"op\":\"add\",\"path\":\"/authorizerId\",\"value\":\"a1\"}").statusCode(200);
+        patch(url, "{\"op\":\"remove\",\"path\":\"/operationName\"},"
+                + "{\"op\":\"remove\",\"path\":\"/requestValidatorId\"},"
+                + "{\"op\":\"remove\",\"path\":\"/authorizerId\"}").statusCode(200);
+        given().get(url).then().body("operationName", nullValue()).body("requestValidatorId", nullValue())
+                .body("authorizerId", nullValue());
+    }
+
+    @Test
+    void removeAuthorizerIdOnCustomMethodRefusedAndAddAuthorizationTypeGuarded() {
+        String url = newMethod("CUSTOM");
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizationType\",\"value\":\"COGNITO_USER_POOLS\"}")
+                .statusCode(400).body("message", containsString("Invalid authorizer ID specified"));
+        String apiId = url.split("/")[2];
+        String authorizerId = given().contentType("application/json")
+                .body("{\"name\":\"auth\",\"type\":\"TOKEN\",\"authorizerUri\":\"arn:aws:lambda:us-east-1:000000000000:function:f\","
+                        + "\"identitySource\":\"method.request.header.Authorization\"}")
+                .post("/restapis/" + apiId + "/authorizers").then().statusCode(201).extract().path("id");
+        patch(url, "{\"op\":\"add\",\"path\":\"/authorizerId\",\"value\":\"" + authorizerId + "\"}").statusCode(200);
+        patch(url, "{\"op\":\"remove\",\"path\":\"/authorizerId\"}").statusCode(400)
+                .body("message", containsString("Invalid authorizer ID specified"));
+        given().get(url).then().body("authorizerId", equalTo(authorizerId));
     }
 }

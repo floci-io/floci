@@ -1,6 +1,4 @@
 package io.floci.aws.services.emrserverless;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
@@ -10,17 +8,18 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -35,6 +34,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
@@ -685,7 +685,7 @@ class EmrServerlessSparkRunnerTest {
         // Not while the run waits for its executors, where a pull would hold up a cancel and the run's timeout.
         InOrder order = inOrder(lifecycle);
         order.verify(lifecycle).resolveImageForLaunch("public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                ImagePullBehavior.PREFER_CACHED, null);
+                ImagePullPolicy.PREFER_CACHED, null);
         order.verify(lifecycle).create(any());
     }
 
@@ -696,7 +696,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         EmrServerlessSparkRunner runner = runner(builder);
         when(lifecycle.create(any(), eq("linux/arm64"))).thenReturn("driver");
-        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullBehavior.PREFER_CACHED), eq("linux/arm64")))
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), eq("linux/arm64")))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         ContainerExecStubs.completeEveryExec(docker, "driver", 7L, "", "");
 
@@ -707,7 +707,7 @@ class EmrServerlessSparkRunnerTest {
         verify(lifecycle).create(any(), eq("linux/arm64"));
         verify(lifecycle, never()).create(any());
         verify(lifecycle).resolveImageForLaunch("public.ecr.aws/emr-serverless/spark/emr-7.5.0:latest",
-                ImagePullBehavior.PREFER_CACHED, "linux/arm64");
+                ImagePullPolicy.PREFER_CACHED, "linux/arm64");
     }
 
     @Test
@@ -720,7 +720,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(inFlocisRegistry)).thenReturn(inFlocisRegistry);
         when(ecr.rewriteImageUri(custom)).thenReturn(inFlocisRegistry);
-        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, "linux/arm64"))
+        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, "linux/arm64"))
                 .thenReturn(new LaunchImage(pulled, null));
         EmrServerlessSparkRunner runner = runner(builder);
         when(lifecycle.create(any(), eq("linux/arm64"))).thenReturn("driver");
@@ -730,7 +730,7 @@ class EmrServerlessSparkRunnerTest {
         runner.run(customImageJob(custom).withExecutors(new SparkJobRunner.Executors(2, custom, 0, 0, 0, null))
                 .withPlatform("linux/arm64"), progress);
 
-        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, "linux/arm64");
+        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, "linux/arm64");
         verify(builder).newContainer(pulled);
     }
 
@@ -761,7 +761,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(inFlocisRegistry)).thenReturn(inFlocisRegistry);
         when(ecr.rewriteImageUri(custom)).thenReturn(inFlocisRegistry);
-        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "5".repeat(64), null));
         EmrServerlessSparkRunner runner = runner(builder);
         ContainerExecStubs.completeEveryExec(docker, "driver", 7L, "", "");
@@ -770,7 +770,7 @@ class EmrServerlessSparkRunnerTest {
                 progress);
 
         InOrder order = inOrder(lifecycle);
-        order.verify(lifecycle).resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null);
+        order.verify(lifecycle).resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null);
         order.verify(lifecycle).create(any());
     }
 
@@ -784,7 +784,7 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(inFlocisRegistry)).thenReturn(inFlocisRegistry);
         when(ecr.rewriteImageUri(custom)).thenReturn(inFlocisRegistry);
-        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage(pulled, "sha256:" + "4".repeat(64)));
         EmrServerlessSparkRunner runner = runner(builder);
 
@@ -792,7 +792,7 @@ class EmrServerlessSparkRunnerTest {
         runner.run(customImageJob(custom), progress);
 
         // By the id each pull resolved, which a push under the same tag cannot move.
-        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullBehavior.DEFAULT, null);
+        verify(lifecycle, times(2)).resolveImageForLaunch(inFlocisRegistry, ImagePullPolicy.DEFAULT, null);
         verify(builder, times(2)).newContainer(pulled);
         verify(builder, never()).newContainer(custom);
     }
@@ -807,11 +807,11 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(builder.resolveImage(anyString())).thenAnswer(resolve -> resolve.getArgument(0));
         when(ecr.rewriteImageUri(anyString())).thenAnswer(rewrite -> "localhost:5100/" + rewrite.getArgument(0));
-        when(lifecycle.resolveImageForLaunch("localhost:5100/" + driverImage, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch("localhost:5100/" + driverImage, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "1".repeat(64), "sha256:" + "a".repeat(64)));
-        when(lifecycle.resolveImageForLaunch("localhost:5100/" + executorImage, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch("localhost:5100/" + executorImage, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "2".repeat(64), "sha256:" + "b".repeat(64)));
-        when(lifecycle.resolveImageForLaunch("localhost:5100/" + builtLocally, ImagePullBehavior.DEFAULT, null))
+        when(lifecycle.resolveImageForLaunch("localhost:5100/" + builtLocally, ImagePullPolicy.DEFAULT, null))
                 .thenReturn(new LaunchImage("sha256:" + "3".repeat(64), null));
         EmrServerlessSparkRunner runner = runner(builder);
         ContainerExecStubs.completeEveryExec(docker, "driver", 7L, "", "");
@@ -1613,7 +1613,7 @@ class EmrServerlessSparkRunnerTest {
         // The Management Guide's bootstrap action, which tells the primary node from the others.
         String guide = "if grep isMaster " + instance + " | grep false > /dev/null; then echo other;"
                 + " else echo primary; fi";
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         for (String role : List.of("MASTER", "CORE", "TASK")) {
             ProcessBuilder shell = new ProcessBuilder("bash", "-c", script + "\n" + guide);
             shell.environment().put("FLOCI_INSTANCE_ROLE", role);
@@ -1624,7 +1624,7 @@ class EmrServerlessSparkRunnerTest {
             assertEquals("{\"isMaster\": " + "MASTER".equals(role) + "}\n", Files.readString(instance));
             assertEquals("{\"instanceRole\": \"" + role + "\"}\n", Files.readString(extra));
             // AWS's Knowledge Center reads it with jq and compares it, lowercased, with master, core and task.
-            assertEquals(role.toLowerCase(Locale.ROOT), json.readTree(extra.toFile()).path("instanceRole").asText()
+            assertEquals(role.toLowerCase(Locale.ROOT), json.readTree(extra.toFile()).path("instanceRole").asString()
                     .toLowerCase(Locale.ROOT));
             assertEquals(PosixFilePermissions.fromString("rw-r--r--"), Files.getPosixFilePermissions(instance));
         }
@@ -2406,7 +2406,7 @@ class EmrServerlessSparkRunnerTest {
         when(docker.inspectContainerCmd("driver").exec().getState().getExitCodeLong()).thenReturn(0L);
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
         // An image pulled only when missing is there, by its own name.
-        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullBehavior.PREFER_CACHED), isNull()))
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         return new EmrServerlessSparkRunner(builder, lifecycle, logStreamer, awsEnv,
                 mock(LambdaExecutionRoleCredentials.class), s3, ecr, config, new MutableClock(), Duration.ZERO);

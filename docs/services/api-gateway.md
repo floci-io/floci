@@ -184,6 +184,8 @@ AWS service quotas.
 | **Account** | GetAccount, UpdateAccount |
 | **Tags** | TagResource, UntagResource, GetTags (ListTagsForResource) |
 
+`UpdateMethod` refuses an unknown or immutable patch path (`httpMethod`, `methodResponses`, `methodIntegration`) with `Invalid patch path <path>`, and an operation that cannot apply to a known path (such as `remove` on `/authorizationType` or `move` anywhere) with `Invalid patch operation specified. Must be 'add'|'remove'|'replace'`; either way nothing is applied. On the scalar members `add` acts as `replace`, but an `add` or `replace` with no value on `/authorizationType`, `/apiKeyRequired` or `/requestModels/<type>` is refused with `a <op> of <path> requires a value`, and an empty `/authorizationType` with `/authorizationType must not be empty`; and `remove` clears `authorizerId`, `operationName` and `requestValidatorId`. `CUSTOM` or `COGNITO_USER_POOLS` needs an `authorizerId` on the method or in the same patch, and removing the `authorizerId` of such a method is refused. `add` or `remove` on `/authorizationScopes/<scope>` (or on `/authorizationScopes` with the scope in `value`) changes one scope; `replace` on one scope is refused.
+
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
 
@@ -1243,6 +1245,7 @@ ws://localhost:4566/ws/{apiId}/{stageName}
 | Stage variable substitution in integration URIs | ✅ |
 | AWS_PROXY integration (Lambda) | ✅ |
 | AWS integration (Lambda with VTL templates) | ✅ |
+| AWS integration (SQS, `sqs:path` URI with VTL templates) | ✅ |
 | HTTP_PROXY integration | ✅ |
 | HTTP integration (with VTL templates) | ✅ |
 | MOCK integration | ✅ |
@@ -1272,6 +1275,7 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
 
   The `@connections` management API is likewise reachable on the execute-api host (`http://{apiId}.execute-api.{region}.localhost:4566/{stage}/@connections/{connectionId}`).
 - **Mapping templates**: in a request template of an `AWS` or `HTTP` integration, `$input` is the message as the client sent it (base64 for a binary frame, empty on `$connect` and `$disconnect`). In a response template it is the integration's reply. In both, `$context` holds the route's request context: `connectionId`, `routeKey`, `eventType`, `apiId`, `stage`, `requestId`, `extendedRequestId`, `connectedAt`, `requestTime`, `requestTimeEpoch`, `domainName`, `identity.sourceIp` and `identity.userAgent`. `$context.messageId` is not set, and `$context.authorizer` is set on `$connect` only.
+- **SQS integrations**: an `AWS` integration whose URI is `arn:aws:apigateway:<region>:sqs:path/<account>/<queue>` sends its rendered request template to SQS as a form-encoded query request, such as `Action=SendMessage&MessageBody=$util.urlEncode($input.body)`. The URI's region and account select the queue, unless the template sets `QueueUrl`. The response template's `$input` is the SQS XML reply. A request SQS refuses is logged and refuses the upgrade on `$connect`. With IAM enforcement on, an integration without `credentialsArn` needs the queue policy to allow `apigateway.amazonaws.com`, with the route's execute-api ARN as `aws:SourceArn`. The queues checked are the ones the same request made directly acts on, such as the queue `QueueName` names for `GetQueueUrl`. A refused call fails the route with `Internal server error`. `credentialsArn` turns that check off, but the role's own permissions are not checked. `requestParameters` are stored but not applied. Other AWS services fail the route with `Internal server error`.
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
 - **Max connection duration**: 2 hours (matching AWS). Connections are closed automatically.
 - **Payload size limit**: 128 KB per frame (matching AWS). Oversized messages receive an error frame.

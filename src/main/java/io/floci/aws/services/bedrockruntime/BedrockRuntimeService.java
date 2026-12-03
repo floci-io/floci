@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockruntime;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.bedrockruntime.backend.BedrockBackend;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
@@ -8,6 +7,7 @@ import io.floci.aws.services.bedrockruntime.backend.StubBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
 import java.util.function.Consumer;

@@ -21,6 +21,8 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -82,6 +84,8 @@ class TlsProxyServerTest {
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
         when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
+        when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
         when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
@@ -366,6 +370,51 @@ class TlsProxyServerTest {
 
         int armCount() {
             return arms.get();
+        }
+    }
+
+    /** The Docker host override is a name Floci serves, read from either key, the Docker key first. */
+    @Test
+    @Timeout(30)
+    void awsHttpsPort_servesTheDockerHostOverrideFromEitherKey() throws Exception {
+        assertEquals(Set.of("docker.override.test"), overridesFlociServes("docker.override.test", null));
+        assertEquals(Set.of("lambda.override.test"), overridesFlociServes(null, "lambda.override.test"));
+        assertEquals(Set.of("docker.override.test"),
+                overridesFlociServes("docker.override.test", "lambda.override.test"));
+    }
+
+    private Set<String> overridesFlociServes(String dockerHostOverride, String lambdaDockerHostOverride)
+            throws Exception {
+        httpBackend = startMarkerBackend("PLAIN");
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            EmulatorConfig config = configWith(true, ports[0], awsHttpsPort);
+            when(config.docker().hostOverride()).thenReturn(Optional.ofNullable(dockerHostOverride));
+            when(config.services().lambda().dockerHostOverride())
+                    .thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+            proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
+                    httpBackend.actualPort(), httpsBackend.actualPort());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort
+                    ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+
+            Set<String> served = new HashSet<>();
+            for (String name : List.of("docker.override.test", "lambda.override.test")) {
+                if ("TLS".equals(roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(name).getBytes()))) {
+                    served.add(name);
+                }
+            }
+            return served;
+        } finally {
+            proxy.stop();
+            proxy = null;
+            closeBackend(albBackend);
+            closeBackend(httpBackend);
+            closeBackend(httpsBackend);
+            httpBackend = null;
+            httpsBackend = null;
         }
     }
 

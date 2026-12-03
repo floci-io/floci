@@ -1,8 +1,5 @@
 package io.floci.aws.services.wafv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
@@ -19,6 +16,9 @@ import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -369,6 +369,17 @@ public class WafV2Service {
             throw nonexistentItem();
         }
         policyStore.put(resourceArn, policy);
+    }
+
+    /**
+     * The permission policy of the rule group {@code arn} names, read in the account the ARN names, whichever account
+     * asks: the one that shares the rule group with other accounts; empty for another ARN or a rule group with none.
+     */
+    public Optional<String> storedPermissionPolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "wafv2")) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(policyStore, AwsArnUtils.parse(arn).accountId(), arn);
     }
 
     public String getPermissionPolicy(String resourceArn) {

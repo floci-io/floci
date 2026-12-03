@@ -1,13 +1,14 @@
 package io.floci.aws.services.floci.duck;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -270,8 +271,8 @@ public class FlociDuckClient {
     private List<Map<String, Object>> parseQueryRows(String responseBody) {
         try {
             JsonNode root = mapper.readTree(responseBody);
-            if (!"success".equals(root.path("status").asText())) {
-                throw new RuntimeException("floci-duck query error: " + root.path("message").asText());
+            if (!"success".equals(JsonNodes.asText(root.path("status")))) {
+                throw new RuntimeException("floci-duck query error: " + JsonNodes.asText(root.path("message")));
             }
             JsonNode rowsNode = root.path("rows");
             if (rowsNode.isMissingNode() || rowsNode.isNull()) {

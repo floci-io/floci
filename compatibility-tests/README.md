@@ -133,6 +133,12 @@ fails under its own name with its TAP output ending at the stuck test, and the r
 the files that finished are still published, instead of the whole job dying at the
 workflow's 20 minute limit with nothing reported.
 
+Set `TF_LOG_PROVIDER=DEBUG` to keep the AWS provider's log for each file that fails, as
+`<terraform|tofu>-debug-<bats file>.log` beside its report. Every SDK request is logged with
+its `amz-sdk-request` header, so a create the SDK retried shows up as `attempt=2` under the
+same `amz-sdk-invocation-id`. Files that pass delete their log. The native compat jobs set
+this for both suites and upload the logs with the test results.
+
 ## Configuration
 
 All modules read from environment variables (see `.env.example`):

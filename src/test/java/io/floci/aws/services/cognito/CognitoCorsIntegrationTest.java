@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -29,7 +30,7 @@ class CognitoCorsIntegrationTest {
 
     private static final String ORIGIN = "http://localhost:3000";
     private static final String TARGET_PREFIX = "AWSCognitoIdentityProviderService.";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -95,12 +96,12 @@ class CognitoCorsIntegrationTest {
     void browserCanCompleteNewPasswordChallenge() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"browser-cors-%s"}
-                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asText();
+                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asString();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", """
                     {"UserPoolId":"%s","ClientName":"browser",
                      "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH"]}
-                    """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                    """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
             cognitoAction("AdminCreateUser", """
                     {"UserPoolId":"%s","Username":"browser-user",
                      "TemporaryPassword":"Temporary123!","MessageAction":"SUPPRESS"}
@@ -130,7 +131,7 @@ class CognitoCorsIntegrationTest {
                     .body("""
                             {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
                              "ChallengeResponses":{"USERNAME":"browser-user","NEW_PASSWORD":"Permanent123!"}}
-                            """.formatted(clientId, challenge.path("Session").asText()))
+                            """.formatted(clientId, challenge.path("Session").asString()))
                     .when().post("/")
                     .then()
                     .statusCode(200)

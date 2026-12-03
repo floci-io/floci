@@ -1,13 +1,10 @@
 package io.floci.aws.services.ssooidc;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
@@ -28,6 +25,11 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -41,7 +43,7 @@ import java.util.Set;
 
 @ApplicationScoped
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SsoOidcController {
     private static final Set<String> IAM_GRANT_TYPES = Set.of(
             "authorization_code",
@@ -218,10 +220,10 @@ public class SsoOidcController {
         }
         LinkedHashSet<String> scopes = new LinkedHashSet<>();
         for (JsonNode scope : requested) {
-            if (!scope.isTextual() || !configured.contains(scope.textValue())) {
+            if (!scope.isString() || !configured.contains(scope.stringValue(null))) {
                 throw new SsoOidcException("invalid_scope", "Requested scope is not configured for the application", 400);
             }
-            scopes.add(scope.textValue());
+            scopes.add(scope.stringValue(null));
         }
         return List.copyOf(scopes);
     }
@@ -238,10 +240,10 @@ public class SsoOidcController {
         } catch (Exception e) {
             throw new SsoOidcException("invalid_grant", "assertion JWT payload is invalid", 400);
         }
-        if (claims.has("exp") && claims.path("exp").asLong(0) <= Instant.now().getEpochSecond()) {
+        if (claims.has("exp") && JsonNodes.asLong(claims.path("exp"), 0) <= Instant.now().getEpochSecond()) {
             throw new SsoOidcException("expired_token", "assertion has expired", 400);
         }
-        String issuer = claims.path("iss").asText(null);
+        String issuer = JsonNodes.asText(claims.path("iss"), null);
         if (issuer == null) {
             throw new SsoOidcException("invalid_grant", "assertion must contain iss", 400);
         }
@@ -249,7 +251,7 @@ public class SsoOidcController {
         JsonNode configuredIssuers = grant.grant().path("JwtBearer").path("AuthorizedTokenIssuers");
         boolean authorized = false;
         for (JsonNode configuredIssuer : configuredIssuers) {
-            String issuerArn = configuredIssuer.path("TrustedTokenIssuerArn").asText(null);
+            String issuerArn = JsonNodes.asText(configuredIssuer.path("TrustedTokenIssuerArn"), null);
             if (issuerArn == null) {
                 continue;
             }
@@ -264,7 +266,7 @@ public class SsoOidcController {
                     break;
                 }
                 for (JsonNode audience : configuredAudiences) {
-                    if (audience.isTextual() && audiences.contains(audience.textValue())) {
+                    if (audience.isString() && audiences.contains(audience.stringValue(null))) {
                         authorized = true;
                         break;
                     }
@@ -286,12 +288,12 @@ public class SsoOidcController {
         if (aud == null) {
             return result;
         }
-        if (aud.isTextual()) {
-            result.add(aud.textValue());
+        if (aud.isString()) {
+            result.add(aud.stringValue(null));
         } else if (aud.isArray()) {
             for (JsonNode value : aud) {
-                if (value.isTextual()) {
-                    result.add(value.textValue());
+                if (value.isString()) {
+                    result.add(value.stringValue(null));
                 }
             }
         }
@@ -334,10 +336,10 @@ public class SsoOidcController {
 
     private static String requiredText(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw new SsoOidcException("invalid_request", field + " is required", 400);
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     @GET
@@ -375,7 +377,7 @@ public class SsoOidcController {
                 ApplicationGrant grant = ssoAdminService.applicationGrantForOidc(clientId, "authorization_code");
                 List<String> redirects = new ArrayList<>();
                 grant.grant().path("AuthorizationCode").path("RedirectUris")
-                        .forEach(uri -> { if (uri.isTextual()) redirects.add(uri.textValue()); });
+                        .forEach(uri -> { if (uri.isString()) redirects.add(uri.stringValue(null)); });
                 authorization = service.createAuthorizationCodeForPrincipal(
                         clientId, redirectUri, codeChallenge, redirects, resolveLocalPrincipal(principalId));
             } else {

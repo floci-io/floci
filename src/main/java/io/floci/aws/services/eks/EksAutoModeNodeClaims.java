@@ -1,13 +1,15 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.PendingPod;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -40,7 +42,7 @@ final class EksAutoModeNodeClaims {
     static final String MANAGED_BY = "app.kubernetes.io/managed-by";
     static final String MANAGED_BY_VALUE = "eks";
     private static final Logger LOG = Logger.getLogger(EksAutoModeNodeClaims.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SUFFIX_ALPHABET = "bcdfghjklmnpqrstvwxz2456789";
 
     private EksAutoModeNodeClaims() {
@@ -98,7 +100,7 @@ final class EksAutoModeNodeClaims {
         claimLabels.put(NODECLASS_LABEL, launch.pool().nodeClass());
         claimLabels.put(MANAGED_BY, MANAGED_BY_VALUE);
         metadata.putArray("finalizers").add(FINALIZER);
-        String uid = poolItem.path("metadata").path("uid").asText("");
+        String uid = JsonNodes.asText(poolItem.path("metadata").path("uid"), "");
         if (!uid.isEmpty()) {
             ObjectNode owner = metadata.putArray("ownerReferences").addObject();
             owner.put("apiVersion", "karpenter.sh/v1");
@@ -109,9 +111,8 @@ final class EksAutoModeNodeClaims {
         }
         JsonNode template = poolItem.path("spec").path("template").path("spec");
         ObjectNode spec = claim.putObject("spec");
-        spec.put("expireAfter", template.path("expireAfter").asText(DEFAULT_EXPIRE_AFTER));
-        spec.put("terminationGracePeriod", template.path("terminationGracePeriod")
-                .asText(DEFAULT_TERMINATION_GRACE_PERIOD));
+        spec.put("expireAfter", JsonNodes.asText(template.path("expireAfter"), DEFAULT_EXPIRE_AFTER));
+        spec.put("terminationGracePeriod", JsonNodes.asText(template.path("terminationGracePeriod"), DEFAULT_TERMINATION_GRACE_PERIOD));
         ObjectNode classRef = spec.putObject("nodeClassRef");
         classRef.put("group", NODECLASS_GROUP);
         classRef.put("kind", "NodeClass");
@@ -160,7 +161,7 @@ final class EksAutoModeNodeClaims {
         ObjectNode status = MAPPER.createObjectNode().putObject("status");
         status.put("providerID", providerId);
         status.put("imageID", imageId);
-        status.put("nodeName", node.path("metadata").path("name").asText());
+        status.put("nodeName", JsonNodes.asText(node.path("metadata").path("name")));
         JsonNode nodeStatus = node.path("status");
         if (nodeStatus.has("capacity")) {
             status.set("capacity", nodeStatus.path("capacity"));
@@ -183,7 +184,7 @@ final class EksAutoModeNodeClaims {
     static boolean saysJoined(JsonNode claim, JsonNode node) {
         JsonNode status = claim.path("status");
         JsonNode nodeStatus = node.path("status");
-        if (!node.path("metadata").path("name").asText().equals(status.path("nodeName").asText())
+        if (!JsonNodes.asText(node.path("metadata").path("name")).equals(JsonNodes.asText(status.path("nodeName")))
                 || !nodeStatus.path("capacity").equals(status.path("capacity"))
                 || !nodeStatus.path("allocatable").equals(status.path("allocatable"))) {
             return false;
@@ -198,8 +199,8 @@ final class EksAutoModeNodeClaims {
      * whose creation can't be read doesn't expire.
      */
     static boolean expired(JsonNode claim, Instant now) {
-        String after = claim.path("spec").path("expireAfter").asText("");
-        String created = claim.path("metadata").path("creationTimestamp").asText("");
+        String after = JsonNodes.asText(claim.path("spec").path("expireAfter"), "");
+        String created = JsonNodes.asText(claim.path("metadata").path("creationTimestamp"), "");
         if (created.isEmpty()) {
             return false;
         }
@@ -207,7 +208,7 @@ final class EksAutoModeNodeClaims {
             return !Instant.parse(created).plus(lifetime(claim, after)).isAfter(now);
         } catch (RuntimeException unreadable) {
             LOG.warnv("EKS Auto Mode NodeClaim {0} has a creationTimestamp ({1}) that can''t be read; it doesn''t "
-                    + "expire: {2}", claim.path("metadata").path("name").asText(), created, unreadable.getMessage());
+                    + "expire: {2}", JsonNodes.asText(claim.path("metadata").path("name")), created, unreadable.getMessage());
             return false;
         }
     }
@@ -220,7 +221,7 @@ final class EksAutoModeNodeClaims {
                 life = EksAutoModeNodes.duration(after);
             } catch (IllegalArgumentException unreadable) {
                 LOG.warnv("EKS Auto Mode NodeClaim {0} has an expireAfter ({1}) that can''t be read; it expires after "
-                        + "Auto Mode''s maximum node lifetime", claim.path("metadata").path("name").asText(), after);
+                        + "Auto Mode''s maximum node lifetime", JsonNodes.asText(claim.path("metadata").path("name")), after);
             }
         }
         return life == null || life.compareTo(MAX_NODE_LIFETIME) > 0 ? MAX_NODE_LIFETIME : life;
@@ -228,7 +229,7 @@ final class EksAutoModeNodeClaims {
 
     /** Whether Auto Mode manages a NodeClaim, as its {@code app.kubernetes.io/managed-by: eks} label says. */
     static boolean managed(JsonNode claim) {
-        return MANAGED_BY_VALUE.equals(claim.path("metadata").path("labels").path(MANAGED_BY).asText());
+        return MANAGED_BY_VALUE.equals(JsonNodes.asText(claim.path("metadata").path("labels").path(MANAGED_BY)));
     }
 
     /** The merge patch that takes Karpenter's finalizer off a NodeClaim and keeps its others. */
@@ -236,7 +237,7 @@ final class EksAutoModeNodeClaims {
         ObjectNode patch = MAPPER.createObjectNode();
         ArrayNode kept = MAPPER.createArrayNode();
         claim.path("metadata").path("finalizers").forEach(f -> {
-            if (!FINALIZER.equals(f.asText())) {
+            if (!FINALIZER.equals(JsonNodes.asText(f))) {
                 kept.add(f);
             }
         });

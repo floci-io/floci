@@ -326,7 +326,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         router.get("/latest/dynamic/instance-identity/document").handler(ctx -> handleIdentityDocument(ctx));
 
         httpServer = vertx.createHttpServer();
-        httpServer.requestHandler(router).listen(port, result -> {
+        httpServer.requestHandler(router).listen(port).onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infof("EC2 IMDS server listening on port %d", port);
                 future.complete(null);

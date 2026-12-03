@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -36,7 +37,7 @@ class SamEventInvokeConfigTransformTest {
 
     private static final Path FIXTURES = Path.of("src/test/resources/cloudformation/sam-event-invoke-config");
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SamTransformProcessor processor = new SamTransformProcessor(mapper);
 
     static Stream<String> fixtures() throws IOException {
@@ -58,7 +59,7 @@ class SamEventInvokeConfigTransformTest {
         if (fixture.has("error")) {
             AwsException e = assertThrows(AwsException.class, () -> processor.expandSamTemplate(input));
             assertEquals("ValidationError", e.getErrorCode());
-            assertEquals(fixture.path("error").asText(), e.getMessage());
+            assertEquals(fixture.path("error").asString(), e.getMessage());
             return;
         }
 
@@ -67,13 +68,13 @@ class SamEventInvokeConfigTransformTest {
         JsonNode expected = fixture.path("expected");
 
         List<String> generated = new ArrayList<>();
-        resources.fieldNames().forEachRemaining(id -> {
+        resources.propertyNames().iterator().forEachRemaining(id -> {
             if (id.startsWith("FnEventInvokeConfig")) {
                 generated.add(id);
             }
         });
         List<String> expectedIds = new ArrayList<>();
-        expected.fieldNames().forEachRemaining(id -> {
+        expected.propertyNames().iterator().forEachRemaining(id -> {
             if (id.startsWith("FnEventInvokeConfig")) {
                 expectedIds.add(id);
             }
@@ -105,7 +106,7 @@ class SamEventInvokeConfigTransformTest {
         for (Map.Entry<String, JsonNode> byType : fixture.path("expectedAttributesByType").properties()) {
             JsonNode generatedResource = null;
             for (Map.Entry<String, JsonNode> resource : resources.properties()) {
-                if (byType.getKey().equals(resource.getValue().path("Type").asText())) {
+                if (byType.getKey().equals(resource.getValue().path("Type").asString())) {
                     generatedResource = resource.getValue();
                 }
             }
@@ -118,13 +119,13 @@ class SamEventInvokeConfigTransformTest {
         JsonNode inputConditions = input.path("Conditions");
         JsonNode expectedConditions = fixture.path("expectedConditions");
         List<String> added = new ArrayList<>();
-        expanded.path("Conditions").fieldNames().forEachRemaining(name -> {
+        expanded.path("Conditions").propertyNames().iterator().forEachRemaining(name -> {
             if (!inputConditions.has(name)) {
                 added.add(name);
             }
         });
         List<String> expectedAdded = new ArrayList<>();
-        expectedConditions.fieldNames().forEachRemaining(expectedAdded::add);
+        expectedConditions.propertyNames().iterator().forEachRemaining(expectedAdded::add);
         assertEquals(expectedAdded.stream().sorted().toList(), added.stream().sorted().toList(),
                 "the conditions SAM adds");
         for (Map.Entry<String, JsonNode> condition : expectedConditions.properties()) {
@@ -145,11 +146,11 @@ class SamEventInvokeConfigTransformTest {
         }
         String flociAlias = null;
         for (Map.Entry<String, JsonNode> resource : resources.properties()) {
-            if ("AWS::Lambda::Alias".equals(resource.getValue().path("Type").asText())) {
+            if ("AWS::Lambda::Alias".equals(resource.getValue().path("Type").asString())) {
                 flociAlias = resource.getKey();
             }
         }
-        ObjectNode copy = expected.deepCopy();
+        ObjectNode copy = (ObjectNode) expected.deepCopy();
         copy.set("DependsOn", mapper.createArrayNode().add(flociAlias));
         return copy;
     }
@@ -184,7 +185,7 @@ class SamEventInvokeConfigTransformTest {
                 mapper.readTree(TYPE_FROM_PARAMETER.formatted(", \"Default\": \"SQS\"")), Map.of("DestType", "SNS"));
 
         assertEquals("AWS::SNS::Topic",
-                expanded.path("Resources").path("FnEventInvokeConfigOnFailureTopic").path("Type").asText());
+                expanded.path("Resources").path("FnEventInvokeConfigOnFailureTopic").path("Type").asString());
         assertTrue(expanded.path("Resources").path("FnEventInvokeConfigOnFailureQueue").isMissingNode());
     }
 
@@ -194,7 +195,7 @@ class SamEventInvokeConfigTransformTest {
                 mapper.readTree(TYPE_FROM_PARAMETER.formatted("")), Map.of("DestType", "SQS"));
 
         assertEquals("AWS::SQS::Queue",
-                expanded.path("Resources").path("FnEventInvokeConfigOnFailureQueue").path("Type").asText());
+                expanded.path("Resources").path("FnEventInvokeConfigOnFailureQueue").path("Type").asString());
     }
 
     /** An Fn::If whose condition is not a name is passed through as given, not read as a conditional destination. */

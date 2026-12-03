@@ -1,10 +1,9 @@
 package io.floci.aws.services.ssmmessages;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.Node;
@@ -20,6 +19,7 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
@@ -31,6 +31,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -80,7 +82,8 @@ class SsmMessageGatewayServiceTest {
 
     private final Vertx vertx = Vertx.vertx();
     private final HttpClient client = vertx.createHttpClient();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final WebSocketClient webSockets = vertx.createWebSocketClient();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final MutableClock clock = new MutableClock();
     private final IamEnforcementFilter iamEnforcement = mock(IamEnforcementFilter.class);
     private final SsmMessageGateway gateway = new SsmMessageGateway(mapper, vertx, clock);
@@ -144,9 +147,9 @@ class SsmMessageGatewayServiceTest {
         AgentMessage dispatch = AgentMessage.decode(control.next().getBytes());
         assertEquals("interactive_shell", dispatch.messageType());
         JsonNode envelope = mapper.readTree(dispatch.payloadAsString());
-        assertEquals("StartSession", envelope.path("Topic").asText());
-        assertEquals(SESSION_ID, envelope.path("TaskId").asText());
-        JsonNode content = mapper.readTree(envelope.path("Content").asText());
+        assertEquals("StartSession", envelope.path("Topic").asString());
+        assertEquals(SESSION_ID, envelope.path("TaskId").asString());
+        JsonNode content = mapper.readTree(envelope.path("Content").asString());
         assertEquals(sessionRequest().documentContent(), content.path("DocumentContent"));
         assertEquals(mapper.valueToTree(sessionRequest().parameters()), content.path("Parameters"));
     }
@@ -310,7 +313,7 @@ class SsmMessageGatewayServiceTest {
         AgentMessage reply = AgentMessage.decode(control.next().getBytes());
         assertEquals("agent_task_acknowledge", reply.messageType());
         assertEquals(AgentMessage.decode(complete.getBytes()).messageId().toString(),
-                mapper.readTree(reply.payloadAsString()).path("MessageId").asText());
+                mapper.readTree(reply.payloadAsString()).path("MessageId").asString());
 
         Buffer tail = message("output_stream_data", Map.of("payload", "last output"));
         agent.send(tail);
@@ -453,7 +456,7 @@ class SsmMessageGatewayServiceTest {
     private TestPeer connect(String path, Map<String, String> headers) throws Exception {
         WebSocketConnectOptions options = new WebSocketConnectOptions().setPort(port).setHost("localhost").setURI(path);
         headers.forEach(options::addHeader);
-        return new TestPeer(result(client.webSocket(options)));
+        return new TestPeer(result(webSockets.connect(options)));
     }
 
     private void assertClientReceivesAgentOutput(TestPeer clientPeer, String clientGrant) throws Exception {

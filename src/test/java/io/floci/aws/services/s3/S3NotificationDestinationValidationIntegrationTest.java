@@ -1,7 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -15,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -195,11 +195,11 @@ class S3NotificationDestinationValidationIntegrationTest {
                     .getFirst().getBody()).path("Records").get(0);
             JsonNode topicEvent = objectMapper.readTree(receiveQueueMessage(queueUrls.get(1))
                     .getFirst().getBody()).path("Records").get(0);
-            assertEquals("queue-rule", queueEvent.path("s3").path("configurationId").asText());
-            assertEquals("topic-rule", topicEvent.path("s3").path("configurationId").asText());
-            assertFalse(queueEvent.path("responseElements").path("x-amz-id-2").asText().isBlank());
+            assertEquals("queue-rule", queueEvent.path("s3").path("configurationId").asString());
+            assertEquals("topic-rule", topicEvent.path("s3").path("configurationId").asString());
+            assertFalse(queueEvent.path("responseElements").path("x-amz-id-2").asString().isBlank());
             assertEquals("000000000000", queueEvent.path("s3").path("bucket")
-                    .path("ownerIdentity").path("principalId").asText());
+                    .path("ownerIdentity").path("principalId").asString());
             assertEquals(queueEvent.path("eventTime"), topicEvent.path("eventTime"));
             assertEquals(queueEvent.path("responseElements"), topicEvent.path("responseElements"));
             assertEquals(queueEvent.path("s3").path("object"), topicEvent.path("s3").path("object"));
@@ -226,7 +226,7 @@ class S3NotificationDestinationValidationIntegrationTest {
             for (String queueUrl : queueUrls) {
                 JsonNode event = objectMapper.readTree(receiveQueueMessage(queueUrl)
                         .getFirst().getBody()).path("Records").get(0);
-                assertEquals("emulator", event.path("s3").path("configurationId").asText());
+                assertEquals("emulator", event.path("s3").path("configurationId").asString());
             }
         } finally {
             given().delete("/" + bucket + "/fallback.txt").then().statusCode(204);
@@ -255,9 +255,9 @@ class S3NotificationDestinationValidationIntegrationTest {
                     .then().statusCode(200);
             JsonNode objectEvent = objectMapper.readTree(
                     sqsService.receiveMessage(queueUrl, 1, 0, 0, topicRegion).getFirst().getBody());
-            assertEquals("aws:s3", objectEvent.path("Records").get(0).path("eventSource").asText());
+            assertEquals("aws:s3", objectEvent.path("Records").get(0).path("eventSource").asString());
             assertEquals("cross-region-object", objectEvent.path("Records").get(0)
-                    .path("s3").path("object").path("key").asText());
+                    .path("s3").path("object").path("key").asString());
         } finally {
             given().when().delete("/" + bucket + "/cross-region-object").then().statusCode(204);
             snsService.deleteTopic(topicArn, topicRegion);
@@ -372,12 +372,12 @@ class S3NotificationDestinationValidationIntegrationTest {
 
     private void assertTestEvent(String json) throws Exception {
         JsonNode event = objectMapper.readTree(json);
-        assertEquals("Amazon S3", event.path("Service").asText());
-        assertEquals("s3:TestEvent", event.path("Event").asText());
-        assertEquals(bucket, event.path("Bucket").asText());
-        assertNotNull(Instant.parse(event.path("Time").asText()));
-        assertFalse(event.path("RequestId").asText().isBlank());
-        assertFalse(event.path("HostId").asText().isBlank());
+        assertEquals("Amazon S3", event.path("Service").asString());
+        assertEquals("s3:TestEvent", event.path("Event").asString());
+        assertEquals(bucket, event.path("Bucket").asString());
+        assertNotNull(Instant.parse(event.path("Time").asString()));
+        assertFalse(event.path("RequestId").asString().isBlank());
+        assertFalse(event.path("HostId").asString().isBlank());
         assertFalse(event.has("Records"));
     }
 

@@ -1,10 +1,10 @@
 package io.floci.aws.services.ses.imports;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.services.ses.model.ImportJob;
 import io.floci.aws.services.ses.model.TopicPreference;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -38,7 +38,7 @@ final class JsonLineReader implements RecordReader {
             JsonNode node;
             try {
                 node = lineReader.readTree(line);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 return ImportRecord.invalid(lineNumber, "Malformed JSON: " + e.getOriginalMessage());
             }
             try {
@@ -64,7 +64,7 @@ final class JsonLineReader implements RecordReader {
             if (!unsubscribeNode.isBoolean()) {
                 throw new InvalidRecordException("unsubscribeAll must be a boolean.");
             }
-            unsubscribeAll = unsubscribeNode.booleanValue();
+            unsubscribeAll = unsubscribeNode.booleanValue(false);
         }
         List<TopicPreference> prefs = null;
         JsonNode prefsNode = node.get("topicPreferences");
@@ -90,10 +90,10 @@ final class JsonLineReader implements RecordReader {
         if (member == null || member.isNull()) {
             return null;
         }
-        if (!member.isTextual()) {
+        if (!member.isString()) {
             throw new InvalidRecordException(field + " must be a JSON string.");
         }
-        return member.textValue();
+        return member.stringValue(null);
     }
 
     private static String stripBom(String text) {

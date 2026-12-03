@@ -1,11 +1,12 @@
 package io.floci.aws.services.dsql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.stream.Stream;
 
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class DsqlClusterPoliciesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111122223333";
     private static final String DENY_OUTSIDE_VPC = "\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\"*\"},"
             + "\"Action\":\"dsql:DbConnect\",\"Resource\":\"*\","

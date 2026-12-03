@@ -1,21 +1,39 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,19 +57,44 @@ public class CognitoIdentityService implements StoredResourceArns {
 
     private static final Pattern IDENTITY_POOL_NAME = Pattern.compile("[\\w\\s+=,.@-]+");
     private static final Pattern DEVELOPER_PROVIDER_NAME = Pattern.compile("[\\w._-]+");
+    private static final Pattern IDENTITY_ID = Pattern.compile("[\\w-]+:[0-9a-f-]+");
     private static final Set<String> ROLE_TYPES = Set.of("authenticated", "unauthenticated");
     private static final Set<String> ROLE_MAPPING_TYPES = Set.of("Token", "Rules");
+    /**
+     * Commercial AWS Regions where Cognito Identity OpenID tokens use the global issuer host
+     * ({@code cognito-identity.amazonaws.com}) rather than a regional host.
+     */
+    private static final Set<String> GLOBAL_ISSUER_REGIONS = Set.of(
+            "us-east-1", "us-east-2", "us-west-1", "us-west-2", // partition-literal: AWS Cognito global-issuer legacy region
+            "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", // partition-literal: AWS Cognito global-issuer legacy region
+            "ap-south-1", "ap-southeast-1", "ap-southeast-2", // partition-literal: AWS Cognito global-issuer legacy region
+            "ca-central-1", // partition-literal: AWS Cognito global-issuer legacy region
+            "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", // partition-literal: AWS Cognito global-issuer legacy region
+            "sa-east-1"); // partition-literal: AWS Cognito global-issuer legacy region
     private static final String ARN_RESOURCE_PREFIX = "identitypool/";
+    private static final String AWS_TAGS_CLAIM = "https://aws.amazon.com/tags";
     private static final int MAX_LIST_RESULTS = 60;
+    private static final int MAX_LOGINS = 10;
+    private static final int MAX_LOGIN_PROVIDER_LENGTH = 128;
+    private static final int MAX_LOGIN_TOKEN_LENGTH = 50000;
+    private static final int MAX_PRINCIPAL_TAGS = 50;
+    private static final int MAX_PRINCIPAL_TAG_KEY_LENGTH = 128;
+    private static final int MAX_PRINCIPAL_TAG_VALUE_LENGTH = 256;
+    private static final long MIN_TOKEN_DURATION_SECONDS = 1L;
+    private static final long MAX_TOKEN_DURATION_SECONDS = 86400L;
+    private static final long DEFAULT_TOKEN_DURATION_SECONDS = 900L;
 
     private final StorageBackend<String, IdentityPool> pools;
     private final RegionResolver regionResolver;
+    private final ObjectMapper objectMapper;
 
     @Inject
-    public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                  ObjectMapper objectMapper) {
         this.pools = storageFactory.create("cognitoidentity", "cognitoidentity-pools.json",
                 new TypeReference<Map<String, IdentityPool>>() {});
         this.regionResolver = regionResolver;
+        this.objectMapper = objectMapper;
     }
 
     // ──────────────────────────── Identity pools ────────────────────────────
@@ -95,13 +138,17 @@ public class CognitoIdentityService implements StoredResourceArns {
         spec.setRoles(existing.getRoles());
         spec.setRoleMappings(existing.getRoleMappings());
         spec.setPrincipalTagAttributeMaps(existing.getPrincipalTagAttributeMaps());
+        spec.setDeveloperIdentities(existing.getDeveloperIdentities());
+        spec.setSigningKeyId(existing.getSigningKeyId());
+        spec.setSigningPublicKey(existing.getSigningPublicKey());
+        spec.setSigningPrivateKey(existing.getSigningPrivateKey());
 
         pools.put(storageKey(region, spec.getIdentityPoolId()), spec);
         LOG.infov("Updated Cognito identity pool: {0}", spec.getIdentityPoolId());
         return spec;
     }
 
-    public void deleteIdentityPool(String identityPoolId, String region) {
+    public synchronized void deleteIdentityPool(String identityPoolId, String region) {
         describeIdentityPool(identityPoolId, region);
         pools.delete(storageKey(region, identityPoolId));
         LOG.infov("Deleted Cognito identity pool: {0}", identityPoolId);
@@ -133,8 +180,8 @@ public class CognitoIdentityService implements StoredResourceArns {
 
     // ──────────────────────────── Pool roles ────────────────────────────
 
-    public IdentityPool setIdentityPoolRoles(String identityPoolId, Map<String, String> roles,
-                                             JsonNode roleMappings, String region) {
+    public synchronized IdentityPool setIdentityPoolRoles(String identityPoolId, Map<String, String> roles,
+                                                          JsonNode roleMappings, String region) {
         IdentityPool pool = describeIdentityPool(identityPoolId, region);
         if (roles == null || roles.isEmpty()) {
             throw new AwsException("InvalidParameterException", "Roles is required.", 400);
@@ -163,9 +210,11 @@ public class CognitoIdentityService implements StoredResourceArns {
 
     // ──────────────────────── Principal tag attribute maps ────────────────────────
 
-    public PrincipalTagAttributeMap setPrincipalTagAttributeMap(String identityPoolId, String identityProviderName,
-                                                                Boolean useDefaults, Map<String, String> principalTags,
-                                                                String region) {
+    public synchronized PrincipalTagAttributeMap setPrincipalTagAttributeMap(String identityPoolId,
+                                                                             String identityProviderName,
+                                                                             Boolean useDefaults,
+                                                                             Map<String, String> principalTags,
+                                                                             String region) {
         IdentityPool pool = describeIdentityPool(identityPoolId, region);
         if (identityProviderName == null || identityProviderName.isBlank()) {
             throw new AwsException("InvalidParameterException", "IdentityProviderName is required.", 400);
@@ -198,6 +247,179 @@ public class CognitoIdentityService implements StoredResourceArns {
         PrincipalTagAttributeMap empty = new PrincipalTagAttributeMap();
         empty.setIdentityProviderName(identityProviderName);
         return empty;
+    }
+
+    // ──────────────────────── Developer OpenID tokens ────────────────────────
+
+    public synchronized DeveloperOpenIdToken getOpenIdTokenForDeveloperIdentity(
+            String identityPoolId,
+            String requestedIdentityId,
+            Map<String, String> logins,
+            Map<String, String> principalTags,
+            Long tokenDuration,
+            String region) {
+        IdentityPool pool = describeIdentityPool(identityPoolId, region);
+        if (logins == null || logins.isEmpty()) {
+            throw new AwsException("InvalidParameterException", "Logins is required and must not be empty.", 400);
+        }
+        if (logins.size() > MAX_LOGINS) {
+            throw new AwsException("InvalidParameterException",
+                    "Logins cannot contain more than " + MAX_LOGINS + " entries.", 400);
+        }
+        for (Map.Entry<String, String> entry : logins.entrySet()) {
+            String providerKey = entry.getKey();
+            String loginValue = entry.getValue();
+            if (providerKey == null || providerKey.isEmpty() || providerKey.length() > MAX_LOGIN_PROVIDER_LENGTH) {
+                throw new AwsException("InvalidParameterException",
+                        "Login provider name must be between 1 and " + MAX_LOGIN_PROVIDER_LENGTH + " characters.", 400);
+            }
+            if (loginValue == null || loginValue.isEmpty() || loginValue.length() > MAX_LOGIN_TOKEN_LENGTH) {
+                throw new AwsException("InvalidParameterException",
+                        "Login token must be between 1 and " + MAX_LOGIN_TOKEN_LENGTH + " characters.", 400);
+            }
+        }
+        if (principalTags != null) {
+            if (principalTags.size() > MAX_PRINCIPAL_TAGS) {
+                throw new AwsException("InvalidParameterException",
+                        "PrincipalTags cannot contain more than " + MAX_PRINCIPAL_TAGS + " entries.", 400);
+            }
+            for (Map.Entry<String, String> entry : principalTags.entrySet()) {
+                String tagKey = entry.getKey();
+                String tagValue = entry.getValue();
+                if (tagKey == null || tagKey.isEmpty() || tagKey.length() > MAX_PRINCIPAL_TAG_KEY_LENGTH) {
+                    throw new AwsException("InvalidParameterException",
+                            "PrincipalTags key must be between 1 and " + MAX_PRINCIPAL_TAG_KEY_LENGTH
+                                    + " characters.", 400);
+                }
+                if (tagValue == null || tagValue.isEmpty() || tagValue.length() > MAX_PRINCIPAL_TAG_VALUE_LENGTH) {
+                    throw new AwsException("InvalidParameterException",
+                            "PrincipalTags value must be between 1 and " + MAX_PRINCIPAL_TAG_VALUE_LENGTH
+                                    + " characters.", 400);
+                }
+            }
+        }
+        String developerProviderName = pool.getDeveloperProviderName();
+        if (developerProviderName == null || developerProviderName.isBlank()) {
+            throw new AwsException("InvalidParameterException",
+                    "IdentityPool '" + identityPoolId + "' does not have a DeveloperProviderName configured.", 400);
+        }
+        String developerUserIdentifier = logins.get(developerProviderName);
+        if (developerUserIdentifier == null || developerUserIdentifier.isBlank()) {
+            throw new AwsException("InvalidParameterException",
+                    "Logins must contain a non-empty entry for DeveloperProviderName '"
+                            + developerProviderName + "'.", 400);
+        }
+        for (String providerKey : logins.keySet()) {
+            if (!developerProviderName.equals(providerKey) && !isConfiguredLoginProvider(pool, providerKey)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid login token. Provider '" + providerKey
+                                + "' is not configured for identity pool '" + identityPoolId + "'.", 400);
+            }
+        }
+        long duration = tokenDuration == null ? DEFAULT_TOKEN_DURATION_SECONDS : tokenDuration;
+        if (duration < MIN_TOKEN_DURATION_SECONDS || duration > MAX_TOKEN_DURATION_SECONDS) {
+            throw new AwsException("InvalidParameterException",
+                    "TokenDuration must be between " + MIN_TOKEN_DURATION_SECONDS
+                            + " and " + MAX_TOKEN_DURATION_SECONDS + ".", 400);
+        }
+        if (requestedIdentityId != null
+                && (requestedIdentityId.isEmpty() || requestedIdentityId.length() > 55
+                        || !IDENTITY_ID.matcher(requestedIdentityId).matches())) {
+            throw new AwsException("InvalidParameterException",
+                    "Invalid IdentityId: " + requestedIdentityId, 400);
+        }
+
+        Map<String, String> developerIdentities = pool.getDeveloperIdentities();
+        String developerKey = developerProviderName + ":" + developerUserIdentifier;
+        String existingIdentityId = developerIdentities.get(developerKey);
+        String identityId;
+        boolean poolModified = false;
+        if (requestedIdentityId != null) {
+            if (!developerIdentities.containsValue(requestedIdentityId)) {
+                throw new AwsException("ResourceNotFoundException",
+                        "Identity '" + requestedIdentityId + "' not found.", 404);
+            }
+            if (existingIdentityId != null && !existingIdentityId.equals(requestedIdentityId)) {
+                throw new AwsException("DeveloperUserAlreadyRegisteredException",
+                        "Developer user identifier '" + developerUserIdentifier
+                                + "' is already registered with another identity.", 400);
+            }
+            identityId = requestedIdentityId;
+        } else {
+            identityId = existingIdentityId;
+            if (identityId == null) {
+                identityId = region + ":" + UUID.randomUUID();
+            }
+        }
+
+        Map<String, String> loginKeys = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : logins.entrySet()) {
+            String loginKey = loginStorageKey(entry.getKey(), entry.getValue(), developerProviderName);
+            loginKeys.put(entry.getKey(), loginKey);
+            String mapped = developerIdentities.get(loginKey);
+            if (mapped != null && !mapped.equals(identityId)) {
+                if (entry.getKey().equals(developerProviderName)) {
+                    throw new AwsException("DeveloperUserAlreadyRegisteredException",
+                            "Login '" + entry.getKey() + "' is already registered with another identity.", 400);
+                }
+                throw new AwsException("ResourceConflictException",
+                        "Login '" + entry.getKey() + "' is already linked to another identity.", 400);
+            }
+        }
+
+        if (ensureSigningKeys(pool)) {
+            poolModified = true;
+        }
+        for (String loginKey : loginKeys.values()) {
+            if (!identityId.equals(developerIdentities.get(loginKey))) {
+                developerIdentities.put(loginKey, identityId);
+                poolModified = true;
+            }
+        }
+        if (poolModified) {
+            pools.put(storageKey(region, identityPoolId), pool);
+        }
+
+        String token = buildOpenIdToken(pool, identityId, developerProviderName, developerUserIdentifier,
+                principalTags, duration, region);
+        return new DeveloperOpenIdToken(identityId, token);
+    }
+
+    public List<SigningKeyView> listSigningKeys() {
+        List<IdentityPool> allPools;
+        if (pools instanceof AccountAwareStorageBackend<IdentityPool> aware) {
+            allPools = aware.scanAllAccountEntries(k -> true).stream()
+                    .map(entry -> entry.value())
+                    .toList();
+        } else {
+            allPools = pools.scan(k -> true);
+        }
+        List<SigningKeyView> result = new ArrayList<>();
+        for (IdentityPool pool : allPools) {
+            if (pool.getSigningPublicKey() != null && !pool.getSigningPublicKey().isBlank()
+                    && pool.getSigningKeyId() != null && !pool.getSigningKeyId().isBlank()) {
+                result.add(new SigningKeyView(pool.getSigningKeyId(), parsePublicKey(pool.getSigningPublicKey())));
+            }
+        }
+        return result;
+    }
+
+    public static String issuerForRegion(String region) {
+        String dnsSuffix = AwsRegions.dnsSuffixFor(region);
+        if (GLOBAL_ISSUER_REGIONS.contains(region)) {
+            return "https://cognito-identity." + dnsSuffix;
+        }
+        return "https://cognito-identity." + region + "." + dnsSuffix;
+    }
+
+    public RSAPublicKey parsePublicKey(String encodedPublicKey) {
+        try {
+            byte[] keyBytes = Base64.getDecoder().decode(encodedPublicKey);
+            return (RSAPublicKey) KeyFactory.getInstance("RSA")
+                    .generatePublic(new X509EncodedKeySpec(keyBytes));
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to decode Cognito Identity RSA public key", e);
+        }
     }
 
     // ──────────────────────────── Tags ────────────────────────────
@@ -272,6 +494,124 @@ public class CognitoIdentityService implements StoredResourceArns {
     /** One page of {@code ListIdentityPools} results plus the token for the page after it. */
     public record Page(List<IdentityPool> identityPools, String nextToken) {}
 
+    /** Result of {@code GetOpenIdTokenForDeveloperIdentity}: the resolved identity id and signed OIDC JWT. */
+    public record DeveloperOpenIdToken(String identityId, String token) {}
+
+    public record SigningKeyView(String keyId, RSAPublicKey publicKey) {}
+
+    private boolean isConfiguredLoginProvider(IdentityPool pool, String providerKey) {
+        if (pool.getSupportedLoginProviders().containsKey(providerKey)) {
+            return true;
+        }
+        for (CognitoIdentityProvider provider : pool.getCognitoIdentityProviders()) {
+            if (providerKey.equals(provider.getProviderName())) {
+                return true;
+            }
+        }
+        for (String oidcArn : pool.getOpenIdConnectProviderArns()) {
+            if (!AwsArnUtils.isArn(oidcArn)) {
+                continue;
+            }
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(oidcArn);
+            if (parsed.resource().startsWith("oidc-provider/")) {
+                String providerUrl = parsed.resource().substring("oidc-provider/".length());
+                if (providerKey.equals(providerUrl)) {
+                    return true;
+                }
+            }
+        }
+        return pool.getSamlProviderArns().contains(providerKey);
+    }
+
+    private String loginStorageKey(String providerName, String loginValue, String developerProviderName) {
+        if (providerName.equals(developerProviderName)) {
+            return providerName + ":" + loginValue;
+        }
+        String subject = extractJwtSubject(loginValue);
+        return providerName + ":" + (subject != null ? subject : loginValue);
+    }
+
+    private String extractJwtSubject(String token) {
+        String[] parts = token.split("\\.", -1);
+        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty()) {
+            return null;
+        }
+        try {
+            JsonNode payload = objectMapper.readTree(Base64Url.decode(parts[1]));
+            if (payload != null && payload.isObject()) {
+                String sub = JsonNodes.asText(payload.path("sub"), null);
+                if (sub != null && !sub.isBlank()) {
+                    return sub;
+                }
+            }
+        } catch (IllegalArgumentException | JacksonException ignored) {
+            // Non-JWT provider tokens (such as opaque or SAML values) fall back to the raw token.
+        }
+        return null;
+    }
+
+    private boolean ensureSigningKeys(IdentityPool pool) {
+        if (pool.getSigningKeyId() != null && !pool.getSigningKeyId().isBlank()
+                && pool.getSigningPublicKey() != null && !pool.getSigningPublicKey().isBlank()
+                && pool.getSigningPrivateKey() != null && !pool.getSigningPrivateKey().isBlank()) {
+            return false;
+        }
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            KeyPair keyPair = generator.generateKeyPair();
+            pool.setSigningKeyId(pool.getIdentityPoolId() + ":1");
+            pool.setSigningPublicKey(Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()));
+            pool.setSigningPrivateKey(Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
+            return true;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to generate Cognito Identity RSA signing keypair", e);
+        }
+    }
+
+    private String buildOpenIdToken(IdentityPool pool, String identityId, String developerProviderName,
+                                    String developerUserIdentifier, Map<String, String> principalTags,
+                                    long durationSeconds, String region) {
+        long iat = Instant.now().getEpochSecond();
+        long exp = iat + durationSeconds;
+
+        ObjectNode header = objectMapper.createObjectNode();
+        header.put("alg", "RS512");
+        header.put("typ", "JWT");
+        header.put("kid", pool.getSigningKeyId());
+
+        ObjectNode payload = objectMapper.createObjectNode();
+        payload.put("sub", identityId);
+        payload.put("aud", pool.getIdentityPoolId());
+        ArrayNode amr = payload.putArray("amr");
+        amr.add("authenticated");
+        amr.add(developerProviderName);
+        amr.add(developerProviderName + ":" + pool.getIdentityPoolId() + ":" + developerUserIdentifier);
+        payload.put("iss", issuerForRegion(region));
+        payload.put("exp", exp);
+        payload.put("iat", iat);
+        if (principalTags != null && !principalTags.isEmpty()) {
+            ObjectNode awsTags = payload.putObject(AWS_TAGS_CLAIM);
+            ObjectNode principalTagsNode = awsTags.putObject("principal_tags");
+            for (Map.Entry<String, String> entry : principalTags.entrySet()) {
+                principalTagsNode.putArray(entry.getKey()).add(entry.getValue());
+            }
+        }
+
+        try {
+            byte[] privateKeyBytes = Base64.getDecoder().decode(pool.getSigningPrivateKey());
+            PrivateKey privateKey = KeyFactory.getInstance("RSA")
+                    .generatePrivate(new PKCS8EncodedKeySpec(privateKeyBytes));
+            return CompactJws.sign(
+                    objectMapper.writeValueAsBytes(header),
+                    objectMapper.writeValueAsBytes(payload),
+                    privateKey,
+                    "SHA512withRSA");
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to sign Cognito Identity OpenID token", e);
+        }
+    }
+
     private void validatePoolConfiguration(IdentityPool spec) {
         String name = spec.getIdentityPoolName();
         if (name == null || name.isBlank() || name.length() > 128 || !IDENTITY_POOL_NAME.matcher(name).matches()) {
@@ -291,9 +631,9 @@ public class CognitoIdentityService implements StoredResourceArns {
         if (roleMappings == null || !roleMappings.isObject()) {
             return;
         }
-        roleMappings.fields().forEachRemaining(entry -> {
+        roleMappings.properties().iterator().forEachRemaining(entry -> {
             JsonNode mapping = entry.getValue();
-            String type = mapping.path("Type").asText(null);
+            String type = JsonNodes.asText(mapping.path("Type"), null);
             if (type == null || !ROLE_MAPPING_TYPES.contains(type)) {
                 throw new AwsException("InvalidParameterException",
                         "RoleMapping Type for '" + entry.getKey() + "' must be one of Token, Rules.", 400);

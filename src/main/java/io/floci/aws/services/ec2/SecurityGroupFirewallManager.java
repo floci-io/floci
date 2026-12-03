@@ -148,6 +148,26 @@ public class SecurityGroupFirewallManager {
     }
 
     /**
+     * Starts again the protected helper {@code helperId}, stopped by a Docker or host restart, with its default-deny
+     * table, before any workload of its namespace runs: a restarted container gets a new network namespace, without
+     * the table {@link #createNamespace} applied. {@link #register} then loads its policy, as at launch.
+     *
+     * @return the helper's addresses
+     */
+    public Namespace restartNamespace(String helperId) {
+        if (!enabled()) {
+            throw new IllegalStateException("Security-group enforcement is disabled");
+        }
+        dockerClient.startContainerCmd(helperId).exec();
+        Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(helperId).exec()
+                .getNetworkSettings().getNetworks();
+        String ip = firstAddress(networks, ContainerNetwork::getIpAddress)
+                .orElseThrow(() -> new IllegalStateException("Namespace helper has no Docker IP"));
+        apply(helperId, SecurityGroupNftCompiler.initialRuleset());
+        return new Namespace(helperId, ip, firstAddress(networks, ContainerNetwork::getGlobalIPv6Address).orElse(null));
+    }
+
+    /**
      * Starts a namespace helper that filters nothing, for containers that only need to share one network
      * namespace, as the containers of an {@code awsvpc} task do on Fargate. It needs neither security-group
      * enforcement nor rootful Docker: the helper holds the namespace, its published ports and

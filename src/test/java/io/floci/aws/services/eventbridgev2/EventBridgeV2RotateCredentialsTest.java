@@ -1,8 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,10 +14,10 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -147,25 +144,25 @@ class EventBridgeV2RotateCredentialsTest {
 
         rotate(source, "{\"BasicHttpPassword\":\"pass:with:colon é\"}");
         JsonNode supplied = MAPPER.readTree(valueOf(source, "AWSCURRENT"));
-        assertEquals("alice", supplied.get("username").textValue());
-        assertEquals("pass:with:colon é", supplied.get("password").textValue());
+        assertEquals("alice", supplied.get("username").stringValue());
+        assertEquals("pass:with:colon é", supplied.get("password").stringValue());
 
         rotate(source, null);
         JsonNode generated = MAPPER.readTree(valueOf(source, "AWSCURRENT"));
-        assertEquals("alice", generated.get("username").textValue());
-        assertEquals(44, generated.get("password").textValue().length());
-        assertNotEquals("pass:with:colon é", generated.get("password").textValue());
+        assertEquals("alice", generated.get("username").stringValue());
+        assertEquals(44, generated.get("password").stringValue().length());
+        assertNotEquals("pass:with:colon é", generated.get("password").stringValue());
         assertEquals("{\"username\":\"alice\",\"password\":\"pass:with:colon é\"}", valueOf(source, "AWSPREVIOUS"));
     }
 
     @Test
     void basicWithAGeneratedUsernameKeepsTheGeneratedOne() throws Exception {
         EventSourceV2 source = fixture.source("hook", "{\"BasicHttpAuthConfiguration\":{}}");
-        String username = MAPPER.readTree(valueOf(source, "AWSCURRENT")).get("username").textValue();
+        String username = MAPPER.readTree(valueOf(source, "AWSCURRENT")).get("username").stringValue();
 
         rotate(source, "{\"BasicHttpPassword\":\"new-password\"}");
 
-        assertEquals(username, MAPPER.readTree(valueOf(source, "AWSCURRENT")).get("username").textValue());
+        assertEquals(username, MAPPER.readTree(valueOf(source, "AWSCURRENT")).get("username").stringValue());
     }
 
     @Test

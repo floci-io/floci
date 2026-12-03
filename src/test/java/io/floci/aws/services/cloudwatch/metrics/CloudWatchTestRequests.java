@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.Response;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -16,7 +17,7 @@ import static io.restassured.RestAssured.given;
 
 final class CloudWatchTestRequests {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchTestRequests() {
     }
@@ -25,13 +26,12 @@ final class CloudWatchTestRequests {
         try {
             call(endpoint, scope, true, "DeleteAlarms", Map.of("AlarmNames", List.of(name)))
                     .then().statusCode(200);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static Response call(URI endpoint, String scope, boolean json, String operation, Map<String, ?> body)
-            throws JsonProcessingException {
+    static Response call(URI endpoint, String scope, boolean json, String operation, Map<String, ?> body) {
         if (json) {
             return given().port(endpoint.getPort()).header("Authorization", scope)
                     .contentType("application/x-amz-json-1.0")
@@ -59,7 +59,7 @@ final class CloudWatchTestRequests {
                 flatten(field.getValue(), prefix.isEmpty() ? field.getKey() : prefix + "." + field.getKey(), params);
             }
         } else {
-            params.putSingle(prefix, value.asText());
+            params.putSingle(prefix, value.asString());
         }
     }
 

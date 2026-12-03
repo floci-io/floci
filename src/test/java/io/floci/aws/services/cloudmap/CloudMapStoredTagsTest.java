@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudmap;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudmap.model.Namespace;
@@ -72,6 +72,6 @@ class CloudMapStoredTagsTest {
 
     private CloudMapService service(InMemoryStorageFactory storage) {
         return new CloudMapService(storage, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                new RegionResolver(REGION, ACCOUNT), new ObjectMapper(), null);
+                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), null);
     }
 }

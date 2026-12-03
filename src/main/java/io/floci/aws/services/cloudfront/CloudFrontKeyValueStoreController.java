@@ -1,12 +1,8 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.cloudfront.model.KeyValueStore;
 import jakarta.inject.Inject;
@@ -23,6 +19,11 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -37,7 +38,7 @@ import java.util.Map;
  * that was created through the CloudFront control plane. Requests name the store by its ARN in the path.
  */
 @Path("/key-value-stores")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class CloudFrontKeyValueStoreController {
 
@@ -125,11 +126,11 @@ public class CloudFrontKeyValueStoreController {
             }
             Map<String, String> puts = new LinkedHashMap<>();
             for (JsonNode put : request.path("Puts")) {
-                puts.put(put.get(KEY).textValue(), put.get(VALUE).textValue());
+                puts.put(put.get(KEY).stringValue(null), put.get(VALUE).stringValue(null));
             }
             List<String> deletes = new ArrayList<>();
             for (JsonNode delete : request.path("Deletes")) {
-                deletes.add(delete.get(KEY).textValue());
+                deletes.add(delete.get(KEY).stringValue(null));
             }
             return sizeResponse(service.updateKeys(kvsArn, ifMatch, puts, deletes));
         });
@@ -161,7 +162,7 @@ public class CloudFrontKeyValueStoreController {
         return handle(() -> {
             ObjectNode request = operationRequest(requestBody, kvsArn, key, ifMatch);
             CloudFrontKeyValueStoreRequestShapes.check("PutKey", request);
-            return sizeResponse(service.putKey(kvsArn, ifMatch, key, request.get(VALUE).textValue()));
+            return sizeResponse(service.putKey(kvsArn, ifMatch, key, request.get(VALUE).stringValue(null)));
         });
     }
 
@@ -193,7 +194,7 @@ public class CloudFrontKeyValueStoreController {
                 throw new AwsException("ValidationException", "The request body must be a JSON object.", 400);
             }
             return (ObjectNode) body;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException", "Malformed JSON request body.", 400);
         }
     }

@@ -1,12 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -21,6 +17,11 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -49,7 +50,7 @@ class NativeDynamoDbJsonHandlerTest {
     @BeforeEach
     void setUp() {
         service = new DynamoDbService(new InMemoryStorage<>());
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
     }
 
@@ -115,8 +116,8 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode key = item("userId", "u-fallback");
 
         ObjectNode exprValues = mapper.createObjectNode();
-        exprValues.put(":changeVal", attributeValue("S", "val2"));
-        exprValues.put(":newVal", attributeValue("S", "newVal"));
+        exprValues.set(":changeVal", attributeValue("S", "val2"));
+        exprValues.set(":newVal", attributeValue("S", "newVal"));
 
         JsonNode request = createRequest("Users", key,
         "SET changeAttr = :changeVal,  newAttr = :newVal REMOVE delAttr",
@@ -135,11 +136,11 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertTrue(attr.has("changeAttr"), "Attributes should have changeAttr");
         assertTrue(attr.get("changeAttr").has("S"), "changeAttr should have S");
-        assertEquals("val2", attr.get("changeAttr").get("S").asText());
+        assertEquals("val2", attr.get("changeAttr").get("S").asString());
 
         assertTrue(attr.has("newAttr"), "Attributes should have newAttr");
         assertTrue(attr.get("newAttr").has("S"), "newAttr should have S");
-        assertEquals("newVal", attr.get("newAttr").get("S").asText());
+        assertEquals("newVal", attr.get("newAttr").get("S").asString());
 
         assertFalse(attr.has("delAttr"), "Attributes should not have delAttr");
 
@@ -178,7 +179,7 @@ class NativeDynamoDbJsonHandlerTest {
         JsonNode attr = responseData.get("Attributes");
 
         assertTrue(attr.has("counter"), "Attributes should have counter");
-        assertEquals("60000001", attr.get("counter").get("N").asText());
+        assertEquals("60000001", attr.get("counter").get("N").asString());
 
         assertFalse(attr.has("userId"), "UPDATED_NEW should not include key attributes");
     }
@@ -192,8 +193,8 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode key = item("userId", "u-fallback");
 
         ObjectNode exprValues = mapper.createObjectNode();
-        exprValues.put(":changeVal", attributeValue("S", "val2"));
-        exprValues.put(":newVal", attributeValue("S", "newVal"));
+        exprValues.set(":changeVal", attributeValue("S", "val2"));
+        exprValues.set(":newVal", attributeValue("S", "newVal"));
 
         JsonNode request = createRequest("Users", key,
         "SET changeAttr = :changeVal,  newAttr = :newVal REMOVE delAttr",
@@ -212,13 +213,13 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertTrue(attr.has("changeAttr"), "Attributes should have changeAttr");
         assertTrue(attr.get("changeAttr").has("S"), "changeAttr should have S");
-        assertEquals("val1", attr.get("changeAttr").get("S").asText());
+        assertEquals("val1", attr.get("changeAttr").get("S").asString());
 
         assertFalse(attr.has("newAttr"), "Attributes should not have newAttr");
 
         assertTrue(attr.has("delAttr"), "Attributes should have delAttr");
         assertTrue(attr.get("delAttr").has("S"), "delAttr should have S");
-        assertEquals("old", attr.get("delAttr").get("S").asText());
+        assertEquals("old", attr.get("delAttr").get("S").asString());
 
         assertFalse(attr.has("sameAttr"), "Attributes should not have sameAttr");
     }
@@ -232,8 +233,8 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode key = item("userId", "u-fallback");
 
         ObjectNode exprValues = mapper.createObjectNode();
-        exprValues.put(":changeVal", attributeValue("S", "val2"));
-        exprValues.put(":newVal", attributeValue("S", "newVal"));
+        exprValues.set(":changeVal", attributeValue("S", "val2"));
+        exprValues.set(":newVal", attributeValue("S", "newVal"));
 
         JsonNode request = createRequest("Users", key,
         "SET changeAttr = :changeVal,  newAttr = :newVal REMOVE delAttr",
@@ -252,17 +253,17 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertTrue(attr.has("changeAttr"), "Attributes should have changeAttr");
         assertTrue(attr.get("changeAttr").has("S"), "changeAttr should have S");
-        assertEquals("val1", attr.get("changeAttr").get("S").asText());
+        assertEquals("val1", attr.get("changeAttr").get("S").asString());
 
         assertFalse(attr.has("newAttr"), "Attributes should not have newAttr");
 
         assertTrue(attr.has("delAttr"), "Attributes should have delAttr");
         assertTrue(attr.get("delAttr").has("S"), "delAttr should have S");
-        assertEquals("old", attr.get("delAttr").get("S").asText());
+        assertEquals("old", attr.get("delAttr").get("S").asString());
 
         assertTrue(attr.has("sameAttr"), "Attributes should have sameAttr");
         assertTrue(attr.get("sameAttr").has("S"), "sameAttr should have S");
-        assertEquals("static", attr.get("sameAttr").get("S").asText());
+        assertEquals("static", attr.get("sameAttr").get("S").asString());
     }
 
     @Test
@@ -274,8 +275,8 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode key = item("userId", "u-fallback");
 
         ObjectNode exprValues = mapper.createObjectNode();
-        exprValues.put(":changeVal", attributeValue("S", "val2"));
-        exprValues.put(":newVal", attributeValue("S", "newVal"));
+        exprValues.set(":changeVal", attributeValue("S", "val2"));
+        exprValues.set(":newVal", attributeValue("S", "newVal"));
 
         JsonNode request = createRequest("Users", key,
         "SET changeAttr = :changeVal,  newAttr = :newVal REMOVE delAttr",
@@ -294,17 +295,17 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertTrue(attr.has("changeAttr"), "Attributes should have changeAttr");
         assertTrue(attr.get("changeAttr").has("S"), "changeAttr should have S");
-        assertEquals("val2", attr.get("changeAttr").get("S").asText());
+        assertEquals("val2", attr.get("changeAttr").get("S").asString());
 
         assertTrue(attr.has("newAttr"), "Attributes should have newAttr");
         assertTrue(attr.get("newAttr").has("S"), "newAttr should have S");
-        assertEquals("newVal", attr.get("newAttr").get("S").asText());
+        assertEquals("newVal", attr.get("newAttr").get("S").asString());
 
         assertFalse(attr.has("delAttr"), "Attributes should not have delAttr");
 
         assertTrue(attr.has("sameAttr"), "Attributes should have sameAttr");
         assertTrue(attr.get("sameAttr").has("S"), "sameAttr should have S");
-        assertEquals("static", attr.get("sameAttr").get("S").asText());
+        assertEquals("static", attr.get("sameAttr").get("S").asString());
     }
 
     @Test
@@ -316,8 +317,8 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode key = item("userId", "u-fallback");
 
         ObjectNode exprValues = mapper.createObjectNode();
-        exprValues.put(":changeVal", attributeValue("S", "val2"));
-        exprValues.put(":newVal", attributeValue("S", "newVal"));
+        exprValues.set(":changeVal", attributeValue("S", "val2"));
+        exprValues.set(":newVal", attributeValue("S", "newVal"));
 
         JsonNode request = createRequest("Users", key,
         "SET changeAttr = :changeVal,  newAttr = :newVal REMOVE delAttr",
@@ -365,12 +366,12 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(400, response.getStatus());
 
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
-        assertEquals("TransactionCanceledException", body.get("__type").asText());
+        assertEquals("TransactionCanceledException", body.get("__type").asString());
 
         ArrayNode reasons = (ArrayNode) body.get("CancellationReasons");
         assertEquals(2, reasons.size());
 
-        assertEquals("None", reasons.get(0).get("Code").asText());
+        assertEquals("None", reasons.get(0).get("Code").asString());
         assertNull(reasons.get(0).get("Message"), "non failed item must not have a Message field");
     }
 
@@ -437,7 +438,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(200, putResponse.getStatus());
         JsonNode putBody = mapper.convertValue(putResponse.getEntity(), JsonNode.class);
         assertTrue(putBody.has("RevisionId"), "PutResourcePolicy must return a RevisionId");
-        String revisionId = putBody.get("RevisionId").asText();
+        String revisionId = putBody.get("RevisionId").asString();
         assertFalse(revisionId.isBlank());
 
         ObjectNode getRequest = mapper.createObjectNode();
@@ -446,8 +447,8 @@ class NativeDynamoDbJsonHandlerTest {
         Response getResponse = handler.handle("GetResourcePolicy", getRequest, "eu-west-1");
         assertEquals(200, getResponse.getStatus());
         JsonNode getBody = mapper.convertValue(getResponse.getEntity(), JsonNode.class);
-        assertEquals(policy, getBody.get("Policy").asText());
-        assertEquals(revisionId, getBody.get("RevisionId").asText());
+        assertEquals(policy, getBody.get("Policy").asString());
+        assertEquals(revisionId, getBody.get("RevisionId").asString());
 
         ObjectNode deleteRequest = mapper.createObjectNode();
         deleteRequest.put("ResourceArn", tableArn);
@@ -455,7 +456,7 @@ class NativeDynamoDbJsonHandlerTest {
         Response deleteResponse = handler.handle("DeleteResourcePolicy", deleteRequest, "eu-west-1");
         assertEquals(200, deleteResponse.getStatus());
         JsonNode deleteBody = mapper.convertValue(deleteResponse.getEntity(), JsonNode.class);
-        assertEquals(revisionId, deleteBody.get("RevisionId").asText());
+        assertEquals(revisionId, deleteBody.get("RevisionId").asString());
 
         // Policy is gone: GetResourcePolicy must fail now
         AwsException ex = assertThrows(AwsException.class,
@@ -492,14 +493,14 @@ class NativeDynamoDbJsonHandlerTest {
         Response putResponse = handler.handle("PutResourcePolicy", putRequest, "eu-west-1");
         assertEquals(200, putResponse.getStatus());
         JsonNode putBody = mapper.convertValue(putResponse.getEntity(), JsonNode.class);
-        String revisionId = putBody.get("RevisionId").asText();
+        String revisionId = putBody.get("RevisionId").asString();
         assertFalse(revisionId.isBlank());
 
         ObjectNode getRequest = mapper.createObjectNode();
         getRequest.put("ResourceArn", tableArn);
         JsonNode getBody = mapper.convertValue(
                 handler.handle("GetResourcePolicy", getRequest, "eu-west-1").getEntity(), JsonNode.class);
-        assertEquals(revisionId, getBody.get("RevisionId").asText());
+        assertEquals(revisionId, getBody.get("RevisionId").asString());
     }
 
     @Test
@@ -688,7 +689,7 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertEquals(5, warmThroughput.get("ReadUnitsPerSecond").asLong());
         assertEquals(5, warmThroughput.get("WriteUnitsPerSecond").asLong());
-        assertEquals("ACTIVE", warmThroughput.get("Status").asText());
+        assertEquals("ACTIVE", warmThroughput.get("Status").asString());
     }
 
     @Test
@@ -703,7 +704,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertNotNull(warmThroughput);
         assertEquals(3, warmThroughput.get("ReadUnitsPerSecond").asLong());
         assertEquals(7, warmThroughput.get("WriteUnitsPerSecond").asLong());
-        assertEquals("ACTIVE", warmThroughput.get("Status").asText());
+        assertEquals("ACTIVE", warmThroughput.get("Status").asString());
     }
 
     @Test
@@ -722,7 +723,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertNotNull(warmThroughput);
         assertEquals(12000, warmThroughput.get("ReadUnitsPerSecond").asLong());
         assertEquals(4000, warmThroughput.get("WriteUnitsPerSecond").asLong());
-        assertEquals("ACTIVE", warmThroughput.get("Status").asText());
+        assertEquals("ACTIVE", warmThroughput.get("Status").asString());
     }
 
     @Test
@@ -829,7 +830,7 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertEquals(12000, warmThroughput.get("ReadUnitsPerSecond").asLong());
         assertEquals(4000, warmThroughput.get("WriteUnitsPerSecond").asLong());
-        assertEquals("ACTIVE", warmThroughput.get("Status").asText());
+        assertEquals("ACTIVE", warmThroughput.get("Status").asString());
     }
 
     @Test
@@ -866,7 +867,7 @@ class NativeDynamoDbJsonHandlerTest {
         JsonNode describedWarmThroughput = warmThroughputOf(describedGsi("gsi-warm-created", "gsi1"));
         assertEquals(2, describedWarmThroughput.get("ReadUnitsPerSecond").asLong());
         assertEquals(3, describedWarmThroughput.get("WriteUnitsPerSecond").asLong());
-        assertEquals("ACTIVE", describedWarmThroughput.get("Status").asText());
+        assertEquals("ACTIVE", describedWarmThroughput.get("Status").asString());
     }
 
     private static final String ON_DEMAND_REASON = "initial throughput for OnDemand. See: https://docs.aws.amazon.com/"
@@ -922,7 +923,7 @@ class NativeDynamoDbJsonHandlerTest {
     private static void assertWarm(JsonNode warm, long read, long write, String status) {
         assertEquals(read, warm.get("ReadUnitsPerSecond").asLong());
         assertEquals(write, warm.get("WriteUnitsPerSecond").asLong());
-        assertEquals(status, warm.get("Status").asText());
+        assertEquals(status, warm.get("Status").asString());
     }
 
     @Test
@@ -936,7 +937,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(2, indexWarm.size());
         assertEquals(13000, indexWarm.get("ReadUnitsPerSecond").asLong());
         assertFalse(indexWarm.has("WriteUnitsPerSecond"));
-        assertEquals("UPDATING", indexWarm.get("Status").asText());
+        assertEquals("UPDATING", indexWarm.get("Status").asString());
         assertWarm(warmThroughputOf(describedTable("warm-create-echo")), 15000, 5000, "ACTIVE");
         assertWarm(warmThroughputOf(describedGsi("warm-create-echo", "gsi1")), 13000, 4000, "ACTIVE");
     }
@@ -947,7 +948,7 @@ class NativeDynamoDbJsonHandlerTest {
 
         JsonNode warm = description.get("WarmThroughput");
         assertEquals(2, warm.size());
-        assertEquals("UPDATING", warm.get("Status").asText());
+        assertEquals("UPDATING", warm.get("Status").asString());
         assertWarm(warmThroughputOf(describedTable("warm-create-one")), 12000, 4000, "ACTIVE");
     }
 
@@ -1291,7 +1292,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(200, response.getStatus());
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
         for (JsonNode gsi : body.get("Table").get("GlobalSecondaryIndexes")) {
-            if (indexName.equals(gsi.get("IndexName").asText())) {
+            if (indexName.equals(gsi.get("IndexName").asString())) {
                 return gsi;
             }
         }
@@ -1869,7 +1870,7 @@ class NativeDynamoDbJsonHandlerTest {
     private List<String> sortedAttributeNames(JsonNode tableDescription) {
         List<String> names = new ArrayList<>();
         tableDescription.path("AttributeDefinitions")
-                .forEach(definition -> names.add(definition.path("AttributeName").asText()));
+                .forEach(definition -> names.add(definition.path("AttributeName").asString()));
         names.sort(Comparator.naturalOrder());
         return names;
     }
@@ -2359,7 +2360,7 @@ class NativeDynamoDbJsonHandlerTest {
             JsonNode items = entity.get("Items");
             for (JsonNode item : items) {
                 totalDeleted++;
-                String key = item.get("userId").get("S").asText();
+                String key = item.get("userId").get("S").asString();
                 service.deleteItem("Users", item("userId", key), region);
             }
         }
@@ -2402,7 +2403,7 @@ class NativeDynamoDbJsonHandlerTest {
                 JsonNode items = entity.get("Items");
                 assertTrue(items.size() <= 2, "Page size must not exceed limit");
                 for (JsonNode item : items) {
-                    String key = item.get("userId").get("S").asText();
+                    String key = item.get("userId").get("S").asString();
                     assertTrue(collectedKeys.add(key), "Item must not be returned multiple times: " + key);
                 }
                 exclusiveStartKey = entity.get("LastEvaluatedKey");
@@ -2475,7 +2476,7 @@ class NativeDynamoDbJsonHandlerTest {
             JsonNode entity = mapper.readTree(response.getEntity().toString());
             JsonNode items = entity.get("Items");
             for (JsonNode item : items) {
-                String userId = item.get("userId").get("S").asText();
+                String userId = item.get("userId").get("S").asString();
                 userSegments.get(userId).add(segment);
             }
         }
@@ -2514,7 +2515,7 @@ class NativeDynamoDbJsonHandlerTest {
         Response response = handler.handle("UpdateItem", request, "eu-west-1");
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
         JsonNode attributes = body.get("Attributes");
-        assertEquals("new", attributes.get("parent").get("M").get("child").get("S").asText());
+        assertEquals("new", attributes.get("parent").get("M").get("child").get("S").asString());
         assertFalse(attributes.get("parent").get("M").has("keep"));
     }
 
@@ -3093,8 +3094,8 @@ class NativeDynamoDbJsonHandlerTest {
         JsonNode body = mapper.convertValue(handler.handle("UpdateItem", request, "eu-west-1").getEntity(),
                 JsonNode.class);
         JsonNode attributes = body.get("Attributes");
-        assertEquals("x", attributes.get("parent.child").get("S").asText());
-        assertEquals("x", attributes.get("parent").get("M").get("child").get("S").asText());
+        assertEquals("x", attributes.get("parent.child").get("S").asString());
+        assertEquals("x", attributes.get("parent").get("M").get("child").get("S").asString());
     }
 
     @Test
@@ -4229,8 +4230,8 @@ class NativeDynamoDbJsonHandlerTest {
         values.set(":v", mapper.createObjectNode().set("M", parent));
 
         JsonNode attributes = updateAttributes("SET parent = :v", values, "UPDATED_NEW");
-        assertEquals("k", attributes.get("parent").get("M").get("keep").get("S").asText());
-        assertEquals("new", attributes.get("parent").get("M").get("child").get("S").asText());
+        assertEquals("k", attributes.get("parent").get("M").get("keep").get("S").asString());
+        assertEquals("new", attributes.get("parent").get("M").get("child").get("S").asString());
     }
 
     @Test
@@ -4240,8 +4241,8 @@ class NativeDynamoDbJsonHandlerTest {
         values.set(":v", mapper.createObjectNode().set("M", mapper.createObjectNode().set("child", attributeValue("S", "new"))));
 
         JsonNode attributes = updateAttributes("SET parent = :v", values, "UPDATED_OLD");
-        assertEquals("k", attributes.get("parent").get("M").get("keep").get("S").asText());
-        assertEquals("old", attributes.get("parent").get("M").get("child").get("S").asText());
+        assertEquals("k", attributes.get("parent").get("M").get("keep").get("S").asString());
+        assertEquals("old", attributes.get("parent").get("M").get("child").get("S").asString());
     }
 
     @Test
@@ -4249,7 +4250,7 @@ class NativeDynamoDbJsonHandlerTest {
         seedUpdateReturnValuesItem();
 
         JsonNode attributes = updateAttributes("SET parent.child = :v", singleValueOf("old"), "UPDATED_NEW");
-        assertEquals("old", attributes.get("parent").get("M").get("child").get("S").asText());
+        assertEquals("old", attributes.get("parent").get("M").get("child").get("S").asString());
         assertFalse(attributes.get("parent").get("M").has("keep"));
     }
 
@@ -4263,8 +4264,8 @@ class NativeDynamoDbJsonHandlerTest {
         JsonNode attributes = updateAttributes("SET l[2] = :v, l[0] = :w", values, "UPDATED_NEW");
         JsonNode packed = attributes.get("l").get("L");
         assertEquals(2, packed.size());
-        assertEquals("L0", packed.get(0).get("S").asText());
-        assertEquals("L2", packed.get(1).get("S").asText());
+        assertEquals("L0", packed.get(0).get("S").asString());
+        assertEquals("L2", packed.get(1).get("S").asString());
     }
 
     @Test
@@ -4273,7 +4274,7 @@ class NativeDynamoDbJsonHandlerTest {
 
         JsonNode attributes = updateAttributes("REMOVE l[1]", null, "UPDATED_NEW");
         assertEquals(1, attributes.get("l").get("L").size());
-        assertEquals("l2", attributes.get("l").get("L").get(0).get("S").asText());
+        assertEquals("l2", attributes.get("l").get("L").get(0).get("S").asString());
     }
 
     @Test
@@ -4318,7 +4319,7 @@ class NativeDynamoDbJsonHandlerTest {
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
         JsonNode returned = body.get("Responses").get(0).get("Item");
         assertEquals(1, returned.size());
-        assertEquals("stay", returned.get("keep").get("S").asText());
+        assertEquals("stay", returned.get("keep").get("S").asString());
     }
 
     @Test
@@ -4402,7 +4403,7 @@ class NativeDynamoDbJsonHandlerTest {
         Response response = handler.handle("ExecuteTransaction", request, "eu-west-1");
         assertEquals(400, response.getStatus());
         JsonNode reason = mapper.convertValue(response.getEntity(), JsonNode.class).get("CancellationReasons").get(0);
-        assertEquals("ConditionalCheckFailed", reason.get("Code").asText());
+        assertEquals("ConditionalCheckFailed", reason.get("Code").asString());
     }
 
     @Test
@@ -4419,7 +4420,7 @@ class NativeDynamoDbJsonHandlerTest {
         Response response = handler.handle("ExecuteTransaction", request, "eu-west-1");
         JsonNode reasons = mapper.convertValue(response.getEntity(), JsonNode.class).get("CancellationReasons");
         assertEquals(1, reasons.size());
-        assertEquals("ConditionalCheckFailed", reasons.get(0).get("Code").asText());
+        assertEquals("ConditionalCheckFailed", reasons.get(0).get("Code").asString());
     }
 
     @Test
@@ -4439,9 +4440,9 @@ class NativeDynamoDbJsonHandlerTest {
 
         Response response = handler.handle("ExecuteTransaction", request, "eu-west-1");
         JsonNode reasons = mapper.convertValue(response.getEntity(), JsonNode.class).get("CancellationReasons");
-        assertEquals("ConditionalCheckFailed", reasons.get(0).get("Code").asText());
-        assertEquals("ValidationError", reasons.get(1).get("Code").asText());
-        assertEquals("Nesting Levels have exceeded supported limits", reasons.get(1).get("Message").asText());
+        assertEquals("ConditionalCheckFailed", reasons.get(0).get("Code").asString());
+        assertEquals("ValidationError", reasons.get(1).get("Code").asString());
+        assertEquals("Nesting Levels have exceeded supported limits", reasons.get(1).get("Message").asString());
     }
 
     @Test
@@ -4460,9 +4461,9 @@ class NativeDynamoDbJsonHandlerTest {
                 transactWriteOf(deepeningUpdate("u2"), failing, deepeningUpdate("u3")), "eu-west-1");
         assertEquals(400, response.getStatus());
         JsonNode reasons = mapper.convertValue(response.getEntity(), JsonNode.class).get("CancellationReasons");
-        assertEquals("ValidationError", reasons.get(0).get("Code").asText());
-        assertEquals("ConditionalCheckFailed", reasons.get(1).get("Code").asText());
-        assertEquals("ValidationError", reasons.get(2).get("Code").asText());
+        assertEquals("ValidationError", reasons.get(0).get("Code").asString());
+        assertEquals("ConditionalCheckFailed", reasons.get(1).get("Code").asString());
+        assertEquals("ValidationError", reasons.get(2).get("Code").asString());
     }
 
     private ObjectNode deepeningUpdate(String userId) {
@@ -4489,11 +4490,11 @@ class NativeDynamoDbJsonHandlerTest {
         Response response = handler.handle("ExecuteTransaction", request, "eu-west-1");
         assertEquals(400, response.getStatus());
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
-        assertEquals("TransactionCanceledException", body.get("__type").asText());
+        assertEquals("TransactionCanceledException", body.get("__type").asString());
         JsonNode reasons = body.get("CancellationReasons");
-        assertEquals("None", reasons.get(0).get("Code").asText());
-        assertEquals("ValidationError", reasons.get(1).get("Code").asText());
-        assertEquals("Nesting Levels have exceeded supported limits", reasons.get(1).get("Message").asText());
+        assertEquals("None", reasons.get(0).get("Code").asString());
+        assertEquals("ValidationError", reasons.get(1).get("Code").asString());
+        assertEquals("Nesting Levels have exceeded supported limits", reasons.get(1).get("Message").asString());
         assertNull(service.getItem("Users", item("userId", "u2"), "eu-west-1"));
     }
 
@@ -4519,12 +4520,12 @@ class NativeDynamoDbJsonHandlerTest {
     private String onlyValidationErrorMessage(Response response) {
         assertEquals(400, response.getStatus());
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
-        assertEquals("TransactionCanceledException", body.get("__type").asText());
+        assertEquals("TransactionCanceledException", body.get("__type").asString());
         assertEquals("Transaction cancelled, please refer cancellation reasons for specific reasons [ValidationError]",
-                body.get("message").asText());
+                body.get("message").asString());
         JsonNode reason = body.get("CancellationReasons").get(0);
-        assertEquals("ValidationError", reason.get("Code").asText());
-        return reason.get("Message").asText();
+        assertEquals("ValidationError", reason.get("Code").asString());
+        return reason.get("Message").asString();
     }
 
     @Test
@@ -4595,9 +4596,9 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(400, response.getStatus());
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
         assertEquals("Transaction cancelled, please refer cancellation reasons for specific reasons "
-                + "[None, None, None, ValidationError, None]", body.get("message").asText());
+                + "[None, None, None, ValidationError, None]", body.get("message").asString());
         assertEquals("One or more parameter values were invalid: Type mismatch for key userId expected: S actual: N",
-                body.get("CancellationReasons").get(3).get("Message").asText());
+                body.get("CancellationReasons").get(3).get("Message").asString());
         assertNull(service.getItem("Users", item("userId", "u1"), "eu-west-1"));
     }
 
@@ -4644,8 +4645,8 @@ class NativeDynamoDbJsonHandlerTest {
         Response response = handler.handle("ExecuteTransaction", request, "eu-west-1");
         assertEquals(400, response.getStatus());
         JsonNode reason = mapper.convertValue(response.getEntity(), JsonNode.class).get("CancellationReasons").get(0);
-        assertEquals("ResourceNotFound", reason.get("Code").asText());
-        assertEquals("Requested resource not found", reason.get("Message").asText());
+        assertEquals("ResourceNotFound", reason.get("Code").asString());
+        assertEquals("Requested resource not found", reason.get("Message").asString());
     }
 
     @Test
@@ -4751,7 +4752,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(400, response.getStatus());
         JsonNode body = mapper.convertValue(response.getEntity(), JsonNode.class);
         assertEquals("Transaction cancelled, please refer cancellation reasons for specific reasons "
-                + "[ValidationError, None]", body.get("message").asText());
+                + "[ValidationError, None]", body.get("message").asString());
     }
 
     @Test
@@ -4854,7 +4855,7 @@ class NativeDynamoDbJsonHandlerTest {
 
         assertEquals("One or more parameter values were invalid: Type mismatch for Index Key title "
                 + "Expected: S Actual: N IndexName: TitleIndex", onlyValidationErrorMessage(response));
-        assertEquals("Old", service.getItem("Movies", item("id", "m1"), "eu-west-1").get("title").get("S").asText());
+        assertEquals("Old", service.getItem("Movies", item("id", "m1"), "eu-west-1").get("title").get("S").asString());
     }
 
     @ParameterizedTest

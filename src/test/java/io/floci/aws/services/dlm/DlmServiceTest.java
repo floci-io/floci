@@ -1,12 +1,13 @@
 package io.floci.aws.services.dlm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dlm.model.LifecyclePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,7 @@ class DlmServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/dlm";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<LifecyclePolicy> policies;
     private DlmService service;
 
@@ -37,7 +38,7 @@ class DlmServiceTest {
         LifecyclePolicy created = service.createLifecyclePolicy(customPolicy("daily", "ENABLED"), REGION);
 
         assertTrue(created.getPolicyId().matches("policy-[a-f0-9]+"));
-        assertEquals("VOLUME", created.getPolicyDetails().path("ResourceTypes").get(0).asText());
+        assertEquals("VOLUME", created.getPolicyDetails().path("ResourceTypes").get(0).asString());
         assertEquals(24, created.getPolicyDetails().path("Schedules").get(0)
                 .path("CreateRule").path("Interval").asInt());
         assertEquals("arn:aws:dlm:us-east-1:000000000000:policy/" + created.getPolicyId(),

@@ -1,11 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -33,6 +29,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -86,7 +87,7 @@ class DynamoDbServiceTest {
     @BeforeEach
     void setUp() {
         service = new DynamoDbService(new InMemoryStorage<>());
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
     }
 
     private TableDefinition createUsersTable(String region) {
@@ -256,7 +257,7 @@ class DynamoDbServiceTest {
         service.transactWriteItems(List.of(put, update), region);
 
         assertNotNull(service.getItem("Users", mapper.readTree("{\"userId\":{\"S\":\"new\"}}"), region));
-        assertEquals("updated", service.getItem("Users", mapper.readTree("{\"userId\":{\"S\":\"existing\"}}"), region).path("name").path("S").asText());
+        assertEquals("updated", service.getItem("Users", mapper.readTree("{\"userId\":{\"S\":\"existing\"}}"), region).path("name").path("S").asString());
     }
 
     @Test
@@ -271,7 +272,7 @@ class DynamoDbServiceTest {
 
         assertThrows(AwsException.class, () -> service.transactWriteItems(List.of(invalidUpdate), region));
 
-        assertEquals("before", service.getItem("Users", mapper.readTree("{\"userId\":{\"S\":\"existing\"}}"), region).path("name").path("S").asText());
+        assertEquals("before", service.getItem("Users", mapper.readTree("{\"userId\":{\"S\":\"existing\"}}"), region).path("name").path("S").asString());
     }
 
     @Test
@@ -588,7 +589,7 @@ class DynamoDbServiceTest {
         ObjectNode key = item("userId", "user-1");
         JsonNode retrieved = service.getItem("Users", key, region);
         assertNotNull(retrieved);
-        assertEquals("Alice", retrieved.get("name").get("S").asText());
+        assertEquals("Alice", retrieved.get("name").get("S").asString());
     }
 
     @Test
@@ -601,7 +602,7 @@ class DynamoDbServiceTest {
 
         JsonNode retrieved = service.getItem(usersArn, item("userId", "user-1"), "us-east-1");
         assertNotNull(retrieved);
-        assertEquals("Alice", retrieved.get("name").get("S").asText());
+        assertEquals("Alice", retrieved.get("name").get("S").asString());
     }
 
     @Test
@@ -616,7 +617,7 @@ class DynamoDbServiceTest {
         DynamoDbService.BatchGetResult result = service.batchGetItem(Map.of(usersArn, request), "us-east-1");
 
         assertTrue(result.responses().containsKey(usersArn));
-        assertEquals("Alice", result.responses().get(usersArn).getFirst().get("name").get("S").asText());
+        assertEquals("Alice", result.responses().get(usersArn).getFirst().get("name").get("S").asString());
     }
 
     @Test
@@ -643,7 +644,7 @@ class DynamoDbServiceTest {
         transactItem.set("Update", update);
 
         assertDoesNotThrow(() -> service.transactWriteItems(List.of(transactItem), "us-east-1", null, null));
-        assertEquals("Alice", service.getItem("Users", item("userId", "user-1"), "us-east-1").get("email").get("S").asText());
+        assertEquals("Alice", service.getItem("Users", item("userId", "user-1"), "us-east-1").get("email").get("S").asString());
     }
 
     @Test
@@ -673,7 +674,7 @@ class DynamoDbServiceTest {
         service.putItem("Users", item("userId", "user-1", "name", "Bob"), region);
 
         JsonNode retrieved = service.getItem("Users", item("userId", "user-1"), region);
-        assertEquals("Bob", retrieved.get("name").get("S").asText());
+        assertEquals("Bob", retrieved.get("name").get("S").asString());
     }
 
     @Test
@@ -696,7 +697,7 @@ class DynamoDbServiceTest {
 
         JsonNode result = service.getItem("Orders", item("customerId", "c1", "orderId", "o1"), region);
         assertNotNull(result);
-        assertEquals("100", result.get("total").get("S").asText());
+        assertEquals("100", result.get("total").get("S").asString());
     }
 
     @Test
@@ -754,7 +755,7 @@ class DynamoDbServiceTest {
         DynamoDbService.QueryResult results = service.query("Orders", null, exprValues,
                 "customerId = :pk AND :lo <= orderId", null, null, region);
         assertEquals(1, results.items().size());
-        assertEquals("o3", results.items().getFirst().get("orderId").get("S").asText());
+        assertEquals("o3", results.items().getFirst().get("orderId").get("S").asString());
     }
 
     @Test
@@ -795,7 +796,7 @@ class DynamoDbServiceTest {
                 "customerId = :pk AND orderId BETWEEN :from AND :to", null, null, region);
 
         assertEquals(1, results.items().size());
-        assertEquals("2024-01-15", results.items().getFirst().get("orderId").get("S").asText());
+        assertEquals("2024-01-15", results.items().getFirst().get("orderId").get("S").asString());
     }
 
     @Test
@@ -812,7 +813,7 @@ class DynamoDbServiceTest {
                 "customerId = :pk", null, null, false, null, null, null, "us-east-1");
 
         assertEquals(List.of("o3", "o2", "o1"), results.items().stream()
-                .map(result -> result.get("orderId").get("S").asText())
+                .map(result -> result.get("orderId").get("S").asString())
                 .toList());
     }
 
@@ -850,7 +851,7 @@ class DynamoDbServiceTest {
         assertEquals(
                 List.of("2026-07-14T00:00:01Z", "2026-07-14T00:00:02Z", "2026-07-14T00:00:03Z"),
                 ascending.items().stream()
-                        .map(result -> result.get("createdAt").get("S").asText())
+                        .map(result -> result.get("createdAt").get("S").asString())
                         .toList());
 
         DynamoDbService.QueryResult descending = service.query("Requests", null, exprValues,
@@ -858,7 +859,7 @@ class DynamoDbServiceTest {
         assertEquals(
                 List.of("2026-07-14T00:00:03Z", "2026-07-14T00:00:02Z", "2026-07-14T00:00:01Z"),
                 descending.items().stream()
-                        .map(result -> result.get("createdAt").get("S").asText())
+                        .map(result -> result.get("createdAt").get("S").asString())
                         .toList());
     }
 
@@ -878,7 +879,7 @@ class DynamoDbServiceTest {
                 "memberName = :pk", null, null, true, "memberIndex", null, null, region);
 
         assertEquals(List.of("complete"), results.items().stream()
-                .map(result -> result.get("requestId").get("S").asText())
+                .map(result -> result.get("requestId").get("S").asString())
                 .toList());
     }
 
@@ -934,7 +935,7 @@ class DynamoDbServiceTest {
         String keyCondition = indexName == null ? "PK = :v" : "G = :v";
         return service.query("Paging", null, exprValues, keyCondition, null, null, forward, indexName,
                         exclusiveStartKey, null, "us-east-1").items().stream()
-                .map(result -> result.get("SK").get("S").asText())
+                .map(result -> result.get("SK").get("S").asString())
                 .toList();
     }
 
@@ -1006,7 +1007,7 @@ class DynamoDbServiceTest {
                 null, null, null, "tenantRegionIndex", null, null, region);
 
         assertEquals(List.of("1"), results.items().stream()
-                .map(item -> item.get("id").get("S").asText())
+                .map(item -> item.get("id").get("S").asString())
                 .toList());
     }
 
@@ -1023,7 +1024,7 @@ class DynamoDbServiceTest {
                 null, null, null, "tenantRegionIndex", null, null, region);
 
         assertEquals(List.of("1"), results.items().stream()
-                .map(item -> item.get("id").get("S").asText())
+                .map(item -> item.get("id").get("S").asString())
                 .toList());
     }
 
@@ -1063,7 +1064,7 @@ class DynamoDbServiceTest {
         assertEquals(2, results.items().size());
         assertEquals(3, results.scannedCount());
         assertEquals(List.of("o1", "o2"), results.items().stream()
-                .map(result -> result.get("orderId").get("S").asText())
+                .map(result -> result.get("orderId").get("S").asString())
                 .toList());
     }
 
@@ -1091,17 +1092,17 @@ class DynamoDbServiceTest {
                 "customerId = :pk", "total >= :min", 2, null, null, null, null, "us-east-1");
 
         assertEquals(1, firstPage.items().size());
-        assertEquals("o1", firstPage.items().get(0).get("orderId").get("S").asText());
+        assertEquals("o1", firstPage.items().get(0).get("orderId").get("S").asString());
         assertEquals(2, firstPage.scannedCount());
         assertNotNull(firstPage.lastEvaluatedKey());
-        assertEquals("o2", firstPage.lastEvaluatedKey().get("orderId").get("S").asText());
+        assertEquals("o2", firstPage.lastEvaluatedKey().get("orderId").get("S").asString());
 
         DynamoDbService.QueryResult secondPage = service.query("Orders", null, exprValues,
                 "customerId = :pk", "total >= :min", 2, null, null,
                 firstPage.lastEvaluatedKey(), null, "us-east-1");
 
         assertEquals(1, secondPage.items().size());
-        assertEquals("o3", secondPage.items().get(0).get("orderId").get("S").asText());
+        assertEquals("o3", secondPage.items().get(0).get("orderId").get("S").asString());
         assertEquals(1, secondPage.scannedCount());
         assertNull(secondPage.lastEvaluatedKey());
     }
@@ -1138,7 +1139,7 @@ class DynamoDbServiceTest {
 
         DynamoDbService.ScanResult result = service.scan("Users", null, null, null, scanFilter, null, null, region);
         assertEquals(1, result.items().size());
-        assertEquals("Alice", result.items().get(0).get("name").get("S").asText());
+        assertEquals("Alice", result.items().get(0).get("name").get("S").asString());
     }
 
     @Test
@@ -1258,7 +1259,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Orders", key, region);
         assertNotNull(stored, "item should have been created");
         assertTrue(stored.has("price"), "price attribute must be present on a newly created item");
-        assertEquals("100", stored.get("price").get("N").asText());
+        assertEquals("100", stored.get("price").get("N").asString());
     }
 
     @Test
@@ -1289,7 +1290,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Orders", key, region);
         assertNotNull(stored);
         // Existing value must NOT be overwritten
-        assertEquals("200", stored.get("price").get("N").asText(),
+        assertEquals("200", stored.get("price").get("N").asString(),
                 "if_not_exists should preserve the existing value");
     }
 
@@ -1315,7 +1316,7 @@ class DynamoDbServiceTest {
         assertNotNull(stored);
         assertTrue(stored.has("price"),
                 "price should be set when it was absent from an existing item");
-        assertEquals("99", stored.get("price").get("N").asText());
+        assertEquals("99", stored.get("price").get("N").asString());
     }
 
     @Test
@@ -1341,9 +1342,9 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored, "item should have been created");
         assertTrue(stored.has("name"), "name attribute must be present");
-        assertEquals("DefaultName", stored.get("name").get("S").asText());
+        assertEquals("DefaultName", stored.get("name").get("S").asString());
         assertTrue(stored.has("score"), "score attribute must be present");
-        assertEquals("0", stored.get("score").get("N").asText());
+        assertEquals("0", stored.get("score").get("N").asString());
     }
 
     @Test
@@ -1377,7 +1378,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
         assertTrue(stored.has("target"), "target attribute must be present");
-        assertEquals("copied-value", stored.get("target").get("S").asText(),
+        assertEquals("copied-value", stored.get("target").get("S").asString(),
                 "target should receive source's value when source exists");
     }
 
@@ -1403,7 +1404,7 @@ class DynamoDbServiceTest {
         }
         service.updateItem("Users", userIdKey("u-dot"), null, expression, names, values, null, region);
 
-        return service.getItem("Users", userIdKey("u-dot"), region).get("copy").get("S").asText();
+        return service.getItem("Users", userIdKey("u-dot"), region).get("copy").get("S").asString();
     }
 
     @Test
@@ -1451,7 +1452,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
         assertTrue(stored.has("target"), "target attribute must be present");
-        assertEquals("fallback", stored.get("target").get("S").asText(),
+        assertEquals("fallback", stored.get("target").get("S").asString(),
                 "target should receive the fallback value when source is absent");
     }
 
@@ -1483,7 +1484,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
-        assertEquals("101", stored.get("counter").get("N").asText(),
+        assertEquals("101", stored.get("counter").get("N").asString(),
                 "counter should be incremented from 100 to 101");
     }
 
@@ -1514,7 +1515,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
-        assertEquals("47", stored.get("counter").get("N").asText(),
+        assertEquals("47", stored.get("counter").get("N").asString(),
                 "counter should be decremented from 50 to 47");
     }
 
@@ -1541,7 +1542,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
-        assertEquals("60000001", stored.get("counter").get("N").asText(),
+        assertEquals("60000001", stored.get("counter").get("N").asString(),
                 "counter should be if_not_exists default (60000000) + 1 = 60000001");
     }
 
@@ -1575,7 +1576,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
-        assertEquals("60000006", stored.get("counter").get("N").asText(),
+        assertEquals("60000006", stored.get("counter").get("N").asString(),
                 "counter should be existing (60000005) + 1 = 60000006");
     }
 
@@ -1605,7 +1606,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
-        assertEquals("3", stored.get("counter").get("N").asText(),
+        assertEquals("3", stored.get("counter").get("N").asString(),
                 "counter should be 3 after three increments starting from 0");
     }
 
@@ -1787,7 +1788,7 @@ class DynamoDbServiceTest {
     private Set<String> numberSetMembers(JsonNode stored, String attribute) {
         Set<String> members = new HashSet<>();
         for (JsonNode member : stored.path(attribute).path("NS")) {
-            members.add(member.asText());
+            members.add(member.asString());
         }
         return members;
     }
@@ -1953,7 +1954,7 @@ class DynamoDbServiceTest {
         assertNotNull(stored);
         assertTrue(stored.has("items"), "items attribute must be created");
         assertEquals(1, stored.get("items").get("L").size());
-        assertEquals("a", stored.get("items").get("L").get(0).get("S").asText());
+        assertEquals("a", stored.get("items").get("L").get(0).get("S").asString());
     }
 
     @Test
@@ -1980,8 +1981,8 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
         assertEquals(2, stored.get("items").get("L").size());
-        assertEquals("a", stored.get("items").get("L").get(0).get("S").asText());
-        assertEquals("b", stored.get("items").get("L").get(1).get("S").asText());
+        assertEquals("a", stored.get("items").get("L").get(0).get("S").asString());
+        assertEquals("b", stored.get("items").get("L").get(1).get("S").asString());
     }
 
     @Test
@@ -2108,7 +2109,7 @@ class DynamoDbServiceTest {
 
         // Verify values from the SS array
         Set<String> tagValues = new HashSet<>();
-        ssArray.forEach(node -> tagValues.add(node.asText()));
+        ssArray.forEach(node -> tagValues.add(node.asString()));
         assertEquals(2, tagValues.size());
         assertTrue(tagValues.containsAll(Arrays.asList("a", "b")));
     }
@@ -2167,7 +2168,7 @@ class DynamoDbServiceTest {
         assertTrue(newItem.get("isActive").get("BOOL").asBoolean(), "isActive should be true");
 
         // entries should be updated
-        assertEquals("updated entries", newItem.get("entries").get("S").asText());
+        assertEquals("updated entries", newItem.get("entries").get("S").asString());
 
         // tempField and created should be removed
         assertFalse(newItem.has("tempField"), "tempField should be removed");
@@ -2212,9 +2213,9 @@ class DynamoDbServiceTest {
         JsonNode updatedList = result.newItem().get("l").get("L");
 
         assertEquals(3, updatedList.size());
-        assertEquals("a", updatedList.get(0).get("S").asText());
-        assertEquals("b", updatedList.get(1).get("S").asText());
-        assertEquals("c", updatedList.get(2).get("S").asText());
+        assertEquals("a", updatedList.get(0).get("S").asString());
+        assertEquals("b", updatedList.get(1).get("S").asString());
+        assertEquals("c", updatedList.get(2).get("S").asString());
     }
     @Test
     void updateItemSetHugeListIndexAppendsWithoutAllocatingPadding() {
@@ -2249,7 +2250,7 @@ class DynamoDbServiceTest {
         JsonNode updatedList = result.newItem().get("l").get("L");
 
         assertEquals(3, updatedList.size());
-        assertEquals("c", updatedList.get(2).get("S").asText());
+        assertEquals("c", updatedList.get(2).get("S").asString());
     }
     @Test
     void updateItemSetMaximumValidListIndexAppends() {
@@ -2284,7 +2285,7 @@ class DynamoDbServiceTest {
         JsonNode updatedList = result.newItem().get("l").get("L");
 
         assertEquals(3, updatedList.size());
-        assertEquals("c", updatedList.get(2).get("S").asText());
+        assertEquals("c", updatedList.get(2).get("S").asString());
     }
     @Test
     void updateItemSetListIndexAboveMaximumThrowsValidationException() {
@@ -2347,7 +2348,7 @@ class DynamoDbServiceTest {
 
         JsonNode remaining = updated.get("nested").get("L");
         assertEquals(1, remaining.size());
-        assertEquals("b", remaining.get(0).get("L").get(0).get("S").asText());
+        assertEquals("b", remaining.get(0).get("L").get(0).get("S").asString());
         assertEquals(1, remaining.get(0).get("L").size());
     }
 
@@ -2368,7 +2369,7 @@ class DynamoDbServiceTest {
         JsonNode updated = service.updateItem("Users", key, null, updateExpression,
                 null, null, "ALL_NEW", region).newItem();
         List<String> remaining = new ArrayList<>();
-        updated.get("tags").get("L").forEach(element -> remaining.add(element.get("S").asText()));
+        updated.get("tags").get("L").forEach(element -> remaining.add(element.get("S").asString()));
         return remaining;
     }
 
@@ -2409,7 +2410,7 @@ class DynamoDbServiceTest {
                 "foo should be removed from ratings map");
         assertTrue(updated.get("ratings").get("M").has("bar"),
                 "bar should still exist in ratings map");
-        assertEquals("3", updated.get("ratings").get("M").get("bar").get("S").asText());
+        assertEquals("3", updated.get("ratings").get("M").get("bar").get("S").asString());
     }
 
     /**
@@ -2469,7 +2470,7 @@ class DynamoDbServiceTest {
                 "REMOVE nonexistent.child", null, null, "ALL_NEW", region);
 
         JsonNode updated = result.newItem();
-        assertEquals("Alice", updated.get("name").get("S").asText(),
+        assertEquals("Alice", updated.get("name").get("S").asString(),
                 "existing attributes should be unchanged");
     }
 
@@ -2562,7 +2563,7 @@ class DynamoDbServiceTest {
                 "ADD a.b.c :three", null, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("nested-add-literal"), region);
-        assertEquals("7", stored.path("a").path("M").path("b").path("M").path("c").path("N").asText());
+        assertEquals("7", stored.path("a").path("M").path("b").path("M").path("c").path("N").asString());
         assertFalse(stored.has("a.b.c"), "ADD must not create a phantom top-level attribute");
     }
 
@@ -2584,7 +2585,7 @@ class DynamoDbServiceTest {
                 "ADD a.b.c :five", null, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("nested-add-missing-leaf"), region);
-        assertEquals("5", stored.path("a").path("M").path("b").path("M").path("c").path("N").asText());
+        assertEquals("5", stored.path("a").path("M").path("b").path("M").path("c").path("N").asString());
         assertFalse(stored.has("a.b.c"), "ADD must write the missing leaf at its document path");
     }
 
@@ -2610,7 +2611,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", userIdKey("nested-add-set"), region);
         Set<String> tags = new HashSet<>();
-        stored.path("metadata").path("M").path("tags").path("SS").forEach(value -> tags.add(value.asText()));
+        stored.path("metadata").path("M").path("tags").path("SS").forEach(value -> tags.add(value.asString()));
         assertEquals(Set.of("alpha", "beta", "gamma"), tags);
         assertFalse(stored.has("#meta.#tags"), "ADD must not create a phantom top-level attribute");
     }
@@ -2638,7 +2639,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Users", userIdKey("nested-delete-set"), region);
         JsonNode remaining = stored.path("settings").path("M").path("labels").path("SS");
         assertEquals(1, remaining.size());
-        assertEquals("keep", remaining.get(0).asText());
+        assertEquals("keep", remaining.get(0).asString());
 
         values.set(":labels", stringSetAttributeValue("keep"));
         service.updateItem("Users", userIdKey("nested-delete-set"), null,
@@ -2677,9 +2678,9 @@ class DynamoDbServiceTest {
                 "ADD #counter :three DELETE #tags :drop", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("top-level-add-delete"), region);
-        assertEquals("5", stored.path("counter").path("N").asText());
+        assertEquals("5", stored.path("counter").path("N").asString());
         assertEquals(1, stored.path("tags").path("SS").size());
-        assertEquals("keep", stored.path("tags").path("SS").get(0).asText());
+        assertEquals("keep", stored.path("tags").path("SS").get(0).asString());
     }
 
     // --- UpdateExpression clause separator tests ---
@@ -2730,11 +2731,11 @@ class DynamoDbServiceTest {
 
         JsonNode item1 = service.getItem("Orders", key1, region);
         assertNotNull(item1);
-        assertEquals("owner-1", item1.get("owner").get("S").asText());
+        assertEquals("owner-1", item1.get("owner").get("S").asString());
 
         JsonNode item2 = service.getItem("Orders", key2, region);
         assertNotNull(item2);
-        assertEquals("owner-2", item2.get("owner").get("S").asText());
+        assertEquals("owner-2", item2.get("owner").get("S").asString());
     }
 
     private void createEventsTableWithNumericSortKey(String region) {
@@ -2770,7 +2771,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Events", mapper.readTree("""
                 {"deviceId":{"S":"d1"},"timestamp":{"N":"1700000000"}}
                 """), region);
-        assertEquals("after", stored.path("status").path("S").asText());
+        assertEquals("after", stored.path("status").path("S").asString());
     }
 
     @Test
@@ -2793,7 +2794,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Events", mapper.readTree("""
                 {"deviceId":{"S":"d1"},"timestamp":{"N":"1700000000"}}
                 """), region);
-        assertEquals("after", stored.path("status").path("S").asText());
+        assertEquals("after", stored.path("status").path("S").asString());
     }
 
     @Test
@@ -3291,9 +3292,9 @@ class DynamoDbServiceTest {
                 "SET #n = :newName\nADD #c :inc", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u1"), region);
-        assertEquals("new", stored.get("name").get("S").asText(),
+        assertEquals("new", stored.get("name").get("S").asString(),
                 "SET clause must apply across a newline boundary");
-        assertEquals("6", stored.get("counter").get("N").asText(),
+        assertEquals("6", stored.get("counter").get("N").asString(),
                 "ADD clause must apply across a newline boundary");
     }
 
@@ -3314,8 +3315,8 @@ class DynamoDbServiceTest {
                 "ADD #c :inc\nSET #n = :newName", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u2"), region);
-        assertEquals("new", stored.get("name").get("S").asText());
-        assertEquals("13", stored.get("counter").get("N").asText());
+        assertEquals("new", stored.get("name").get("S").asString());
+        assertEquals("13", stored.get("counter").get("N").asString());
     }
 
     @Test
@@ -3335,8 +3336,8 @@ class DynamoDbServiceTest {
                 "SET #n = :newName\tADD #c :inc", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u3"), region);
-        assertEquals("new", stored.get("name").get("S").asText());
-        assertEquals("1", stored.get("counter").get("N").asText());
+        assertEquals("new", stored.get("name").get("S").asString());
+        assertEquals("1", stored.get("counter").get("N").asString());
     }
 
     @Test
@@ -3356,8 +3357,8 @@ class DynamoDbServiceTest {
                 "SET #n = :newName\r\nADD #c :inc", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u4"), region);
-        assertEquals("new", stored.get("name").get("S").asText());
-        assertEquals("107", stored.get("counter").get("N").asText());
+        assertEquals("new", stored.get("name").get("S").asString());
+        assertEquals("107", stored.get("counter").get("N").asString());
     }
 
     @Test
@@ -3392,13 +3393,13 @@ class DynamoDbServiceTest {
                 names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u5"), region);
-        assertEquals("A", stored.get("alpha").get("S").asText());
-        assertEquals("B", stored.get("beta").get("S").asText());
-        assertEquals("6", stored.get("counter").get("N").asText());
+        assertEquals("A", stored.get("alpha").get("S").asString());
+        assertEquals("B", stored.get("beta").get("S").asString());
+        assertEquals("6", stored.get("counter").get("N").asString());
         assertTrue(stored.has("tagsToClear"), "tagsToClear should still exist");
         JsonNode remaining = stored.get("tagsToClear").get("SS");
         assertEquals(1, remaining.size());
-        assertEquals("keep", remaining.get(0).asText());
+        assertEquals("keep", remaining.get(0).asString());
     }
 
     @Test
@@ -3423,7 +3424,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", userIdKey("u6"), region);
         assertFalse(stored.has("tempField"), "tempField should be removed");
-        assertEquals("new", stored.get("name").get("S").asText());
+        assertEquals("new", stored.get("name").get("S").asString());
     }
 
     @Test
@@ -3452,10 +3453,10 @@ class DynamoDbServiceTest {
                 "DELETE #tag :d\nADD #c :inc", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u7"), region);
-        assertEquals("12", stored.get("counter").get("N").asText());
+        assertEquals("12", stored.get("counter").get("N").asString());
         JsonNode remaining = stored.get("tags").get("SS");
         assertEquals(1, remaining.size());
-        assertEquals("keep", remaining.get(0).asText());
+        assertEquals("keep", remaining.get(0).asString());
     }
 
     @Test
@@ -3480,9 +3481,9 @@ class DynamoDbServiceTest {
                 "ADD #c :inc SET #n = :newName, extra = :other", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u8"), region);
-        assertEquals("1", stored.get("counter").get("N").asText(), "ADD must apply");
-        assertEquals("new", stored.get("name").get("S").asText(), "SET must apply");
-        assertEquals("x", stored.get("extra").get("S").asText(), "second SET assignment must apply");
+        assertEquals("1", stored.get("counter").get("N").asString(), "ADD must apply");
+        assertEquals("new", stored.get("name").get("S").asString(), "SET must apply");
+        assertEquals("x", stored.get("extra").get("S").asString(), "second SET assignment must apply");
     }
 
     @Test
@@ -3508,8 +3509,8 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", userIdKey("u9"), region);
         assertFalse(stored.has("tempField"), "REMOVE must apply");
-        assertEquals("new", stored.get("name").get("S").asText(), "SET must apply");
-        assertEquals("x", stored.get("extra").get("S").asText(), "second SET assignment must apply");
+        assertEquals("new", stored.get("name").get("S").asString(), "SET must apply");
+        assertEquals("x", stored.get("extra").get("S").asString(), "second SET assignment must apply");
     }
 
     @Test
@@ -3541,9 +3542,9 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Users", userIdKey("u10"), region);
         JsonNode remaining = stored.get("tags").get("SS");
         assertEquals(1, remaining.size());
-        assertEquals("keep", remaining.get(0).asText());
-        assertEquals("new", stored.get("name").get("S").asText());
-        assertEquals("x", stored.get("extra").get("S").asText());
+        assertEquals("keep", remaining.get(0).asString());
+        assertEquals("new", stored.get("name").get("S").asString());
+        assertEquals("x", stored.get("extra").get("S").asString());
     }
 
     @Test
@@ -3566,7 +3567,7 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", userIdKey("u12"), region);
         assertFalse(stored.has("oldSET"), "oldSET should be removed");
-        assertEquals("hi", stored.get("newAttr").get("S").asText(),
+        assertEquals("hi", stored.get("newAttr").get("S").asString(),
                 "SET must still be recognised past the oldSET attribute name");
     }
 
@@ -3593,8 +3594,8 @@ class DynamoDbServiceTest {
                 "SET prefixSET = :v1, #other = :v2", names, values, "ALL_NEW", region);
 
         JsonNode stored = service.getItem("Users", userIdKey("u11"), region);
-        assertEquals("one", stored.get("prefixSET").get("S").asText());
-        assertEquals("two", stored.get("other").get("S").asText());
+        assertEquals("one", stored.get("prefixSET").get("S").asString());
+        assertEquals("two", stored.get("other").get("S").asString());
     }
 
     @Test
@@ -3767,11 +3768,11 @@ class DynamoDbServiceTest {
         JsonNode updated = result.newItem();
         assertNotNull(updated);
         // status should be set at top level
-        assertEquals("active", updated.get("status").get("S").asText());
+        assertEquals("active", updated.get("status").get("S").asString());
         // details.subkey should be set in a nested map
         assertNotNull(updated.get("details"), "details map should exist");
         assertTrue(updated.get("details").has("M"), "details should be a DynamoDB Map");
-        assertEquals("hello", updated.get("details").get("M").get("subkey").get("S").asText());
+        assertEquals("hello", updated.get("details").get("M").get("subkey").get("S").asString());
 
         // Now REMOVE the nested field
         result = service.updateItem("Orders", key, null,
@@ -3781,7 +3782,7 @@ class DynamoDbServiceTest {
         // The subkey should be removed from the nested map
         assertFalse(updated.get("details").get("M").has("subkey"), "subkey should be removed");
         // status should still be there
-        assertEquals("active", updated.get("status").get("S").asText());
+        assertEquals("active", updated.get("status").get("S").asString());
     }
 
     @Test
@@ -3815,8 +3816,8 @@ class DynamoDbServiceTest {
 
         JsonNode updated = result.newItem();
         assertNotNull(updated);
-        assertEquals("val1", updated.get("fieldA").get("S").asText(), "fieldA should be set");
-        assertEquals("val2", updated.get("fieldB").get("S").asText(), "fieldB should be set (last SET before REMOVE)");
+        assertEquals("val1", updated.get("fieldA").get("S").asString(), "fieldA should be set");
+        assertEquals("val2", updated.get("fieldB").get("S").asString(), "fieldB should be set (last SET before REMOVE)");
         assertNull(updated.get("fieldC"), "fieldC should be removed");
         assertNull(updated.get("fieldD"), "fieldD should be removed");
     }
@@ -3871,7 +3872,7 @@ class DynamoDbServiceTest {
         JsonNode returnedItem = ex.getItem();
         assertNotNull(returnedItem);
         assertTrue(returnedItem.has("testAttr"), "returned item should have testAttr");
-        assertEquals("testVal", returnedItem.get("testAttr").get("S").asText());
+        assertEquals("testVal", returnedItem.get("testAttr").get("S").asString());
     }
 
     @Test
@@ -3920,7 +3921,7 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Orders", key, "us-east-1");
         assertNotNull(stored, "item should exist");
         assertTrue(stored.has("testAttr"), "item should have testAttr");
-        assertEquals("testVal", stored.get("testAttr").get("S").asText());
+        assertEquals("testVal", stored.get("testAttr").get("S").asString());
 
         assertNull(ex.getItem());
     }
@@ -3941,12 +3942,12 @@ class DynamoDbServiceTest {
         JsonNode stored = service.getItem("Orders", key, "us-east-1");
         assertNotNull(stored, "item should exist");
         assertTrue(stored.has("testAttr"), "item should have testAttr");
-        assertEquals("testVal", stored.get("testAttr").get("S").asText());
+        assertEquals("testVal", stored.get("testAttr").get("S").asString());
 
         JsonNode returnedItem = ex.getItem();
         assertNotNull(returnedItem);
         assertTrue(returnedItem.has("testAttr"), "returned item should have testAttr");
-        assertEquals("testVal", returnedItem.get("testAttr").get("S").asText());
+        assertEquals("testVal", returnedItem.get("testAttr").get("S").asString());
     }
 
 
@@ -3987,7 +3988,7 @@ class DynamoDbServiceTest {
         JsonNode returnedItem = ex.getItem();
         assertNotNull(returnedItem);
         assertTrue(returnedItem.has("customerId"), "returned item should have customerId");
-        assertEquals("1", returnedItem.get("customerId").get("S").asText());
+        assertEquals("1", returnedItem.get("customerId").get("S").asString());
     }
 
     // ── Regression tests: cross-attribute SET, parenthesized arithmetic,
@@ -4017,9 +4018,9 @@ class DynamoDbServiceTest {
 
         JsonNode stored = service.getItem("Users", key, region);
         assertNotNull(stored);
-        assertEquals("new_a_value", stored.get("a").get("S").asText(),
+        assertEquals("new_a_value", stored.get("a").get("S").asString(),
                 "a should be updated to the new value");
-        assertEquals("original_a", stored.get("b").get("S").asText(),
+        assertEquals("original_a", stored.get("b").get("S").asString(),
                 "b should receive a's pre-update value (atomic application)");
     }
 
@@ -4047,8 +4048,8 @@ class DynamoDbServiceTest {
                 exprAttrNames, exprValues, null, region);
 
         JsonNode stored = service.getItem("Users", key, region);
-        assertEquals("VOID", stored.get("status").get("S").asText());
-        assertEquals("ISSUED", stored.get("previousStatus").get("S").asText(),
+        assertEquals("VOID", stored.get("status").get("S").asString());
+        assertEquals("ISSUED", stored.get("previousStatus").get("S").asString(),
                 "previousStatus should receive the pre-update value of status");
     }
 
@@ -4098,7 +4099,7 @@ class DynamoDbServiceTest {
         service.updateItem("Users", item("userId", "u1"), null,
                 "SET n = :a - :b", null, exprValues, null, region);
 
-        assertEquals("1", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asText());
+        assertEquals("1", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asString());
     }
 
     @Test
@@ -4114,7 +4115,7 @@ class DynamoDbServiceTest {
         service.updateItem("Users", item("userId", "u1"), null,
                 "ADD n :a", null, exprValues, null, region);
 
-        assertEquals("3", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asText());
+        assertEquals("3", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asString());
     }
 
     @Test
@@ -4127,7 +4128,7 @@ class DynamoDbServiceTest {
         service.updateItem("Users", item("userId", "u1"), null,
                 "ADD n :a", null, exprValues, null, region);
 
-        assertEquals("1.5", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asText());
+        assertEquals("1.5", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asString());
     }
 
     @Test
@@ -4140,7 +4141,7 @@ class DynamoDbServiceTest {
         service.updateItem("Users", item("userId", "u1"), null,
                 "SET n = :a", null, exprValues, null, region);
 
-        assertEquals("1.5", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asText());
+        assertEquals("1.5", service.getItem("Users", item("userId", "u1"), region).get("n").get("N").asString());
     }
 
     @Test
@@ -4171,7 +4172,7 @@ class DynamoDbServiceTest {
                 exprAttrNames, exprValues, null, region);
 
         JsonNode stored = service.getItem("Users", key, region);
-        assertEquals("4", stored.get("counter").get("N").asText(),
+        assertEquals("4", stored.get("counter").get("N").asString(),
                 "parenthesized arithmetic should subtract identically to the unwrapped form");
     }
 
@@ -4207,9 +4208,9 @@ class DynamoDbServiceTest {
                 exprAttrNames, exprValues, null, region);
 
         JsonNode stored = service.getItem("Users", key, region);
-        assertEquals("4", stored.get("counter").get("N").asText(),
+        assertEquals("4", stored.get("counter").get("N").asString(),
                 "parenthesized arithmetic should apply alongside a simple SET clause");
-        assertEquals("new", stored.get("other").get("S").asText(),
+        assertEquals("new", stored.get("other").get("S").asString(),
                 "the non-parenthesized clause should still apply");
     }
 
@@ -4238,7 +4239,7 @@ class DynamoDbServiceTest {
         assertEquals("Invalid UpdateExpression: The expression has redundant parentheses;", ex.getMessage());
 
         JsonNode stored = service.getItem("Users", key, region);
-        assertEquals("10", stored.get("counter").get("N").asText());
+        assertEquals("10", stored.get("counter").get("N").asString());
     }
 
     @ParameterizedTest
@@ -4405,7 +4406,7 @@ class DynamoDbServiceTest {
         service.transactWriteItems(List.of(transactItem), "us-east-1", "tok-replay", rawRequest);
 
         JsonNode stored = service.getItem("Users", item("userId", "u1"), "us-east-1");
-        assertEquals("1", stored.get("counter").get("N").asText(),
+        assertEquals("1", stored.get("counter").get("N").asString(),
                 "replay with the same ClientRequestToken must not re-apply the write");
     }
 
@@ -4456,7 +4457,7 @@ class DynamoDbServiceTest {
 
         // First call applied; second was rejected — counter remains 1.
         JsonNode stored = service.getItem("Users", item("userId", "u1"), "us-east-1");
-        assertEquals("1", stored.get("counter").get("N").asText());
+        assertEquals("1", stored.get("counter").get("N").asString());
     }
 
     @Test
@@ -4483,7 +4484,7 @@ class DynamoDbServiceTest {
         service.transactWriteItems(List.of(tx), "us-east-1", null, null);
 
         JsonNode stored = service.getItem("Users", item("userId", "u1"), "us-east-1");
-        assertEquals("2", stored.get("counter").get("N").asText());
+        assertEquals("2", stored.get("counter").get("N").asString());
     }
 
     @Test
@@ -4926,7 +4927,7 @@ class DynamoDbServiceTest {
         assertNotNull(desc.getEndTime());
         assertEquals("COMPLETED", importStore.get(desc.getImportArn()).orElseThrow().getImportStatus());
         assertEquals("ACTIVE", svc.describeTable("Users", "us-east-1").getTableStatus());
-        assertEquals("u2", svc.getItem("Users", item("userId", "u2"), "us-east-1").get("userId").get("S").asText());
+        assertEquals("u2", svc.getItem("Users", item("userId", "u2"), "us-east-1").get("userId").get("S").asString());
     }
 
     /** Checked against real DynamoDB: another account's bucket fails this way when no policy grants access. */
@@ -5060,6 +5061,36 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void createTable_secondCreatorWinsTheName_returnsResourceInUseException() {
+        // A rival creator that stores the table between this call's existence check and its store
+        // write is what a second client calling CreateTable at the same moment does.
+        TableDefinition[] rival = new TableDefinition[1];
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createTable("Users",
+                List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")),
+                5L, 5L, List.of(), List.of(), List.of(), null, "us-east-1",
+                () -> rival[0] = createUsersTable("us-east-1")));
+
+        assertEquals("ResourceInUseException", refused.getErrorCode());
+        assertEquals(rival[0].getTableId(), service.describeTable("Users", "us-east-1").getTableId());
+    }
+
+    @Test
+    void createTable_secondCreatorWinsTheName_keepsTheAcknowledgedWrite() {
+        assertThrows(AwsException.class, () -> service.createTable("Users",
+                List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")),
+                5L, 5L, List.of(), List.of(), List.of(), null, "us-east-1",
+                () -> {
+                    createUsersTable("us-east-1");
+                    service.putItem("Users", item("userId", "u1"), "us-east-1");
+                }));
+
+        assertNotNull(service.getItem("Users", item("userId", "u1"), "us-east-1"));
+    }
+
+    @Test
     void exportTable_whileCreating_returnsTableNotFoundException() {
         createUsersTableInCreating(service);
         String tableArn = "arn:aws:dynamodb:us-east-1:000000000000:table/Users";
@@ -5125,7 +5156,7 @@ class DynamoDbServiceTest {
         String dataKey = files.keySet().stream().filter(key -> key.endsWith(".ion.gz")).findFirst().orElseThrow();
         assertTrue(dataKey.matches(dir + "data/[a-z2-7]{26}\\.ion\\.gz"), dataKey);
         assertEquals("$ion_1_0 {Item:{userId:\"u1\",total:15d1}}\n", gunzip(files.get(dataKey)));
-        assertEquals("ION", mapper.readTree(files.get(dir + "manifest-summary.json")).get("outputFormat").asText());
+        assertEquals("ION", mapper.readTree(files.get(dir + "manifest-summary.json")).get("outputFormat").asString());
     }
 
     @Test
@@ -5205,13 +5236,13 @@ class DynamoDbServiceTest {
         String exportId = exportArn.substring(exportArn.lastIndexOf('/') + 1);
         JsonNode summary = mapper.readTree(files.get("inc/AWSDynamoDB/" + exportId + "/manifest-summary.json"));
         List<String> summaryFields = new ArrayList<>();
-        summary.fieldNames().forEachRemaining(summaryFields::add);
+        summary.propertyNames().iterator().forEachRemaining(summaryFields::add);
         assertEquals(List.of("version", "exportArn", "startTime", "endTime", "tableArn", "tableId", "exportFromTime",
                 "exportToTime", "s3Bucket", "s3Prefix", "s3SseAlgorithm", "s3SseKmsKeyId", "manifestFilesS3Key",
                 "billedSizeBytes", "itemCount", "outputFormat", "outputView", "exportType"), summaryFields);
-        assertEquals("2023-08-01", summary.get("version").asText());
-        assertEquals("NEW_AND_OLD_IMAGES", summary.get("outputView").asText());
-        assertEquals("INCREMENTAL_EXPORT", summary.get("exportType").asText());
+        assertEquals("2023-08-01", summary.get("version").asString());
+        assertEquals("NEW_AND_OLD_IMAGES", summary.get("outputView").asString());
+        assertEquals("INCREMENTAL_EXPORT", summary.get("exportType").asString());
     }
 
     @Test
@@ -5467,7 +5498,7 @@ class DynamoDbServiceTest {
 
         assertEquals("nightly", reloaded.getBackupName());
         assertEquals(backup.getCreationDateTime(), reloaded.getCreationDateTime());
-        assertEquals(List.of("u1"), reloaded.getItems().stream().map(i -> i.path("userId").path("S").asText()).toList());
+        assertEquals(List.of("u1"), reloaded.getItems().stream().map(i -> i.path("userId").path("S").asString()).toList());
         assertEquals(1, reloaded.getTable().getItemCount());
         assertFalse(reloaded.getTable().isTtlEnabled());
     }
@@ -5673,7 +5704,7 @@ class DynamoDbServiceTest {
                         mapper.createObjectNode().put("#n", "note"), values, null, region));
         assertEquals(KEY_MISMATCH, error.getMessage());
         assertEquals("kept", service.getItem(keyMismatchTable(hashRange), keyOnly(hashRange), region)
-                .path("note").path("S").asText());
+                .path("note").path("S").asString());
     }
 
     @Test
@@ -5707,7 +5738,7 @@ class DynamoDbServiceTest {
                 Map.of("Users", List.of(putRequest(item("userId", "u1", "name", "Alice")))), "us-east-1");
 
         assertEquals("Alice", service.getItem("Users", item("userId", "u1"), "us-east-1")
-                .path("name").path("S").asText());
+                .path("name").path("S").asString());
     }
 
     @Test
@@ -5735,7 +5766,7 @@ class DynamoDbServiceTest {
                 """);
 
         assertThrows(TransactionCanceledException.class, () -> service.transactWriteItems(List.of(update), region));
-        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asText());
+        assertEquals("Alice", service.getItem("Users", item("userId", "u1"), region).path("name").path("S").asString());
     }
 
     @Test
@@ -5766,6 +5797,6 @@ class DynamoDbServiceTest {
     }
 
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {
-        return state.items().stream().map(i -> i.path("userId").path("S").asText()).sorted().toList();
+        return state.items().stream().map(i -> i.path("userId").path("S").asString()).sorted().toList();
     }
 }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RdsMockProfile;
@@ -10,6 +9,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,7 +25,7 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String SM_CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -84,14 +85,14 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
             assertEquals(secretArn, outputValue(describeXml, "AttachmentId"));
 
             JsonNode attached = getSecretJson(secretName);
-            assertEquals("admin", attached.path("username").asText());
-            assertEquals("initial-password", attached.path("password").asText());
-            assertEquals("keep", attached.path("custom").asText());
-            assertEquals("postgres", attached.path("engine").asText());
-            assertEquals("localhost", attached.path("host").asText());
+            assertEquals("admin", attached.path("username").asString());
+            assertEquals("initial-password", attached.path("password").asString());
+            assertEquals("keep", attached.path("custom").asString());
+            assertEquals("postgres", attached.path("engine").asString());
+            assertEquals("localhost", attached.path("host").asString());
             assertTrue(attached.path("port").asInt() > 0);
-            assertEquals("appdb", attached.path("dbname").asText());
-            assertEquals(databaseId, attached.path("dbInstanceIdentifier").asText());
+            assertEquals("appdb", attached.path("dbname").asString());
+            assertEquals(databaseId, attached.path("dbInstanceIdentifier").asString());
 
             deleteStack(stackName);
             CfnStackWaits.awaitStackDeleted(stackName);
@@ -104,9 +105,9 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
             .when().post("/").then().statusCode(200);
 
             JsonNode detached = getSecretJson(secretName);
-            assertEquals("admin", detached.path("username").asText());
-            assertEquals("initial-password", detached.path("password").asText());
-            assertEquals("keep", detached.path("custom").asText());
+            assertEquals("admin", detached.path("username").asString());
+            assertEquals("initial-password", detached.path("password").asString());
+            assertEquals("keep", detached.path("custom").asString());
             assertFalse(detached.has("engine"));
             assertFalse(detached.has("host"));
             assertFalse(detached.has("port"));
@@ -169,7 +170,7 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
             stackCreated = false;
 
             JsonNode value = getSecretValue(secretName);
-            assertEquals("AQID", value.path("SecretBinary").asText());
+            assertEquals("AQID", value.path("SecretBinary").asString());
             assertFalse(value.has("SecretString"));
         } finally {
             if (stackCreated) {
@@ -234,9 +235,9 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
                     "stack should be ROLLBACK_COMPLETE: " + describeXml);
 
             JsonNode rolledBack = getSecretJson(secretName);
-            assertEquals("admin", rolledBack.path("username").asText());
-            assertEquals("initial-password", rolledBack.path("password").asText());
-            assertEquals("keep", rolledBack.path("custom").asText());
+            assertEquals("admin", rolledBack.path("username").asString());
+            assertEquals("initial-password", rolledBack.path("password").asString());
+            assertEquals("keep", rolledBack.path("custom").asString());
             assertFalse(rolledBack.has("engine"));
             assertFalse(rolledBack.has("host"));
             assertFalse(rolledBack.has("port"));
@@ -305,9 +306,9 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
                     "the attachment should report the duplicate: " + failure);
 
             JsonNode rolledBack = getSecretJson(secretName);
-            assertEquals("admin", rolledBack.path("username").asText());
-            assertEquals("initial-password", rolledBack.path("password").asText());
-            assertEquals("keep", rolledBack.path("custom").asText());
+            assertEquals("admin", rolledBack.path("username").asString());
+            assertEquals("initial-password", rolledBack.path("password").asString());
+            assertEquals("keep", rolledBack.path("custom").asString());
             assertFalse(rolledBack.has("engine"));
             assertFalse(rolledBack.has("host"));
             assertFalse(rolledBack.has("port"));
@@ -332,11 +333,11 @@ class CloudFormationSecretTargetAttachmentIntegrationTest {
             .contentType(SM_CONTENT_TYPE)
             .body(request)
         .when().post("/").then().statusCode(200).extract().asString();
-        return MAPPER.readTree(response).path("ARN").asText();
+        return MAPPER.readTree(response).path("ARN").asString();
     }
 
     private static JsonNode getSecretJson(String secretName) throws Exception {
-        return MAPPER.readTree(getSecretValue(secretName).path("SecretString").asText());
+        return MAPPER.readTree(getSecretValue(secretName).path("SecretString").asString());
     }
 
     private static JsonNode getSecretValue(String secretName) throws Exception {

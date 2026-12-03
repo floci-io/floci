@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -11,6 +10,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 
@@ -35,8 +35,8 @@ class ApiGatewayControllerTest {
     void deleteRequestBodyIsPassedToTheFunction() {
         JsonNode eventNode = deleteEventFor("{\"ids\":[\"a\",\"b\"]}".getBytes(StandardCharsets.UTF_8));
 
-        assertEquals("DELETE", eventNode.get("httpMethod").asText());
-        assertEquals("{\"ids\":[\"a\",\"b\"]}", eventNode.get("body").asText());
+        assertEquals("DELETE", eventNode.get("httpMethod").asString());
+        assertEquals("{\"ids\":[\"a\",\"b\"]}", eventNode.get("body").asString());
     }
 
     @Test
@@ -66,13 +66,13 @@ class ApiGatewayControllerTest {
         when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
 
         ApiGatewayController controller = new ApiGatewayController(
-                lambdaService, regionResolver, new ObjectMapper(), mock(CloudWatchLogsService.class));
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class));
         controller.handleDelete(headers, uriInfo, FUNCTION, "items", body);
 
         ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), event.capture(), eq(InvocationType.RequestResponse));
         try {
-            return new ObjectMapper().readTree(event.getValue());
+            return JacksonConfig.jsonMapper().readTree(event.getValue());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

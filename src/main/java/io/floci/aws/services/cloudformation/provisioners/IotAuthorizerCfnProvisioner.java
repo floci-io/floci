@@ -1,15 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,7 +44,7 @@ import java.util.UUID;
 public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::IoT::Authorizer";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int NAME_MAX_LENGTH = 128;
     /**
      * Records whether the name came from the template or was generated, so a later update can tell
@@ -96,8 +98,8 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
             // ponytail: an intrinsic resolving to "" counts as AWS::NoValue and is dropped,
             // so an empty PEM chosen by Fn::If is not refused; a literal "" still is.
             for (Map.Entry<String, JsonNode> key : keys.properties()) {
-                boolean literal = props.path("TokenSigningPublicKeys").path(key.getKey()).isTextual();
-                if (literal || !"".equals(key.getValue().textValue())) {
+                boolean literal = props.path("TokenSigningPublicKeys").path(key.getKey()).isString();
+                if (literal || !"".equals(key.getValue().stringValue(null))) {
                     present.set(key.getKey(), key.getValue());
                 }
             }
@@ -177,7 +179,7 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
      */
     private static String resolvePresent(JsonNode props, String name, ProvisionContext ctx) {
         String value = ctx.resolveOptional(props, name);
-        boolean literal = props != null && props.path(name).isTextual();
+        boolean literal = props != null && props.path(name).isString();
         return literal || (value != null && !value.isEmpty()) ? value : null;
     }
 
@@ -296,15 +298,15 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the authorizer update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String region = snapshot.path("region").asText();
-        IotAuthorizer restored = authorizerService.updateAuthorizer(snapshot.path("name").asText(),
+        String region = JsonNodes.asText(snapshot.path("region"));
+        IotAuthorizer restored = authorizerService.updateAuthorizer(JsonNodes.asText(snapshot.path("name")),
                 snapshot.path("body"), region);
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(restored, tags);
         resource.getAttributes().remove(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         return true;

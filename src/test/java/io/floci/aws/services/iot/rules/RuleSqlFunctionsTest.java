@@ -1,10 +1,11 @@
 package io.floci.aws.services.iot.rules;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -30,7 +31,7 @@ class RuleSqlFunctionsTest {
     private static final RuleSqlContext MQTT = new RuleSqlContext("a/b", "sensor-7", "123456789012");
     private static final RuleSqlContext HTTP = new RuleSqlContext("a/b", null, "123456789012");
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(objectMapper, CLOCK);
 
     @Test
@@ -46,8 +47,8 @@ class RuleSqlFunctionsTest {
 
     @Test
     void newuuidIsAFreshUuidEachTime() throws Exception {
-        String first = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").textValue();
-        String second = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").textValue();
+        String first = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").stringValue();
+        String second = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").stringValue();
 
         assertDoesNotThrow(() -> UUID.fromString(first));
         assertDoesNotThrow(() -> UUID.fromString(second));
@@ -76,8 +77,8 @@ class RuleSqlFunctionsTest {
                 MQTT, "{\"n\":null}"));
 
         assertEquals(NOW, document.get("timestamp").longValue());
-        assertEquals("123456789012", document.get("accountid").textValue());
-        assertEquals("sensor-7", document.get("clientid").textValue());
+        assertEquals("123456789012", document.get("accountid").stringValue());
+        assertEquals("sensor-7", document.get("clientid").stringValue());
         assertTrue(document.get("isNull").booleanValue());
         assertTrue(document.get("isUndefined").booleanValue());
     }

@@ -10,7 +10,6 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -20,7 +19,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
@@ -887,7 +887,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // HDFS's start, which the deadline gives two minutes from then, a step waiting while another starts it too.
         // It starts from the id that pull resolved, which another pull of the same tag cannot move.
         String imageId = lifecycleManager.resolveImageForLaunch(containerBuilder.resolveImage(image),
-                ImagePullBehavior.PREFER_CACHED, null).imageId();
+                ImagePullPolicy.PREFER_CACHED, null).imageId();
         boolean shared = sharesNamespace(network);
         // Its query engine's too, Trino's about 1 GB at its first pull, where it runs: beside the metastore, on a
         // network of the cluster's own.
@@ -900,7 +900,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             queryEngine = null;
         }
         String engineImageId = queryEngine == null ? null : lifecycleManager.resolveImageForLaunch(
-                containerBuilder.resolveImage(queryEngine.image()), ImagePullBehavior.PREFER_CACHED, null).imageId();
+                containerBuilder.resolveImage(queryEngine.image()), ImagePullPolicy.PREFER_CACHED, null).imageId();
         long deadline = nanoTime.getAsLong() + hdfsStartTimeout.toNanos();
         synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
             // Read here, so a resize before this took the lock counts, and one after it waits and finds these nodes.

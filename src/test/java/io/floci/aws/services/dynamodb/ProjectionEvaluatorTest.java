@@ -1,13 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Set;
 
@@ -21,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class ProjectionEvaluatorTest {
 
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static ObjectNode listItem() {
         return readValue("""
@@ -57,8 +58,8 @@ class ProjectionEvaluatorTest {
 
         JsonNode list = result.get("mylist").get("L");
         assertEquals(2, list.size(), "both requested elements must survive");
-        assertEquals("zero", list.get(0).get("S").asText());
-        assertEquals("two", list.get(1).get("S").asText());
+        assertEquals("zero", list.get(0).get("S").asString());
+        assertEquals("two", list.get(1).get("S").asString());
     }
 
     @Test
@@ -68,8 +69,8 @@ class ProjectionEvaluatorTest {
         JsonNode list = result.get("l").get("L");
         assertEquals(1, list.size());
         JsonNode element = list.get(0).get("M");
-        assertEquals("a0", element.get("a").get("S").asText());
-        assertEquals("b0", element.get("b").get("S").asText());
+        assertEquals("a0", element.get("a").get("S").asString());
+        assertEquals("b0", element.get("b").get("S").asString());
         assertNull(element.get("m"), "unprojected sibling must be dropped");
     }
 
@@ -78,8 +79,8 @@ class ProjectionEvaluatorTest {
         ObjectNode result = ProjectionEvaluator.project(listItem(), "l[0].a, l[0].m.x", null);
 
         JsonNode element = result.get("l").get("L").get(0).get("M");
-        assertEquals("a0", element.get("a").get("S").asText());
-        assertEquals("x0", element.get("m").get("M").get("x").get("S").asText());
+        assertEquals("a0", element.get("a").get("S").asString());
+        assertEquals("x0", element.get("m").get("M").get("x").get("S").asString());
         assertNull(element.get("m").get("M").get("y"), "only x was projected inside m");
         assertNull(element.get("b"), "unprojected sibling must be dropped");
     }
@@ -92,8 +93,8 @@ class ProjectionEvaluatorTest {
         assertEquals(1, outer.size());
         JsonNode inner = outer.get(0).get("M").get("n").get("L");
         assertEquals(1, inner.size(), "both paths share inner index 0");
-        assertEquals("p00", inner.get(0).get("M").get("p").get("S").asText());
-        assertEquals("q00", inner.get(0).get("M").get("q").get("S").asText());
+        assertEquals("p00", inner.get(0).get("M").get("p").get("S").asString());
+        assertEquals("q00", inner.get(0).get("M").get("q").get("S").asString());
     }
 
     @Test
@@ -102,9 +103,9 @@ class ProjectionEvaluatorTest {
 
         JsonNode inner = result.get("l").get("L").get(0).get("M").get("n").get("L");
         assertEquals(2, inner.size());
-        assertEquals("p00", inner.get(0).get("M").get("p").get("S").asText());
+        assertEquals("p00", inner.get(0).get("M").get("p").get("S").asString());
         assertNull(inner.get(0).get("M").get("q"));
-        assertEquals("q01", inner.get(1).get("M").get("q").get("S").asText());
+        assertEquals("q01", inner.get(1).get("M").get("q").get("S").asString());
         assertNull(inner.get(1).get("M").get("p"));
     }
 
@@ -114,9 +115,9 @@ class ProjectionEvaluatorTest {
 
         JsonNode list = result.get("l").get("L");
         assertEquals(2, list.size(), "index 0 (merged) and index 2 compact to two elements");
-        assertEquals("a0", list.get(0).get("M").get("a").get("S").asText());
-        assertEquals("b0", list.get(0).get("M").get("b").get("S").asText());
-        assertEquals("c2", list.get(1).get("M").get("c").get("S").asText());
+        assertEquals("a0", list.get(0).get("M").get("a").get("S").asString());
+        assertEquals("b0", list.get(0).get("M").get("b").get("S").asString());
+        assertEquals("c2", list.get(1).get("M").get("c").get("S").asString());
         assertNull(list.get(1).get("M").get("a"));
     }
 
@@ -266,7 +267,7 @@ class ProjectionEvaluatorTest {
 
         ObjectNode settings = (ObjectNode) result.get("data").get("M").get("settings").get("M");
         assertEquals(2, settings.get("[alpha]").get("L").size());
-        assertEquals("one", settings.get("[alpha]").get("L").get(0).get("S").asText());
+        assertEquals("one", settings.get("[alpha]").get("L").get(0).get("S").asString());
         assertNull(settings.get("[beta]"), "unprojected sibling bracketed key must be dropped");
     }
 
@@ -277,7 +278,7 @@ class ProjectionEvaluatorTest {
                         {"#data": "data", "#zero": "[0]"}
                         """));
 
-        assertEquals("literal-zero-key", result.get("data").get("M").get("[0]").get("S").asText());
+        assertEquals("literal-zero-key", result.get("data").get("M").get("[0]").get("S").asString());
         assertNull(result.get("data").get("L"), "a literal [0] alias must not index a list");
     }
 
@@ -289,7 +290,7 @@ class ProjectionEvaluatorTest {
                         """));
 
         ObjectNode data = (ObjectNode) result.get("data").get("M");
-        assertEquals("dotted-key", data.get("a.b").get("S").asText());
+        assertEquals("dotted-key", data.get("a.b").get("S").asString());
         assertNull(data.get("a"), "a dotted alias must not traverse into the real nested map");
     }
 
@@ -301,7 +302,7 @@ class ProjectionEvaluatorTest {
                         """));
 
         ObjectNode data = (ObjectNode) result.get("data").get("M");
-        assertEquals("indexed-looking-key", data.get("a[0]").get("S").asText());
+        assertEquals("indexed-looking-key", data.get("a[0]").get("S").asString());
         assertNull(data.get("a"), "an indexed-looking alias must not index the real attribute");
     }
 
@@ -314,7 +315,7 @@ class ProjectionEvaluatorTest {
 
         ObjectNode settings = (ObjectNode) result.get("data").get("M").get("settings").get("M");
         assertEquals(1, settings.get("[alpha]").get("L").size());
-        assertEquals("two", settings.get("[alpha]").get("L").get(0).get("S").asText());
+        assertEquals("two", settings.get("[alpha]").get("L").get(0).get("S").asString());
     }
 
     @Test
@@ -325,7 +326,7 @@ class ProjectionEvaluatorTest {
                         """));
 
         assertEquals(1, result.get("list").get("L").size());
-        assertEquals("first", result.get("list").get("L").get(0).get("S").asText());
+        assertEquals("first", result.get("list").get("L").get(0).get("S").asString());
     }
 
     @Test

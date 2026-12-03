@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
@@ -10,6 +9,8 @@ import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.*;
 class AlarmSnsNotifierTest {
     private static final String REGION = "us-east-1";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alarms";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private SnsService sns;
     private CloudWatchMetricsService service;
     private MetricAlarm alarm;
@@ -58,18 +59,18 @@ class AlarmSnsNotifierTest {
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         verify(sns, times(3)).publish(eq(TOPIC), isNull(), messages.capture(), anyString(), eq(REGION));
         JsonNode first = mapper.readTree(messages.getAllValues().getFirst());
-        assertEquals("test-alarm", first.path("AlarmName").asText());
-        assertEquals("INSUFFICIENT_DATA", first.path("OldStateValue").asText());
-        assertEquals("ALARM", first.path("NewStateValue").asText());
-        assertEquals("000000000000", first.path("AWSAccountId").asText());
-        assertEquals(alarm.getAlarmArn(), first.path("AlarmArn").asText());
-        assertEquals("Errors", first.path("Trigger").path("MetricName").asText());
+        assertEquals("test-alarm", first.path("AlarmName").asString());
+        assertEquals("INSUFFICIENT_DATA", first.path("OldStateValue").asString());
+        assertEquals("ALARM", first.path("NewStateValue").asString());
+        assertEquals("000000000000", first.path("AWSAccountId").asString());
+        assertEquals(alarm.getAlarmArn(), first.path("AlarmArn").asString());
+        assertEquals("Errors", first.path("Trigger").path("MetricName").asString());
         assertFalse(first.path("Trigger").has("DatapointsToAlarm"));
-        assertEquals("AVERAGE", first.path("Trigger").path("Statistic").asText());
-        assertEquals("", first.path("Trigger").path("EvaluateLowSampleCountPercentile").asText());
-        assertTrue(first.path("Trigger").path("EvaluateLowSampleCountPercentile").isTextual());
+        assertEquals("AVERAGE", first.path("Trigger").path("Statistic").asString());
+        assertEquals("", first.path("Trigger").path("EvaluateLowSampleCountPercentile").asString());
+        assertTrue(first.path("Trigger").path("EvaluateLowSampleCountPercentile").isString());
         assertNull(alarm.getDatapointsToAlarm());
-        assertEquals("OK", mapper.readTree(messages.getAllValues().get(2)).path("OldStateValue").asText());
+        assertEquals("OK", mapper.readTree(messages.getAllValues().get(2)).path("OldStateValue").asString());
     }
 
     @Test
@@ -80,8 +81,8 @@ class AlarmSnsNotifierTest {
         verify(sns).publish(eq(TOPIC), isNull(), message.capture(), anyString(), eq(REGION));
         JsonNode payload = mapper.readTree(message.getValue());
         assertEquals("2024-05-21T08:35:10.000+0000",
-                payload.path("AlarmConfigurationUpdatedTimestamp").asText());
-        String stateChangeTime = payload.path("StateChangeTime").asText();
+                payload.path("AlarmConfigurationUpdatedTimestamp").asString());
+        String stateChangeTime = payload.path("StateChangeTime").asString();
         assertTrue(stateChangeTime
                 .matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}\\+0000"));
         assertEquals(alarm.getStateUpdatedTimestamp(),
@@ -98,8 +99,8 @@ class AlarmSnsNotifierTest {
         verify(sns).publish(eq(TOPIC), isNull(), message.capture(), anyString(), eq(REGION));
         assertEquals(2, mapper.readTree(message.getValue()).path("Trigger").path("DatapointsToAlarm").intValue());
         JsonNode trigger = mapper.readTree(message.getValue()).path("Trigger");
-        assertEquals("MAXIMUM", trigger.path("Statistic").asText());
-        assertEquals("ignore", trigger.path("EvaluateLowSampleCountPercentile").asText());
+        assertEquals("MAXIMUM", trigger.path("Statistic").asString());
+        assertEquals("ignore", trigger.path("EvaluateLowSampleCountPercentile").asString());
         assertEquals(2, alarm.getDatapointsToAlarm());
     }
 
@@ -176,7 +177,7 @@ class AlarmSnsNotifierTest {
         }
         ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
         verify(sns, times(2)).publish(eq(TOPIC), isNull(), messages.capture(), anyString(), eq(REGION));
-        assertEquals("ALARM", mapper.readTree(messages.getAllValues().getFirst()).path("NewStateValue").asText());
-        assertEquals("OK", mapper.readTree(messages.getAllValues().getLast()).path("NewStateValue").asText());
+        assertEquals("ALARM", mapper.readTree(messages.getAllValues().getFirst()).path("NewStateValue").asString());
+        assertEquals("OK", mapper.readTree(messages.getAllValues().getLast()).path("NewStateValue").asString());
     }
 }

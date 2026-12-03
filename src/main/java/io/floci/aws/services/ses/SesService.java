@@ -1,7 +1,5 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -40,6 +38,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.james.mime4j.dom.Message;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -459,6 +459,12 @@ public class SesService {
             mime = SmtpRelay.encodeMime(simpleRelayMessage(request, content, effectiveReturnPath, messageId,
                     request.toAddresses(), request.ccAddresses(), null));
             Message parsedMime = SesMimeParser.parse(mime);
+            if (parsedMime == null) {
+                // Floci assembles this message itself, so it fails to parse only past the MimeMessages
+                // limits (more parts than attachments SES mail carries, or too many header bytes); it is
+                // refused rather than sent without its attachments screened.
+                throw new AwsException("InvalidParameterValue", "Message could not be parsed.", 400);
+            }
             rejectBlockedAttachments(parsedMime);
             SesContentScan.Result scan = SesContentScan.scan(mime, parsedMime);
             if (scan == SesContentScan.Result.UNREADABLE) {
@@ -1443,6 +1449,25 @@ public class SesService {
         domain.tag(ref.name(), region, tags);
     }
 
+    /**
+     * Checks, without writing, a tag change made as {@code UntagResource} of {@code removedKeys}
+     * followed by {@code TagResource} of {@code added}: the incoming tags pass the checks
+     * {@code TagResource} applies, and the resulting set stays within the 50-tag ceiling. Lets a
+     * caller refuse the change before any of it is applied.
+     */
+    public void checkTagChange(List<Tag> existing, List<String> removedKeys, List<Tag> added) {
+        SesTags.validate(added);
+        Map<String, String> result = new LinkedHashMap<>();
+        for (Tag tag : existing) {
+            result.put(tag.key(), tag.value());
+        }
+        removedKeys.forEach(result::remove);
+        for (Tag tag : added) {
+            result.put(tag.key(), tag.value());
+        }
+        SesTags.validateMergedCount(result.size());
+    }
+
     public void untagResource(String arn, String region, List<String> tagKeys) {
         ResourceRef ref = parseSesArn(requireResourceArnMember(arn));
         requireCallerAccount(ref);
@@ -2004,7 +2029,7 @@ public class SesService {
             return replacement;
         }
         ObjectNode merged = ((ObjectNode) defaults).deepCopy();
-        replacement.fields().forEachRemaining(e -> merged.set(e.getKey(), e.getValue()));
+        replacement.properties().iterator().forEachRemaining(e -> merged.set(e.getKey(), e.getValue()));
         return merged;
     }
 }

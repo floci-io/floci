@@ -1,12 +1,12 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -489,7 +489,7 @@ public final class RequestResources {
                 ids.add(form.get(targets.query() + "." + i));
             }
         } else if (body != null && body.path(targets.member().name()).isArray()) {
-            body.path(targets.member().name()).forEach(id -> ids.add(id.asText()));
+            body.path(targets.member().name()).forEach(id -> ids.add(JsonNodes.asText(id)));
         }
         List<String> arns = new ArrayList<>();
         for (String id : ids) {
@@ -1584,7 +1584,7 @@ public final class RequestResources {
             // A map's keys name what its values describe (DynamoDB's RequestItems, keyed by table); a field of its
             // values, what each names.
             if (value.isObject() && member.field() == null) {
-                value.fieldNames().forEachRemaining(key -> add(values, key));
+                value.propertyNames().iterator().forEachRemaining(key -> add(values, key));
             } else if (value.isObject()) {
                 for (JsonNode element : value) {
                     addElement(values, element, member.field());
@@ -1613,7 +1613,7 @@ public final class RequestResources {
      */
     private static void addValue(List<String> values, JsonNode value) {
         if (value.isValueNode()) {
-            add(values, value.asText());
+            add(values, JsonNodes.asText(value));
         }
     }
 

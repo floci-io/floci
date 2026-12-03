@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -592,8 +593,8 @@ class IamRestRouteEnforcementIntegrationTest {
     @Test
     void eksTaggingIsCheckedOnTheArnItCarriesAndTagsOnlyThatResource() {
         // A tagging request is checked on the ARN its modeled route carries, and on the caller's resource of that name
-        // when the ARN names another account; EKS tags only the resource whose ARN is the whole ARN, so another
-        // account's ARN tags nothing.
+        // when the ARN names another account. That account's cluster is another account's resource, which EKS holds no
+        // resource-based policy on, so no grant of the caller's own reaches it.
         String user = user("route-eks-tags");
         String cluster = eksCluster("route-tagged-" + suffix());
         String foreign = cluster.replace(ACCOUNT, "111122223333");
@@ -603,7 +604,8 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "eks").urlEncodingEnabled(false).body(body).post("/tags/" + encoded(foreign)).then(),
                 "eks:TagResource");
         policy(user, allow("eks:TagResource", foreign) + "," + allow("eks:TagResource", cluster));
-        as(user, "eks").urlEncodingEnabled(false).body(body).post("/tags/" + encoded(foreign)).then().statusCode(404);
+        refused(as(user, "eks").urlEncodingEnabled(false).body(body).post("/tags/" + encoded(foreign)).then(),
+                "eks:TagResource");
         policy(user, allow("eks:TagResource", cluster));
         as(user, "eks").urlEncodingEnabled(false).body(body).post("/tags/" + encoded(cluster)).then().statusCode(200);
         eks().urlEncodingEnabled(false).get("/tags/" + encoded(cluster)).then().statusCode(200)
@@ -2379,6 +2381,188 @@ class IamRestRouteEnforcementIntegrationTest {
                 .post("/Execute").then(), "rds-data:ExecuteStatement");
         as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then()
                 .body(not(containsString("rds-data:ExecuteStatement")));
+    }
+
+    /**
+     * An MSK route is checked on the resource its path names by its ARN, read by the generated table: with no grant a
+     * configuration's read is refused, a grant on one configuration reads it and refuses another, and an
+     * {@code aws:ResourceTag} condition reads the tags MSK holds on a cluster, the type the Service Reference gives the
+     * key.
+     */
+    @Test
+    void anMskRouteIsCheckedOnTheResourceItsPathNames() {
+        String user = user("route-msk");
+        String mine = mskConfiguration("route-msk-" + suffix());
+        String other = mskConfiguration("route-msk-other-" + suffix());
+
+        refused(as(user, "kafka").get("/v1/configurations/{arn}", mine).then(), "kafka:DescribeConfiguration");
+        policy(user, allow("kafka:DescribeConfiguration", mine));
+        as(user, "kafka").get("/v1/configurations/{arn}", mine).then().statusCode(200);
+        refused(as(user, "kafka").get("/v1/configurations/{arn}", other).then(), "kafka:DescribeConfiguration");
+
+        String data = mskCluster("route-msk-data-" + suffix(), "data");
+        String web = mskCluster("route-msk-web-" + suffix(), "web");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"kafka:DescribeCluster\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "kafka").get("/v1/clusters/{arn}", data).then().statusCode(200);
+        refused(as(user, "kafka").get("/v1/clusters/{arn}", web).then(), "kafka:DescribeCluster");
+
+        // A tag with no value, which MSK keeps as given, is read as an empty one rather than failing the check.
+        String blank = adminOf("kafka").body("{\"clusterName\":\"route-msk-blank-" + suffix() + "\","
+                        + "\"kafkaVersion\":\"3.6.0\",\"tags\":{\"team\":null}}")
+                .post("/v1/clusters").then().statusCode(200).extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", blank));
+        refused(as(user, "kafka").get("/v1/clusters/{arn}", blank).then(), "kafka:DescribeCluster");
+
+        // A create is checked on the configuration of the name MSK reads from its body, `name`, so a body giving
+        // another under the botocore spelling too is checked on the one MSK makes.
+        String allowed = "route-msk-made-" + suffix();
+        String blocked = "route-msk-blocked-" + suffix();
+        policy(user, allow("kafka:CreateConfiguration", "arn:aws:kafka:us-east-1:" + ACCOUNT + ":configuration/"
+                + allowed + "/*"));
+        refused(as(user, "kafka").body(mskConfigurationBody("\"name\":\"" + blocked + "\""))
+                .post("/v1/configurations").then(), "kafka:CreateConfiguration");
+        String both = "\"Name\":\"" + allowed + "\",\"name\":\"" + blocked + "\"";
+        refused(as(user, "kafka").body(mskConfigurationBody(both)).post("/v1/configurations").then(),
+                "kafka:CreateConfiguration");
+        String made = as(user, "kafka").body(mskConfigurationBody("\"name\":\"" + allowed + "\""))
+                .post("/v1/configurations").then().statusCode(200).extract().path("arn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/configurations/{arn}", made));
+
+        // CreateClusterV2 names the configuration its brokers start from two structures deep, at
+        // provisioned.configurationInfo.arn, and is checked on it too: a deny on that configuration refuses the create.
+        String v2 = "{\"clusterName\":\"route-msk-v2-" + suffix() + "\",\"provisioned\":{\"kafkaVersion\":\"3.6.0\","
+                + "\"configurationInfo\":{\"arn\":\"" + mine + "\",\"revision\":1}}}";
+        policy(user, allow("kafka:CreateClusterV2", "*") + "," + deny("kafka:CreateClusterV2", mine));
+        refused(as(user, "kafka").body(v2).post("/api/v2/clusters").then(), "kafka:CreateClusterV2");
+        policy(user, allow("kafka:CreateClusterV2", "*") + "," + deny("kafka:CreateClusterV2", other));
+        String cluster = as(user, "kafka").body(v2).post("/api/v2/clusters").then().statusCode(200)
+                .extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", cluster));
+
+        // Tagged, it needs kafka:TagResource on the cluster it makes alone, not on the configuration it starts from.
+        String tagged = "route-msk-v2-tagged-" + suffix();
+        String taggedV2 = "{\"clusterName\":\"" + tagged + "\",\"tags\":{\"team\":\"data\"},\"provisioned\":{"
+                + "\"kafkaVersion\":\"3.6.0\",\"configurationInfo\":{\"arn\":\"" + mine + "\",\"revision\":1}}}";
+        policy(user, allow("kafka:CreateClusterV2", "*") + "," + allow("kafka:TagResource",
+                "arn:aws:kafka:us-east-1:" + ACCOUNT + ":cluster/" + tagged + "/*"));
+        String taggedCluster = as(user, "kafka").body(taggedV2).post("/api/v2/clusters").then().statusCode(200)
+                .extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", taggedCluster));
+    }
+
+    /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
+    private String mskConfiguration(String name) {
+        String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))
+                .post("/v1/configurations").then().statusCode(200).extract().path("arn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/configurations/{arn}", arn));
+        return arn;
+    }
+
+    /** An MSK CreateConfiguration body with the members naming it given, for Kafka 3.6.0. */
+    private static String mskConfigurationBody(String naming) {
+        String properties = Base64.getEncoder().encodeToString("auto.create.topics.enable=true".getBytes(
+                StandardCharsets.UTF_8));
+        return "{" + naming + ",\"kafkaVersions\":[\"3.6.0\"],\"serverProperties\":\"" + properties + "\"}";
+    }
+
+    /** Creates an MSK cluster tagged with the team as the admin, removed afterwards, and returns its ARN. */
+    private String mskCluster(String name, String team) {
+        String arn = adminOf("kafka").body("{\"clusterName\":\"" + name + "\",\"kafkaVersion\":\"3.6.0\","
+                        + "\"tags\":{\"team\":\"" + team + "\"}}")
+                .post("/v1/clusters").then().statusCode(200).extract().path("clusterArn");
+        cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", arn));
+        return arn;
+    }
+
+    /**
+     * An MWAA route is checked on the environment its path names, read by the generated table: with no grant the read
+     * is refused, a grant on one environment reads it and refuses another, and an {@code aws:ResourceTag} condition
+     * reads the tags MWAA holds on it.
+     */
+    @Test
+    void anMwaaRouteIsCheckedOnTheEnvironmentItsPathNames() {
+        String user = user("route-mwaa");
+        String data = mwaaEnvironment("route-mwaa-data-" + suffix(), "data");
+        String web = mwaaEnvironment("route-mwaa-web-" + suffix(), "web");
+        String arn = "arn:aws:airflow:us-east-1:" + ACCOUNT + ":environment/";
+
+        refused(as(user, "airflow").get("/environments/" + data).then(), "airflow:GetEnvironment");
+        policy(user, allow("airflow:GetEnvironment", arn + data));
+        as(user, "airflow").get("/environments/" + data).then().statusCode(200);
+        refused(as(user, "airflow").get("/environments/" + web).then(), "airflow:GetEnvironment");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"airflow:GetEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "airflow").get("/environments/" + data).then().statusCode(200);
+        refused(as(user, "airflow").get("/environments/" + web).then(), "airflow:GetEnvironment");
+    }
+
+    /**
+     * Another account's environment is that account's to grant on, and MWAA holds no resource-based policy, so a
+     * caller's allow of its own never reaches it, whether or not a tag condition in it matches the environment's tags.
+     */
+    @Test
+    void anotherAccountsMwaaEnvironmentIsRefusedWhateverItsTags() {
+        String name = "route-mwaa-peer-" + suffix();
+        given().header("Authorization", auth(PEER, "airflow")).contentType("application/json")
+                .body("{\"ExecutionRoleArn\":\"arn:aws:iam::" + PEER + ":role/mwaa-execution-role\","
+                        + "\"SourceBucketArn\":\"arn:aws:s3:::route-mwaa-bucket\",\"DagS3Path\":\"dags\","
+                        + "\"NetworkConfiguration\":{\"SubnetIds\":[\"subnet-1\",\"subnet-2\"],"
+                        + "\"SecurityGroupIds\":[\"sg-1\"]},\"Tags\":{\"team\":\"data\"}}")
+                .put("/environments/" + name).then().statusCode(200);
+        cleanup.register(() -> given().header("Authorization", auth(PEER, "airflow"))
+                .delete("/environments/" + name));
+        String peer = "arn:aws:airflow:us-east-1:" + PEER + ":environment/" + name;
+        String user = user("route-mwaa-peer");
+
+        for (String team : List.of("data", "web")) {
+            policy(user, "{\"Effect\":\"Allow\",\"Action\":\"airflow:ListTagsForResource\",\"Resource\":\"*\","
+                    + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"" + team + "\"}}}");
+            refused(as(user, "airflow").urlEncodingEnabled(false).get("/tags/" + encoded(peer)).then(),
+                    "airflow:ListTagsForResource");
+        }
+        // Where the caller's own policy allows it, the owner's side is what refuses it.
+        policy(user, allow("airflow:ListTagsForResource", peer));
+        as(user, "airflow").urlEncodingEnabled(false).get("/tags/" + encoded(peer)).then().statusCode(403)
+                .body(containsString("because no resource-based policy allows"));
+    }
+
+    /** Creates an MWAA environment tagged with the team as the admin, removed afterwards, and returns its name. */
+    private String mwaaEnvironment(String name, String team) {
+        adminOf("airflow").body("{\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/mwaa-execution-role\","
+                        + "\"SourceBucketArn\":\"arn:aws:s3:::route-mwaa-bucket\",\"DagS3Path\":\"dags\","
+                        + "\"NetworkConfiguration\":{\"SubnetIds\":[\"subnet-1\",\"subnet-2\"],"
+                        + "\"SecurityGroupIds\":[\"sg-1\"]},\"Tags\":{\"team\":\"" + team + "\"}}")
+                .put("/environments/" + name).then().statusCode(200);
+        cleanup.register(() -> adminOf("airflow").delete("/environments/" + name));
+        return name;
+    }
+
+    /**
+     * A Detective route is checked on the behavior graph its body names by its ARN, read by the generated table: with
+     * no grant listing its members is refused, as it is under a grant on another graph, and a grant on the graph lets
+     * the request through to Detective, which has no graph enabled here to answer for. An operation the Service
+     * Reference gives no resource type is checked on {@code *}: listing the organization's administrator accounts is
+     * refused until a grant of its action lets it through.
+     */
+    @Test
+    void aDetectiveRouteIsCheckedOnTheGraphItsBodyNames() {
+        String user = user("route-detective");
+        String graph = "arn:aws:detective:us-east-1:" + ACCOUNT + ":graph:" + "0".repeat(31) + "1";
+        String other = graph.substring(0, graph.length() - 1) + "2";
+        String list = "{\"GraphArn\":\"" + graph + "\"}";
+
+        refused(as(user, "detective").body(list).post("/graph/members/list").then(), "detective:ListMembers");
+        policy(user, allow("detective:ListMembers", other));
+        refused(as(user, "detective").body(list).post("/graph/members/list").then(), "detective:ListMembers");
+        policy(user, allow("detective:ListMembers", graph));
+        as(user, "detective").body(list).post("/graph/members/list").then().statusCode(404);
+
+        refused(as(user, "detective").body("{}").post("/orgs/adminAccountslist").then(),
+                "detective:ListOrganizationAdminAccount");
+        policy(user, allow("detective:ListOrganizationAdminAccount", "*"));
+        as(user, "detective").body("{}").post("/orgs/adminAccountslist").then().statusCode(200);
     }
 
     /**

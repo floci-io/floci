@@ -96,12 +96,13 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling", "backup", "batch",
-    "budgets", "cloudformation", "cloudtrail",
+    "access-analyzer", "airflow", "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling",
+    "backup", "batch", "bedrock", "budgets", "cloudformation", "cloudfront", "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
-    "emr-containers", "emr-serverless", "events", "firehose", "glue", "iam", "kinesis", "kinesisanalytics", "lambda",
+    "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kafka", "kinesis",
+    "kinesisanalytics", "lambda", "macie2",
     "logs", "pipes",
     "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
@@ -111,21 +112,15 @@ NAMESPACES = (
 # Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
 # why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "access-analyzer": "REST routes no rule maps yet",
-    "airflow": "REST routes no rule maps yet",
     "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
                  "does not read yet",
     "aws-marketplace": "REST routes no rule maps yet",
-    "bedrock": "REST routes no rule maps yet",
     "bedrock-agentcore": "REST routes no rule maps yet",
-    "cloudfront": "REST routes no rule maps yet",
     "dlm": "REST routes no rule maps yet",
-    "es": "REST routes no rule maps yet",
-    "fis": "REST routes no rule maps yet",
-    "guardduty": "REST routes no rule maps yet",
+    "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption."
+          "KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an "
+          "operation's members from the clients the reference lists for the namespace's role-passing operations",
     "iot": "REST routes no rule maps yet",
-    "kafka": "REST routes no rule maps yet",
-    "macie2": "REST routes no rule maps yet",
     "mq": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
     "rum": "REST routes no rule maps yet",

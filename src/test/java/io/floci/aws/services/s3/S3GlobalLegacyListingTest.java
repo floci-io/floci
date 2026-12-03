@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -106,7 +106,7 @@ class S3GlobalLegacyListingTest {
         Instance<LambdaService> provider = mock(Instance.class);
         when(provider.isResolvable()).thenReturn(true);
         when(provider.get()).thenReturn(lambda);
-        s3 = new S3Service(factory, config, null, null, provider, null, null, region, new ObjectMapper(), null);
+        s3 = new S3Service(factory, config, null, null, provider, null, null, region, JacksonConfig.jsonMapper(), null);
         trail = mock(CloudTrailService.class);
         when(trail.hasTrails()).thenReturn(true);
         CurrentVertxRequest vertx = mock(CurrentVertxRequest.class, RETURNS_DEEP_STUBS);

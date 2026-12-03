@@ -1,7 +1,7 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
@@ -336,7 +336,7 @@ class S3ObjectIndexJournalTest {
         when(config.services().s3().globalBucketNamespace()).thenReturn(false);
         when(config.services().s3().restoreCompletionDelaySeconds()).thenReturn(delaySeconds);
         return new S3Service(factory, config, null, null, null, null, null,
-                new RegionResolver(REGION, ACCOUNT), new ObjectMapper(), null, clock);
+                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), null, clock);
     }
 
     private static StorageFactory newFactory(Path storage) {

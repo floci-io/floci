@@ -1,21 +1,17 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
@@ -41,9 +37,17 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -65,6 +69,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -77,7 +82,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -190,6 +201,11 @@ public class SnsService implements Resettable, ResourceProvider {
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
+    private final RetryScheduler retryScheduler;
+    // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
+    private final Set<PendingRetry> pendingRetries = ConcurrentHashMap.newKeySet();
+    // Bumped by reset: a delivery started before it is dropped instead of posted, retried or dead-lettered.
+    private final AtomicLong deliveryEpoch = new AtomicLong();
     private static final HexFormat HEX = HexFormat.of();
     
     @Inject
@@ -226,7 +242,8 @@ public class SnsService implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(),
                 objectMapper,
                 messageSigner,
-                ContainerCaBundle.sslContext(config).orElse(null)
+                ContainerCaBundle.sslContext(config).orElse(null),
+                RetryScheduler.daemon()
         );
     }
 
@@ -280,9 +297,10 @@ public class SnsService implements Resettable, ResourceProvider {
         this.lambdaService = lambdaService;
         this.firehoseService = firehoseService;
         this.baseUrl = "http://localhost:4566";
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = JacksonConfig.jsonMapper();
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
+        this.retryScheduler = RetryScheduler.daemon();
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -349,7 +367,23 @@ public class SnsService implements Resettable, ResourceProvider {
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon());
+    }
+
+    /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, FirehoseService firehoseService,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               RetryScheduler retryScheduler) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
+                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -362,7 +396,7 @@ public class SnsService implements Resettable, ResourceProvider {
                        RegionResolver regionResolver, SqsService sqsService,
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext) {
+                       SSLContext sslContext, RetryScheduler retryScheduler) {
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -378,6 +412,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.objectMapper = objectMapper;
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
+        this.retryScheduler = retryScheduler;
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -392,6 +427,33 @@ public class SnsService implements Resettable, ResourceProvider {
     public void clear() {
         pushCapture.clear();
         fifoDeduplicationCache.clear();
+        cancelPendingRetries();
+    }
+
+    @PreDestroy
+    void shutdown() {
+        cancelPendingRetries();
+        retryScheduler.shutdown();
+    }
+
+    /** Drops every scheduled HTTP or HTTPS retry and marks deliveries still in flight as stale. */
+    private void cancelPendingRetries() {
+        deliveryEpoch.incrementAndGet();
+        for (PendingRetry retry : pendingRetries) {
+            retry.cancel();
+        }
+    }
+
+    /** Drops the scheduled retries of deleted subscriptions, so they stop holding retry slots. */
+    private void cancelPendingRetries(Set<String> subscriptionArns) {
+        if (subscriptionArns.isEmpty()) {
+            return;
+        }
+        for (PendingRetry retry : pendingRetries) {
+            if (subscriptionArns.contains(retry.delivery.subscription().getSubscriptionArn())) {
+                retry.cancel();
+            }
+        }
     }
 
     public synchronized void setSmsAttributes(Map<String, String> attributes, String region) {
@@ -651,10 +713,13 @@ public class SnsService implements Resettable, ResourceProvider {
         if (topicStore.get(key).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
+        Set<String> deleted = new HashSet<>();
         for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
             subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
+            deleted.add(sub.getSubscriptionArn());
         }
         topicStore.delete(key);
+        cancelPendingRetries(deleted);
         LOG.infov("Deleted SNS topic: {0}", topicArn);
     }
 
@@ -664,12 +729,17 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public boolean topicExists(String topicArn, String region) {
+        return findTopic(topicArn, region).isPresent();
+    }
+
+    /** The topic in the account its ARN names, which for a Publish is not necessarily the caller's. */
+    private Optional<Topic> findTopic(String topicArn, String region) {
         if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
             String accountId = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
             return aware.getForAccountMigratingLegacy(accountId, topicKey(region, topicArn),
-                    topic -> topicArn.equals(topic.getTopicArn())).isPresent();
+                    topic -> topicArn.equals(topic.getTopicArn()));
         }
-        return topicStore.get(topicKey(region, topicArn)).isPresent();
+        return topicStore.get(topicKey(region, topicArn));
     }
 
     public Map<String, String> getTopicAttributes(String topicArn, String region) {
@@ -765,14 +835,14 @@ public class SnsService implements Resettable, ResourceProvider {
         JsonNode document;
         try {
             document = objectMapper.readTree(policy);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             // Not JSON: this check only reads the actions of a policy that parses.
             return;
         }
         for (JsonNode statement : PolicyDocument.statementsOf(document)) {
             JsonNode actions = statement.path("Action");
             for (JsonNode action : actions.isArray() ? actions : List.of(actions)) {
-                String name = action.asText("").toLowerCase(Locale.ROOT);
+                String name = JsonNodes.asText(action, "").toLowerCase(Locale.ROOT);
                 if (name.startsWith("sns:") && !name.contains("*") && !name.contains("?")
                         && !SNS_POLICY_ACTIONS_LOWER_CASE.contains(name.substring(4))) {
                     throw actionOutOfServiceScope();
@@ -825,7 +895,7 @@ public class SnsService implements Resettable, ResourceProvider {
         ObjectNode policy = topicPolicy(topic, topicArn);
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         for (JsonNode existing : statements) {
-            if (label.equals(existing.path("Sid").asText(null))) {
+            if (label.equals(JsonNodes.asText(existing.path("Sid"), null))) {
                 throw new AwsException("InvalidParameter", "Invalid parameter: Statement already exists", 400);
             }
         }
@@ -856,7 +926,7 @@ public class SnsService implements Resettable, ResourceProvider {
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         boolean removed = false;
         for (int i = statements.size() - 1; i >= 0; i--) {
-            if (label.equals(statements.get(i).path("Sid").asText(null))) {
+            if (label.equals(JsonNodes.asText(statements.get(i).path("Sid"), null))) {
                 statements.remove(i);
                 removed = true;
             }
@@ -876,7 +946,7 @@ public class SnsService implements Resettable, ResourceProvider {
         JsonNode parsed;
         try {
             parsed = objectMapper.readTree(stored);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             parsed = null;
         }
         if (!(parsed instanceof ObjectNode policy)) {
@@ -1113,6 +1183,7 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("NotFound", "Subscription does not exist.", 404);
         }
         subscriptionStore.delete(key);
+        cancelPendingRetries(Set.of(subscriptionArn));
         LOG.infov("Unsubscribed: {0}", subscriptionArn);
     }
 
@@ -1180,10 +1251,29 @@ public class SnsService implements Resettable, ResourceProvider {
                     400);
         }
 
-        String topicStoreKey = topicKey(region, effectiveArn);
-        Topic topic = topicStore.get(topicStoreKey)
+        Topic topic = findTopic(effectiveArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return asTopicOwner(effectiveArn, () -> publishToTopic(topic, effectiveArn, payloadSize, message, subject,
+                messageStructure, messageAttributes, messageGroupId, messageDeduplicationId, region));
+    }
 
+    /**
+     * Runs a publish's fan-out as the account that owns the topic. A Publish may name another
+     * account's topic, and the delivery that follows is made on the owner's behalf, so every
+     * account-scoped lookup it makes (subscriptions, queues) must see the owner, not the caller.
+     */
+    private <T> T asTopicOwner(String topicArn, Supplier<T> fanOut) {
+        String owner = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
+        if (owner == null || owner.equals(regionResolver.getAccountId())) {
+            return fanOut.get();
+        }
+        return RequestScopes.callAs(owner, fanOut);
+    }
+
+    private String publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
+                                  String subject, String messageStructure,
+                                  Map<String, MessageAttributeValue> messageAttributes,
+                                  String messageGroupId, String messageDeduplicationId, String region) {
         requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
 
         validateTopicMessageStructure(message, messageStructure);
@@ -1465,12 +1555,12 @@ public class SnsService implements Resettable, ResourceProvider {
         // Real SNS ignores a key whose value isn't a string ("Non-string values will cause the
         // key to be ignored"), falling through to default rather than stringifying it.
         JsonNode protocolValue = root.get(protocol);
-        if (protocolValue != null && protocolValue.isTextual()) {
-            return protocolValue.asText();
+        if (protocolValue != null && protocolValue.isString()) {
+            return JsonNodes.asText(protocolValue);
         }
         JsonNode defaultValue = root.get("default");
-        if (defaultValue != null && defaultValue.isTextual()) {
-            return defaultValue.asText();
+        if (defaultValue != null && defaultValue.isString()) {
+            return JsonNodes.asText(defaultValue);
         }
         throw new AwsException("InvalidParameter",
                 "Invalid parameter: Message Reason: Messages must have a '" + protocol
@@ -1503,7 +1593,7 @@ public class SnsService implements Resettable, ResourceProvider {
                     "Invalid parameter: Message Structure - JSON message body should be an object.", 400);
         }
         JsonNode defaultValue = root.get("default");
-        if (defaultValue == null || !defaultValue.isTextual()) {
+        if (defaultValue == null || !defaultValue.isString()) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: Message Structure - No default entry in JSON message body", 400);
         }
@@ -1644,10 +1734,13 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
-        String topicStoreKey = topicKey(region, topicArn);
-        Topic topic = topicStore.get(topicStoreKey)
+        Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));
+    }
 
+    private BatchPublishResult publishBatchToTopic(Topic topic, String topicArn, List<Map<String, Object>> entries,
+                                                   String region) {
         int batchSize = 0;
         for (Map<String, Object> entry : entries) {
             String message = (String) entry.get("Message");
@@ -1825,10 +1918,10 @@ public class SnsService implements Resettable, ResourceProvider {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return false;
         }
-        if (node.isTextual()) {
-            return !node.asText().isEmpty();
+        if (node.isString()) {
+            return !JsonNodes.asText(node).isEmpty();
         }
-        if (node.isContainerNode()) {
+        if (node.isContainer()) {
             return !node.isEmpty();
         }
         return true;
@@ -1891,7 +1984,7 @@ public class SnsService implements Resettable, ResourceProvider {
             }
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
@@ -1931,7 +2024,7 @@ public class SnsService implements Resettable, ResourceProvider {
             boolean nonEmpty = !actual.isEmpty();
             for (JsonNode rule : rules) {
                 if (rule.isObject() && rule.has("exists")) {
-                    if (rule.get("exists").asBoolean() == nonEmpty) {
+                    if (JsonNodes.asBoolean(rule.get("exists"), false) == nonEmpty) {
                         return true;
                     }
                 } else {
@@ -1953,15 +2046,15 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private boolean matchesSingleBodyRule(JsonNode actual, JsonNode rule) {
-        if (rule.isTextual()) {
-            return actual != null && actual.isTextual() && rule.asText().equals(actual.asText());
+        if (rule.isString()) {
+            return actual != null && actual.isString() && JsonNodes.asText(rule).equals(JsonNodes.asText(actual));
         }
         if (rule.isNumber()) {
             if (actual == null || !actual.isNumber()) {
                 return false;
             }
             try {
-                return new BigDecimal(actual.asText()).compareTo(rule.decimalValue()) == 0;
+                return new BigDecimal(JsonNodes.asText(actual)).compareTo(JsonNodes.decimalValue(rule)) == 0;
             } catch (NumberFormatException e) {
                 return false;
             }
@@ -1980,12 +2073,12 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private boolean matchesObjectRuleForNode(JsonNode rule, JsonNode actual) {
         if (rule.has("exists")) {
-            return rule.get("exists").asBoolean() == isNonEmptyValue(actual);
+            return JsonNodes.asBoolean(rule.get("exists"), false) == isNonEmptyValue(actual);
         }
         boolean present = actual != null && !actual.isMissingNode() && !actual.isNull();
-        String stringValue = present && actual.isTextual() ? actual.asText() : null;
+        String stringValue = present && actual.isString() ? JsonNodes.asText(actual) : null;
         if (rule.has("prefix")) {
-            return stringValue != null && stringValue.startsWith(rule.get("prefix").asText());
+            return stringValue != null && stringValue.startsWith(JsonNodes.asText(rule.get("prefix")));
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), stringValue);
@@ -2021,7 +2114,7 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         if (anythingBut.isArray()) {
             for (JsonNode v : anythingBut) {
-                if (v.isTextual() && stringValue != null && v.asText().equals(stringValue)) {
+                if (v.isString() && stringValue != null && JsonNodes.asText(v).equals(stringValue)) {
                     return false;
                 }
                 if (v.isNumber() && actual.isNumber()
@@ -2031,8 +2124,8 @@ public class SnsService implements Resettable, ResourceProvider {
             }
             return true;
         }
-        if (anythingBut.isTextual()) {
-            return stringValue == null || !stringValue.equals(anythingBut.asText());
+        if (anythingBut.isString()) {
+            return stringValue == null || !stringValue.equals(JsonNodes.asText(anythingBut));
         }
         return false;
     }
@@ -2045,7 +2138,7 @@ public class SnsService implements Resettable, ResourceProvider {
         if (!policy.isObject()) {
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
@@ -2079,7 +2172,7 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         for (JsonNode rule : rules) {
             if (rule.isObject() && rule.has("exists")) {
-                if (rule.get("exists").asBoolean()) {
+                if (JsonNodes.asBoolean(rule.get("exists"), false)) {
                     return true;
                 }
                 continue;
@@ -2135,7 +2228,7 @@ public class SnsService implements Resettable, ResourceProvider {
             }
             List<String> elements = new ArrayList<>(parsed.size());
             for (JsonNode element : parsed) {
-                elements.add(element.isNull() ? null : element.asText());
+                elements.add(element.isNull() ? null : JsonNodes.asText(element));
             }
             return elements;
         } catch (Exception e) {
@@ -2164,12 +2257,12 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** Evaluates one rule out of a rule array against a single string value. */
     private boolean matchesSingleAttributeRule(String actualValue, JsonNode rule) {
-        if (rule.isTextual()) {
-            return rule.asText().equals(actualValue);
+        if (rule.isString()) {
+            return JsonNodes.asText(rule).equals(actualValue);
         }
         if (rule.isNumber() && actualValue != null) {
             try {
-                return new BigDecimal(actualValue).compareTo(rule.decimalValue()) == 0;
+                return new BigDecimal(actualValue).compareTo(JsonNodes.decimalValue(rule)) == 0;
             } catch (NumberFormatException ignored) {
                 // A non-numeric attribute simply does not match a numeric rule.
                 return false;
@@ -2204,7 +2297,7 @@ public class SnsService implements Resettable, ResourceProvider {
             if (!clause.isObject()) {
                 return false;
             }
-            Iterator<String> names = clause.fieldNames();
+            Iterator<String> names = clause.propertyNames().iterator();
             while (names.hasNext()) {
                 if (RESERVED_POLICY_KEYWORDS.contains(names.next())) {
                     return false;
@@ -2220,11 +2313,11 @@ public class SnsService implements Resettable, ResourceProvider {
      */
     private boolean matchesObjectRule(JsonNode rule, String actualValue) {
         if (rule.has("exists")) {
-            boolean shouldExist = rule.get("exists").asBoolean();
+            boolean shouldExist = JsonNodes.asBoolean(rule.get("exists"), false);
             return shouldExist ? actualValue != null : actualValue == null;
         }
         if (rule.has("prefix") && actualValue != null) {
-            return actualValue.startsWith(rule.get("prefix").asText());
+            return actualValue.startsWith(JsonNodes.asText(rule.get("prefix")));
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), actualValue);
@@ -2260,10 +2353,10 @@ public class SnsService implements Resettable, ResourceProvider {
      * A null value does not match.
      */
     private static boolean matchesStringOperator(String operator, JsonNode operand, String value) {
-        if (value == null || operand == null || !operand.isTextual()) {
+        if (value == null || operand == null || !operand.isString()) {
             return false;
         }
-        String expected = operand.asText();
+        String expected = JsonNodes.asText(operand);
         return switch (operator) {
             case "prefix" -> value.startsWith(expected);
             case "suffix" -> value.endsWith(expected);
@@ -2287,11 +2380,11 @@ public class SnsService implements Resettable, ResourceProvider {
         if (operator.size() != 1) {
             return false;
         }
-        String name = operator.fieldNames().next();
+        String name = operator.propertyNames().iterator().next();
         JsonNode operand = operator.get(name);
         if ("prefix".equals(name) || "suffix".equals(name) || "equals-ignore-case".equals(name)
                 || "wildcard".equals(name) || "cidr".equals(name)) {
-            if (operand == null || !operand.isTextual()) {
+            if (operand == null || !operand.isString()) {
                 return false;
             }
             return !matchesStringOperator(name, operand, stringValue);
@@ -2488,12 +2581,12 @@ public class SnsService implements Resettable, ResourceProvider {
     private boolean containsValue(JsonNode node, String value) {
         if (node.isArray()) {
             for (JsonNode element : node) {
-                if (element.asText().equals(value)) return true;
+                if (JsonNodes.asText(element).equals(value)) return true;
             }
             return false;
         }
         LOG.warnv("FilterPolicy 'anything-but' expected an array but got a scalar; treating as single-value list");
-        return node.asText().equals(value);
+        return JsonNodes.asText(node).equals(value);
     }
 
     /**
@@ -2511,11 +2604,11 @@ public class SnsService implements Resettable, ResourceProvider {
         for (int i = 0; i < conditions.size(); i += 2) {
             JsonNode op = conditions.get(i);
             JsonNode target = conditions.get(i + 1);
-            if (!op.isTextual() || !target.isNumber()) {
+            if (!op.isString() || !target.isNumber()) {
                 return Optional.empty();
             }
-            int cmp = value == null ? 0 : value.compareTo(target.decimalValue());
-            Boolean matches = switch (op.asText()) {
+            int cmp = value == null ? 0 : value.compareTo(JsonNodes.decimalValue(target));
+            Boolean matches = switch (JsonNodes.asText(op)) {
                 case "=" -> cmp == 0;
                 case ">" -> cmp > 0;
                 case ">=" -> cmp >= 0;
@@ -2690,10 +2783,18 @@ public class SnsService implements Resettable, ResourceProvider {
                     HttpRequest request = requestBuilder
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
-                    String endpoint = sub.getEndpoint();
-                    // Screened off this thread: Publish fans out to every subscriber here, and a
+                    String region = extractRegionFromArn(topicArn);
+                    Map<String, MessageAttributeValue> sqsAttributes = rawDelivery
+                            ? toSqsMessageAttributes(messageAttributes)
+                            : Collections.emptyMap();
+                    HttpDelivery delivery = new HttpDelivery(sub, request, httpDeliveryPolicy(sub, topicArn, region),
+                            body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
+                            AwsArnUtils.parse(topicArn).accountId(), region, deliveryEpoch.get());
+                    // Posted off this thread: Publish fans out to every subscriber here, and a
                     // slow DNS answer for one endpoint must not hold up the others or the caller.
-                    postScreenedAsync(request, endpoint, "Delivered SNS notification");
+                    if (deliverable(sub.getEndpoint())) {
+                        postNotification(delivery, 0);
+                    }
                 }
                 case "application" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
@@ -2792,39 +2893,54 @@ public class SnsService implements Resettable, ResourceProvider {
             }
         }
 
-        String deadLetterTargetArn = subscriptionDeadLetterTargetArn(sub);
-        if (deadLetterTargetArn != null) {
-            try {
-                String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
-                if (deadLetterRegion == null) {
-                    deadLetterRegion = region;
-                }
-                boolean fifoDeadLetterQueue = AwsArnUtils.parse(deadLetterTargetArn)
-                        .resource().endsWith(".fifo");
-                String deadLetterGroupId = messageGroupId;
-                String deadLetterDeduplicationId = messageDeduplicationId;
-                if (fifoDeadLetterQueue) {
-                    if (deadLetterGroupId == null || deadLetterGroupId.isBlank()) {
-                        deadLetterGroupId = messageId;
-                    }
-                    // Each failed subscription is a distinct DLQ delivery, even when
-                    // several subscriptions share this queue for the same publish.
-                    deadLetterDeduplicationId = Digests.sha256Hex(messageId + "\0" + sub.getSubscriptionArn());
-                }
-                sqsService.sendMessage(sqsArnToUrl(deadLetterTargetArn), body, null,
-                        deadLetterGroupId, deadLetterDeduplicationId, sqsAttributes, null,
-                        ServicePrincipals.of("sns"), deadLetterRegion);
-                LOG.warnv("SNS delivery to {0} failed after {1} attempts; sent notification to subscription DLQ {2}",
-                        sub.getEndpoint(), SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS, deadLetterTargetArn);
-                return;
-            } catch (RuntimeException deadLetterFailure) {
-                LOG.warnv("SNS delivery to {0} and subscription DLQ {1} failed: {2}",
-                        sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
-            }
+        String failure = deliveryFailure == null ? "unknown failure" : deliveryFailure.getMessage();
+        String what = SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS + " attempts";
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+                sqsAttributes, region, what)) {
+            LOG.warnv("SNS delivery to {0} failed after {1}: {2}", sub.getEndpoint(), what, failure);
         }
-        LOG.warnv("SNS delivery to {0} failed after {1} attempts: {2}",
-                sub.getEndpoint(), SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS,
-                deliveryFailure == null ? "unknown failure" : deliveryFailure.getMessage());
+    }
+
+    /**
+     * Sends a notification SNS gave up delivering to the subscription's RedrivePolicy dead-letter queue.
+     * False when the subscription has none or the queue refused it too, both of which are logged.
+     */
+    private boolean sendToSubscriptionDeadLetterQueue(Subscription sub, String body, String messageId,
+                                                      String messageGroupId, String messageDeduplicationId,
+                                                      Map<String, MessageAttributeValue> sqsAttributes,
+                                                      String region, String what) {
+        String deadLetterTargetArn = subscriptionDeadLetterTargetArn(sub);
+        if (deadLetterTargetArn == null || sqsService == null) {
+            return false;
+        }
+        try {
+            String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
+            if (deadLetterRegion == null) {
+                deadLetterRegion = region;
+            }
+            boolean fifoDeadLetterQueue = AwsArnUtils.parse(deadLetterTargetArn)
+                    .resource().endsWith(".fifo");
+            String deadLetterGroupId = messageGroupId;
+            String deadLetterDeduplicationId = messageDeduplicationId;
+            if (fifoDeadLetterQueue) {
+                if (deadLetterGroupId == null || deadLetterGroupId.isBlank()) {
+                    deadLetterGroupId = messageId;
+                }
+                // Each failed subscription is a distinct DLQ delivery, even when
+                // several subscriptions share this queue for the same publish.
+                deadLetterDeduplicationId = Digests.sha256Hex(messageId + "\0" + sub.getSubscriptionArn());
+            }
+            sqsService.sendMessage(sqsArnToUrl(deadLetterTargetArn), body, null,
+                    deadLetterGroupId, deadLetterDeduplicationId, sqsAttributes, null,
+                    ServicePrincipals.of("sns"), deadLetterRegion);
+            LOG.warnv("SNS delivery to {0} failed after {1}; sent notification to subscription DLQ {2}",
+                    sub.getEndpoint(), what, deadLetterTargetArn);
+            return true;
+        } catch (RuntimeException deadLetterFailure) {
+            LOG.warnv("SNS delivery to {0} and subscription DLQ {1} failed: {2}",
+                    sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
+            return false;
+        }
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {
@@ -2834,7 +2950,7 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         try {
             JsonNode policy = objectMapper.readTree(redrivePolicy);
-            String targetArn = policy.path("deadLetterTargetArn").asText(null);
+            String targetArn = JsonNodes.asText(policy.path("deadLetterTargetArn"), null);
             return AwsArnUtils.isArnFor(targetArn, "sqs") ? targetArn : null;
         } catch (Exception e) {
             LOG.warnv("Ignoring invalid SNS subscription RedrivePolicy for {0}: {1}",
@@ -2881,7 +2997,7 @@ public class SnsService implements Resettable, ResourceProvider {
             ObjectNode root = objectMapper.createObjectNode();
             root.putArray("Records").add(record);
             return objectMapper.writeValueAsString(root);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{\"Records\":[]}";
         }
     }
@@ -2937,7 +3053,7 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
             }
             return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Failed to build SNS envelope for message {0}: {1}", notification.messageId(), e.getMessage());
             return "{}";
         }
@@ -2981,7 +3097,7 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
             }
             return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "{}";
         }
     }
@@ -3057,6 +3173,153 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: Endpoint " + endpoint + " is not a permitted address.", 400);
         }
+    }
+
+    /** Schedules a task after a delay without holding a thread while it waits. */
+    interface RetryScheduler {
+        /** Runs the task after the delay. Cancelling the returned future drops it. */
+        Future<?> schedule(Duration delay, Runnable task);
+
+        /** Stops the scheduler for good. */
+        default void shutdown() {
+        }
+
+        /** A single daemon thread, started on the first retry, that frees a cancelled retry at once. */
+        static RetryScheduler daemon() {
+            ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, task -> {
+                Thread thread = new Thread(task, "sns-http-retry");
+                thread.setDaemon(true);
+                return thread;
+            });
+            executor.setRemoveOnCancelPolicy(true);
+            return new RetryScheduler() {
+                @Override
+                public Future<?> schedule(Duration delay, Runnable task) {
+                    return executor.schedule(task, delay.toMillis(), TimeUnit.MILLISECONDS);
+                }
+
+                @Override
+                public void shutdown() {
+                    executor.shutdownNow();
+                }
+            };
+        }
+    }
+
+    /** One notification on its way to an HTTP or HTTPS subscription, with what a retry or the DLQ needs. */
+    private record HttpDelivery(Subscription subscription, HttpRequest request, SnsHttpDeliveryPolicy policy,
+                                String body, String messageId, String messageGroupId,
+                                String messageDeduplicationId, Map<String, MessageAttributeValue> sqsAttributes,
+                                String accountId, String region, long epoch) { }
+
+    /** A retry waiting on the scheduler. Whichever of running and cancelling claims it first wins. */
+    private final class PendingRetry implements Runnable {
+        private final HttpDelivery delivery;
+        private final int retriesDone;
+        private volatile Future<?> future;
+
+        PendingRetry(HttpDelivery delivery, int retriesDone) {
+            this.delivery = delivery;
+            this.retriesDone = retriesDone;
+        }
+
+        @Override
+        public void run() {
+            if (pendingRetries.remove(this) && current(delivery) && stillSubscribed(delivery)) {
+                postNotification(delivery, retriesDone);
+            }
+        }
+
+        void cancel() {
+            if (pendingRetries.remove(this)) {
+                Future<?> scheduled = future;
+                if (scheduled != null) {
+                    scheduled.cancel(false);
+                }
+            }
+        }
+    }
+
+    /**
+     * Schedules a retry. Like AWS, retries are bounded only per message, by the delivery policy; a reset, a
+     * shutdown or deleting the subscription cancels them. A scheduler already shut down drops the retry, as the
+     * emulator is stopping.
+     */
+    private void scheduleRetry(HttpDelivery delivery, int retriesDone, Duration delay) {
+        PendingRetry retry = new PendingRetry(delivery, retriesDone);
+        pendingRetries.add(retry);
+        try {
+            retry.future = retryScheduler.schedule(delay, retry);
+        } catch (RejectedExecutionException e) {
+            pendingRetries.remove(retry);
+        }
+    }
+
+    private boolean current(HttpDelivery delivery) {
+        return delivery.epoch() == deliveryEpoch.get();
+    }
+
+    // A retry stops once its subscription is deleted, with the subscription or with its topic.
+    private boolean stillSubscribed(HttpDelivery delivery) {
+        String key = subKey(delivery.region(), delivery.subscription().getSubscriptionArn());
+        return RequestScopes.callAs(delivery.accountId(), delivery.region(),
+                () -> subscriptionStore.get(key).isPresent());
+    }
+
+    /** How many HTTP and HTTPS retries are waiting on the scheduler. */
+    int pendingRetryCount() {
+        return pendingRetries.size();
+    }
+
+    private SnsHttpDeliveryPolicy httpDeliveryPolicy(Subscription sub, String topicArn, String region) {
+        String topicPolicy = region == null ? null : topicStore.get(topicKey(region, topicArn))
+                .map(topic -> topic.getAttributes().get("DeliveryPolicy"))
+                .orElse(null);
+        return SnsHttpDeliveryPolicy.effective(topicPolicy, sub.getAttributes().get("DeliveryPolicy"), objectMapper);
+    }
+
+    /**
+     * Posts a notification and, as AWS does, retries a 5xx or 429 answer or a failure to reach the endpoint
+     * by the subscription's delivery policy. Any other answer is a permanent failure. A notification SNS
+     * gives up on goes to the subscription's dead-letter queue when it has one.
+     */
+    private void postNotification(HttpDelivery delivery, int retriesDone) {
+        String endpoint = delivery.subscription().getEndpoint();
+        httpClient.sendAsync(delivery.request(), HttpResponse.BodyHandlers.discarding())
+                .whenComplete((response, failure) -> {
+                    if (!current(delivery)) {
+                        return;
+                    }
+                    try {
+                        int status = failure == null ? response.statusCode() : 0;
+                        if (failure == null && status >= 200 && status < 300) {
+                            LOG.debugv("Delivered SNS notification to {0}, status={1}", endpoint, status);
+                            return;
+                        }
+                        String reason = failure == null ? "status " + status : failure.getMessage();
+                        boolean retryable = failure != null || status >= 500 || status == 429;
+                        if (retryable && retriesDone < delivery.policy().numRetries()) {
+                            Duration delay = delivery.policy().delayBeforeRetry(retriesDone + 1);
+                            scheduleRetry(delivery, retriesDone + 1, delay);
+                            LOG.debugv("SNS delivery to {0} failed ({1}); retry {2} of {3} in {4}",
+                                    endpoint, reason, retriesDone + 1, delivery.policy().numRetries(), delay);
+                            return;
+                        }
+                        String what = (retriesDone + 1) + (retriesDone == 0 ? " attempt" : " attempts")
+                                + " (" + reason + ")";
+                        // A response arrives on a client thread, outside the publishing account's request.
+                        boolean deadLettered = RequestScopes.callAs(delivery.accountId(), delivery.region(),
+                                () -> sendToSubscriptionDeadLetterQueue(delivery.subscription(), delivery.body(),
+                                        delivery.messageId(), delivery.messageGroupId(),
+                                        delivery.messageDeduplicationId(), delivery.sqsAttributes(),
+                                        delivery.region(), what));
+                        if (!deadLettered) {
+                            LOG.warnv("SNS delivery to {0} failed after {1}", endpoint, what);
+                        }
+                    } catch (RuntimeException e) {
+                        LOG.warnv("SNS delivery to {0} failed: {1}", endpoint, e.getMessage());
+                    }
+                });
     }
 
     /** Screens the endpoint, then posts. Nothing here resolves a name, so nothing here blocks. */

@@ -1,5 +1,7 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.docker.DockerHostOverride;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
@@ -55,6 +57,17 @@ public interface EmulatorConfig {
                 .map(String::strip)
                 .filter(address -> !address.isEmpty())
                 .orElseGet(() -> URI.create(effectiveBaseUrl()).getAuthority());
+    }
+
+    /**
+     * The address containers Floci starts use to reach it, when one is configured: {@code
+     * floci.docker.host-override}, or else the deprecated {@code
+     * floci.services.lambda.docker-host-override}, whose first use logs a warning. Empty when
+     * neither is set; a blank value is returned as configured, and callers treat it as unset.
+     */
+    default Optional<String> effectiveDockerHostOverride() {
+        return DockerHostOverride.resolve(docker().hostOverride().orElse(null),
+                services().lambda().dockerHostOverride().orElse(null));
     }
 
     @WithDefault("us-east-1") // partition-literal: the configurable default region
@@ -1356,6 +1369,9 @@ public interface EmulatorConfig {
 
         @WithDefault("5")
         int standardOnDemandVcpus();
+
+        @WithDefault("60")
+        int rulesPerSecurityGroup();
     }
 
     interface VerifiedPermissionsServiceConfig {
@@ -1933,6 +1949,15 @@ public interface EmulatorConfig {
          * Env: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME
          */
         Optional<String> bootstrapHostname();
+
+        /**
+         * Whether TagResource, UntagResource and ListTagsForResource act on a configuration as well as a cluster, as
+         * Floci did before following AWS, kept for state and scripts that rely on it. AWS tags no MSK configuration: it
+         * refuses a configuration's ARN on those operations ("Invalid input resource arn"), which Floci does when this
+         * is off, the default. Env: FLOCI_SERVICES_MSK_CONFIGURATION_TAGS
+         */
+        @WithDefault("false")
+        boolean configurationTags();
     }
 
     interface AmazonMqServiceConfig {
@@ -3101,26 +3126,12 @@ public interface EmulatorConfig {
          * How a task's container images are pulled when the task starts, with the values and
          * semantics of the ECS agent's {@code ECS_IMAGE_PULL_BEHAVIOR}. The default pulls on every
          * launch, so a tag moved in its registry (a rebuilt {@code :latest}) is what the next task
-         * runs.
+         * runs. Accepts {@code default}, {@code always}, {@code once} and {@code prefer-cached}.
          */
         @WithDefault("default")
-        ImagePullBehavior imagePullBehavior();
+        ImagePullPolicy imagePullBehavior();
 
         EcsTaskRoleCredentialsConfig taskRoleCredentials();
-
-        enum ImagePullBehavior {
-            /** Pull on every launch; when the pull fails, run the cached image if there is one. */
-            DEFAULT,
-            /** Pull on every launch; when the pull fails, the task fails. */
-            ALWAYS,
-            /**
-             * Pull when Floci has not pulled the image since it started or the cached image is
-             * gone; otherwise run the cached image.
-             */
-            ONCE,
-            /** Pull only when there is no cached image. */
-            PREFER_CACHED
-        }
     }
 
     interface EcsTaskRoleCredentialsConfig {
@@ -3726,6 +3737,11 @@ public interface EmulatorConfig {
         @WithDefault("1")
         long durableSweepIntervalSeconds();
 
+        /**
+         * Deprecated: use {@code floci.docker.host-override}, which wins when both are set. Still
+         * honoured when that key is unset, with a warning. Read it only through
+         * {@link EmulatorConfig#effectiveDockerHostOverride()}.
+         */
         Optional<String> dockerHostOverride();
 
         /**
@@ -4065,6 +4081,9 @@ public interface EmulatorConfig {
         /** Optional full EC2 catalog file for locally built guest images. */
         Optional<String> imageCatalogPath();
 
+        /** Optional EC2 catalog file merged over the catalog in effect, adding or replacing its entries. */
+        Optional<String> imageCatalogOverlayPath();
+
         /** Optional JSON file of additional regional AWS-managed prefix lists. */
         Optional<String> managedPrefixListCatalogPath();
 
@@ -4074,6 +4093,10 @@ public interface EmulatorConfig {
         /** Enables RunInstances and StartInstances checks against current running vCPU usage. */
         @WithDefault("false")
         boolean enforceVcpuQuotas();
+
+        /** Enforce the VPC rules-per-security-group quota on EC2 ingress and egress authorization. */
+        @WithDefault("true")
+        boolean enforceSecurityGroupRuleQuota();
 
         /**
          * When true, DescribeInstances and IMDS report each instance's CFN- and
@@ -4335,6 +4358,10 @@ public interface EmulatorConfig {
     }
 
     interface ElbV2ServiceConfig {
+        /** Optional local probe interval ceiling; zero preserves each target group's interval. */
+        @WithDefault("0")
+        long maxHealthCheckIntervalMillis();
+
         @WithDefault("true")
         boolean enabled();
 
@@ -4421,6 +4448,17 @@ public interface EmulatorConfig {
 
         @WithDefault("false")
         boolean keepRunningOnShutdown();
+
+        /**
+         * Whether a cluster with no node, neither a managed node group nor EKS Auto Mode compute, runs user pods on its
+         * k3s node, its control plane. Env: {@code FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES}
+         *
+         * <p>EKS runs no pod on its control plane, so such a cluster leaves its pods {@code Pending}. Floci runs them
+         * on the node by default; false taints the node {@code node-role.kubernetes.io/control-plane:NoSchedule}, as
+         * EKS behaves. A cluster with a managed node group, or with Auto Mode compute, is not affected.
+         */
+        @WithDefault("true")
+        boolean controlPlaneRunsPodsWithoutNodes();
 
         /**
          * Controls the endpoint that {@code describe-cluster} returns in real mode:
@@ -4721,6 +4759,18 @@ public interface EmulatorConfig {
          */
         @WithDefault("false")
         boolean allowSshHost();
+
+        /**
+         * The address containers Floci starts use to reach it, instead of the detected one (this
+         * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). The
+         * self-signed TLS certificate does not name it. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
+         *
+         * <p>Read through {@link EmulatorConfig#effectiveDockerHostOverride()}. The former key
+         * {@code floci.services.lambda.docker-host-override} (env
+         * {@code FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE}) still works when this one is unset, but
+         * is deprecated.
+         */
+        Optional<String> hostOverride();
 
         /**
          * Size of the connection pool behind the shared Docker client. Every short Docker call

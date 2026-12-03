@@ -1,6 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
@@ -39,6 +38,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -1211,6 +1211,36 @@ class ElbV2ServiceTest {
         ElbV2Service updatedReload = serviceWithStorage(storageFactory, mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
         assertFalse(updatedReload.describeTags(List.of(rule.getRuleArn()))
                 .get(rule.getRuleArn()).containsKey("env"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoreRejectsNegativeCeilingBeforeTouchingRuntime(boolean persistedGroup) {
+        SharedStorageFactory storageFactory = new SharedStorageFactory();
+        if (persistedGroup) {
+            ElbV2Service first = serviceWithStorage(storageFactory,
+                    mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+            first.createTargetGroup(REGION, "saved-group", "HTTP", "HTTP1", 8080,
+                    "vpc-a", "instance", "HTTP", "traffic-port", true, "/health",
+                    15, 5, 3, 2, "200", "ipv4", Map.of());
+        }
+        ElbV2DataPlane dataPlane = mock(ElbV2DataPlane.class);
+        ElbV2HealthChecker healthChecker = mock(ElbV2HealthChecker.class);
+        ElbV2Service reloaded = serviceWithStorage(storageFactory, dataPlane, healthChecker);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elbv2()).thenReturn(elbv2);
+        when(elbv2.maxHealthCheckIntervalMillis()).thenReturn(-1L);
+        reloaded.config = config;
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                reloaded::restorePersistedRuntime);
+
+        assertEquals("floci.services.elbv2.max-health-check-interval-millis must not be negative",
+                failure.getMessage());
+        verifyNoInteractions(dataPlane, healthChecker);
     }
 
     @Test

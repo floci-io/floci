@@ -1,13 +1,14 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.SesRecipientEvent.Cause;
 import io.floci.aws.services.ses.model.MessageHeader;
 import io.floci.aws.services.ses.model.MessageTag;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -25,31 +26,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SesEventPayloadTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Instant ts = Instant.parse("2026-05-30T00:00:00Z");
 
     @Test
     void send_buildsMailBlockWithCommonHeadersAndTags() {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("SEND", Cause.SIMULATOR, List.of()), "msg-1", "from@example.com", "arn:aws:ses:us-east-1:000000000000:identity/from@example.com", "000000000000", "Hello", List.of("to@example.com"), List.of("cc@example.com"), List.of(), List.of("to@example.com", "cc@example.com"), "my-cs", List.of(), List.of(), ts);
 
-        assertEquals("Send", node.get("eventType").asText());
+        assertEquals("Send", node.get("eventType").asString());
         assertTrue(node.has("send"));
         ObjectNode mail = (ObjectNode) node.get("mail");
-        assertEquals("from@example.com", mail.get("source").asText());
-        assertEquals("msg-1", mail.get("messageId").asText());
-        assertEquals("2026-05-30T00:00:00.000Z", mail.get("timestamp").asText());
-        assertEquals("000000000000", mail.get("sendingAccountId").asText());
-        assertEquals("to@example.com", mail.get("destination").get(0).asText());
+        assertEquals("from@example.com", mail.get("source").asString());
+        assertEquals("msg-1", mail.get("messageId").asString());
+        assertEquals("2026-05-30T00:00:00.000Z", mail.get("timestamp").asString());
+        assertEquals("000000000000", mail.get("sendingAccountId").asString());
+        assertEquals("to@example.com", mail.get("destination").get(0).asString());
 
         // headers array contains From, To, Cc, Subject
         ObjectNode commonHeaders = (ObjectNode) mail.get("commonHeaders");
-        assertEquals("msg-1", commonHeaders.get("messageId").asText());
-        assertEquals("Sat, 30 May 2026 00:00:00 +0000", commonHeaders.get("date").asText());
-        assertEquals("from@example.com", commonHeaders.get("from").get(0).asText());
-        assertEquals("to@example.com", commonHeaders.get("to").get(0).asText());
-        assertEquals("cc@example.com", commonHeaders.get("cc").get(0).asText());
+        assertEquals("msg-1", commonHeaders.get("messageId").asString());
+        assertEquals("Sat, 30 May 2026 00:00:00 +0000", commonHeaders.get("date").asString());
+        assertEquals("from@example.com", commonHeaders.get("from").get(0).asString());
+        assertEquals("to@example.com", commonHeaders.get("to").get(0).asString());
+        assertEquals("cc@example.com", commonHeaders.get("cc").get(0).asString());
         assertFalse(commonHeaders.has("bcc"));
-        assertEquals("Hello", commonHeaders.get("subject").asText());
+        assertEquals("Hello", commonHeaders.get("subject").asString());
 
         // headers array
         assertTrue(mail.get("headers").isArray());
@@ -60,17 +61,17 @@ class SesEventPayloadTest {
         assertTrue(headers.contains("\"name\":\"Subject\""));
 
         // tags
-        assertEquals("my-cs", mail.get("tags").get("ses:configuration-set").get(0).asText());
+        assertEquals("my-cs", mail.get("tags").get("ses:configuration-set").get(0).asString());
     }
 
     @Test
     void delivery_includesRecipientsAndSmtpResponse() {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("DELIVERY", Cause.SIMULATOR, List.of("success@simulator.amazonses.com")), "msg-1", "from@example.com", null, "000000000000", "", List.of("success@simulator.amazonses.com"), List.of(), List.of(), List.of("success@simulator.amazonses.com"), "cs", List.of(), List.of(), ts);
 
-        assertEquals("Delivery", node.get("eventType").asText());
+        assertEquals("Delivery", node.get("eventType").asString());
         ObjectNode delivery = (ObjectNode) node.get("delivery");
         assertEquals("success@simulator.amazonses.com",
-                delivery.get("recipients").get(0).asText());
+                delivery.get("recipients").get(0).asString());
         assertNotNull(delivery.get("smtpResponse"));
         assertNotNull(delivery.get("reportingMTA"));
     }
@@ -79,23 +80,23 @@ class SesEventPayloadTest {
     void bounce_includesBouncedRecipientsAndPermanentType() {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("BOUNCE", Cause.SIMULATOR, List.of("bounce@simulator.amazonses.com")), "msg-1", "from@example.com", null, "000000000000", "", List.of("bounce@simulator.amazonses.com"), List.of(), List.of(), List.of("bounce@simulator.amazonses.com"), "cs", List.of(), List.of(), ts);
 
-        assertEquals("Bounce", node.get("eventType").asText());
+        assertEquals("Bounce", node.get("eventType").asString());
         ObjectNode bounce = (ObjectNode) node.get("bounce");
-        assertEquals("Permanent", bounce.get("bounceType").asText());
-        assertEquals("General", bounce.get("bounceSubType").asText());
+        assertEquals("Permanent", bounce.get("bounceType").asString());
+        assertEquals("General", bounce.get("bounceSubType").asString());
         assertEquals("bounce@simulator.amazonses.com",
-                bounce.get("bouncedRecipients").get(0).get("emailAddress").asText());
+                bounce.get("bouncedRecipients").get(0).get("emailAddress").asString());
     }
 
     @Test
     void complaint_includesComplainedRecipients() {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("COMPLAINT", Cause.SIMULATOR, List.of("complaint@simulator.amazonses.com")), "msg-1", "from@example.com", null, "000000000000", "", List.of("complaint@simulator.amazonses.com"), List.of(), List.of(), List.of("complaint@simulator.amazonses.com"), "cs", List.of(), List.of(), ts);
 
-        assertEquals("Complaint", node.get("eventType").asText());
+        assertEquals("Complaint", node.get("eventType").asString());
         assertEquals("complaint@simulator.amazonses.com",
-                node.get("complaint").get("complainedRecipients").get(0).get("emailAddress").asText());
-        assertEquals(node.get("complaint").get("timestamp").asText(),
-                node.get("complaint").get("arrivalDate").asText());
+                node.get("complaint").get("complainedRecipients").get(0).get("emailAddress").asString());
+        assertEquals(node.get("complaint").get("timestamp").asString(),
+                node.get("complaint").get("arrivalDate").asString());
     }
 
     @Test
@@ -103,9 +104,9 @@ class SesEventPayloadTest {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("SEND", Cause.SIMULATOR, List.of()), "msg-1", "from@example.com", null, "000000000000", "Hello", List.of("to@example.com"), List.of(), List.of(), List.of("to@example.com"), "my-cs", List.of(new MessageTag("campaign", "launch"), new MessageTag("env", "prod")), List.of(), ts);
 
         ObjectNode tags = (ObjectNode) node.get("mail").get("tags");
-        assertEquals("my-cs", tags.get("ses:configuration-set").get(0).asText());
-        assertEquals("launch", tags.get("campaign").get(0).asText());
-        assertEquals("prod", tags.get("env").get(0).asText());
+        assertEquals("my-cs", tags.get("ses:configuration-set").get(0).asString());
+        assertEquals("launch", tags.get("campaign").get(0).asString());
+        assertEquals("prod", tags.get("env").get(0).asString());
     }
 
     @Test
@@ -114,8 +115,8 @@ class SesEventPayloadTest {
 
         JsonNode arr = node.get("mail").get("tags").get("k");
         assertEquals(2, arr.size(), "duplicate keys append into the same array");
-        assertEquals("", arr.get(0).asText());
-        assertEquals("v2", arr.get(1).asText());
+        assertEquals("", arr.get(0).asString());
+        assertEquals("v2", arr.get(1).asString());
     }
 
     @Test
@@ -126,12 +127,12 @@ class SesEventPayloadTest {
 
         ArrayNode headers = (ArrayNode) node.get("mail").get("headers");
         // From, To, Subject auto-emitted first; then user headers in order.
-        assertEquals("From", headers.get(0).get("name").asText());
-        assertEquals("To", headers.get(1).get("name").asText());
-        assertEquals("Subject", headers.get(2).get("name").asText());
-        assertEquals("X-Mailer", headers.get(3).get("name").asText());
-        assertEquals("floci", headers.get(3).get("value").asText());
-        assertEquals("List-Unsubscribe", headers.get(4).get("name").asText());
+        assertEquals("From", headers.get(0).get("name").asString());
+        assertEquals("To", headers.get(1).get("name").asString());
+        assertEquals("Subject", headers.get(2).get("name").asString());
+        assertEquals("X-Mailer", headers.get(3).get("name").asString());
+        assertEquals("floci", headers.get(3).get("value").asString());
+        assertEquals("List-Unsubscribe", headers.get(4).get("name").asString());
     }
 
     @Test
@@ -145,7 +146,7 @@ class SesEventPayloadTest {
         // Only the auto headers (From/To/Subject) and the single valid X-Real.
         boolean hasXReal = false;
         for (JsonNode h : headers) {
-            String name = h.path("name").asText();
+            String name = h.path("name").asString();
             assertFalse(name.isBlank(), "no blank-named header should be emitted");
             if ("X-Real".equals(name)) {
                 hasXReal = true;
@@ -166,13 +167,13 @@ class SesEventPayloadTest {
                 "cs", List.of(), List.of(), ts);
 
         ObjectNode bounce = (ObjectNode) node.get("bounce");
-        assertEquals("OnAccountSuppressionList", bounce.get("bounceSubType").asText());
+        assertEquals("OnAccountSuppressionList", bounce.get("bounceSubType").asString());
         assertEquals(1, bounce.get("bouncedRecipients").size());
         ObjectNode recipient = (ObjectNode) bounce.get("bouncedRecipients").get(0);
-        assertEquals("suppressed-bounce@example.com", recipient.get("emailAddress").asText());
-        assertEquals("failed", recipient.get("action").asText());
-        assertEquals("5.1.1", recipient.get("status").asText());
-        assertEquals(SesEventPayload.ACCOUNT_SUPPRESSION_DIAGNOSTIC, recipient.get("diagnosticCode").asText());
+        assertEquals("suppressed-bounce@example.com", recipient.get("emailAddress").asString());
+        assertEquals("failed", recipient.get("action").asString());
+        assertEquals("5.1.1", recipient.get("status").asString());
+        assertEquals(SesEventPayload.ACCOUNT_SUPPRESSION_DIAGNOSTIC, recipient.get("diagnosticCode").asString());
         assertEquals(2, node.get("mail").get("destination").size(), "mail.destination keeps the full envelope");
     }
 
@@ -186,10 +187,10 @@ class SesEventPayloadTest {
                 "cs", List.of(), List.of(), ts);
 
         ObjectNode complaint = (ObjectNode) node.get("complaint");
-        assertEquals("OnAccountSuppressionList", complaint.get("complaintSubType").asText());
+        assertEquals("OnAccountSuppressionList", complaint.get("complaintSubType").asString());
         assertEquals(1, complaint.get("complainedRecipients").size());
         assertEquals("suppressed-complaint@example.com",
-                complaint.get("complainedRecipients").get(0).get("emailAddress").asText());
+                complaint.get("complainedRecipients").get(0).get("emailAddress").asString());
     }
 
     @Test
@@ -197,9 +198,9 @@ class SesEventPayloadTest {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("BOUNCE", Cause.LIST_MANAGEMENT, List.of("unsub@example.com")), "msg-1", "from@example.com", null, "000000000000", "", List.of("unsub@example.com"), List.of(), List.of(), List.of("unsub@example.com"), "cs", List.of(), List.of(), ts);
 
         ObjectNode bounce = (ObjectNode) node.get("bounce");
-        assertEquals("General", bounce.get("bounceSubType").asText());
+        assertEquals("General", bounce.get("bounceSubType").asString());
         ObjectNode entry = (ObjectNode) bounce.get("bouncedRecipients").get(0);
-        assertEquals("unsub@example.com", entry.get("emailAddress").asText());
+        assertEquals("unsub@example.com", entry.get("emailAddress").asString());
         assertFalse(entry.has("diagnosticCode"));
     }
 
@@ -209,8 +210,8 @@ class SesEventPayloadTest {
         ObjectNode simulator = SesEventPayload.build(mapper, SesRecipientEvent.of("BOUNCE", Cause.SIMULATOR, List.of("bounce@simulator.amazonses.com")), "msg-1", "from@example.com", null, "000000000000", "", envelope, List.of(), List.of(), envelope, "cs", List.of(), List.of(), ts);
         ObjectNode suppressed = SesEventPayload.build(mapper, SesRecipientEvent.of("BOUNCE", Cause.ACCOUNT_SUPPRESSION, List.of("blocked@example.com")), "msg-1", "from@example.com", null, "000000000000", "", envelope, List.of(), List.of(), envelope, "cs", List.of(), List.of(), ts);
 
-        assertNotEquals(simulator.get("bounce").get("feedbackId").asText(),
-                suppressed.get("bounce").get("feedbackId").asText());
+        assertNotEquals(simulator.get("bounce").get("feedbackId").asString(),
+                suppressed.get("bounce").get("feedbackId").asString());
     }
 
     @Test
@@ -220,15 +221,15 @@ class SesEventPayloadTest {
         ObjectNode event = SesEventPayload.build(mapper, bounce, "msg-1", "from@example.com", null, "000000000000", "", envelope, List.of(), List.of(), envelope, "cs", List.of(), List.of(), ts);
         ObjectNode notification = SesEventPayload.buildIdentityNotification(mapper, bounce, "msg-1", "from@example.com", null, "000000000000", "", envelope, List.of(), List.of(), envelope, List.of(), ts, false);
 
-        assertEquals(event.get("bounce").get("feedbackId").asText(),
-                notification.get("bounce").get("feedbackId").asText());
+        assertEquals(event.get("bounce").get("feedbackId").asString(),
+                notification.get("bounce").get("feedbackId").asString());
     }
 
     @Test
     void reject_hasReason() {
         ObjectNode node = SesEventPayload.build(mapper, SesRecipientEvent.of("REJECT", Cause.CONTENT_REJECTED, List.of()), "msg-1", "from@example.com", null, "000000000000", "", List.of("suppressionlist@simulator.amazonses.com"), List.of(), List.of(), List.of("suppressionlist@simulator.amazonses.com"), "cs", List.of(), List.of(), ts);
 
-        assertEquals("Reject", node.get("eventType").asText());
+        assertEquals("Reject", node.get("eventType").asString());
         assertNotNull(node.get("reject").get("reason"));
     }
 

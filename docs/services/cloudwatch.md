@@ -40,8 +40,9 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 | `DescribeMetricFilters` | List metric filters by log group and name prefix, or by metric name and namespace |
 | `DeleteMetricFilter` | Delete a metric filter |
 | `TestMetricFilter` | Run a filter pattern over sample messages and return the matches with their extracted values |
-| `PutResourcePolicy` | Create or update an account-level resource policy |
-| `DescribeResourcePolicies` | List account-level resource policies |
+| `PutResourcePolicy` | Create or update an account-level (`policyName`) or log-group-scoped (`resourceArn`) resource policy; a scoped policy gets a generated name and a `revisionId`, and `expectedRevisionId` is required to update an existing scoped policy and refused on its first create (`InvalidParameterException`); a scoped put for a log group that does not exist is `ResourceNotFoundException`, and deleting a log group deletes its scoped policy; each policy reports its `policyScope` |
+| `DescribeResourcePolicies` | List account-level resource policies, or log-group-scoped ones with `policyScope=RESOURCE`; `resourceArn` narrows the list to that log group and is an `InvalidParameterException` unless `policyScope` is `RESOURCE`, and an unknown `policyScope` is an `InvalidParameterException` |
+| `DeleteResourcePolicy` | Delete an account-level policy by `policyName`, or a scoped policy by `resourceArn` with its current `expectedRevisionId`. A superseded revision answers `OperationAbortedException`; an id Floci never issued answers `InvalidParameterException` (`Invalid ExpectedRevisionId`), as on `PutResourcePolicy` |
 | `PutDestination` | Create or update a cross-account subscription destination, with optional tags on creation |
 | `PutDestinationPolicy` | Create or update the access policy for a destination |
 | `PutAccountPolicy` | Create or update an account-level Logs policy |
@@ -310,13 +311,19 @@ with `InvalidParameterException`. Supported commands:
 |---|---|
 | `fields a, b, ...` | Projection. Defaults to `@timestamp, @message`. `display` is an alias |
 | `filter <field> = 'v'` | Equality. `!=` and `==` are also accepted; `where` is an alias. An unquoted value must be a number and compares by value, so `n = 2` matches `2` and `2.0`. Comparisons can be joined with `or` (any case) and grouped with parentheses, for example `filter (type = 'A' or type = 'B')` |
+| `filter ispresent(field)` | Keeps events whose field exists and is not JSON `null` |
+| `filter field like /regex/` | Matches with a regular expression; `like 'text'` matches a substring, and `not like` negates either form |
+| `stats ... [by field, bin(1h)]` | Supports `count(*)`, `count(field)`, `count_distinct(field)`, and `latest(field)`, with optional aliases and grouping fields or time bins. Place `stats` after any filters and before `sort` or `limit` |
 | `sort <field> [asc\|desc]` | `order` is an alias |
 | `dedup <field, ...>` | Keeps the first row per unique tuple, applied after sorting |
 | `limit N` | The effective cap is the smallest of this value, the `StartQuery` `limit` parameter, and `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` |
 
 Fields may be `@timestamp`, `@message`, `@ingestionTime`, `@ptr`, or a dotted path into
-a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is always
-included in each result row, appended unless `fields` already names it.
+a JSON log message (for example `level` or `params.job_id`). A `@ptr` column is included
+in each nonaggregated result row, appended unless `fields` already names it. A `stats`
+result contains only its aggregate and grouping columns. For `stats` queries,
+`statistics.recordsMatched` counts matching log events, not aggregate result rows. For
+nonaggregated queries, it counts rows returned after `dedup` and `limit`.
 
 A command or filter operator outside this subset fails the query instead of being dropped:
 `StartQuery` still returns a query id, and `GetQueryResults` reports `status: Failed` with no
@@ -326,16 +333,16 @@ degrade silently, so it is worth knowing how each case behaves:
 
 | Input | Result |
 |---|---|
-| An unsupported command (`stats`, `parse`, ...) | The query fails. Logged as `Unsupported command: stats` |
-| A `filter` whose operator is not `=`, `!=` or `==`, for example `<`, `<=`, `>`, `>=`, `like /ERROR/` or `=~ /ERROR/` | The query fails. Logged as `Unsupported filter expression: ...` |
-| A `filter` using `and`, `not` or `\|\|`, or with text after the value, as in `filter level = 'ERROR' x` | The query fails. AWS evaluates `and` and `not`, ignores the trailing text, and rejects an unparenthesized `\|\|` at `StartQuery` with `MalformedQueryException` (use `or`) |
+| An unsupported command (`parse`, ...) | The query fails. Logged as `Unsupported command: parse` |
+| A `filter` whose operator is not supported, for example `<`, `<=`, `>`, `>=` or `=~ /ERROR/` | The query fails. Logged as `Unsupported filter expression: ...` |
+| A `filter` using `and`, a standalone `not` or `\|\|`, or with text after the value, as in `filter level = 'ERROR' x` | The query fails. AWS evaluates `and` and `not`, ignores the trailing text, and rejects an unparenthesized `\|\|` at `StartQuery` with `MalformedQueryException` (use `or`) |
 | A blank query, or an empty stage as in a trailing `\|` | The query fails. AWS rejects it at `StartQuery` |
-| A `filter` with a backslash escape, a backtick-quoted field name, an expression such as `1+1` in place of the field, or an unquoted value that is not a number, such as `level = ERROR` or `n = 1+1` | The query fails. AWS interprets them |
+| A quoted filter value with a backslash escape, a backtick-quoted field name, an expression such as `1+1` in place of the field, or an unquoted value that is not a number, such as `level = ERROR` or `n = 1+1` | The query fails. Backslash escapes within `like /regex/` are supported |
 | A projected field that does not exist | Rendered as an empty string. No warning |
 | A `sort` direction other than `asc` / `desc` | Treated as ascending. No warning |
 
-For matching events by a pattern, `FilterLogEvents` is the more predictable option today: it
-applies the filter pattern syntax (`?ERROR ?WARN`, `{ $.level = "ERROR" }`, and so on) as AWS does.
+For CloudWatch filter pattern syntax (`?ERROR ?WARN`, `{ $.level = "ERROR" }`, and so on),
+use `FilterLogEvents`.
 
 ### Reading events past the limit
 
@@ -430,7 +437,7 @@ aws logs put-retention-policy \
 
 ## CloudWatch Metrics {#metrics}
 
-**Protocol:** Query (XML), JSON 1.0, and OTLP/HTTP.
+**Protocol:** Query (XML), JSON 1.0, OTLP/HTTP, and the Prometheus HTTP API ([PromQL](#promql)).
 
 `GetMetricStatistics` and `GetMetricData` exclude samples exactly at `EndTime`, so
 adjacent query windows do not count their shared boundary twice. A whole-second sample
@@ -441,9 +448,10 @@ The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
 limit is 5 MiB and a request may contain at most 1,000 data points. Floci checks each datapoint's
 timestamp, the limit of 150 resource, scope and datapoint attributes combined, and the 40,000-byte
-metadata limit. Attribute strings are limited to 1,024 UTF-16 code units. Storage follows the
-`cloudwatchmetrics` storage configuration. Metric querying through PromQL is not yet supported, and
-the endpoint does not yet implement every CloudWatch OTLP validation rule. Invalid requests return OTLP `google.rpc.Status`
+metadata limit, which counts the resource and scope schema URLs as well, since PromQL reads them as
+labels of the series. Attribute strings are limited to 1,024 UTF-16 code units. Storage follows the
+`cloudwatchmetrics` storage configuration. The ingested metrics can be discovered through
+[PromQL](#promql), and the endpoint does not yet implement every CloudWatch OTLP validation rule. Invalid requests return OTLP `google.rpc.Status`
 bodies. When only part of a request is invalid, Floci returns an OTLP partial-success response and
 stores only the accepted datapoints. Empty or untyped metrics produce a partial-success message
 without increasing the rejected datapoint count.
@@ -542,6 +550,7 @@ returns HTTP 404.
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |
 | `SetAlarmState` | Manually set alarm state |
 | `DescribeAlarmHistory` | List alarm state transitions and configuration changes (see [Alarm history](#alarm-history)) |
+| `DescribeAlarmContributors` | List the contributors in `ALARM` of a PromQL alarm (see [PromQL alarms](#promql-alarms)) |
 | `PutMetricStream` | Create or update a metric stream definition |
 | `GetMetricStream` | Read a metric stream definition |
 | `ListMetricStreams` | List metric streams |
@@ -585,6 +594,244 @@ keep them all.
 Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
 `PutMetricData` under its own namespace stays.
 
+### PromQL {#promql}
+
+CloudWatch serves PromQL through Prometheus-compatible HTTP endpoints on the monitoring host, over the
+metrics the OTLP endpoint ingested. Floci serves instant and range queries and the two discovery
+operations.
+
+| Operation | Path | Methods | IAM action |
+|---|---|---|---|
+| `QueryMetrics` | `/api/v1/query` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
+| `QueryMetrics` | `/api/v1/query_range` | GET, POST | `cloudwatch:GetMetricData` and `cloudwatch:ListMetrics` |
+| `GetSeries` | `/api/v1/series` | GET, POST | `cloudwatch:ListMetrics` |
+| `GetLabels` | `/api/v1/labels` | GET, POST | `cloudwatch:ListMetrics` |
+| `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
+
+Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
+of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
+returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
+(`query`, `time`, `match[]`, `start`, `end`, `step` and `limit`) go in the URL query string of a GET or as
+form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
+Go's form parser, which Prometheus reads them with, a POST body is read only with the
+`application/x-www-form-urlencoded` content type, and one longer than 10 MiB returns HTTP 400
+`bad_data` (`error parsing form values: http: POST too large`). A
+time is a Unix timestamp in seconds, which may have a fraction, or an RFC 3339 timestamp.
+`GetSeries` needs `match[]`, `start` and `end`, and each of its selectors an exact match (`=`) on the
+metric name. `GetLabels` takes all four as optional, and without `start` and `end` reads every
+stored batch. Every answer uses the Prometheus JSON envelope, `{"status":"success","data":...}`.
+
+`QueryMetrics` evaluates its `query` at `time`, the current time when the request gives none, and
+answers its `resultType` (`vector`, `scalar`, `string`, or `matrix` for a range selector or subquery)
+and `result`, each sample's time in seconds with three decimals as the guide's sample response writes
+it (`[1780000000.000, "42"]`), and its value as Prometheus writes one, with an exponent below 1e-6
+and from 1e21 on (`1e-07`). Each series selector of the
+query has to match the metric name exactly ("Selecting series only by labels, without a metric name,
+is not supported").
+
+Over a range, `QueryMetrics` evaluates its `query` at each `step` from `start` to `end`, both
+included, and answers a `matrix`: each series' values at the steps it has one, a scalar's as a series
+with no labels, the series in order of their labels as Prometheus sorts them, and `@ start()` and
+`@ end()` reading at `start` and `end`. All three are required. A `step` is seconds, which may have a
+fraction, or a duration such as `1m30s`, and the query a scalar or an instant vector. Prometheus's API
+checks come first, with its messages and HTTP 400 `bad_data`: a missing or unreadable time
+(`invalid parameter "start": cannot parse "" to a valid timestamp`), an `end` before `start`, a step
+it cannot read or of no time, and more than 11,000 points a series (`exceeded maximum resolution of
+11,000 points per timeseries. Try decreasing the query resolution (?step=XX)`); then the guide's
+30-day range, as for discovery.
+
+Evaluation follows Prometheus 3.0 over float samples: a selector takes each
+series' latest sample in the 5 minutes up to the time it reads, a range selector or subquery the
+samples in its range, left-open, and a subquery without a step steps every minute. The operators
+(arithmetic, comparison with or without `bool`, `and`, `or`, `unless`, with `on`, `ignoring`,
+`group_left` and `group_right`), the aggregations (`sum`, `avg`, `min`, `max`, `count`, `group`,
+`stddev`, `stdvar`, `topk`, `bottomk`, `quantile`, `count_values`), the `offset` and `@` modifiers, and
+every function Prometheus 3.0 has that is neither experimental nor of native histograms are served,
+each dropping the metric name where Prometheus does, and so are the histogram functions
+`histogram_count`, `histogram_sum`, `histogram_avg`, `histogram_stddev`, `histogram_stdvar`,
+`histogram_quantile` and `histogram_fraction`. The experimental functions and aggregations
+Prometheus serves only behind `--enable-feature=promql-experimental-functions` are refused as
+unknown. `quantile`, `quantile_over_time` and `histogram_quantile` warn of a quantile outside 0 to 1
+(`PromQL warning: quantile value should be between 0 and 1, got 2`), as Prometheus does.
+
+A series carries the labels the user guide's "PromQL querying" page gives an OTLP data point:
+`__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
+`@instrumentation.@name`, `@instrumentation.@version`, `@instrumentation.@schema_url` and
+`@instrumentation.<attribute>`; each data point attribute under its bare key; and `@aws.account` and
+`@aws.region`, the account and Region it was ingested in. A selector can also name a data point
+attribute as `@datapoint.<attribute>` and the metric name as `@datapoint.@name`. A label with an
+empty value is no label. A data point attribute whose key starts with `@` or `__` is not kept, as
+it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
+the OpenTelemetry Collector renders one: `true` or `false`, a decimal integer, a double as
+JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON. Gauge and sum
+data points become float samples, and exponential and explicit-bucket histogram data points
+histogram samples. A summary's data points carry no sample, as the guide lists gauge, sum, histogram
+and exponential histogram as the OpenTelemetry metric types it stores, and neither does a data point
+flagged as having no recorded value.
+
+An exponential histogram becomes a native histogram as Prometheus's OTLP translator converts one: a
+scale above 8 is lowered to 8, merging the buckets it joins, a scale below -4 carries no sample, as
+does a data point whose buckets lie past the bucket of infinite observations, which no double can
+bound, and the zero bucket's
+threshold is Prometheus's `1e-128`, a bucket wholly within it counted in the zero bucket.
+
+An explicit-bucket histogram becomes an exponential one, as the guide's "How CloudWatch stores
+histogram metrics" says CloudWatch converts one at ingestion: its count and sum are kept exactly, and
+each bucket's count goes to the exponential buckets that cover its range, weighted by how its density
+compares with its neighbors' rather than spread evenly. The guide gives no more of the algorithm, so
+Floci's is its own. Within a delta data point's bucket the density runs linearly from edge to edge,
+each edge's density the mean of the two buckets it divides (the bucket's own at the histogram's ends),
+and the unbounded lowest and highest buckets reach the data point's `min` and `max` when it records
+them. Any other data point, a cumulative one among them, has its buckets spread evenly, as
+`histogram_quantile` assumes of a classic histogram's, and its `min` and `max` are not read: the
+guide's "Querying histogram metrics" reads a cumulative histogram's growth with `rate`, which takes a
+bucket that falls for a counter reset, and a bucket weighted by its neighbors, or reaching a maximum,
+gives up observations from part of its range as they grow. Without a `min`, the lowest bucket reaches
+down to zero when its bound is above zero, as `histogram_quantile` assumes of a classic histogram,
+and stays at its bound when that is not above zero; without a `max`, the highest bucket stays in the
+bucket just above its bound, where Prometheus places a quantile in it. A bucket that reaches zero
+becomes the zero bucket, its threshold the bucket's other bound (the nearer one for a bucket across
+zero), so a quantile in it is interpolated linearly from zero, as in a classic histogram's lowest
+bucket. The schema is the finest, at most 8, that holds the buckets in at most 160, an OpenTelemetry
+SDK's default size for an exponential histogram; the schema and the zero bucket depend on the bounds,
+and a delta data point's `min` and `max`, never on the counts. A data point whose bounds are not
+finite and strictly increasing, or whose bucket counts are neither one more than its bounds nor none,
+carries no sample. One without bounds keeps its count and sum only, unless it is a delta data point
+with a `min` and a `max`, whose one bucket runs between them.
+
+A histogram series is labelled `__type__="histogram"`
+and `__temporality__` `cumulative` or `delta`, the labels the guide's "Querying histogram metrics"
+reads; float series carry neither. `__type__` is dropped with the metric name, as Prometheus drops
+it. A histogram sample comes back under `histogram` (`value` for a float), and a range's under
+`histograms` beside its floats' `values`, as Prometheus writes them: `{"count": ..., "sum": ...,
+"buckets": [[rule, lower, upper, count], ...]}`, the buckets with a count lowest first. As
+Prometheus's documentation says, a function that does not mention native histograms ignores histogram
+samples: `count`, `group`, `count_values`, `count_over_time`, `present_over_time`, `last_over_time`,
+`timestamp`, `label_replace` and `label_join` take them, `histogram_count`, `histogram_sum` and
+`histogram_avg` read them, and `min`, `max`, `stddev`, `stdvar`, `quantile`, `topk` and `bottomk` skip
+them with Prometheus's informational annotation (`PromQL info: ignored histogram in min aggregation
+(1:5)`) in the response's `infos`, as do the float-only range functions for a range holding both
+kinds.
+
+Histograms are added and subtracted, multiplied by a float and divided by one, negated, and
+compared with `==` and `!=`, as Prometheus does it: two histograms are first brought to the coarser
+schema, merging the finer one's buckets, and to the larger zero threshold, the zero bucket taking the
+buckets it then covers. Any other pairing of a histogram with a float or a histogram keeps nothing,
+with `bool` too, and Prometheus's `incompatible sample types encountered for binary operator` info
+says so. `sum` and `avg` add histograms with Kahan compensation, `avg` falling back to a running mean
+when the sum overflows, and so do `sum_over_time` and `avg_over_time`; a group or a range of both
+floats and histograms has no result, with Prometheus's warning (`PromQL warning: encountered a mix of
+histograms and floats for aggregation`) in the response's `warnings`.
+
+`rate`, `increase` and `delta` over a histogram's range take its last histogram, at the coarsest
+schema of the range, less its first, extrapolated as a float's change is, the count standing in for
+the value; for `rate` and `increase` each histogram before a counter reset is added back, a reset
+being a fall in the count, the zero bucket or a bucket, or a finer schema, as Prometheus detects one;
+an OTLP data point's start time is not read, as Prometheus reads start times only behind its
+experimental `st-storage` feature.
+`irate` and `idelta` take the last two samples, `resets` and `changes` count over floats and
+histograms in time order, and a range of both kinds has no `rate` or `irate`, with Prometheus's
+`encountered a mix of histograms and floats` warning. A histogram keeps no counter reset hint, which
+the guide's "every histogram, including delta histograms" also says, so `rate` treats each as a
+counter, and `delta` and `idelta`, which expect gauge histograms, give Prometheus's `this native
+histogram metric is not a gauge` warning.
+
+`histogram_quantile` and `histogram_fraction` estimate from a native histogram's buckets as
+Prometheus does: the rank is found from the lowest bucket for a quantile below 0.5 and from the
+highest otherwise, and interpolated within its bucket exponentially, linearly in the zero bucket,
+which reaches only to zero when the histogram has buckets on one side only. `histogram_stddev` and
+`histogram_stdvar` take each bucket's observations at the geometric mean of its bounds. Float series
+with an `le` label are read as the buckets of a classic histogram, grouped by their other labels:
+sorted, buckets of the same bound added together, and counts that fall raised to the count before,
+with Prometheus's `input to histogram_quantile needed to be fixed for monotonicity` info, merged over
+the samples it was given for. A float series whose `le` is missing, or is no number or `NaN` as Go
+reads one, is left out with Prometheus's `bucket label "le" is missing or has a malformed value`
+warning, and a native and a classic histogram of the same labels both are, with its `vector contains
+a mix of classic and native histograms` warning. Histogram behavior follows Prometheus's latest
+release, 3.16, whose histogram behavior the guide describes, such as the `ignored histogram`
+annotation that 3.0 does not have.
+
+Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
+to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is
+`=`, `!=`, `=~` or `!~`. A regular expression is RE2's, as in Prometheus, and matches the whole
+value: a backreference or a lookaround returns HTTP 400 `bad_data`, and matching takes time linear
+in the value. Series,
+label names and label values come back sorted, as Prometheus sorts them.
+
+These limits from the user guide's "PromQL limits and restrictions" apply:
+
+- A query's result holds at most 500 series, or `limit` (1 to 500) of them; a longer one is truncated
+  with the guide's warning, `result truncated to the maximum of 500 series; refine the query or use
+  the limit parameter`, the number being the cap applied.
+- A discovery answer holds at most 10,000 series, label names or values, or `limit` (1 to 10,000)
+  of them. A longer result is truncated and the envelope carries the warning
+  `results truncated due to limit`, which Prometheus gives a result its limit truncated; the guide
+  gives no wording for it. The status stays 200.
+- A matcher whose value or label name is longer than 5,000 bytes returns HTTP 400 `bad_data`, as does
+  a `label_name` in the path of `/api/v1/label/<label_name>/values` that is.
+- A `start` and `end` more than 30 days apart return HTTP 422 `execution`.
+- A request that would scan more than 100,000 series, or 300,000,000 samples, in one 24-hour window
+  returns HTTP 422 `execution`. A series or sample is scanned when the request's selectors select it
+  within its time range, and the windows are UTC days.
+- A request still running after 20 seconds, the guide's execution timeout, returns HTTP 422
+  `execution`, whatever its selectors select.
+
+Beyond the guide's limits, a query holding more than 50,000,000 samples in memory, those it loads and
+those it computes for a range, returns HTTP 422 `execution` with Prometheus's message for its
+`--query.max-samples` default, as does one that would take what the requests running at once hold
+between them past a quarter of the JVM's heap. A query reads the store once for all its selectors,
+keeping a sample only when a selector selecting its series reads at its time, so `m + m offset 1d`
+keeps two five-minute windows, not the day between them. What a request holds is counted as:
+
+- the text of its parameters, about 24 bytes a character for what parsing it builds, while it runs;
+- a sample it loads as its 16 bytes, twice that again while it is gathered, and a series as its labels
+  and about 256 bytes more; the read's own record of the series and 24-hour windows it has seen,
+  about 96 bytes for each series and 256 for each window, for discovery too;
+- a vector it computes as about 40 bytes a sample, and each label set it holds once, however many
+  series and vectors carry it on, as a selector, `sort` or a filter does, with the labels
+  `label_replace` and `label_join` write; these count until the query is evaluated, or until the end
+  of the subquery step they are computed in, the subquery then counting the samples and label sets it
+  keeps;
+- the signatures a vector matching or set operator keeps while it runs, and the copy of the values
+  `quantile_over_time` sorts while it sorts it;
+- a stored histogram as about 32 bytes a bucket while it is converted, which happens only once a
+  query keeps it, and its buckets as 8 bytes each after, each histogram counted once in a result
+  however many samples share it; a histogram the engine builds as it is built, and the sum of
+  histograms as its buckets and their compensation grow, every bucket between two histograms'
+  included; the text `count_values` labels a histogram with, before it is
+  written; and each informational annotation kept.
+
+A range's samples are given back once the function reading them has reduced them. Once a query is
+evaluated it gives back all it holds but its result, which counts until its response has been
+written, or the client has gone; a response not written within 20 seconds, the guide's execution
+timeout, is reset, so a client that stops reading cannot keep it counted.
+`label_replace` writes only to a name of letters, digits and underscores, not starting with
+a digit, and `label_join` reads and writes only names that are not empty, as Prometheus 3.0 checks
+them, refusing others with HTTP 422 `execution`. An expression nested more
+than 256 levels deep, counting operators chained left to right, returns HTTP 400 `bad_data`, as does a
+string literal longer than 5,000 bytes, the limit the guide gives a matcher's value. A regular
+expression Go's `regexp` would refuse as too large (over 128 MiB of compiled program) or nested more
+than 1,000 levels deep is refused before it is compiled, in a selector as `bad_data` and in
+`label_replace` as `execution`, a pattern being sized as Go's parser sizes it, an empty group or
+alternative included. As the regular expression library Floci uses builds about 110 bytes for each
+instruction Go would compile, and copies a Unicode class's ranges into each class naming it (a `\p`
+class counts as 128 instructions, a bracket class more as it grows), the regular expressions of one
+request, its selectors' and `label_replace`'s, may compile to 100,000 such instructions between them,
+and a query compiles each of its patterns once.
+
+An account runs at most 30 query requests (`/query`, `/query_range`) and 30 discovery requests at
+once, the guide's concurrency limits, a request holding its place while it is read, parsed and
+evaluated; one past that returns HTTP 429 with `errorType` `unavailable` and Floci's own message, as
+the guide gives none. The per-account TPS limits are not enforced, and neither are the samples
+processed per 24-hour window (3,000,000,000), which the execution timeout reaches first. Errors use the Prometheus
+error envelope, `{"status":"error","errorType":"bad_data","error":"..."}`. Where Prometheus has a
+message for a failure (`no match[] parameter provided`, `end timestamp must not be before start
+time`, a timestamp it `cannot parse`, a query's parse and type errors, a vector matching that finds
+duplicate series), Floci answers with it; the guide gives no messages, so the others are Floci's own.
+A query Prometheus cannot parse returns HTTP 400 `bad_data`, its message after `invalid parameter
+"query": ` as Prometheus's API gives it (`invalid parameter "query": 1:1: parse error: no expression
+found in input`), and one it cannot evaluate HTTP 422 `execution`.
+
 ### Metric alarm updates
 
 Updating a metric alarm preserves its current state, state reason, state timestamps and tags.
@@ -592,14 +839,14 @@ Tags supplied to `PutMetricAlarm` apply only when creating an alarm; use `TagRes
 `UntagResource` to change existing tags. `SetAlarmState` requires `StateReason` and rejects
 missing or unknown state values before changing the alarm.
 
-`PutMetricAlarm` refuses an `EvaluationInterval` on an alarm configured with `MetricName` or `Metrics`
-with `InvalidParameterCombination`: the API reference allows it only with `EvaluationCriteria`, which
-Floci does not model and accepts without keeping the interval. Over Query and through CloudFormation an
-integer outside 10 to 3600, of any size, is a `ValidationError`; a value that is not an integer is an
-`InvalidParameterValue` over Query, a `SerializationException` over JSON and CBOR (as is a number beyond
-32 bits) and a failed resource through CloudFormation. AWS documents none of these answers. An
-`AWS::CloudWatch::Alarm` fails the same way on create and on update, so a stack that sets the property
-cannot change that alarm until its template drops it.
+`PutMetricAlarm` takes an `EvaluationInterval` only with `EvaluationCriteria`, and refuses one on any
+other alarm with the `ValidationError` AWS answers, `EvaluationCriteria is required when
+EvaluationInterval is specified` (see [PromQL alarms](#promql-alarms)). An integer outside 10 to 3600,
+of any size, is a `ValidationError`; a value that is not an integer is an `InvalidParameterValue` over
+Query, a `SerializationException` over JSON and CBOR (as is a number beyond 32 bits) and a failed
+resource through CloudFormation, and so are `PendingPeriod` and `RecoveryPeriod`. AWS documents none of
+these answers. An `AWS::CloudWatch::Alarm` fails the same way on create and on update, so a stack that
+sets the property on an alarm without criteria cannot change that alarm until its template drops it.
 
 `StateTransitionedTimestamp` records when an alarm's `StateValue` last changed, while
 `StateUpdatedTimestamp` moves on every state update, including one that keeps the value.
@@ -608,6 +855,62 @@ Alarms stored before Floci recorded it report their last state update.
 `SetAlarmState` enforces the modeled maximum lengths of 1023 characters for
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
+
+### PromQL alarms {#promql-alarms}
+
+`PutMetricAlarm` with `EvaluationCriteria.PromQLCriteria` creates a PromQL alarm over the metrics
+ingested at the [OTLP endpoint](#promql), over Query, JSON, CBOR and CloudFormation
+(`AWS::CloudWatch::Alarm`). It needs an `EvaluationInterval` of 10, 20 or 30 seconds or a multiple of
+60, and refuses the members of an alarm on a metric (`MetricName`, `Namespace`, `Statistic`,
+`ExtendedStatistic`, `Dimensions`, `Period`, `Unit`, `EvaluationPeriods`, `DatapointsToAlarm`,
+`Threshold`, `ComparisonOperator`, `Metrics`, `ThresholdMetricId` and `EvaluationWindow`), with the
+`ValidationError`s AWS answers: `Unnecessary parameters provided for Alarm configured on PromQL
+Criteria: [metricName]`, naming each member it was given, and `EvaluationInterval must be 10, 20, 30 or
+a multiple of 60`. Criteria without an interval are refused with `EvaluationInterval is required when
+EvaluationCriteria is specified`, Floci's wording, as AWS's answer is not recorded. A new PromQL alarm
+is in `OK` with the reason `No time series evaluated to ALARM`, and `DescribeAlarms` returns its
+`EvaluationCriteria` and `EvaluationInterval` without the members of an alarm on a metric. The query
+itself is only checked when the alarm runs it. The quota of 15,000 PromQL alarms per Region is not
+enforced.
+
+The alarm evaluator, which runs every 10 seconds, runs the alarm's instant query once its
+`EvaluationInterval` has passed since it last did, as the account that owns the alarm. PromQL alarms
+run apart from the other alarms, on up to four threads, each account's one after the other on one of
+them. An account's turn starts no query after 10 seconds, its alarms run longest ago going first, so
+an account whose queries are slow holds a thread for about a turn and its query, and delays other
+accounts' PromQL alarms by about as long. A run is dropped when the
+alarm was stored again, deleted or evaluated while its query ran. Each series the
+query returns is a contributor, identified by its labels without `__name__`, as Prometheus labels an
+alert, and given a `ContributorId` of 16 hexadecimal digits derived from them. A contributor goes to
+`ALARM` once it has been returned for `PendingPeriod` seconds, and back to `OK` once it has been absent
+for `RecoveryPeriod` seconds, both 0 when not set; one that stops being returned before it reaches
+`ALARM` is dropped, as Prometheus drops a pending alert. The alarm is in `ALARM` while a contributor
+is, with the reason `N time series evaluated to ALARM`. At most 100 contributors are in `ALARM`, the
+reason reading `100+ time series evaluated to ALARM` beyond that and the others staying pending, and a
+query that returns more than 500 series is evaluated over the first 500 with `EvaluationState`
+`PARTIAL_DATA`. A query that fails, that does not return an instant vector, or whose series share
+their labels once `__name__` is dropped sets `EvaluationState` to `EVALUATION_ERROR`, with the failure
+as the state reason, a character in it that XML 1.0 cannot carry written as U+FFFD, and keeps the
+state and the contributors. An update keeps the state and the
+contributors. A PromQL alarm can be a composite alarm's child.
+
+`DescribeAlarmContributors` lists the contributors in `ALARM`, with an empty `StateReason`, as PromQL
+notifications carry none. Over Query, a character in a contributor's attributes that XML 1.0 cannot
+carry, such as a control character in a label, is written as U+FFFD, and so is one in the query
+`DescribeAlarms` returns. It answers `ResourceNotFoundException` (`No alarm for name <name> was
+found`) for a missing alarm, `ValidationError` (`Alarm <name> is not a multi time series alarm`) for an
+alarm that is neither a PromQL alarm nor one on a Metrics Insights query with `GROUP BY`, which has no
+contributors as Floci does not evaluate it, and `InvalidNextToken` for any `NextToken`, as every
+contributor comes back in one response.
+
+A contributor's change of state publishes to the SNS topics among the actions of its new state, with
+its `AlarmContributorId` and `AlarmContributorAttributes` and without `NewStateReason` or a `Trigger`,
+as the guide describes PromQL notifications at contributor level; the alarm's own change of state
+publishes nothing. While the alarm is in `ALARM`, its Application Auto Scaling step actions run when
+its query returns one series and ends in a comparison with a number (`avg(...) > 5`), with that
+series' value and the number as the threshold, as the guide asks of a PromQL alarm that triggers
+scaling. Floci runs no Lambda alarm actions and sends no EventBridge alarm events, for PromQL alarms
+as for the others.
 
 ### Composite alarm evaluation
 
@@ -654,6 +957,7 @@ not cancel actions that have already passed that check.
 Scaling action retries remain independent.
 Failures are logged per target without blocking other targets. Notifications include a
 single-metric `Trigger`; durable retries, FIFO topics, and metric-math payloads are not covered.
+PromQL alarms notify at contributor level instead (see [PromQL alarms](#promql-alarms)).
 
 ### Metric-math alarm definitions
 
@@ -665,7 +969,7 @@ Updating an alarm replaces its metric definition, so changing between `Metrics` 
 metric does not retain the previous definition.
 
 This is management-plane support: the alarm evaluator currently evaluates only single-metric
-alarms, not metric-math expressions. `SetAlarmState` remains available for manual transitions.
+alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions.
 
 ### DescribeAlarms filters {#describealarms-filters}
 
@@ -684,7 +988,7 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
 
 ### Alarm history {#alarm-history}
 
-`DescribeAlarmHistory` lists two kinds of items, newest first unless `ScanBy` is
+`DescribeAlarmHistory` lists three kinds of items, newest first unless `ScanBy` is
 `TimestampAscending`:
 
 - `StateUpdate` for every real state transition, whether it comes from `SetAlarmState`, the alarm
@@ -694,11 +998,17 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
   when `EnableAlarmActions` or `DisableAlarmActions` changes its action setting, and when
   `DeleteAlarms` deletes one. An update lists the previous value of each changed field under
   `originalUpdatedFields`.
+- `AlarmContributorStateUpdate` for every change of state of a [PromQL alarm](#promql-alarms)'s
+  contributor, with its `AlarmContributorId` and `AlarmContributorAttributes`. Its summary
+  (`Contributor updated from OK to ALARM`) and its `HistoryData`, the old and new `stateValue`, are
+  Floci's, as AWS documents neither. An alarm keeps its newest 10,000 contributor items, Floci's
+  limit, so one whose contributors keep changing stays bounded within the 30 days.
 
 History survives the deletion of its alarm and is kept for 30 days. Without `AlarmTypes` only
-metric alarm history is listed; request `CompositeAlarm` to include composite alarms. `Action`,
-`AlarmContributorStateUpdate` and `AlarmContributorAction` are accepted filters, but Floci never
-records those items, so they match nothing. `MaxRecords` defaults to 50, and a `NextToken` issued
+metric alarm history is listed; request `CompositeAlarm` to include composite alarms. `Action` and
+`AlarmContributorAction` are accepted filters, but Floci never records those items, so they match
+nothing. `AlarmContributorId` lists one contributor's items and, like the contributor item types,
+needs `AlarmName`. `MaxRecords` defaults to 50, and a `NextToken` issued
 for the other `ScanBy` direction returns an empty page, as on AWS.
 
 The alarm snapshots in `ConfigurationUpdate` items use Floci's field names, such as `okActions`

@@ -1,8 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.FourWorkerThreadsProfile;
 import io.floci.aws.testing.HeldWorkerProbes;
@@ -16,6 +13,8 @@ import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -57,7 +56,7 @@ class AwsProtocolLongPollIntegrationTest {
 
     private static final String JSON_1_0 = "application/x-amz-json-1.0";
     private static final String CBOR_1_1 = "application/x-amz-cbor-1.1";
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -186,7 +185,7 @@ class AwsProtocolLongPollIntegrationTest {
             return xml(response).getList("ListQueuesResponse.ListQueuesResult.QueueUrl", String.class);
         }
         List<String> urls = new ArrayList<>();
-        tree(response, protocol).path("QueueUrls").forEach(url -> urls.add(url.asText()));
+        tree(response, protocol).path("QueueUrls").forEach(url -> urls.add(url.asString()));
         return urls;
     }
 
@@ -195,7 +194,7 @@ class AwsProtocolLongPollIntegrationTest {
             return xml(response).getList("ReceiveMessageResponse.ReceiveMessageResult.Message.Body", String.class);
         }
         List<String> bodies = new ArrayList<>();
-        tree(response, protocol).path("Messages").forEach(message -> bodies.add(message.path("Body").asText()));
+        tree(response, protocol).path("Messages").forEach(message -> bodies.add(message.path("Body").asString()));
         return bodies;
     }
 
@@ -203,7 +202,7 @@ class AwsProtocolLongPollIntegrationTest {
         if (protocol.startsWith("query")) {
             return xml(response).getString("ErrorResponse.Error.Code");
         }
-        return tree(response, protocol).path("__type").asText();
+        return tree(response, protocol).path("__type").asString();
     }
 
     private static void assertProtocolHeaders(HttpResponse<byte[]> response, String protocol) {

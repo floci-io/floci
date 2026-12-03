@@ -1,7 +1,6 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -15,8 +14,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-
-import java.io.IOException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Where an endpoint's gateway asks Floci for the container of a kernel that the endpoint's
@@ -31,7 +31,7 @@ public class EmrContainersKernelContainersRoute {
     static final String PATH = "/_aws/emr-containers/kernel-containers/";
 
     private static final Logger LOG = Logger.getLogger(EmrContainersKernelContainersRoute.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     // A start's body: a kernel's name, a response address, a public key and the kernel's KERNEL_ variables.
     private static final long MAX_BODY = 64 * 1024;
 
@@ -92,7 +92,7 @@ public class EmrContainersKernelContainersRoute {
             JsonNode body;
             try {
                 body = read.succeeded() ? JSON.readTree(read.result().getBytes()) : null;
-            } catch (IOException e) {
+            } catch (JacksonException e) {
                 body = null;
             }
             if (body == null || !body.isObject()) {

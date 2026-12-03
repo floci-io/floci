@@ -11,22 +11,13 @@ AWS::ApiGateway::UsagePlan	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
-AWS::ApiGatewayV2::Authorizer	reads only droppedProperties; not yet on ctx.changes
 AWS::ApiGatewayV2::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ApiGatewayV2::Integration	update not yet on the engine's changes (#6606)
-AWS::ApiGatewayV2::Route	reads only droppedProperties; not yet on ctx.changes
-AWS::ApiGatewayV2::Stage	reads only droppedProperties; not yet on ctx.changes
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Application	update not yet on the engine's changes (#6606)
 AWS::AppConfig::DeploymentStrategy	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Environment	update not yet on the engine's changes (#6606)
-AWS::AppSync::ApiKey	reads only droppedProperties; not yet on ctx.changes
-AWS::AppSync::DataSource	reads only droppedProperties; not yet on ctx.changes
-AWS::AppSync::FunctionConfiguration	reads only droppedProperties; not yet on ctx.changes
-AWS::AppSync::GraphQLApi	reads only droppedProperties; not yet on ctx.changes
 AWS::AppSync::GraphQLSchema	wholesale request builder: the whole property node goes to the service
-AWS::AppSync::Resolver	reads only droppedProperties; not yet on ctx.changes
 AWS::ApplicationAutoScaling::ScalableTarget	update not yet on the engine's changes (#6606)
 AWS::ApplicationAutoScaling::ScalingPolicy	update not yet on the engine's changes (#6606)
 AWS::AutoScaling::AutoScalingGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
@@ -53,7 +44,6 @@ AWS::CloudFront::OriginAccessControl	update not yet on the engine's changes (#66
 AWS::CloudFront::OriginRequestPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
-AWS::CloudTrail::Trail	reads only droppedProperties; not yet on ctx.changes
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::CustomActionType	wholesale request builder: the whole property node goes to the service
@@ -62,7 +52,6 @@ AWS::CodePipeline::Webhook	wholesale request builder: the whole property node go
 AWS::Cognito::UserPool	wholesale request builder: the whole property node goes to the service
 AWS::Cognito::UserPoolClient	update not yet on the engine's changes (#6606)
 AWS::Cognito::UserPoolDomain	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Cognito::UserPoolGroup	reads only droppedProperties; not yet on ctx.changes
 AWS::Cognito::UserPoolIdentityProvider	update not yet on the engine's changes (#6606)
 AWS::Cognito::UserPoolResourceServer	update not yet on the engine's changes (#6606)
 AWS::Cognito::UserPoolUser	update not yet on the engine's changes (#6606)
@@ -70,22 +59,15 @@ AWS::Cognito::UserPoolUserToGroupAttachment	prior entity found by reusesPriorEnt
 AWS::Config::ConfigRule	update not yet on the engine's changes (#6606)
 AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
 AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
-AWS::EC2::EIP	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
-AWS::EC2::Instance	reads only droppedProperties; not yet on ctx.changes
-AWS::EC2::InternetGateway	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::KeyPair	update not yet on the engine's changes (#6606)
 AWS::EC2::LaunchTemplate	update not yet on the engine's changes (#6606)
-AWS::EC2::NatGateway	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::NetworkAcl	update not yet on the engine's changes (#6606)
 AWS::EC2::NetworkAclEntry	update not yet on the engine's changes (#6606)
-AWS::EC2::PrefixList	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::Route	update not yet on the engine's changes (#6606)
-AWS::EC2::RouteTable	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::SecurityGroup	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroupEgress	update not yet on the engine's changes (#6606)
 AWS::EC2::SecurityGroupIngress	update not yet on the engine's changes (#6606)
-AWS::EC2::Subnet	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::SubnetNetworkAclAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::VPC	update not yet on the engine's changes (#6606)
@@ -94,15 +76,11 @@ AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
 AWS::ECS::CapacityProvider	update not yet on the engine's changes (#6606)
 AWS::ECS::Cluster	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
-AWS::ECS::Service	reads only droppedProperties; not yet on ctx.changes
 AWS::ECS::TaskDefinition	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
 AWS::EFS::FileSystem	update not yet on the engine's changes (#6606)
 AWS::EFS::MountTarget	update not yet on the engine's changes (#6606)
 AWS::ElastiCache::ServerlessCache	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::SubnetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::UserGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ElasticLoadBalancingV2::Listener	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerCertificate	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerRule	update not yet on the engine's changes (#6606)
@@ -110,7 +88,6 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	prior entity found by reusesPriorEntit
 AWS::ElasticLoadBalancingV2::TargetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Events::ApiDestination	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Events::Archive	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Events::Connection	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Events::EventBus	update not yet on the engine's changes (#6606)
 AWS::Events::EventBusPolicy	update not yet on the engine's changes (#6606)
 AWS::Events::Rule	update not yet on the engine's changes (#6606)
@@ -128,7 +105,6 @@ AWS::IoT::DomainConfiguration	wholesale request builder: the whole property node
 AWS::KMS::Alias	update not yet on the engine's changes (#6606)
 AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
 AWS::KinesisFirehose::DeliveryStream	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Lambda::Alias	reads only droppedProperties; not yet on ctx.changes
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
@@ -175,7 +151,6 @@ AWS::SES::EmailIdentity	prior entity found by reusesPriorEntity; moves to the en
 AWS::SES::ReceiptRule	update not yet on the engine's changes (#6606)
 AWS::SNS::TopicPolicy	update not yet on the engine's changes (#6606)
 AWS::SQS::QueuePolicy	update not yet on the engine's changes (#6606)
-AWS::SecretsManager::Secret	reads only droppedProperties; not yet on ctx.changes
 AWS::SecretsManager::SecretTargetAttachment	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::HttpNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::PrivateDnsNamespace	update not yet on the engine's changes (#6606)

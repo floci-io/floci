@@ -1,9 +1,10 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BedrockTagKeyValueRules;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
 
@@ -29,14 +30,14 @@ final class BedrockAgentCoreTagValidation {
                     "tags must be an object with at most " + MAX_TAGS + " entries", 400);
         }
         validateTagCount(tags.size());
-        tags.fields().forEachRemaining(entry -> {
+        tags.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode rawValue = entry.getValue();
             validateKey(key);
-            if (!rawValue.isTextual()) {
+            if (!rawValue.isString()) {
                 throw new AwsException("ValidationException", "tag value must be a string", 400);
             }
-            validateValue(rawValue.asText());
+            validateValue(JsonNodes.asText(rawValue));
         });
     }
 

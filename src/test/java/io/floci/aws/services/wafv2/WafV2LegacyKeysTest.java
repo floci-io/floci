@@ -1,6 +1,6 @@
 package io.floci.aws.services.wafv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -54,7 +54,7 @@ class WafV2LegacyKeysTest {
                     default -> AccountAwareStorageBackend.inMemory(ACCOUNT);
                 });
         WafV2Service service = new WafV2Service(storageFactory, new RegionResolver("eu-west-1", ACCOUNT),
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         service.migrateLegacyKeys();
 

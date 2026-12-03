@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,6 +15,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 class SsmIntegrationTest {
 
     private static final String SSM_CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -2635,14 +2636,14 @@ class SsmIntegrationTest {
                         "Delete " + base + "/a",
                         "Create " + base + "/b", "Delete " + base + "/b",
                         "Create " + base + "/cfn", "Delete " + base + "/cfn"),
-                received.stream().map(e -> e.at("/detail/operation").asText() + " " + e.at("/detail/name").asText())
+                received.stream().map(e -> e.at("/detail/operation").asString() + " " + e.at("/detail/name").asString())
                         .toList());
         JsonNode created = received.getFirst();
-        assertEquals("aws.ssm", created.path("source").asText());
-        assertEquals("Parameter Store Change", created.path("detail-type").asText());
-        assertEquals(arn, created.at("/resources/0").asText());
-        assertEquals("us-east-1", created.path("region").asText());
-        assertFalse(created.path("account").asText().isEmpty());
+        assertEquals("aws.ssm", created.path("source").asString());
+        assertEquals("Parameter Store Change", created.path("detail-type").asString());
+        assertEquals(arn, created.at("/resources/0").asString());
+        assertEquals("us-east-1", created.path("region").asString());
+        assertFalse(created.path("account").asString().isEmpty());
         assertEquals(MAPPER.readTree("{\"operation\":\"Create\",\"name\":\"" + base + "/a\",\"type\":\"String\","
                 + "\"description\":\"d\"}"), created.path("detail"));
         assertEquals(MAPPER.readTree("{\"operation\":\"LabelParameterVersion\",\"name\":\"" + base + "/a\","

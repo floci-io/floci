@@ -1,8 +1,9 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -11,6 +12,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -56,7 +59,7 @@ public class ResourceArnBuilder {
     }
 
     public ResourceArnBuilder() {
-        this(new ObjectMapper());
+        this(JacksonConfig.jsonMapper());
     }
 
     public ResourceArnBuilder(ObjectMapper objectMapper) {
@@ -170,6 +173,24 @@ public class ResourceArnBuilder {
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), this::storedResourceArns);
     }
 
+    /**
+     * Whether the service of {@code namespace} acts on the resource {@code arn} names in the account the ARN names,
+     * another than the caller's {@code accountId}, as its {@link StoredResourceArns#reachedInItsAccount} answers, so
+     * whether the caller may use it is that service's handler's to answer; false when the namespace registers no
+     * finder.
+     */
+    public boolean reachedInItsAccount(String namespace, String arn, String accountId) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        String owner = AwsArnUtils.parse(arn).accountId();
+        if (owner.isEmpty() || owner.equals(accountId)) {
+            return false;
+        }
+        StoredResourceArns stored = storedResourceArns(namespace);
+        return stored != null && stored.reachedInItsAccount(arn, accountId);
+    }
+
     /** The registered finder of the namespace's stored ARNs; null when there is none. */
     private StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
@@ -198,7 +219,7 @@ public class ResourceArnBuilder {
         }
         if ("/tags".equals(path) && "POST".equalsIgnoreCase(ctx.getMethod())) {
             JsonNode body = readJsonBody(ctx);
-            return body == null ? null : body.path("resourceArn").asText(null);
+            return body == null ? null : JsonNodes.asText(body.path("resourceArn"), null);
         }
         if ("/tags".equals(path) || "/v1/tags".equals(path)) {
             return ctx.getUriInfo().getQueryParameters().getFirst("resourceArn");

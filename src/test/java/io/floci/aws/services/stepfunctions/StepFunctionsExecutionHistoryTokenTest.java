@@ -1,13 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -29,7 +30,7 @@ class StepFunctionsExecutionHistoryTokenTest {
     private static final long ISSUED = 1_790_000_000_000L;
     private static final long DAY = Duration.ofHours(24).toMillis();
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final StepFunctionsService service = mock(StepFunctionsService.class);
     private final Clock clock = mock(Clock.class);
     private StepFunctionsJsonHandler handler;
@@ -55,7 +56,7 @@ class StepFunctionsExecutionHistoryTokenTest {
     void eachTokenCountsItsLifetimeFromItsOwnPage() {
         String first = firstPageToken();
         when(clock.millis()).thenReturn(ISSUED + Duration.ofHours(20).toMillis());
-        String second = page(first).path("nextToken").asText();
+        String second = page(first).path("nextToken").asString();
 
         when(clock.millis()).thenReturn(ISSUED + Duration.ofHours(30).toMillis());
         assertInvalid(handler, first);
@@ -91,9 +92,9 @@ class StepFunctionsExecutionHistoryTokenTest {
     void pagesResumeAfterTheirLastEventWhileTheExecutionRecordsMore() {
         List<HistoryEvent> recording = new ArrayList<>(events(5));
         when(service.getExecutionHistory(ARN)).thenReturn(recording);
-        String forward = history(handler, request().put("maxResults", 2)).path("nextToken").asText();
+        String forward = history(handler, request().put("maxResults", 2)).path("nextToken").asString();
         String reverse = history(handler, request().put("maxResults", 2).put("reverseOrder", true))
-                .path("nextToken").asText();
+                .path("nextToken").asString();
         recording.addAll(events(7).subList(5, 7));
 
         JsonNode forwardRest = history(handler, request().put("maxResults", 10).put("nextToken", forward));
@@ -113,7 +114,7 @@ class StepFunctionsExecutionHistoryTokenTest {
                 + "\u3044".repeat(80);
         when(service.getExecutionHistory(arn)).thenReturn(events(5));
         ObjectNode request = mapper.createObjectNode().put("executionArn", arn).put("maxResults", 1);
-        String token = history(handler, request).path("nextToken").asText();
+        String token = history(handler, request).path("nextToken").asString();
 
         assertTrue(token.length() < 256, "token of " + token.length() + " characters");
         assertEquals(List.of(2L), ids(history(handler, request.put("nextToken", token))));
@@ -131,7 +132,7 @@ class StepFunctionsExecutionHistoryTokenTest {
     }
 
     private String firstPageToken() {
-        return history(handler, request().put("maxResults", 1)).path("nextToken").asText();
+        return history(handler, request().put("maxResults", 1)).path("nextToken").asString();
     }
 
     private JsonNode page(String token) {

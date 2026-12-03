@@ -1,10 +1,7 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.RegionResolver;
@@ -28,6 +25,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -1373,6 +1374,23 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return resourcePolicyView(organization);
     }
 
+    /**
+     * The resource policy of the organization an Organizations ARN names, read in the management account the ARN
+     * names, whichever account asks: the one that delegates its administration to member accounts, naming the
+     * organization's resources it governs; empty for another ARN or an organization with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        Optional<String> resource = AwsArnUtils.resourceIfArnFor(arn, "organizations");
+        String[] path = resource.map(value -> value.split("/", -1)).orElse(new String[0]);
+        if (path.length < 2 || !path[1].startsWith("o-")) {
+            return Optional.empty();
+        }
+        String management = AwsArnUtils.parse(arn).accountId();
+        return organizations.getForAccount(management, path[1])
+                .filter(organization -> management.equals(organization.getMasterAccountId()))
+                .map(Organization::getResourcePolicyContent);
+    }
+
     public ResourcePolicyView describeResourcePolicy(String callerAccountId) {
         Organization organization = requireOrganizationForCaller(callerAccountId);
         if (organization.getResourcePolicyContent() == null) {
@@ -2143,7 +2161,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     /** Child values win, matching how AWS resolves a conflicting key further down the tree. */
     private ObjectNode deepMerge(ObjectNode parent, ObjectNode child) {
         ObjectNode merged = parent.deepCopy();
-        child.fields().forEachRemaining(entry -> {
+        child.properties().iterator().forEachRemaining(entry -> {
             JsonNode existing = merged.get(entry.getKey());
             if (existing instanceof ObjectNode existingObject && entry.getValue() instanceof ObjectNode childObject) {
                 merged.set(entry.getKey(), deepMerge(existingObject, childObject));

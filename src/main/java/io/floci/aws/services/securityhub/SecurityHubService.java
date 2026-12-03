@@ -1,11 +1,8 @@
 package io.floci.aws.services.securityhub;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,6 +16,10 @@ import io.floci.aws.services.securityhub.model.SecurityHubMember;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -324,10 +325,10 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         }
         List<String> accountIds = new ArrayList<>(ids.size());
         for (JsonNode id : ids) {
-            if (!id.isTextual()) {
+            if (!id.isString()) {
                 throw invalid("AccountIds must contain account ID strings.");
             }
-            accountIds.add(id.textValue());
+            accountIds.add(id.stringValue(null));
         }
         return accountIds;
     }
@@ -354,7 +355,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         }
         state.setHubTags(readTags(request == null ? null : request.get("Tags")));
         // EnableDefaultStandards is true unless the caller says otherwise, as on AWS.
-        if (defaults == null || defaults.isNull() || defaults.booleanValue()) {
+        if (defaults == null || defaults.isNull() || defaults.booleanValue(false)) {
             for (Standard standard : STANDARDS) {
                 if (standard.enabledByDefault()) {
                     state.getStandardsSubscriptions().put(subscriptionArn(region, standard), standardsArn(region, standard));
@@ -438,12 +439,12 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         // removal before a later ARN failed would stick in memory without ever being saved.
         Map<String, String> removed = new LinkedHashMap<>();
         for (JsonNode arn : arns) {
-            String standardsArn = state.getStandardsSubscriptions().get(arn.asText());
+            String standardsArn = state.getStandardsSubscriptions().get(JsonNodes.asText(arn));
             if (standardsArn == null) {
                 throw new AwsException("ResourceNotFoundException",
-                        "Standards subscription " + arn.asText() + " was not found.", 404);
+                        "Standards subscription " + JsonNodes.asText(arn) + " was not found.", 404);
             }
-            removed.put(arn.asText(), standardsArn);
+            removed.put(JsonNodes.asText(arn), standardsArn);
         }
         removed.keySet().forEach(state.getStandardsSubscriptions()::remove);
         save(region, state);
@@ -459,7 +460,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             boolean wanted = arns == null || !arns.isArray() || arns.isEmpty();
             if (!wanted) {
                 for (JsonNode arn : arns) {
-                    wanted |= subscription.equals(arn.asText());
+                    wanted |= subscription.equals(JsonNodes.asText(arn));
                 }
             }
             if (wanted) {
@@ -491,7 +492,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             throw invalid("ControlFindingGenerator must be SECURITY_CONTROL or STANDARD_CONTROL.");
         }
         if (autoEnableControls != null) {
-            state.setAutoEnableControls(autoEnableControls.booleanValue());
+            state.setAutoEnableControls(autoEnableControls.booleanValue(false));
         }
         if (controlFindingGenerator != null) {
             state.setControlFindingGenerator(controlFindingGenerator);
@@ -581,7 +582,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             state.setOrganizationConfigurationStatus("PENDING");
             state.setOrganizationConfigurationPendingPollsRemaining(1);
         } else {
-            state.setAutoEnable(autoEnable.booleanValue());
+            state.setAutoEnable(autoEnable.booleanValue(false));
             if (autoStandards != null) {
                 state.setAutoEnableStandards(autoStandards);
             }
@@ -750,7 +751,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         }
         SecurityHubState target = states.getForAccount(association.getTargetId(), region)
                 .orElseGet(SecurityHubState::new);
-        target.setEnabled(securityHub.path("ServiceEnabled").asBoolean());
+        target.setEnabled(JsonNodes.asBoolean(securityHub.path("ServiceEnabled"), false));
         states.putForAccount(association.getTargetId(), region, target);
     }
 
@@ -815,9 +816,9 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             return Map.of();
         }
         Map<String, String> result = new LinkedHashMap<>();
-        tags.fields().forEachRemaining(entry -> {
-            if (entry.getValue().isTextual()) {
-                result.put(entry.getKey(), entry.getValue().textValue());
+        tags.properties().iterator().forEachRemaining(entry -> {
+            if (entry.getValue().isString()) {
+                result.put(entry.getKey(), entry.getValue().stringValue(null));
             }
         });
         return result;
@@ -975,7 +976,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         }
         if (regions != null) {
             for (JsonNode candidate : regions) {
-                if (!candidate.isTextual() || candidate.textValue().isBlank()) {
+                if (!candidate.isString() || candidate.stringValue(null).isBlank()) {
                     throw invalid("Regions must contain non-blank Region identifiers.");
                 }
             }
@@ -998,7 +999,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         if (!tags.isObject() || tags.size() > 50) {
             throw invalid("Tags must be an object with at most 50 entries.");
         }
-        tags.fields().forEachRemaining(entry -> validateTag(entry.getKey(), entry.getValue()));
+        tags.properties().iterator().forEachRemaining(entry -> validateTag(entry.getKey(), entry.getValue()));
     }
 
     private static void validateTags(Map<String, String> tags) {
@@ -1006,13 +1007,13 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             throw invalid("Tags must contain at most 50 entries.");
         }
         tags.forEach((key, value) -> validateTag(
-                key, value == null ? null : new TextNode(value)));
+                key, value == null ? null : new StringNode(value)));
     }
 
     private static void validateTag(String key, JsonNode value) {
         if (key == null || key.isBlank() || key.length() > 128 || key.startsWith("aws:")
                 || !key.matches("[a-zA-Z+\\-=._:/]+")
-                || value == null || !value.isTextual() || value.textValue().length() > 256) {
+                || value == null || !value.isString() || value.stringValue(null).length() > 256) {
             throw invalid("Tags contain an invalid key or value.");
         }
     }
@@ -1023,7 +1024,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         }
         validateTags(tags);
         Map<String, String> result = new LinkedHashMap<>();
-        tags.fields().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().textValue()));
+        tags.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().stringValue(null)));
         return result;
     }
 
@@ -1115,7 +1116,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
                 throw invalid("EnabledStandardIdentifiers must be an array.");
             }
             for (JsonNode standard : standards) {
-                if (!standard.isTextual() || standard.textValue().isBlank()) {
+                if (!standard.isString() || standard.stringValue(null).isBlank()) {
                     throw invalid("EnabledStandardIdentifiers must contain non-blank strings.");
                 }
             }
@@ -1173,7 +1174,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
 
     private static String text(JsonNode input, String field) {
         JsonNode node = input == null ? null : input.get(field);
-        return node != null && node.isTextual() ? node.textValue() : null;
+        return node != null && node.isString() ? node.stringValue(null) : null;
     }
 
     private static Integer integer(JsonNode input, String field) {
@@ -1181,10 +1182,10 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
             throw invalid(field + " must be an integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private static AwsException invalid(String message) {

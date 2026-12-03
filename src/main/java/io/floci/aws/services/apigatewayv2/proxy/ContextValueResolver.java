@@ -1,12 +1,15 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.JsonPathException;
-import com.jayway.jsonpath.spi.json.JacksonJsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.JacksonMappingProvider;
+import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
+import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -44,14 +47,14 @@ public class ContextValueResolver {
     private final Configuration jsonPathConfiguration;
 
     public ContextValueResolver() {
-        this(new ObjectMapper());
+        this(JacksonConfig.jsonMapper());
     }
 
     public ContextValueResolver(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
         this.jsonPathConfiguration = Configuration.builder()
-                .jsonProvider(new JacksonJsonNodeJsonProvider(objectMapper))
-                .mappingProvider(new JacksonMappingProvider(objectMapper))
+                .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
+                .mappingProvider(new Jackson3MappingProvider(objectMapper))
                 .build();
     }
 
@@ -124,13 +127,13 @@ public class ContextValueResolver {
         try {
             Object read = JsonPath.using(jsonPathConfiguration).parse(body).read("$." + path);
             value = read instanceof JsonNode node ? node : objectMapper.valueToTree(read);
-        } catch (JsonPathException | IllegalArgumentException | ClassCastException e) {
+        } catch (JsonPathException | IllegalArgumentException | ClassCastException | JacksonException e) {
             return null;
         }
         if (value == null || value.isNull() || value.isMissingNode()) {
             return null;
         }
-        return value.isValueNode() ? value.asText() : value.toString();
+        return value.isValueNode() ? JsonNodes.asText(value) : value.toString();
     }
 
     private static String getCaseInsensitive(Map<String, String> headers, String name) {

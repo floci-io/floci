@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.redshift.TempCredential;
@@ -28,6 +26,9 @@ import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoSca
 import software.amazon.awssdk.services.applicationautoscaling.model.ApplicationAutoScalingException;
 import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduledActionRequest;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -92,7 +93,7 @@ class IamRequestResourceEnforcementIntegrationTest {
             + "\"arn:aws:elasticloadbalancing:*:*:loadbalancer/app/*/*\"],\"Condition\":{\"StringEquals\":"
             + "{\"elasticloadbalancing:CreateAction\":[\"CreateTargetGroup\",\"CreateLoadBalancer\"]},"
             + "\"Null\":{\"aws:RequestTag/elbv2.k8s.aws/cluster\":\"false\"}}}";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String PASS = "{\\\"StartAt\\\":\\\"P\\\",\\\"States\\\":{\\\"P\\\":{\\\"Type\\\":\\\"Pass\\\",\\\"End\\\":true}}}";
 
     @TestHTTPResource("/")
@@ -321,8 +322,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         JsonNode error = CBOR_MAPPER.readTree(user.cbor("states")
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine").body(body)
                 .post("/service/SFN/operation/DescribeStateMachine").then().statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains("states:DescribeStateMachine"), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains("states:DescribeStateMachine"), error.toString());
     }
 
     /**
@@ -563,7 +564,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "events:CreateEventBus");
         String createdArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateEventBus",
                 Map.of("Name", created, "ClientToken", suffix())).statusCode(200).extract().asByteArray())
-                .path("EventBusArn").asText();
+                .path("EventBusArn").asString();
         cleanup.register(() -> deleteEventBusV2(createdArn));
         assertTrue(createdArn.startsWith(EVENTS + "event-busv2/" + created + "/"), createdArn);
 
@@ -578,7 +579,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                         "RoleArn", role),
                 "Tags", Map.of("team", "orders"));
         String subscriberArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateSubscriber", subscriberRequest)
-                .statusCode(200).extract().asByteArray()).path("SubscriberArn").asText();
+                .statusCode(200).extract().asByteArray()).path("SubscriberArn").asString();
         cleanup.register(() -> deleteSubscriberV2(subscriberArn));
         user.policy(allowOn("iam:PassRole", role) + "," + allowOn("events:CreateSubscriber", bus) + ","
                 + allowOn("events:CreateSubscriber", EVENTS + "subscriber/*") + ","
@@ -738,20 +739,41 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(describeRepositoriesWith(user, "{\"repositoryNames\":\"" + name + "\"}"), "ecr:DescribeRepositories");
     }
 
-    /** A repository is checked in the registry the request's {@code registryId} selects, the one ECR acts in. */
+    /**
+     * A repository is checked in the registry the request's {@code registryId} selects, the one ECR acts in. That
+     * registry is another account's, so the policy its repository holds must allow the caller too, as it must on AWS.
+     */
     @Test
     void aRepositoryIsCheckedInTheRegistryItsRequestNames() {
         String name = "res-repo-" + suffix();
         String other = "111122223333";
+        String inOther = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}";
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.CreateRepository")
+                .body("{\"repositoryName\":\"" + name + "\"}").post("/").then().statusCode(200);
+        cleanup.register(() -> ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.DeleteRepository")
+                .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
         User user = user("res-repo-registry");
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name));
-        describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}")
-                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        describeRepositoriesWith(user, inOther).statusCode(400).body(containsString("RepositoryNotFoundException"));
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
 
+        // Its policy allows another account, not the caller's, so the owner's side allows nothing.
+        allowDescribeRepositories(other, name, "444455556666");
+        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+        allowDescribeRepositories(other, name, ACCOUNT);
+        describeRepositoriesWith(user, inOther).body(not(containsString("AccessDeniedException")));
+
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
-        refusedJson(describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name
-                + "\"]}"), "ecr:DescribeRepositories");
+        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+    }
+
+    /** Sets the policy of {@code account}'s repository {@code name} to allow {@code principal} to describe it. */
+    private static void allowDescribeRepositories(String account, String name, String principal) {
+        String policy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + principal + "\"},\"Action\":\"ecr:DescribeRepositories\"}]}").replace("\"", "\\\"");
+        ownerJson(account, "ecr", "AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy")
+                .body("{\"repositoryName\":\"" + name + "\",\"policyText\":\"" + policy + "\"}")
+                .post("/").then().statusCode(200);
     }
 
     /** A {@code registryId} of JSON null is no registry, as ECR reads it, so a deny on the caller's repository holds. */
@@ -3191,6 +3213,36 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** A Glue database is checked on the catalog and {@code database/<name>}, and a job on {@code job/<name>}. */
+    /**
+     * A request is checked on an ARN two structures deep in it too, of a type the Service Reference lists for its
+     * action: Glue's CreateCatalog on the Redshift catalog its {@code CatalogInput.TargetRedshiftCatalog} names, so a
+     * deny on that catalog refuses the create.
+     */
+    @Test
+    void aGlueCatalogCreateIsCheckedOnTheRedshiftCatalogItTargets() {
+        String glueArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":";
+        String target = glueArn + "catalog/res-target-" + suffix();
+        String name = "res-catalog-" + suffix();
+        String create = "{\"Name\":\"" + name + "\",\"CatalogInput\":{\"TargetRedshiftCatalog\":{\"CatalogArn\":\""
+                + target + "\"}}}";
+
+        User user = user("res-glue-catalog");
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + denyOn("glue:CreateCatalog", target));
+        refusedJson(send(user, "glue", "AWSGlue.CreateCatalog", "1.1", create), "glue:CreateCatalog");
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + denyOn("glue:CreateCatalog", target + "-other"));
+        send(user, "glue", "AWSGlue.CreateCatalog", "1.1", create).statusCode(200);
+        cleanup.register(() -> glue("DeleteCatalog", "{\"CatalogId\":\"" + name + "\"}"));
+
+        // Tagged, it is tagging the catalog it makes, not the one it targets, which a deny on tagging leaves alone.
+        String tagged = "res-catalog-tagged-" + suffix();
+        String createTagged = "{\"Name\":\"" + tagged + "\",\"Tags\":{\"team\":\"data\"},\"CatalogInput\":{"
+                + "\"TargetRedshiftCatalog\":{\"CatalogArn\":\"" + target + "\"}}}";
+        user.policy(allowOn("glue:CreateCatalog", "*") + "," + allowOn("glue:TagResource", "*") + ","
+                + denyOn("glue:TagResource", target));
+        send(user, "glue", "AWSGlue.CreateCatalog", "1.1", createTagged).statusCode(200);
+        cleanup.register(() -> glue("DeleteCatalog", "{\"CatalogId\":\"" + tagged + "\"}"));
+    }
+
     @Test
     void aGlueDatabaseAndAJobAreCheckedOnTheArnsGlueGivesThem() {
         String database = "res_db_" + suffix();
@@ -3446,14 +3498,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         String second = configRule("res-rule-b-" + suffix());
         JsonNode firstRule = describeConfigRule(first);
         User user = user("res-config-put");
-        user.policy(allowOn("config:PutConfigRule", firstRule.path("ConfigRuleArn").asText()));
+        user.policy(allowOn("config:PutConfigRule", firstRule.path("ConfigRuleArn").asString()));
 
         send(user, "config", "StarlingDoveService.PutConfigRule", "1.1", "{\"ConfigRule\":{\"ConfigRuleId\":\""
-                + firstRule.path("ConfigRuleId").asText() + "\",\"ConfigRuleName\":\"" + second + "\","
+                + firstRule.path("ConfigRuleId").asString() + "\",\"ConfigRuleName\":\"" + second + "\","
                 + "\"Description\":\"changed\",\"Source\":{\"Owner\":\"AWS\","
                 + "\"SourceIdentifier\":\"S3_BUCKET_VERSIONING_ENABLED\"}}}").statusCode(200);
-        assertEquals("changed", describeConfigRule(first).path("Description").asText());
-        assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asText()));
+        assertEquals("changed", describeConfigRule(first).path("Description").asString());
+        assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asString()));
     }
 
     /**
@@ -3508,10 +3560,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static JsonNode describeConfigRule(String name) {
         try {
-            return new ObjectMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
+            return JacksonConfig.jsonMapper().readTree(config("DescribeConfigRules", "{\"ConfigRuleNames\":[\"" + name
                     + "\"]}").statusCode(200).extract().asString()).path("ConfigRules").path(0);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4130,6 +4182,12 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}";
     }
 
+    /** A JSON request signed as the root of {@code account}, which owns what it makes there. */
+    private static RequestSpecification ownerJson(String account, String service, String target) {
+        return given().header("Authorization", auth(account, REGION, service)).header("X-Amz-Target", target)
+                .contentType("application/x-amz-json-1.1");
+    }
+
     private static RequestSpecification adminJson(String service, String target) {
         return adminJson(service, target, "1.1");
     }
@@ -4318,7 +4376,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .contentType("application/cbor").accept("application/cbor")
                 .body(CBOR_MAPPER.writeValueAsBytes(Map.of("Name", name)))
                 .post("/service/AWSEventsV2/operation/CreateEventBus").then().statusCode(200).extract().asByteArray())
-                .path("EventBusArn").asText();
+                .path("EventBusArn").asString();
         cleanup.register(() -> deleteEventBusV2(arn));
         return arn;
     }
@@ -4328,8 +4386,8 @@ class IamRequestResourceEnforcementIntegrationTest {
             admin("events").header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
                     .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("EventBusArn", arn)))
                     .post("/service/AWSEventsV2/operation/DeleteEventBus");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4338,8 +4396,8 @@ class IamRequestResourceEnforcementIntegrationTest {
             admin("events").header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
                     .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("SubscriberArn", arn)))
                     .post("/service/AWSEventsV2/operation/DeleteSubscriber");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -4357,8 +4415,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     /** An RPC v2 CBOR service refuses with {@code AccessDeniedException}, a 403, naming the missing permission. */
     private static void refusedCbor(ValidatableResponse response, String action) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains(action), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains(action), error.toString());
     }
 
     private static String publishVersion(String arn) {

@@ -1,11 +1,12 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.EmailInsights;
 import io.floci.aws.services.ses.model.ExportJob;
 import io.floci.aws.services.ses.model.SentEmail;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -64,7 +65,7 @@ final class SesExportMetrics {
         List<String> violations = new ArrayList<>();
         validateDimensions(metrics.path("Dimensions"), violations);
         JsonNode namespace = metrics.path("Namespace");
-        if (!namespace.isTextual() || !"VDM".equals(namespace.textValue())) {
+        if (!namespace.isString() || !"VDM".equals(namespace.stringValue(null))) {
             violations.add(constraint("namespace",
                     "Member must satisfy enum value set: [VDM]"));
         }
@@ -82,7 +83,7 @@ final class SesExportMetrics {
     private static void rejectNullElements(JsonNode metrics) {
         JsonNode dimensions = metrics.path("Dimensions");
         if (present(dimensions)) {
-            Iterator<String> names = dimensions.fieldNames();
+            Iterator<String> names = dimensions.propertyNames().iterator();
             while (names.hasNext()) {
                 stringArrayOrAbsent(dimensions, names.next());
             }
@@ -112,7 +113,7 @@ final class SesExportMetrics {
             violations.add(constraint("dimensions",
                     "Member must have length less than or equal to " + MAX_DIMENSIONS));
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = dimensions.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = dimensions.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             if (!SesMetricData.DIMENSION_NAMES.contains(field.getKey())) {
@@ -150,13 +151,13 @@ final class SesExportMetrics {
             // Neither member is required by the model, so only a value that is present is
             // checked: an absent Aggregation keeps its VOLUME default.
             JsonNode name = metric.path("Name");
-            if (present(name) && !SesMetricData.METRICS.contains(name.asText())) {
+            if (present(name) && !SesMetricData.METRICS.contains(JsonNodes.asText(name))) {
                 violations.add(constraint("metrics." + (i + 1) + ".member.name",
                         "Member must satisfy enum value set: " + METRIC_ENUM));
             }
             JsonNode aggregation = metric.path("Aggregation");
             if (present(aggregation)
-                    && !("RATE".equals(aggregation.asText()) || "VOLUME".equals(aggregation.asText()))) {
+                    && !("RATE".equals(JsonNodes.asText(aggregation)) || "VOLUME".equals(JsonNodes.asText(aggregation)))) {
                 violations.add(constraint("metrics." + (i + 1) + ".member.aggregation",
                         "Member must satisfy enum value set: " + AGGREGATION_ENUM));
             }
@@ -175,13 +176,13 @@ final class SesExportMetrics {
         List<String> dimensionNames = new ArrayList<>();
         Map<String, Set<String>> requested = new LinkedHashMap<>();
         JsonNode dimensions = metrics.path("Dimensions");
-        Iterator<Map.Entry<String, JsonNode>> fields = dimensions.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = dimensions.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             dimensionNames.add(field.getKey());
             Set<String> values = new LinkedHashSet<>();
             for (JsonNode value : field.getValue()) {
-                values.add(value.asText());
+                values.add(JsonNodes.asText(value));
             }
             requested.put(field.getKey(), values);
         }
@@ -190,8 +191,8 @@ final class SesExportMetrics {
         List<String> metricNames = new ArrayList<>();
         List<Boolean> asRate = new ArrayList<>();
         for (JsonNode metric : metrics.path("Metrics")) {
-            String name = metric.path("Name").asText("");
-            String aggregation = metric.path("Aggregation").asText("VOLUME");
+            String name = JsonNodes.asText(metric.path("Name"), "");
+            String aggregation = JsonNodes.asText(metric.path("Aggregation"), "VOLUME");
             metricColumns.add(name + "_" + aggregation);
             metricNames.add(name);
             asRate.add("RATE".equals(aggregation));
@@ -299,6 +300,6 @@ final class SesExportMetrics {
         if (node.isNumber()) {
             return Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000.0));
         }
-        return node.isTextual() ? Instant.parse(node.asText()) : Instant.EPOCH;
+        return node.isString() ? Instant.parse(JsonNodes.asText(node)) : Instant.EPOCH;
     }
 }

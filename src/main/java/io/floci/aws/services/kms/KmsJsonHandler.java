@@ -1,13 +1,10 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonBooleanCoercion;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -20,6 +17,10 @@ import io.floci.aws.services.kms.model.KmsMessageType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.*;
 import java.util.ArrayList;
@@ -70,7 +71,7 @@ public class KmsJsonHandler {
         boolean dryRun = DRY_RUN_OPERATIONS.contains(action) && dryRun(request);
         if (KEY_ID_OPERATIONS.contains(action)) {
             validateKeyIdMember(request, "KeyId");
-            String keyId = request.path("KeyId").asText();
+            String keyId = JsonNodes.asText(request.path("KeyId"));
             if (KEY_ONLY_OPERATIONS.contains(action) && (keyId.startsWith("alias/") || keyId.contains(":alias/"))) {
                 throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
             }
@@ -135,11 +136,11 @@ public class KmsJsonHandler {
 
     private Response handleListKeyRotations(JsonNode request, String region) {
         JsonNode include = request.path("IncludeKeyMaterial");
-        if (!include.isMissingNode() && !include.isNull() && !include.isTextual()) {
+        if (!include.isMissingNode() && !include.isNull() && !include.isString()) {
             throw new AwsException("SerializationException", jsonToken(include) + " can not be converted to a String", 400);
         }
-        KmsService.Page<KmsService.KeyRotation> page = service.listKeyRotations(request.path("KeyId").asText(),
-                include.asText(null), region, marker(request), limit(request));
+        KmsService.Page<KmsService.KeyRotation> page = service.listKeyRotations(JsonNodes.asText(request.path("KeyId")),
+                JsonNodes.asText(include, null), region, marker(request), limit(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode rotations = response.putArray("Rotations");
         for (KmsService.KeyRotation rotation : page.items()) {
@@ -166,17 +167,17 @@ public class KmsJsonHandler {
     }
 
     private Response handleCreateKey(JsonNode request, String region) {
-        String description = request.path("Description").asText(null);
-        String keyUsage = request.path("KeyUsage").asText("ENCRYPT_DECRYPT");
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String keyUsage = JsonNodes.asText(request.path("KeyUsage"), "ENCRYPT_DECRYPT");
         String keySpec = !request.path("KeySpec").isMissingNode()
-                ? request.path("KeySpec").asText("SYMMETRIC_DEFAULT")
-                : request.path("CustomerMasterKeySpec").asText("SYMMETRIC_DEFAULT");
-        String policy = request.path("Policy").isMissingNode() ? null : request.path("Policy").asText(null);
+                ? JsonNodes.asText(request.path("KeySpec"), "SYMMETRIC_DEFAULT")
+                : JsonNodes.asText(request.path("CustomerMasterKeySpec"), "SYMMETRIC_DEFAULT");
+        String policy = request.path("Policy").isMissingNode() ? null : JsonNodes.asText(request.path("Policy"), null);
         Map<String, String> tags = new HashMap<>();
-        request.path("Tags").forEach(t -> tags.put(t.path("TagKey").asText(), t.path("TagValue").asText()));
+        request.path("Tags").forEach(t -> tags.put(JsonNodes.asText(t.path("TagKey")), JsonNodes.asText(t.path("TagValue"))));
         rejectUnknownReservedTags(tags,"TagException");
-        String origin = request.path("Origin").asText(null);
-        boolean multiRegion = request.path("MultiRegion").asBoolean(false);
+        String origin = JsonNodes.asText(request.path("Origin"), null);
+        boolean multiRegion = JsonNodes.asBoolean(request.path("MultiRegion"), false);
         KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("KeyMetadata", addKeyMetadata(key));
@@ -184,14 +185,14 @@ public class KmsJsonHandler {
     }
 
     private Response handleReplicateKey(JsonNode request, String region) {
-        String description = request.path("Description").asText(null);
-        String policy = request.path("Policy").isMissingNode() ? null : request.path("Policy").asText(null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String policy = request.path("Policy").isMissingNode() ? null : JsonNodes.asText(request.path("Policy"), null);
         String replicaRegion = requiredText(request, "ReplicaRegion");
         Map<String, String> tags = new HashMap<>();
-        request.path("Tags").forEach(t -> tags.put(t.path("TagKey").asText(), t.path("TagValue").asText()));
+        request.path("Tags").forEach(t -> tags.put(JsonNodes.asText(t.path("TagKey")), JsonNodes.asText(t.path("TagValue"))));
         rejectUnknownReservedTags(tags, "TagException");
 
-        KmsKey replica = service.replicateKey(request.path("KeyId").asText(), description, policy,
+        KmsKey replica = service.replicateKey(JsonNodes.asText(request.path("KeyId")), description, policy,
                 tags, replicaRegion, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ReplicaKeyMetadata", addKeyMetadata(replica));
@@ -202,7 +203,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleGetPublicKey(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         KmsKey key = service.getPublicKey(keyId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -218,7 +219,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleDescribeKey(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("KeyMetadata", addKeyMetadata(key));
@@ -244,11 +245,11 @@ public class KmsJsonHandler {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             // MarkerType is a string; any other JSON value is refused rather than coerced.
             throw new AwsException("SerializationException", jsonToken(node) + " can not be converted to a String", 400);
         }
-        String marker = node.textValue();
+        String marker = node.stringValue(null);
         if (marker.isEmpty()) {
             throw SmithyValidationErrors.validationException("Value '' at 'marker' failed to satisfy constraint: "
                     + "Member must have length greater than or equal to 1");
@@ -265,12 +266,12 @@ public class KmsJsonHandler {
         if (limit.isMissingNode() || limit.isNull()) {
             return null;
         }
-        if (!limit.isIntegralNumber() || !limit.canConvertToInt()) {
+        if (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit)) {
             throw new AwsException("SerializationException",
                     (limit.isNumber() ? "NUMBER_VALUE" : "STRING_VALUE") + " can not be converted to an Integer", 400);
         }
-        validateRange("limit", limit.intValue(), 1, 1000);
-        return limit.intValue();
+        validateRange("limit", JsonNodes.intValue(limit), 1, 1000);
+        return JsonNodes.intValue(limit);
     }
 
     private static void putTruncation(ObjectNode response, KmsService.Page<?> page) {
@@ -281,20 +282,20 @@ public class KmsJsonHandler {
     }
 
     private Response handleListGrants(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
-        String marker = request.path("Marker").isMissingNode() ? null : request.path("Marker").asText(null);
-        Integer limit = request.path("Limit").isMissingNode() ? null : request.path("Limit").asInt();
-        String grantId = request.path("GrantId").isMissingNode() ? null : request.path("GrantId").asText(null);
-        String granteePrincipal = request.path("GranteePrincipal").isMissingNode() ? null : request.path("GranteePrincipal").asText(null);
+        String keyId = JsonNodes.asText(request.path("KeyId"));
+        String marker = request.path("Marker").isMissingNode() ? null : JsonNodes.asText(request.path("Marker"), null);
+        Integer limit = request.path("Limit").isMissingNode() ? null : JsonNodes.asInt(request.path("Limit"), 0);
+        String grantId = request.path("GrantId").isMissingNode() ? null : JsonNodes.asText(request.path("GrantId"), null);
+        String granteePrincipal = request.path("GranteePrincipal").isMissingNode() ? null : JsonNodes.asText(request.path("GranteePrincipal"), null);
 
         Map<String, Object> result = service.listGrants(keyId, region, marker, limit, grantId, granteePrincipal);
         return grantListResponse(result);
     }
 
     private Response handleListRetirableGrants(JsonNode request, String region) {
-        String retiringPrincipal = request.path("RetiringPrincipal").asText(null);
-        String marker = request.path("Marker").isMissingNode() ? null : request.path("Marker").asText(null);
-        Integer limit = request.path("Limit").isMissingNode() ? null : request.path("Limit").asInt();
+        String retiringPrincipal = JsonNodes.asText(request.path("RetiringPrincipal"), null);
+        String marker = request.path("Marker").isMissingNode() ? null : JsonNodes.asText(request.path("Marker"), null);
+        Integer limit = request.path("Limit").isMissingNode() ? null : JsonNodes.asInt(request.path("Limit"), 0);
 
         Map<String, Object> result = service.listRetirableGrants(retiringPrincipal, region, marker, limit);
 
@@ -334,13 +335,13 @@ public class KmsJsonHandler {
     }
 
     private Response handleCreateGrant(JsonNode request, String region, boolean dryRun) {
-        String keyId = request.path("KeyId").asText(null);
-        String granteePrincipal = request.path("GranteePrincipal").asText(null);
+        String keyId = JsonNodes.asText(request.path("KeyId"), null);
+        String granteePrincipal = JsonNodes.asText(request.path("GranteePrincipal"), null);
         List<String> operations = new ArrayList<>();
-        request.path("Operations").forEach(operation -> operations.add(operation.asText()));
+        request.path("Operations").forEach(operation -> operations.add(JsonNodes.asText(operation)));
         String retiringPrincipal = request.path("RetiringPrincipal").isMissingNode()
-                ? null : request.path("RetiringPrincipal").asText(null);
-        String name = request.path("Name").isMissingNode() ? null : request.path("Name").asText(null);
+                ? null : JsonNodes.asText(request.path("RetiringPrincipal"), null);
+        String name = request.path("Name").isMissingNode() ? null : JsonNodes.asText(request.path("Name"), null);
         JsonNode constraintsNode = request.path("Constraints");
         if (!constraintsNode.isMissingNode() && !constraintsNode.isNull() && !constraintsNode.isObject()) {
             throw SmithyValidationErrors.validationException(
@@ -360,8 +361,8 @@ public class KmsJsonHandler {
     }
 
     private Response handleRevokeGrant(JsonNode request, String region, boolean dryRun) {
-        String keyId = request.path("KeyId").asText(null);
-        String grantId = request.path("GrantId").asText(null);
+        String keyId = JsonNodes.asText(request.path("KeyId"), null);
+        String grantId = JsonNodes.asText(request.path("GrantId"), null);
 
         service.revokeGrant(keyId, grantId, region, dryRun);
         return Response.ok().build();
@@ -369,11 +370,11 @@ public class KmsJsonHandler {
 
     private Response handleRetireGrant(JsonNode request, String region, boolean dryRun) {
         String grantToken = request.path("GrantToken").isMissingNode()
-                ? null : request.path("GrantToken").asText(null);
+                ? null : JsonNodes.asText(request.path("GrantToken"), null);
         String keyId = request.path("KeyId").isMissingNode()
-                ? null : request.path("KeyId").asText(null);
+                ? null : JsonNodes.asText(request.path("KeyId"), null);
         String grantId = request.path("GrantId").isMissingNode()
-                ? null : request.path("GrantId").asText(null);
+                ? null : JsonNodes.asText(request.path("GrantId"), null);
 
         service.retireGrant(grantToken, keyId, grantId, region, dryRun);
         return Response.ok().build();
@@ -402,17 +403,17 @@ public class KmsJsonHandler {
     // escapes to the dispatcher's generic catch and surfaces as 500 InternalFailure.
     private static byte[] decodeBlob(JsonNode request, String field) {
         try {
-            return Base64.getDecoder().decode(request.path(field).asText());
+            return Base64.getDecoder().decode(JsonNodes.asText(request.path(field)));
         } catch (IllegalArgumentException e) {
             throw new AwsException("SerializationException", field + " is not valid base64.", 400);
         }
     }
 
     private Response handleEncrypt(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         byte[] plaintext = requireSizedBlob(request, "Plaintext", true, KmsService.MAX_PLAINTEXT_BYTES);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
-        String algorithm = request.path("EncryptionAlgorithm").asText(null);
+        String algorithm = JsonNodes.asText(request.path("EncryptionAlgorithm"), null);
 
         KmsService.EncryptResult result = service.encrypt(keyId, plaintext, context, algorithm, region);
 
@@ -426,8 +427,8 @@ public class KmsJsonHandler {
     private Response handleDecrypt(JsonNode request, String region) {
         byte[] ciphertext = requireSizedBlob(request, "CiphertextBlob", false, KmsService.MAX_CIPHERTEXT_BYTES);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
-        String requestKeyId = request.path("KeyId").asText(null);
-        String algorithm = request.path("EncryptionAlgorithm").asText(null);
+        String requestKeyId = JsonNodes.asText(request.path("KeyId"), null);
+        String algorithm = JsonNodes.asText(request.path("EncryptionAlgorithm"), null);
 
         KmsService.DecryptResult result = service.decryptAndResolveKey(ciphertext, context, region, requestKeyId, algorithm);
 
@@ -441,7 +442,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleGenerateDataKey(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeySpec(request);
         Integer numberOfBytes = readNumberOfBytes(request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
@@ -456,7 +457,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleGenerateDataKeyWithoutPlaintext(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeySpec(request);
         Integer numberOfBytes = readNumberOfBytes(request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
@@ -470,7 +471,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleGenerateDataKeyPair(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeyPairSpec(request);
         Map<String, String> context = readStrictEncryptionContext(request.path("EncryptionContext"));
 
@@ -482,7 +483,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleGenerateDataKeyPairWithoutPlaintext(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeyPairSpec(request);
         Map<String, String> context = readStrictEncryptionContext(request.path("EncryptionContext"));
 
@@ -502,13 +503,13 @@ public class KmsJsonHandler {
 
     private Response handleReEncrypt(JsonNode request, String region) {
         byte[] ciphertext = requireSizedBlob(request, "CiphertextBlob", false, KmsService.MAX_CIPHERTEXT_BYTES);
-        String destKeyId = request.path("DestinationKeyId").asText();
+        String destKeyId = JsonNodes.asText(request.path("DestinationKeyId"));
         Map<String, String> sourceContext = readEncryptionContext(request.path("SourceEncryptionContext"));
         Map<String, String> destContext = readEncryptionContext(request.path("DestinationEncryptionContext"));
-        String sourceAlgorithm = request.path("SourceEncryptionAlgorithm").asText(null);
-        String destAlgorithm = request.path("DestinationEncryptionAlgorithm").asText(null);
+        String sourceAlgorithm = JsonNodes.asText(request.path("SourceEncryptionAlgorithm"), null);
+        String destAlgorithm = JsonNodes.asText(request.path("DestinationEncryptionAlgorithm"), null);
 
-        String sourceKeyId = request.path("SourceKeyId").asText(null);
+        String sourceKeyId = JsonNodes.asText(request.path("SourceKeyId"), null);
         KmsService.DecryptResult source = service.decryptAndResolveKey(
                 ciphertext, sourceContext, region, sourceKeyId, sourceAlgorithm);
         KmsService.EncryptResult destination = service.encrypt(
@@ -528,7 +529,7 @@ public class KmsJsonHandler {
             return Map.of();
         }
         Map<String, String> result = new HashMap<>();
-        node.fields().forEachRemaining(e -> result.put(e.getKey(), e.getValue().asText()));
+        node.properties().iterator().forEachRemaining(e -> result.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return result;
     }
 
@@ -545,18 +546,18 @@ public class KmsJsonHandler {
             throw new AwsException("SerializationException", jsonToken(node) + " can not be converted to a Map", 400);
         }
         Map<String, String> result = new HashMap<>();
-        node.fields().forEachRemaining(e -> {
-            if (!e.getValue().isTextual()) {
+        node.properties().iterator().forEachRemaining(e -> {
+            if (!e.getValue().isString()) {
                 throw new AwsException("SerializationException",
                         jsonToken(e.getValue()) + " can not be converted to a String", 400);
             }
-            result.put(e.getKey(), e.getValue().textValue());
+            result.put(e.getKey(), e.getValue().stringValue(null));
         });
         return result;
     }
 
     private static String jsonToken(JsonNode node) {
-        return node.isTextual() ? "STRING_VALUE"
+        return node.isString() ? "STRING_VALUE"
                 : node.isNumber() ? "NUMBER_VALUE"
                 : node.isBoolean() ? (node.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE")
                 : node.isNull() ? "VALUE_NULL"
@@ -564,10 +565,10 @@ public class KmsJsonHandler {
     }
 
     private Response handleSign(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         byte[] message = requireSizedBlob(request, "Message", true, KmsService.MAX_PLAINTEXT_BYTES);
-        String algorithm = request.path("SigningAlgorithm").asText(null);
-        KmsMessageType messageType = KmsMessageType.fromString(request.path("MessageType").asText("RAW"));
+        String algorithm = JsonNodes.asText(request.path("SigningAlgorithm"), null);
+        KmsMessageType messageType = KmsMessageType.fromString(JsonNodes.asText(request.path("MessageType"), "RAW"));
 
         byte[] signature = service.sign(keyId, message, algorithm, messageType, region);
 
@@ -579,11 +580,11 @@ public class KmsJsonHandler {
     }
 
     private Response handleVerify(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         byte[] signature = requireSizedBlob(request, "Signature", false, KmsService.MAX_CIPHERTEXT_BYTES);
         byte[] message = requireSizedBlob(request, "Message", true, KmsService.MAX_PLAINTEXT_BYTES);
-        String algorithm = request.path("SigningAlgorithm").asText(null);
-        KmsMessageType messageType = KmsMessageType.fromString(request.path("MessageType").asText("RAW"));
+        String algorithm = JsonNodes.asText(request.path("SigningAlgorithm"), null);
+        KmsMessageType messageType = KmsMessageType.fromString(JsonNodes.asText(request.path("MessageType"), "RAW"));
 
         service.verify(keyId, message, signature, algorithm, messageType, region);
 
@@ -595,9 +596,9 @@ public class KmsJsonHandler {
     }
 
     private Response handleGenerateMac(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         byte[] message = requireSizedBlob(request, "Message", true, KmsService.MAX_PLAINTEXT_BYTES);
-        String algorithm = request.path("MacAlgorithm").asText(null);
+        String algorithm = JsonNodes.asText(request.path("MacAlgorithm"), null);
 
         KmsService.GenerateMacResult result = service.generateMacAndResolveKey(keyId, message, algorithm, region);
 
@@ -609,10 +610,10 @@ public class KmsJsonHandler {
     }
 
     private Response handleVerifyMac(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         byte[] mac = requireSizedBlob(request, "Mac", false, KmsService.MAX_CIPHERTEXT_BYTES);
         byte[] message = requireSizedBlob(request, "Message", true, KmsService.MAX_PLAINTEXT_BYTES);
-        String algorithm = request.path("MacAlgorithm").asText(null);
+        String algorithm = JsonNodes.asText(request.path("MacAlgorithm"), null);
 
         KmsService.VerifyMacResult result = service.verifyMacAndResolveKey(keyId, message, mac, algorithm, region);
 
@@ -624,23 +625,23 @@ public class KmsJsonHandler {
     }
 
     private Response handleCreateAlias(JsonNode request, String region) {
-        service.createAlias(request.path("AliasName").asText(), request.path("TargetKeyId").asText(), region);
+        service.createAlias(JsonNodes.asText(request.path("AliasName")), JsonNodes.asText(request.path("TargetKeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleUpdateAlias(JsonNode request, String region) {
-        service.updateAlias(request.path("AliasName").asText(), request.path("TargetKeyId").asText(), region);
+        service.updateAlias(JsonNodes.asText(request.path("AliasName")), JsonNodes.asText(request.path("TargetKeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleDeleteAlias(JsonNode request, String region) {
-        service.deleteAlias(request.path("AliasName").asText(), region);
+        service.deleteAlias(JsonNodes.asText(request.path("AliasName")), region);
         return Response.ok().build();
     }
 
     private Response handleListAliases(JsonNode request, String region) {
         JsonNode keyIdNode = request.path("KeyId");
-        String keyId = (keyIdNode.isMissingNode() || keyIdNode.isNull()) ? null : keyIdNode.asText();
+        String keyId = (keyIdNode.isMissingNode() || keyIdNode.isNull()) ? null : JsonNodes.asText(keyIdNode);
         KmsService.Page<KmsAlias> page = service.listAliases(keyId, region, marker(request), limit(request));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Aliases");
@@ -656,8 +657,8 @@ public class KmsJsonHandler {
     }
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
-        int days = request.path("PendingWindowInDays").asInt(30);
+        String keyId = JsonNodes.asText(request.path("KeyId"));
+        int days = JsonNodes.asInt(request.path("PendingWindowInDays"), 30);
         service.scheduleKeyDeletion(keyId, days, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -667,7 +668,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         service.cancelKeyDeletion(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", service.describeKey(keyId, region).getArn());
@@ -675,24 +676,24 @@ public class KmsJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         Map<String, String> tags = new HashMap<>();
-        request.path("Tags").forEach(t -> tags.put(t.path("TagKey").asText(), t.path("TagValue").asText()));
+        request.path("Tags").forEach(t -> tags.put(JsonNodes.asText(t.path("TagKey")), JsonNodes.asText(t.path("TagValue"))));
         ReservedTags.rejectReservedTagsOnUpdate(tags);
         service.tagResource(keyId, tags, region);
         return Response.ok().build();
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         List<String> keys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> keys.add(k.asText()));
+        request.path("TagKeys").forEach(k -> keys.add(JsonNodes.asText(k)));
         service.untagResource(keyId, keys, region);
         return Response.ok().build();
     }
 
     private Response handleListResourceTags(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Tags");
@@ -706,14 +707,14 @@ public class KmsJsonHandler {
     }
 
     private Response handleGetKeyPolicy(JsonNode request, String region) {
-        Map<String, Object> result = service.getKeyPolicy(request.path("KeyId").asText(), region);
+        Map<String, Object> result = service.getKeyPolicy(JsonNodes.asText(request.path("KeyId")), region);
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
     private Response handlePutKeyPolicy(JsonNode request, String region) {
         service.putKeyPolicy(
-                request.path("KeyId").asText(),
-                request.path("Policy").asText(),
+                JsonNodes.asText(request.path("KeyId")),
+                JsonNodes.asText(request.path("Policy")),
                 region);
         return Response.ok().build();
     }
@@ -728,7 +729,7 @@ public class KmsJsonHandler {
 
     private Response handleUpdateKeyDescription(JsonNode request, String region) {
         service.updateKeyDescription(
-                request.path("KeyId").asText(),
+                JsonNodes.asText(request.path("KeyId")),
                 requiredText(request, "Description"),
                 region);
         return Response.ok().build();
@@ -739,11 +740,11 @@ public class KmsJsonHandler {
         if (value.isMissingNode() || value.isNull()) {
             throw new AwsException("ValidationException", field + " is required", 400);
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private Response handleGetKeyRotationStatus(JsonNode request, String region) {
-        String keyId = request.path("KeyId").asText();
+        String keyId = JsonNodes.asText(request.path("KeyId"));
         boolean enabled = service.getKeyRotationStatus(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyRotationEnabled", enabled);
@@ -753,29 +754,29 @@ public class KmsJsonHandler {
     private Response handleEnableKeyRotation(JsonNode request, String region) {
         JsonNode rotationPeriod = request.path("RotationPeriodInDays");
         if (rotationPeriod.isNumber()) {
-            validateRange("rotationPeriodInDays", rotationPeriod.asInt(), 90, 2560);
+            validateRange("rotationPeriodInDays", JsonNodes.asInt(rotationPeriod, 0), 90, 2560);
         }
-        service.enableKeyRotation(request.path("KeyId").asText(), region);
+        service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleDisableKeyRotation(JsonNode request, String region) {
-        service.disableKeyRotation(request.path("KeyId").asText(), region);
+        service.disableKeyRotation(JsonNodes.asText(request.path("KeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleEnableKey(JsonNode request, String region) {
-        service.enableKey(request.path("KeyId").asText(), region);
+        service.enableKey(JsonNodes.asText(request.path("KeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleDisableKey(JsonNode request, String region) {
-        service.disableKey(request.path("KeyId").asText(), region);
+        service.disableKey(JsonNodes.asText(request.path("KeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleRotateKeyOnDemand(JsonNode request, String region) {
-        String keyId = service.rotateKeyOnDemand(request.path("KeyId").asText(), region);
+        String keyId = service.rotateKeyOnDemand(JsonNodes.asText(request.path("KeyId")), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", keyId);
         return Response.ok(response).build();
@@ -795,7 +796,7 @@ public class KmsJsonHandler {
         if (!request.path("NumberOfBytes").isNumber()) {
             throw new AwsException("ValidationException", "NumberOfBytes is required.", 400);
         }
-        int numberOfBytes = request.path("NumberOfBytes").asInt();
+        int numberOfBytes = JsonNodes.asInt(request.path("NumberOfBytes"), 0);
         byte[] randomBytes = service.generateRandom(numberOfBytes);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Plaintext", Base64.getEncoder().encodeToString(randomBytes));
@@ -806,8 +807,8 @@ public class KmsJsonHandler {
         String keyId = requireKeyId(request);
         KmsService.ImportParameters parameters = service.getParametersForImport(
                 keyId,
-                request.path("WrappingAlgorithm").asText(null),
-                request.path("WrappingKeySpec").asText(null),
+                JsonNodes.asText(request.path("WrappingAlgorithm"), null),
+                JsonNodes.asText(request.path("WrappingKeySpec"), null),
                 region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -820,13 +821,13 @@ public class KmsJsonHandler {
 
     private Response handleImportKeyMaterial(JsonNode request, String region) {
         String keyId = requireKeyId(request);
-        String importToken = request.path("ImportToken").asText(null);
+        String importToken = JsonNodes.asText(request.path("ImportToken"), null);
         byte[] encryptedKeyMaterial = requireBlob(request, "EncryptedKeyMaterial");
-        Long validTo = request.hasNonNull("ValidTo") ? request.path("ValidTo").asLong() : null;
+        Long validTo = request.hasNonNull("ValidTo") ? JsonNodes.asLong(request.path("ValidTo"), 0L) : null;
 
         KmsKey key = service.importKeyMaterial(keyId, importToken, encryptedKeyMaterial,
-                request.path("ExpirationModel").asText(null), validTo,
-                request.path("ImportType").asText(null), region);
+                JsonNodes.asText(request.path("ExpirationModel"), null), validTo,
+                JsonNodes.asText(request.path("ImportType"), null), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", key.getArn());
@@ -846,7 +847,7 @@ public class KmsJsonHandler {
 
     // The model check lists every KMS key spec, yet only the data key specs pass.
     private static String readDataKeySpec(JsonNode request) {
-        String spec = request.path("KeySpec").asText(null);
+        String spec = JsonNodes.asText(request.path("KeySpec"), null);
         if (spec != null && !"AES_256".equals(spec) && !"AES_128".equals(spec)) {
             throw SmithyValidationErrors.validationException("Value '" + spec
                     + "' at 'keySpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, "
@@ -861,7 +862,7 @@ public class KmsJsonHandler {
             "ECC_NIST_P256", "ECC_NIST_P384", "ECC_NIST_P521", "ECC_SECG_P256K1", "SM2", "ECC_NIST_EDWARDS25519");
 
     private static String readDataKeyPairSpec(JsonNode request) {
-        String spec = request.path("KeyPairSpec").asText(null);
+        String spec = JsonNodes.asText(request.path("KeyPairSpec"), null);
         if (spec == null) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("keyPairSpec"));
         }
@@ -878,8 +879,8 @@ public class KmsJsonHandler {
         if (!numberOfBytes.isNumber()) {
             return null;
         }
-        validateRange("numberOfBytes", numberOfBytes.asInt(), 1, 1024);
-        return numberOfBytes.asInt();
+        validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), 1, 1024);
+        return JsonNodes.asInt(numberOfBytes, 0);
     }
 
     private static void validateRange(String member, int value, int min, int max) {
@@ -899,7 +900,7 @@ public class KmsJsonHandler {
         if (value.isMissingNode() || value.isNull()) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(name));
         }
-        String keyId = value.asText();
+        String keyId = JsonNodes.asText(value);
         String pattern = "Value '" + keyId + "' at '" + name
                 + "' failed to satisfy constraint: Member must satisfy regular expression pattern: ^\\p{ASCII}+$";
         if (keyId.isEmpty()) {
@@ -925,7 +926,7 @@ public class KmsJsonHandler {
     }
 
     private static String requireKeyId(JsonNode request) {
-        String keyId = request.path("KeyId").asText(null);
+        String keyId = JsonNodes.asText(request.path("KeyId"), null);
         if (keyId == null || keyId.isBlank()) {
             throw new AwsException("ValidationException", "KeyId is required.", 400);
         }
@@ -938,7 +939,7 @@ public class KmsJsonHandler {
      * it actually is.
      */
     private static byte[] requireBlob(JsonNode request, String member) {
-        if (!request.path(member).isTextual()) {
+        if (!request.path(member).isString()) {
             throw new AwsException("ValidationException", member + " is required.", 400);
         }
         return decodeBlob(request, member);

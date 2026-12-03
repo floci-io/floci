@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.integration;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.ExternalPostgresServer;
 import io.floci.aws.services.rds.model.Integration;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
@@ -18,7 +19,6 @@ import org.opentest4j.TestAbortedException;
 
 import java.io.InputStream;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -135,7 +135,7 @@ class RdsIntegrationRetryPermissionDockerNightlyIntegrationTest {
     }
 
     private JdbcBackend connectAs(String role) throws SQLException {
-        return new JdbcBackend(DriverManager.getConnection(server.jdbcUrl("postgres"), role, ROLE_PASSWORD));
+        return new JdbcBackend(JdbcConnections.open(server.jdbcUrl("postgres"), role, ROLE_PASSWORD));
     }
 
     /** Answers queries from the server as the connected role and records, without running, every statement. */

@@ -1,6 +1,5 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
@@ -20,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rds.RdsClient;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -107,10 +107,10 @@ class RdsStopStartDockerNightlyIntegrationTest {
                 assertEquals(2, messages.size());
                 for (int i = 0; i < messages.size(); i++) {
                     JsonNode event = messages.get(i);
-                    assertEquals("RDS DB Instance Event", event.path("detail-type").asText());
-                    assertEquals(memberArn, event.path("resources").get(0).asText());
+                    assertEquals("RDS DB Instance Event", event.path("detail-type").asString());
+                    assertEquals(memberArn, event.path("resources").get(0).asString());
                     assertEquals(i == 0 ? "RDS-EVENT-0087" : "RDS-EVENT-0088",
-                            event.path("detail").path("EventID").asText());
+                            event.path("detail").path("EventID").asString());
                 }
             } finally {
                 rds.deleteDBInstance(r -> r.dbInstanceIdentifier(member).skipFinalSnapshot(true));

@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,7 +27,7 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -59,7 +60,7 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, input)));
 
         assertEquals(1250, output.get("amount").asInt());
-        assertEquals("ARS", output.get("currency").asText());
+        assertEquals("ARS", output.get("currency").asString());
     }
 
     @Test
@@ -135,10 +136,10 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
         String smArn = createStateMachine("jsonata-hash", definition);
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, "{}")));
 
-        assertEquals("a43c1b0aa53a0c908810c06ab1ff3967", output.get("md5").asText());
-        assertEquals("140f86aae51ab9e1cda9b4254fe98a74eb54c1a1", output.get("sha1").asText());
+        assertEquals("a43c1b0aa53a0c908810c06ab1ff3967", output.get("md5").asString());
+        assertEquals("140f86aae51ab9e1cda9b4254fe98a74eb54c1a1", output.get("sha1").asString());
         assertEquals("c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20",
-                output.get("sha256").asText());
+                output.get("sha256").asString());
     }
 
     @Test
@@ -163,8 +164,8 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
         String smArn = createStateMachine("jsonata-uuid", definition);
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, "{}")));
 
-        String first = output.get("first").asText();
-        String second = output.get("second").asText();
+        String first = output.get("first").asString();
+        String second = output.get("second").asString();
         assertTrue(first.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"),
                 "not a canonical v4 UUID: " + first);
         assertTrue(!first.equals(second), "two calls returned the same UUID: " + first);
