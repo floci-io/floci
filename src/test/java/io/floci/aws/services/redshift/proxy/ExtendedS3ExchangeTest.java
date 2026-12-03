@@ -22,7 +22,6 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -107,8 +106,7 @@ class ExtendedS3ExchangeTest {
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-        testClient.setSoTimeout(200);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes();
     }
 
     @ParameterizedTest
@@ -190,8 +188,7 @@ class ExtendedS3ExchangeTest {
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-        testClient.setSoTimeout(200);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes();
     }
 
     @Test
@@ -264,11 +261,15 @@ class ExtendedS3ExchangeTest {
         assertEquals('E', error.type());
         assertTrue(new String(error.body(), StandardCharsets.US_ASCII).contains("XX000"));
         assertTrue(new String(error.body(), StandardCharsets.US_ASCII).contains("s3://b/missing"));
-        testClient.setSoTimeout(200);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes();
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
+    }
+
+    private void assertNoMoreClientBytes() throws IOException {
+        simClient.shutdownOutput();
+        assertEquals(-1, testClient.getInputStream().read(), "unexpected data after the extended query response");
     }
 
     private static PostgresWireDecoder.FrontendMessage executeFrame() {
