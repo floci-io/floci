@@ -639,19 +639,6 @@ class ElastiCacheCfnProvisionerTest {
         verify(cache).setUserGroupMembers(eq("team"), eq(List.of("d", "new")), eq("redis"));
     }
 
-    @Test
-    void userNameChangeIsRejectedBecauseItIsCreateOnly() throws Exception {
-        ElastiCacheUser existing = new ElastiCacheUser("app", "old-name", AuthMode.NO_AUTH, List.of(), "on ~* +@all",
-                "redis", "active", Instant.now());
-        when(cache.getUser("app")).thenReturn(existing);
-        StackResource r = resource("AWS::ElastiCache::User", "AppUser");
-
-        assertThrows(AwsException.class, () -> provisioner.provision(r,
-                props("{\"UserId\":\"app\",\"UserName\":\"new-name\",\"Engine\":\"redis\"}"),
-                ctx("app", "{\"UserId\":\"app\",\"UserName\":\"old-name\",\"Engine\":\"redis\"}")));
-        verify(cache, never()).modifyUser(any(), any(), any(), any(), any(), any());
-    }
-
     /** UserName is "Update requires: Replacement", and a custom-named replacement under the same UserId is refused. */
     @Test
     void userNameChangeUnderTheSameUserIdIsRefusedAsACustomNamedReplacement() throws Exception {
