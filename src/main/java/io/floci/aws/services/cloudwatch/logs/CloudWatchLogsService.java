@@ -1476,12 +1476,11 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     private static String logGroupNameOf(String resourceArn) {
         String name = resourceArn.replaceAll(":\\*$", "");
-        try {
-            String resource = AwsArnUtils.parse(name).resource();
-            return resource.startsWith("log-group:") ? resource.substring("log-group:".length()) : name;
-        } catch (IllegalArgumentException e) {
+        if (!AwsArnUtils.isArn(name)) {
             return name;
         }
+        String resource = AwsArnUtils.parse(name).resource();
+        return resource.startsWith("log-group:") ? resource.substring("log-group:".length()) : name;
     }
 
     private static String scopedKey(String resourceArn) {
