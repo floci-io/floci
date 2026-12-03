@@ -286,6 +286,27 @@ list report that value. Invalid tiers are rejected before other requested change
 are applied. These additions cover configuration read-back; log shipping, snapshot
 tag-copy execution, restore settings and failover target selection are unchanged.
 
+### Cluster Availability Zones
+
+A cluster takes the `AvailabilityZones` its `CreateDBCluster` names, each of which must be a zone
+of its DB subnet group (`InvalidVPCNetworkStateFault` otherwise). Without them it takes the
+distinct zones of its subnet group's subnets, sorted by name. The writer is placed in the first
+of these. As Aurora does, the cluster reports a list of fewer than three topped up to three from
+the region's zones, even ones outside its subnet group, so a Terraform `aws_rds_cluster` that
+names fewer than three zones plans a replacement after every apply, as it does against AWS.
+`ModifyDBCluster` leaves the list as it is. A cluster snapshot keeps the reported list. As on
+Aurora, a restore does not inherit the zones of its snapshot or source cluster:
+`RestoreDBClusterFromSnapshot` takes the zones it names, which may be outside its subnet group but
+must be zones of the region (`InsufficientStorageClusterCapacity` otherwise, as on Aurora), or else
+its subnet group's, and `RestoreDBClusterToPointInTime` takes its subnet group's.
+`AWS::RDS::DBCluster` passes its `AvailabilityZones` to the create, and replaces the cluster when
+they change from the zones it was created with.
+
+Two differences from AWS remain. Floci models three zones per region, so the zones it adds when
+topping a list up are not the ones AWS would pick. AWS lists the zones in no stable order, while
+Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
+this does not change a plan.
+
 ## Cluster parameter groups
 
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`

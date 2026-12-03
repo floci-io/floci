@@ -439,6 +439,45 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void dbClusterAvailabilityZonesReachTheService() {
+        List<String> zones = List.of("us-east-1b", "us-east-1a");
+        DbCluster cluster = mock(DbCluster.class);
+        when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.requireClusterAvailabilityZones("us-east-1", "app-subnets", null, zones)).thenReturn(zones);
+        when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean()))
+                .thenReturn(cluster);
+        when(rdsService.setClusterAvailabilityZones("us-east-1", "mycluster", zones)).thenReturn(cluster);
+
+        provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql",
+                 "DBSubnetGroupName":"app-subnets","AvailabilityZones":["us-east-1b","us-east-1a"]}
+                """);
+
+        verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
+                null, null, null, false, null, "app-subnets", "us-east-1b", false, "us-east-1",
+                null, null, null, false, null, null, false, null, false);
+        verify(rdsService).setClusterAvailabilityZones("us-east-1", "mycluster", zones);
+    }
+
+    @Test
+    void dbClusterWithoutAvailabilityZonesKeepsTheServiceDefault() {
+        DbCluster cluster = mock(DbCluster.class);
+        when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean()))
+                .thenReturn(cluster);
+
+        provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql"}
+                """);
+
+        verify(rdsService, never()).setClusterAvailabilityZones(any(), any(), any());
+    }
+
+    @Test
     void provisionsDbClusterWithServerlessV2Scaling() {
         DbCluster cluster = mock(DbCluster.class);
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
@@ -1691,6 +1730,46 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
         assertEquals(PRIOR_CLUSTER, provisioner.updateCleanupPhysicalId(r));
         verify(rdsService, never()).deleteDbCluster(any(), any());
+    }
+
+    @Test
+    void updateStackReplacesDbClusterWhenAvailabilityZonesChange() {
+        DbCluster existing = priorUnnamedCluster("provisioned", false);
+        when(existing.getAvailabilityZones()).thenReturn(List.of("us-east-1a", "us-east-1b"));
+        createDbClusterEchoesRequestedId();
+        when(rdsService.requireClusterAvailabilityZones(any(), any(), any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(3));
+        when(rdsService.setClusterAvailabilityZones(any(), any(), any())).thenAnswer(invocation -> {
+            DbCluster updated = mock(DbCluster.class);
+            doReturn(invocation.getArgument(1)).when(updated).getDbClusterIdentifier();
+            return updated;
+        });
+
+        StackResource r = updateUnnamedCluster("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1c"]}
+                """);
+
+        assertNotEquals(PRIOR_CLUSTER, r.getPhysicalId());
+        verify(rdsService).setClusterAvailabilityZones("us-east-1", r.getPhysicalId(), List.of("us-east-1c"));
+        verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void updateStackKeepsDbClusterWhenAvailabilityZonesAreTheSameSet() {
+        DbCluster existing = priorUnnamedCluster("provisioned", false);
+        when(existing.getAvailabilityZones()).thenReturn(List.of("us-east-1a", "us-east-1b"));
+        when(existing.getDbClusterIdentifier()).thenReturn(PRIOR_CLUSTER);
+        when(rdsService.modifyDbCluster(eq(PRIOR_CLUSTER), any(), anyBoolean(),
+                any(), any(), any(), eq("us-east-1"))).thenReturn(existing);
+
+        StackResource r = updateUnnamedCluster("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1b","us-east-1a"]}
+                """);
+
+        assertEquals(PRIOR_CLUSTER, r.getPhysicalId());
+        verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
     }
 
     @Test

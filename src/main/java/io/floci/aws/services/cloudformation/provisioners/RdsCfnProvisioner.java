@@ -646,8 +646,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean storageEncrypted = parseBoolProp(props, "StorageEncrypted", engine);
         String databaseName = resolveOptional(props, "DatabaseName", engine);
         Map<String, String> createOnly = dbClusterRecordedCreateOnly(props, engine);
+        List<String> availabilityZones = resolveStringList(props, "AvailabilityZones", engine);
         String replacementReason = cluster == null ? null : dbClusterReplacementReason(cluster,
-                engineMode, storageEncrypted, databaseName,
+                engineMode, storageEncrypted, databaseName, availabilityZones,
                 readDbClusterCreateOnly(DB_CLUSTER_CREATE_ONLY.read(attributesBefore)), createOnly);
         if (replacementReason != null) {
             if (customNamed) {
@@ -705,10 +706,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
             String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
             String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
+            // checked before the cluster exists, so a zone outside the subnet group leaves none behind
+            List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
+                    availabilityZones);
             cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
-                    masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup, null, false, region,
+                    masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
+                    RdsService.clusterWriterZone(null, false, zones), false, region,
                     serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                     false, null, engineMode, storageEncrypted, null, deletionProtection);
+            if (!zones.isEmpty()) {
+                cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
+            }
         }
         if (securityGroupIds.isEmpty()) {
             // A list the previous template declared and this one drops puts the cluster on its VPC's
@@ -994,12 +1002,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * null when they describe it. {@code EngineMode}, {@code StorageEncrypted} and
      * {@code DatabaseName} are read from the cluster itself: a template without {@code EngineMode}
      * means the RDS default {@code provisioned}, and a cluster persisted before the mode was tracked
-     * reports no mode at all, which is the same default. The rest are read from the record the last
+     * reports no mode at all, which is the same default. {@code AvailabilityZones} is compared, as a
+     * set, with the cluster's zones when the template names some; a template without them, or a
+     * cluster stored before its zones were kept, is not a change. The rest are read from the record the last
      * provision left ({@link #DB_CLUSTER_RECORDED_CREATE_ONLY}); a resource without one predates
      * the record, and nothing on file can say what it was created with, so it is kept.
      */
     private static String dbClusterReplacementReason(DbCluster existing, String engineMode,
                                                      boolean storageEncrypted, String databaseName,
+                                                     List<String> availabilityZones,
                                                      Map<String, String> recorded,
                                                      Map<String, String> desired) {
         List<String> changed = new ArrayList<>();
@@ -1015,6 +1026,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String desiredDatabase = firstNonBlank(databaseName, null);
         if (!Objects.equals(currentDatabase, desiredDatabase)) {
             changed.add("DatabaseName " + currentDatabase + " -> " + desiredDatabase);
+        }
+        List<String> currentZones = existing.getAvailabilityZones();
+        if (!availabilityZones.isEmpty() && !currentZones.isEmpty()
+                && !Set.copyOf(availabilityZones).equals(Set.copyOf(currentZones))) {
+            changed.add("AvailabilityZones " + currentZones + " -> " + availabilityZones);
         }
         if (recorded != null) {
             for (String property : DB_CLUSTER_RECORDED_CREATE_ONLY) {

@@ -418,7 +418,6 @@ AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
 AWS::Pipes::Pipe	LogConfiguration	accepted and ignored
 AWS::RDS::DBCluster	AllocatedStorage	accepted and ignored
 AWS::RDS::DBCluster	AutoMinorVersionUpgrade	accepted and ignored
-AWS::RDS::DBCluster	AvailabilityZones	accepted and ignored
 AWS::RDS::DBCluster	BacktrackWindow	accepted and ignored
 AWS::RDS::DBCluster	BackupRetentionPeriod	accepted and ignored
 AWS::RDS::DBCluster	CopyTagsToSnapshot	accepted and ignored
