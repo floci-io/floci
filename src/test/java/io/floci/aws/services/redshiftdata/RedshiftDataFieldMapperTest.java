@@ -1,9 +1,10 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RedshiftDataFieldMapperTest {
 
-    private final ObjectMapper om = new ObjectMapper();
+    private final ObjectMapper om = JacksonConfig.jsonMapper();
 
     @Test
     void mapsEachJdbcTypeToTheRightFieldVariant() {
@@ -25,9 +26,9 @@ class RedshiftDataFieldMapperTest {
         assertTrue(RedshiftDataFieldMapper.toField(om, true, Types.BOOLEAN, false).get("booleanValue").asBoolean());
         assertEquals("12.34",
                 RedshiftDataFieldMapper.toField(om, new BigDecimal("12.34"), Types.NUMERIC, false)
-                        .get("stringValue").asText());
+                        .get("stringValue").asString());
         assertEquals("hello",
-                RedshiftDataFieldMapper.toField(om, "hello", Types.VARCHAR, false).get("stringValue").asText());
+                RedshiftDataFieldMapper.toField(om, "hello", Types.VARCHAR, false).get("stringValue").asString());
         assertTrue(RedshiftDataFieldMapper.toField(om, null, Types.VARCHAR, true).get("isNull").asBoolean());
 
         ObjectNode blob = RedshiftDataFieldMapper.toField(om, new byte[] {1, 2, 3}, Types.VARBINARY, false);

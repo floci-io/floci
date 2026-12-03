@@ -1,16 +1,17 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -25,7 +26,7 @@ import static org.mockito.Mockito.mock;
 class SecretsManagerJsonHandlerTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private SecretsManagerService service;
     private SecretsManagerJsonHandler handler;
@@ -40,7 +41,7 @@ class SecretsManagerJsonHandlerTest {
     private String getRandomPassword(ObjectNode request) {
         Response response = handler.handle("GetRandomPassword", request, REGION);
         assertThat(response.getStatus(), is(200));
-        return ((ObjectNode) response.getEntity()).get("RandomPassword").asText();
+        return ((ObjectNode) response.getEntity()).get("RandomPassword").asString();
     }
 
     @Test
@@ -152,7 +153,7 @@ class SecretsManagerJsonHandlerTest {
         
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
-        assertThat(body.get("KmsKeyId").asText(), is("my-kms-key"));
+        assertThat(body.get("KmsKeyId").asString(), is("my-kms-key"));
     }
 
     @Test
@@ -188,7 +189,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) handler.handle("ListSecrets", MAPPER.createObjectNode(), REGION).getEntity();
 
         for (JsonNode entry : body.get("SecretList")) {
-            if ("list-fresh".equals(entry.get("Name").asText())) {
+            if ("list-fresh".equals(entry.get("Name").asString())) {
                 assertThat(entry.has("RotationEnabled"), is(false));
             } else {
                 assertThat(entry.get("RotationEnabled").asBoolean(), is(true));
@@ -235,8 +236,8 @@ class SecretsManagerJsonHandlerTest {
                 .path("SecretList")
                 .path(0);
 
-        assertThat(described.get("OwningService").asText(), is("rds"));
-        assertThat(listed.get("OwningService").asText(), is("rds"));
+        assertThat(described.get("OwningService").asString(), is("rds"));
+        assertThat(listed.get("OwningService").asString(), is("rds"));
     }
 
     @Test
@@ -251,7 +252,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode owned = (ObjectNode) handler.handle("ListSecrets", listReq, REGION).getEntity();
 
         assertThat(owned.get("SecretList").size(), is(1));
-        assertThat(owned.get("SecretList").get(0).get("Name").asText(), is("rds!db-1234"));
+        assertThat(owned.get("SecretList").get(0).get("Name").asString(), is("rds!db-1234"));
 
         // A leading "!" negates a filter, so this selects the secrets no service owns.
         ObjectNode negatedReq = MAPPER.createObjectNode();
@@ -259,7 +260,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode unowned = (ObjectNode) handler.handle("ListSecrets", negatedReq, REGION).getEntity();
 
         assertThat(unowned.get("SecretList").size(), is(1));
-        assertThat(unowned.get("SecretList").get(0).get("Name").asText(), is("ordinary-secret"));
+        assertThat(unowned.get("SecretList").get(0).get("Name").asString(), is("ordinary-secret"));
     }
 
     @Test
@@ -289,7 +290,7 @@ class SecretsManagerJsonHandlerTest {
         Response response = handler.handle("RotateSecret", rotateReq, REGION);
 
         assertThat(response.getStatus(), is(200));
-        assertThat(((ObjectNode) response.getEntity()).get("Name").asText(), is("rds!db-5678"));
+        assertThat(((ObjectNode) response.getEntity()).get("Name").asString(), is("rds!db-5678"));
 
         ObjectNode describeReq = MAPPER.createObjectNode();
         describeReq.put("SecretId", "rds!db-5678");
@@ -314,11 +315,11 @@ class SecretsManagerJsonHandlerTest {
         // one a caller can actually read back.
         ObjectNode getReq = MAPPER.createObjectNode();
         getReq.put("SecretId", "rds!db-9012");
-        getReq.put("VersionId", rotated.get("VersionId").asText());
+        getReq.put("VersionId", rotated.get("VersionId").asString());
         Response response = handler.handle("GetSecretValue", getReq, REGION);
 
         assertThat(response.getStatus(), is(200));
-        assertThat(((ObjectNode) response.getEntity()).get("SecretString").asText(), is("value"));
+        assertThat(((ObjectNode) response.getEntity()).get("SecretString").asString(), is("value"));
     }
 
     @Test
@@ -333,7 +334,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
         ObjectNode secret = (ObjectNode) body.get("SecretList").get(0);
-        assertThat(secret.get("KmsKeyId").asText(), is("list-kms-key"));
+        assertThat(secret.get("KmsKeyId").asString(), is("list-kms-key"));
         assertThat(secret.has("CreatedDate"), is(true));
     }
 
@@ -358,7 +359,7 @@ class SecretsManagerJsonHandlerTest {
 
         // Walk the remaining pages via NextToken; every secret appears exactly once.
         int total = page1.get("SecretList").size();
-        String nextToken = page1.get("NextToken").asText();
+        String nextToken = page1.get("NextToken").asString();
         while (nextToken != null) {
             ObjectNode req = MAPPER.createObjectNode();
             req.put("MaxResults", 2);
@@ -366,7 +367,7 @@ class SecretsManagerJsonHandlerTest {
             ObjectNode page = (ObjectNode) handler.handle("ListSecrets", req, REGION).getEntity();
             assertThat(page.get("SecretList").size(), lessThanOrEqualTo(2));
             total += page.get("SecretList").size();
-            nextToken = page.has("NextToken") ? page.get("NextToken").asText() : null;
+            nextToken = page.has("NextToken") ? page.get("NextToken").asString() : null;
         }
         assertThat(total, is(5));
     }
@@ -419,7 +420,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(2));
-        assertThat(body.get("SecretValues").get(0).get("Name").asText(), anyOf(is("secret1"), is("secret2")));
+        assertThat(body.get("SecretValues").get(0).get("Name").asString(), anyOf(is("secret1"), is("secret2")));
     }
 
     @Test
@@ -464,7 +465,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(1));
-        assertThat(body.get("SecretValues").get(0).get("Name").asText(), is("prod-db-url"));
+        assertThat(body.get("SecretValues").get(0).get("Name").asString(), is("prod-db-url"));
 
         // Filter by description (case-insensitive)
         filterReq = MAPPER.createObjectNode();
@@ -473,7 +474,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(1));
-        assertThat(body.get("SecretValues").get(0).get("Name").asText(), is("prod-db-url"));
+        assertThat(body.get("SecretValues").get(0).get("Name").asString(), is("prod-db-url"));
 
         // Filter by tag-key
         filterReq = MAPPER.createObjectNode();
@@ -490,7 +491,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(1));
-        assertThat(body.get("SecretValues").get(0).get("Name").asText(), is("dev-db-url"));
+        assertThat(body.get("SecretValues").get(0).get("Name").asString(), is("dev-db-url"));
     }
 
     @Test
@@ -511,7 +512,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(2));
         assertThat(body.has("NextToken"), is(true));
-        String nextToken = body.get("NextToken").asText();
+        String nextToken = body.get("NextToken").asString();
 
         // Fetch page 2
         filterReq = MAPPER.createObjectNode();
@@ -523,7 +524,7 @@ class SecretsManagerJsonHandlerTest {
         body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(2));
         assertThat(body.has("NextToken"), is(true));
-        nextToken = body.get("NextToken").asText();
+        nextToken = body.get("NextToken").asString();
 
         // Fetch page 3 (remaining 1)
         filterReq = MAPPER.createObjectNode();
@@ -566,7 +567,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretList").size(), is(1));
-        assertThat(body.get("SecretList").get(0).get("Name").asText(), is("test-secret-a"));
+        assertThat(body.get("SecretList").get(0).get("Name").asString(), is("test-secret-a"));
     }
 
     @Test
@@ -587,10 +588,10 @@ class SecretsManagerJsonHandlerTest {
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
         assertThat(body.get("SecretValues").size(), is(1));
-        assertThat(body.get("SecretValues").get(0).get("Name").asText(), is(existingSecretName));
+        assertThat(body.get("SecretValues").get(0).get("Name").asString(), is(existingSecretName));
         assertThat(body.get("Errors").size(), is(1));
-        assertThat(body.get("Errors").get(0).get("SecretId").asText(), is(missingSecretName));
-        assertThat(body.get("Errors").get(0).get("ErrorCode").asText(), is("ResourceNotFoundException"));
+        assertThat(body.get("Errors").get(0).get("SecretId").asString(), is(missingSecretName));
+        assertThat(body.get("Errors").get(0).get("ErrorCode").asString(), is("ResourceNotFoundException"));
     }
 
     @Test
@@ -627,7 +628,7 @@ class SecretsManagerJsonHandlerTest {
         Response describeResponse = handler.handle("DescribeSecret", describeReq, REGION);
         ObjectNode body = (ObjectNode) describeResponse.getEntity();
         assertThat(body.has("RotationRules"), is(true));
-        assertThat(body.get("RotationRules").get("ScheduleExpression").asText(), is("cron(0 16 ? * 2 *)"));
+        assertThat(body.get("RotationRules").get("ScheduleExpression").asString(), is("cron(0 16 ? * 2 *)"));
         assertThat(body.get("RotationRules").has("AutomaticallyAfterDays"), is(false));
     }
 
@@ -678,7 +679,7 @@ class SecretsManagerJsonHandlerTest {
         
         assertThat(body.has("RotationRules"), is(true));
         assertThat(body.get("RotationRules").get("AutomaticallyAfterDays").asInt(), is(45));
-        assertThat(body.get("RotationRules").get("Duration").asText(), is("2h"));
+        assertThat(body.get("RotationRules").get("Duration").asString(), is("2h"));
     }
 
     // ─── Resource policy ─────────────────────────────────────────────────────
@@ -699,7 +700,7 @@ class SecretsManagerJsonHandlerTest {
         request.put("SecretString", "value");
         Response response = handler.handle("CreateSecret", request, REGION);
         assertThat(response.getStatus(), is(200));
-        return ((ObjectNode) response.getEntity()).get("ARN").asText();
+        return ((ObjectNode) response.getEntity()).get("ARN").asString();
     }
 
     @Test
@@ -717,17 +718,17 @@ class SecretsManagerJsonHandlerTest {
         Response putResponse = handler.handle("PutResourcePolicy", put, REGION);
         assertThat(putResponse.getStatus(), is(200));
         ObjectNode putBody = (ObjectNode) putResponse.getEntity();
-        assertThat(putBody.get("ARN").asText(), is(arn));
-        assertThat(putBody.get("Name").asText(), is("policy-secret"));
+        assertThat(putBody.get("ARN").asString(), is(arn));
+        assertThat(putBody.get("Name").asString(), is("policy-secret"));
 
         ObjectNode get = MAPPER.createObjectNode();
         get.put("SecretId", arn);
         Response getResponse = handler.handle("GetResourcePolicy", get, REGION);
         assertThat(getResponse.getStatus(), is(200));
         ObjectNode getBody = (ObjectNode) getResponse.getEntity();
-        assertThat(getBody.get("ARN").asText(), is(arn));
-        assertThat(getBody.get("Name").asText(), is("policy-secret"));
-        assertThat(getBody.get("ResourcePolicy").asText(), is(SCOPED_RESOURCE_POLICY));
+        assertThat(getBody.get("ARN").asString(), is(arn));
+        assertThat(getBody.get("Name").asString(), is("policy-secret"));
+        assertThat(getBody.get("ResourcePolicy").asString(), is(SCOPED_RESOURCE_POLICY));
     }
 
     @Test
@@ -742,7 +743,7 @@ class SecretsManagerJsonHandlerTest {
         // AWS omits the member entirely when no policy is attached; the terraform provider
         // reads the absent field as "no policy", not as an error.
         assertThat(body.has("ResourcePolicy"), is(false));
-        assertThat(body.get("Name").asText(), is("no-policy-secret"));
+        assertThat(body.get("Name").asString(), is("no-policy-secret"));
     }
 
     @Test
@@ -759,8 +760,8 @@ class SecretsManagerJsonHandlerTest {
         Response deleteResponse = handler.handle("DeleteResourcePolicy", delete, REGION);
         assertThat(deleteResponse.getStatus(), is(200));
         ObjectNode deleteBody = (ObjectNode) deleteResponse.getEntity();
-        assertThat(deleteBody.get("ARN").asText(), is(arn));
-        assertThat(deleteBody.get("Name").asText(), is("delete-policy-secret"));
+        assertThat(deleteBody.get("ARN").asString(), is(arn));
+        assertThat(deleteBody.get("Name").asString(), is("delete-policy-secret"));
 
         ObjectNode get = MAPPER.createObjectNode();
         get.put("SecretId", arn);
@@ -776,7 +777,7 @@ class SecretsManagerJsonHandlerTest {
         delete.put("SecretId", arn);
         Response response = handler.handle("DeleteResourcePolicy", delete, REGION);
         assertThat(response.getStatus(), is(200));
-        assertThat(((ObjectNode) response.getEntity()).get("ARN").asText(), is(arn));
+        assertThat(((ObjectNode) response.getEntity()).get("ARN").asString(), is(arn));
     }
 
     @Test
@@ -894,8 +895,8 @@ class SecretsManagerJsonHandlerTest {
 
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
-        assertThat(body.get("Name").asText(), is("cancel-me"));
-        assertThat(body.get("ARN").asText(), startsWith("arn:aws:secretsmanager:"));
+        assertThat(body.get("Name").asString(), is("cancel-me"));
+        assertThat(body.get("ARN").asString(), startsWith("arn:aws:secretsmanager:"));
         assertThat(describe("cancel-me").get("RotationEnabled").asBoolean(), is(false));
     }
 
@@ -912,7 +913,7 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode described = describe("cancel-keeps-rules");
         assertThat(described.get("RotationEnabled").asBoolean(), is(false));
-        assertThat(described.get("RotationLambdaARN").asText(), is(LAMBDA_ARN));
+        assertThat(described.get("RotationLambdaARN").asString(), is(LAMBDA_ARN));
         assertThat(described.get("RotationRules").get("AutomaticallyAfterDays").asInt(), is(14));
     }
 
@@ -941,7 +942,7 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "cancel-with-pending");
         ObjectNode body = (ObjectNode) handler.handle("CancelRotateSecret", req, REGION).getEntity();
 
-        assertThat(body.get("VersionId").asText(), is(pendingToken));
+        assertThat(body.get("VersionId").asString(), is(pendingToken));
     }
 
     @Test
@@ -1052,12 +1053,12 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode entry = (ObjectNode) listSecrets(MAPPER.createObjectNode()).get("SecretList").get(0);
 
-        assertThat(entry.get("RotationLambdaARN").asText(), is(LAMBDA_ARN));
+        assertThat(entry.get("RotationLambdaARN").asString(), is(LAMBDA_ARN));
         assertThat(entry.get("RotationRules").get("AutomaticallyAfterDays").asInt(), is(14));
         // SecretVersionsToStages appears in AWS's own ListSecrets example response.
         ObjectNode stages = (ObjectNode) entry.get("SecretVersionsToStages");
         assertThat(stages.size(), is(1));
-        assertThat(stages.elements().next().get(0).asText(), is("AWSCURRENT"));
+        assertThat(stages.values().iterator().next().get(0).asString(), is("AWSCURRENT"));
         assertThat(entry.has("NextRotationDate"), is(true));
     }
 
@@ -1071,7 +1072,7 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode list = listSecrets(MAPPER.createObjectNode());
         assertThat(list.get("SecretList").size(), is(1));
-        assertThat(list.get("SecretList").get(0).get("Name").asText(), is("staying"));
+        assertThat(list.get("SecretList").get(0).get("Name").asString(), is("staying"));
     }
 
     @Test
@@ -1089,7 +1090,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(list.get("SecretList").size(), is(2));
         ObjectNode deleted = null;
         for (JsonNode node : list.get("SecretList")) {
-            if ("going".equals(node.get("Name").asText())) {
+            if ("going".equals(node.get("Name").asString())) {
                 deleted = (ObjectNode) node;
             }
         }
@@ -1108,9 +1109,9 @@ class SecretsManagerJsonHandlerTest {
         req.put("SortOrder", "desc");
         ObjectNode list = listSecrets(req);
 
-        assertThat(list.get("SecretList").get(0).get("Name").asText(), is("secret-c"));
-        assertThat(list.get("SecretList").get(1).get("Name").asText(), is("secret-b"));
-        assertThat(list.get("SecretList").get(2).get("Name").asText(), is("secret-a"));
+        assertThat(list.get("SecretList").get(0).get("Name").asString(), is("secret-c"));
+        assertThat(list.get("SecretList").get(1).get("Name").asString(), is("secret-b"));
+        assertThat(list.get("SecretList").get(2).get("Name").asString(), is("secret-a"));
     }
 
     @Test
@@ -1123,8 +1124,8 @@ class SecretsManagerJsonHandlerTest {
         req.put("SortBy", "name");
         ObjectNode list = listSecrets(req);
 
-        assertThat(list.get("SecretList").get(0).get("Name").asText(), is("secret-a"));
-        assertThat(list.get("SecretList").get(2).get("Name").asText(), is("secret-c"));
+        assertThat(list.get("SecretList").get(0).get("Name").asString(), is("secret-a"));
+        assertThat(list.get("SecretList").get(2).get("Name").asString(), is("secret-c"));
     }
 
     @Test
@@ -1184,14 +1185,14 @@ class SecretsManagerJsonHandlerTest {
         req.put("ClientRequestToken", token);
 
         ObjectNode body = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
-        assertThat(body.get("VersionId").asText(), is(token));
+        assertThat(body.get("VersionId").asString(), is(token));
 
         // The version is addressable by that id, which is what a rotation Lambda relies on.
         ObjectNode get = MAPPER.createObjectNode();
         get.put("SecretId", "tokened");
         get.put("VersionId", token);
         ObjectNode value = (ObjectNode) handler.handle("GetSecretValue", get, REGION).getEntity();
-        assertThat(value.get("SecretString").asText(), is("value"));
+        assertThat(value.get("SecretString").asString(), is("value"));
     }
 
     @Test
@@ -1201,7 +1202,7 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretString", "value");
 
         ObjectNode body = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
-        assertThat(body.get("VersionId").asText(), is(not(emptyString())));
+        assertThat(body.get("VersionId").asString(), is(not(emptyString())));
     }
 
     // ─── CreateSecret / UpdateSecret validation ────────────────────────────────
@@ -1309,11 +1310,11 @@ class SecretsManagerJsonHandlerTest {
         createSecret("wire-multi");
         ObjectNode body = replicateOverWire("wire-multi", REPLICA_REGION, false);
 
-        assertThat(body.get("ARN").asText(), containsString(REGION));
+        assertThat(body.get("ARN").asString(), containsString(REGION));
         assertThat(body.get("ReplicationStatus").size(), is(1));
         ObjectNode status = (ObjectNode) body.get("ReplicationStatus").get(0);
-        assertThat(status.get("Region").asText(), is(REPLICA_REGION));
-        assertThat(status.get("Status").asText(), is("InSync"));
+        assertThat(status.get("Region").asString(), is(REPLICA_REGION));
+        assertThat(status.get("Status").asString(), is("InSync"));
         assertThat(status.has("StatusMessage"), is(true));
     }
 
@@ -1323,14 +1324,14 @@ class SecretsManagerJsonHandlerTest {
         replicateOverWire("wire-multi", REPLICA_REGION, false);
 
         ObjectNode primary = describe("wire-multi");
-        assertThat(primary.get("PrimaryRegion").asText(), is(REGION));
+        assertThat(primary.get("PrimaryRegion").asString(), is(REGION));
         assertThat(primary.get("ReplicationStatus").size(), is(1));
 
         ObjectNode replicaReq = MAPPER.createObjectNode();
         replicaReq.put("SecretId", "wire-multi");
         ObjectNode replica = (ObjectNode) handler.handle("DescribeSecret", replicaReq, REPLICA_REGION).getEntity();
         // Seen from the replica, PrimaryRegion points back at the primary.
-        assertThat(replica.get("PrimaryRegion").asText(), is(REGION));
+        assertThat(replica.get("PrimaryRegion").asString(), is(REGION));
         assertThat(replica.has("ReplicationStatus"), is(false));
     }
 
@@ -1343,12 +1344,12 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode body = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
         assertThat(body.get("ReplicationStatus").size(), is(1));
-        assertThat(body.get("ReplicationStatus").get(0).get("Status").asText(), is("InSync"));
+        assertThat(body.get("ReplicationStatus").get(0).get("Status").asString(), is("InSync"));
 
         ObjectNode get = MAPPER.createObjectNode();
         get.put("SecretId", "born-replicated");
         ObjectNode value = (ObjectNode) handler.handle("GetSecretValue", get, REPLICA_REGION).getEntity();
-        assertThat(value.get("SecretString").asText(), is("value"));
+        assertThat(value.get("SecretString").asString(), is("value"));
     }
 
     @Test
@@ -1371,7 +1372,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) handler.handle("RemoveRegionsFromReplication", req, REGION).getEntity();
 
         assertThat(body.get("ReplicationStatus").size(), is(0));
-        assertThat(body.get("ARN").asText(), containsString(REGION));
+        assertThat(body.get("ARN").asString(), containsString(REGION));
     }
 
     @Test
@@ -1385,7 +1386,7 @@ class SecretsManagerJsonHandlerTest {
 
         assertThat(response.getStatus(), is(200));
         ObjectNode body = (ObjectNode) response.getEntity();
-        assertThat(body.get("ARN").asText(), containsString(REPLICA_REGION));
+        assertThat(body.get("ARN").asString(), containsString(REPLICA_REGION));
     }
 
     @Test
@@ -1395,7 +1396,7 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode entry = (ObjectNode) listSecrets(MAPPER.createObjectNode()).get("SecretList").get(0);
         assertThat(entry.get("ReplicationStatus").size(), is(1));
-        assertThat(entry.get("PrimaryRegion").asText(), is(REGION));
+        assertThat(entry.get("PrimaryRegion").asString(), is(REGION));
     }
 
     @Test
@@ -1501,7 +1502,7 @@ class SecretsManagerJsonHandlerTest {
         req.put("VersionId", token);
         ObjectNode body = (ObjectNode) handler.handle("GetSecretValue", req, REGION).getEntity();
 
-        assertThat(body.get("SecretString").asText(), is("pending"));
+        assertThat(body.get("SecretString").asString(), is("pending"));
         assertThat(body.has("VersionStages"), is(false));
     }
 
@@ -1512,7 +1513,7 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "current-read");
         ObjectNode body = (ObjectNode) handler.handle("GetSecretValue", req, REGION).getEntity();
 
-        assertThat(body.get("VersionStages").get(0).asText(), is("AWSCURRENT"));
+        assertThat(body.get("VersionStages").get(0).asString(), is("AWSCURRENT"));
     }
 
     // ─── GetRandomPassword input caps ──────────────────────────────────────────
@@ -1619,7 +1620,7 @@ class SecretsManagerJsonHandlerTest {
         update.put("ClientRequestToken", token);
         ObjectNode body = (ObjectNode) handler.handle("UpdateSecret", update, REGION).getEntity();
 
-        assertThat(body.get("VersionId").asText(), is(token));
+        assertThat(body.get("VersionId").asString(), is(token));
     }
 
     @Test
@@ -1753,8 +1754,8 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode first = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
         ObjectNode second = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
 
-        assertThat(second.get("ARN").asText(), is(first.get("ARN").asText()));
-        assertThat(second.get("VersionId").asText(), is(token));
+        assertThat(second.get("ARN").asString(), is(first.get("ARN").asString()));
+        assertThat(second.get("VersionId").asString(), is(token));
     }
 
     @Test
@@ -1802,7 +1803,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) handler.handle("ListSecretVersionIds", req, REGION).getEntity();
 
         assertThat(body.get("Versions").size(), is(1));
-        assertThat(body.get("Versions").get(0).get("VersionId").asText(), is(not(deprecated)));
+        assertThat(body.get("Versions").get(0).get("VersionId").asString(), is(not(deprecated)));
     }
 
     @Test
@@ -1818,7 +1819,7 @@ class SecretsManagerJsonHandlerTest {
         assertThat(body.get("Versions").size(), is(2));
         ObjectNode deprecatedEntry = null;
         for (JsonNode node : body.get("Versions")) {
-            if (deprecated.equals(node.get("VersionId").asText())) {
+            if (deprecated.equals(node.get("VersionId").asString())) {
                 deprecatedEntry = (ObjectNode) node;
             }
         }
@@ -1840,7 +1841,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) handler.handle("ListSecretVersionIds", req, REGION).getEntity();
 
         assertThat(body.get("Versions").size(), is(1));
-        assertThat(body.get("Versions").get(0).get("VersionId").asText(), is(not(pendingToken)));
+        assertThat(body.get("Versions").get(0).get("VersionId").asString(), is(not(pendingToken)));
         assertThat(describe("rotating").get("VersionIdsToStages").has(pendingToken), is(true));
     }
 
@@ -1862,7 +1863,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode next = MAPPER.createObjectNode();
         next.put("SecretId", "versioned");
         next.put("MaxResults", 2);
-        next.put("NextToken", page1.get("NextToken").asText());
+        next.put("NextToken", page1.get("NextToken").asString());
         ObjectNode page2 = (ObjectNode) handler.handle("ListSecretVersionIds", next, REGION).getEntity();
         assertThat(page2.get("Versions").size(), is(2));
         assertThat(page2.has("NextToken"), is(false));
@@ -1911,7 +1912,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) handler.handle("ValidateResourcePolicy", req, REGION).getEntity();
         assertThat(body.get("PolicyValidationPassed").asBoolean(), is(false));
         assertThat(body.get("ValidationErrors").size(), greaterThan(0));
-        assertThat(body.get("ValidationErrors").get(0).get("CheckName").asText(),
+        assertThat(body.get("ValidationErrors").get(0).get("CheckName").asString(),
                 is("REFLEXIVE_PRINCIPAL_CHECK"));
     }
 
@@ -1980,6 +1981,6 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode listed = (ObjectNode) handler.handle("ListSecrets", listReq, REGION).getEntity();
 
         assertThat(listed.get("SecretList").size(), is(1));
-        assertThat(listed.get("SecretList").get(0).get("Name").asText(), is("database"));
+        assertThat(listed.get("SecretList").get(0).get("Name").asString(), is("database"));
     }
 }

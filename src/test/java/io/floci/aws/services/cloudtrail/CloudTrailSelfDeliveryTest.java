@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.S3RequestSigner;
@@ -12,6 +11,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
@@ -64,13 +65,13 @@ class CloudTrailSelfDeliveryTest {
 
         assertFalse(selfDeliveries.isEmpty(), "no self-delivery record in cn-north-1");
         for (JsonNode record : selfDeliveries) {
-            assertEquals("cn-north-1", record.path("awsRegion").asText());
-            String bucket = record.path("requestParameters").path("bucketName").asText();
-            assertEquals(bucket + ".s3.amazonaws.com.cn", record.path("requestParameters").path("Host").asText());
+            assertEquals("cn-north-1", record.path("awsRegion").asString());
+            String bucket = record.path("requestParameters").path("bucketName").asString();
+            assertEquals(bucket + ".s3.amazonaws.com.cn", record.path("requestParameters").path("Host").asString());
             assertEquals(bucket + ".s3.amazonaws.com.cn",
-                    record.path("tlsDetails").path("clientProvidedHostHeader").asText());
+                    record.path("tlsDetails").path("clientProvidedHostHeader").asString());
             for (JsonNode resource : record.path("resources")) {
-                assertTrue(resource.path("ARN").asText().startsWith("arn:aws-cn:s3:::" + bucket),
+                assertTrue(resource.path("ARN").asString().startsWith("arn:aws-cn:s3:::" + bucket),
                         "resource ARN: " + resource);
             }
         }
@@ -128,7 +129,7 @@ class CloudTrailSelfDeliveryTest {
         writer.flushNow();
         writer.flushNow();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         List<JsonNode> selfDeliveries = new ArrayList<>();
         for (String key : listKeys(bucket, s3)) {
             if (!key.contains("/CloudTrail/") || !key.endsWith(".json.gz")) {
@@ -141,9 +142,9 @@ class CloudTrailSelfDeliveryTest {
                 json = gzin.readAllBytes();
             }
             for (JsonNode record : mapper.readTree(json).get("Records")) {
-                String recBucket = record.path("requestParameters").path("bucketName").asText(null);
-                String recKey = record.path("requestParameters").path("key").asText("");
-                if ("PutObject".equals(record.path("eventName").asText()) && bucket.equals(recBucket)
+                String recBucket = record.path("requestParameters").path("bucketName").asString(null);
+                String recKey = record.path("requestParameters").path("key").asString("");
+                if ("PutObject".equals(record.path("eventName").asString()) && bucket.equals(recBucket)
                         && recKey.contains("/CloudTrail/")) {
                     selfDeliveries.add(record);
                 }

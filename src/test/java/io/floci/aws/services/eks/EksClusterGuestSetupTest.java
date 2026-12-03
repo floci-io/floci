@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
@@ -8,6 +7,7 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -416,7 +416,7 @@ class EksClusterGuestSetupTest {
 
     private static Container survivingContainer() {
         try {
-            return new ObjectMapper().readValue("{\"Id\":\"" + CONTAINER_ID + "\",\"Labels\":{"
+            return JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + CONTAINER_ID + "\",\"Labels\":{"
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}",
                     Container.class);
         } catch (Exception e) {

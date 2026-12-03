@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +19,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.time.Duration;
@@ -35,7 +36,7 @@ class CloudWatchMetricsServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE = "MyApp/Metrics";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchMetricsService service;
 
@@ -137,7 +138,7 @@ class CloudWatchMetricsServiceTest {
     // Alarms stored before StateTransitionedTimestamp existed report their last state update.
     @Test
     void anAlarmStoredWithoutATransitionTimestampReportsItsLastStateUpdate() throws Exception {
-        Alarm legacy = new ObjectMapper().readValue(
+        Alarm legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"alarmType\":\"MetricAlarm\",\"alarmName\":\"old\",\"stateUpdatedTimestamp\":123}", Alarm.class);
         assertEquals(0, legacy.getStateTransitionedTimestamp());
         assertEquals(123, legacy.lastTransitionTimestamp());
@@ -775,13 +776,13 @@ class CloudWatchMetricsServiceTest {
         assertTrue(history("never-existed", null, null, null, null, null, null).isEmpty());
 
         JsonNode create = MAPPER.readTree(items.get(2).historyData());
-        assertEquals("1.0", create.path("version").asText());
-        assertEquals("Create", create.path("type").asText());
+        assertEquals("1.0", create.path("version").asString());
+        assertEquals("Create", create.path("type").asString());
         JsonNode createdAlarm = create.path("createdAlarm");
-        assertEquals("original", createdAlarm.path("alarmDescription").asText());
-        assertEquals(original.getAlarmArn(), createdAlarm.path("alarmArn").asText());
-        assertEquals("INSUFFICIENT_DATA", createdAlarm.path("stateValue").asText());
-        assertEquals(created, createdAlarm.path("alarmConfigurationUpdatedTimestamp").asText());
+        assertEquals("original", createdAlarm.path("alarmDescription").asString());
+        assertEquals(original.getAlarmArn(), createdAlarm.path("alarmArn").asString());
+        assertEquals("INSUFFICIENT_DATA", createdAlarm.path("stateValue").asString());
+        assertEquals(created, createdAlarm.path("alarmConfigurationUpdatedTimestamp").asString());
         assertTrue(created.endsWith("+0000"));
         for (String hidden : List.of("region", "tags", "stateReason", "stateReasonData", "alarmType", "unit",
                 "stateTransitionedTimestamp")) {
@@ -789,18 +790,18 @@ class CloudWatchMetricsServiceTest {
         }
 
         JsonNode update = MAPPER.readTree(items.get(1).historyData());
-        assertEquals("Update", update.path("type").asText());
+        assertEquals("Update", update.path("type").asString());
         assertEquals(2.0, update.path("updatedAlarm").path("threshold").asDouble());
         JsonNode originalFields = update.path("originalUpdatedFields");
-        assertEquals("original", originalFields.path("alarmDescription").asText());
+        assertEquals("original", originalFields.path("alarmDescription").asString());
         assertEquals(1.0, originalFields.path("threshold").asDouble());
         assertTrue(originalFields.path("unit").isNull());
         assertFalse(originalFields.has("alarmName"));
         assertFalse(originalFields.has("stateValue"));
 
         JsonNode delete = MAPPER.readTree(items.getFirst().historyData());
-        assertEquals("Delete", delete.path("type").asText());
-        assertEquals("updated", delete.path("deletedAlarm").path("alarmDescription").asText());
+        assertEquals("Delete", delete.path("type").asString());
+        assertEquals("updated", delete.path("deletedAlarm").path("alarmDescription").asString());
     }
 
     @Test

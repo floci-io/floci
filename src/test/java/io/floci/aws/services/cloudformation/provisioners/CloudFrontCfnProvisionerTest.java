@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudfront.CloudFrontService;
@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -74,7 +76,7 @@ class CloudFrontCfnProvisionerTest {
 
     private final CloudFrontService cloudFront = mock(CloudFrontService.class);
     private final CloudFrontCfnProvisioner provisioner = new CloudFrontCfnProvisioner(cloudFront);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -139,7 +141,7 @@ class CloudFrontCfnProvisionerTest {
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? "" : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? "" : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }
@@ -868,7 +870,7 @@ class CloudFrontCfnProvisionerTest {
     void deletesPublicKeyWithItsEtagAndToleratesItBeingGone() {
         when(cloudFront.getPublicKey("K36X4X2EO997HM")).thenReturn(publicKey("K36X4X2EO997HM", ETAG));
         when(cloudFront.getPublicKey("gone")).thenThrow(
-                new AwsException("NoSuchPublicKey", "The specified public key does not exist.", 404));
+                new AwsException("NoSuchPublicKey", "The specified CloudFront public key does not exist.", 404));
 
         provisioner.delete(PUBLIC_KEY, "K36X4X2EO997HM", REGION);
         provisioner.delete(PUBLIC_KEY, "gone", REGION);
@@ -1232,7 +1234,7 @@ class CloudFrontCfnProvisionerTest {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return "";
             }
-            return node.isValueNode() ? node.asText() : "resolved-name";
+            return node.isValueNode() ? node.asString() : "resolved-name";
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }

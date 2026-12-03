@@ -6,9 +6,10 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import jakarta.enterprise.inject.Instance;
@@ -30,7 +31,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 @Path("{prefix:(_floci|_localstack)}")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class EmulatorInfoController {
 
     private static final Logger LOG = Logger.getLogger(EmulatorInfoController.class);
@@ -177,7 +178,7 @@ public class EmulatorInfoController {
      */
     @GET
     @Path("/tls-cert")
-    @Produces({PEM_FILE, MediaType.APPLICATION_JSON})
+    @Produces({PEM_FILE, MediaTypes.APPLICATION_JSON_UTF8})
     public Response tlsCert() {
         if (!config.tls().enabled()) {
             return tlsCertUnavailable(false, "TLS is not enabled",
@@ -211,12 +212,6 @@ public class EmulatorInfoController {
     public Response reset() {
         performReset();
         return Response.ok(Map.of("status", "OK")).build();
-    }
-
-    @POST
-    @Path("/state/nuke")
-    public Response nuke() {
-        return reset();
     }
 
     private static void checkReset(List<Resettable> services) {

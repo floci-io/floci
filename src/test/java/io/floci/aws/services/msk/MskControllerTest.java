@@ -1,7 +1,6 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
 import io.floci.aws.services.msk.model.MskConfiguration;
@@ -51,7 +50,7 @@ class MskControllerTest {
     }
 
     private static MskConfiguration legacyConfiguration() throws Exception {
-        return new ObjectMapper().registerModule(new JavaTimeModule())
+        return JacksonConfig.jsonMapper()
                 .readValue(LEGACY_JSON, MskConfiguration.class);
     }
 

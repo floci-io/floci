@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.StorageBackend;
@@ -25,6 +24,7 @@ import software.amazon.awssdk.services.apigateway.model.GetDocumentationPartsRes
 import software.amazon.awssdk.services.apigateway.model.LocationStatusType;
 import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.HashSet;

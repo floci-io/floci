@@ -1,9 +1,9 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -115,7 +115,7 @@ class ResourceArnBuilderTest {
 
     @BeforeEach
     void setUp() {
-        builder = new ResourceArnBuilder(new ObjectMapper());
+        builder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
         ctx = mock(ContainerRequestContext.class);
         uriInfo = mock(UriInfo.class);
         queryParams = new MultivaluedHashMap<>();
@@ -209,7 +209,11 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<DelegationRequestOwnership> delegations = mock(Instance.class);
         when(delegations.isUnsatisfied()).thenReturn(true);
-        return reading(new IamStoredResourceArns(delegations, instance, new RegionResolver("us-east-1", ACCOUNT)));
+        @SuppressWarnings("unchecked")
+        Instance<SAMLProviderService> samlProviders = mock(Instance.class);
+        when(samlProviders.isUnsatisfied()).thenReturn(true);
+        return reading(new IamStoredResourceArns(delegations, instance, samlProviders,
+                new RegionResolver("us-east-1", ACCOUNT)));
     }
 
     private static IamService storeHolding(String userName, String path, String arn) {
@@ -1290,7 +1294,7 @@ class ResourceArnBuilderTest {
                 targets.stream().map(RequestResources.Target::action).toList());
         assertEquals(List.of(List.of(DDB + "TableB"), List.of(DDB + "TableA"), List.of(DDB + "TableA")),
                 targets.stream().map(RequestResources.Target::resources).toList());
-        assertEquals("TableB", targets.getFirst().element().path("TableName").asText());
+        assertEquals("TableB", targets.getFirst().element().path("TableName").asString());
         setJsonBody("{\"TransactItems\":[{\"Get\":{\"TableName\":\"MyTable\"}}]}");
         assertEquals(List.of(new RequestResources.Target("dynamodb:GetItem", List.of(DDB + "MyTable"),
                         dynamoDbTargets("TransactGetItems").getFirst().element())),
@@ -1329,7 +1333,7 @@ class ResourceArnBuilderTest {
         List<RequestResources.Target> batch = dynamoDbTargets("BatchExecuteStatement");
         assertEquals(List.of("dynamodb:PartiQLSelect TableA", "dynamodb:PartiQLDelete TableB"), batch.stream()
                 .map(target -> target.action() + " " + target.resources().getFirst().substring(DDB.length())).toList());
-        assertTrue(batch.getFirst().element().path("Statement").asText().contains("TableA"));
+        assertTrue(batch.getFirst().element().path("Statement").asString().contains("TableA"));
         setJsonBody("{\"TransactStatements\":[{\"Statement\":\"INSERT INTO \\\"TableA\\\" VALUE {'id': '1'}\"},"
                 + "{\"Statement\":\"UPDATE \\\"TableB\\\" SET x=1 WHERE id='2'\"}]}");
         assertEquals(List.of("dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate"),
@@ -1508,7 +1512,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
-        return new ResourceArnBuilder(new ObjectMapper(), instance);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance);
     }
 
     /** The finder of the stored ARNs of a namespace, answering one name of one type with one ARN. */
@@ -2273,7 +2277,7 @@ class ResourceArnBuilderTest {
         Instance<RequestPathLabels> labels = mock(Instance.class);
         when(labels.isUnsatisfied()).thenReturn(false);
         when(labels.iterator()).thenAnswer(invocation -> List.of(s3Keys).iterator());
-        return new ResourceArnBuilder(new ObjectMapper(), null, labels);
+        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, labels);
     }
 
     /** A current request whose path is {@code sentPath}, the path the server received. */

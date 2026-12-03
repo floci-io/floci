@@ -281,6 +281,154 @@ class PostgresProtocolHandlerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void installsTheSlotFunctionsAsTheSuperuserWhereTheBuiltInIsStillInPlace(boolean handover) throws Exception {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream clientOut = new DataOutputStream(input);
+        writeStartup(clientOut, "dbadmin", "appdb");
+        writePassword(clientOut, "adminpass");
+        MemorySocket client = new MemorySocket(input.toByteArray());
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        MemorySocket installer = loggedInBackend(out -> {
+            writeCommandComplete(out, "COMMIT");
+            writeReadyForQuery(out);
+        });
+
+        assertNotNull(authenticateWithSlotFunctions(client, backends(session, installer), SLOT_FUNCTIONS_SQL,
+                handover ? new PostgresProtocolHandler.BackendLogin("rdsadmin", "start-secret") : null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals("appdb", frontendStartup(session).get("database"));
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.UNWRAPPED_SLOT_FUNCTIONS_QUERY),
+                frontendMessages(session));
+        Map<String, String> installerStartup = frontendStartup(installer);
+        assertEquals(handover ? "rdsadmin" : "dbadmin", installerStartup.get("user"));
+        assertEquals("appdb", installerStartup.get("database"));
+        assertEquals(List.of(handover ? "p:start-secret" : "p:adminpass", SLOT_FUNCTIONS_SQL, "X"),
+                frontendMessages(installer));
+    }
+
+    @Test
+    void skipsTheInstallWhereTheSlotFunctionsAreInPlace() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> {
+            writeCommandComplete(out, "SELECT 0");
+            writeReadyForQuery(out);
+        });
+
+        assertNotNull(authenticateWithSlotFunctions(client, backends(session), SLOT_FUNCTIONS_SQL, null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.UNWRAPPED_SLOT_FUNCTIONS_QUERY),
+                frontendMessages(session));
+    }
+
+    @Test
+    void aFailedCheckForTheSlotFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> writeErrorAndReadyForQuery(out, "ERROR", "42501",
+                "permission denied for table pg_proc"));
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
+                assertNotNull(assertDoesNotThrow(() -> authenticateWithSlotFunctions(client, backends(session),
+                        SLOT_FUNCTIONS_SQL, null, 5000))));
+
+        assertLoggedIn(client);
+        assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
+                "Could not check for the replication slot functions in database postgres: "
+                        + "permission denied for table pg_proc")));
+    }
+
+    @Test
+    void aFailedInstallOfTheSlotFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        MemorySocket installer = loggedInBackend(out -> writeErrorAndReadyForQuery(out, "ERROR", "55P03",
+                "canceling statement due to lock timeout"));
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
+                assertNotNull(assertDoesNotThrow(() -> authenticateWithSlotFunctions(client,
+                        backends(session, installer), SLOT_FUNCTIONS_SQL, null, 5000))));
+
+        assertLoggedIn(client);
+        assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
+                "Could not install the replication slot functions in database postgres: "
+                        + "canceling statement due to lock timeout")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInstallerConnectionThatFailsOrTimesOutIsLoggedAndTheLoginGoesAhead(boolean timesOut) throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        try (ServerSocket silent = loopbackServerSocket()) {
+            List<Socket> connections = new ArrayList<>(List.of(session));
+            PostgresProtocolHandler.BackendConnector connector = () -> {
+                if (!connections.isEmpty()) {
+                    return connections.removeFirst();
+                }
+                if (timesOut) {
+                    return connectTestSocket("localhost", silent.getLocalPort());
+                }
+                throw new IOException("Connection refused");
+            };
+
+            List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
+                    assertNotNull(assertDoesNotThrow(() -> authenticateWithSlotFunctions(client, connector,
+                            SLOT_FUNCTIONS_SQL, null, 500))));
+
+            assertLoggedIn(client);
+            LogRecord failure = records.stream().filter(record -> LogCapture.formatted(record).equals(
+                    "Could not install the replication slot functions in database postgres")).findFirst().orElseThrow();
+            assertEquals(timesOut ? "SocketTimeoutException" : "IOException",
+                    failure.getThrown().getClass().getSimpleName());
+        }
+    }
+
+    @Test
+    void aReplicationConnectionIsNotCheckedForTheSlotFunctions() throws Exception {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(input);
+        Map<String, String> startup = new LinkedHashMap<>();
+        startup.put("user", "dbadmin");
+        startup.put("database", "postgres");
+        startup.put("replication", "database");
+        writeStartup(out, startup);
+        writePassword(out, "adminpass");
+        MemorySocket client = new MemorySocket(input.toByteArray());
+        MemorySocket session = loggedInBackend(answers -> { });
+
+        assertNotNull(authenticateWithSlotFunctions(client, backends(session), SLOT_FUNCTIONS_SQL, null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals("database", frontendStartup(session).get("replication"));
+        assertEquals(List.of("p:adminpass"), frontendMessages(session));
+    }
+
+    @Test
+    void aSessionIsNotCheckedForTheSlotFunctionsWithoutTheirSql() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(answers -> { });
+
+        assertNotNull(authenticateWithSlotFunctions(client, backends(session), null, null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals(List.of("p:adminpass"), frontendMessages(session));
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "auth_db, postgres, auth_db",
             "'', postgres, postgres",
@@ -2902,6 +3050,76 @@ class PostgresProtocolHandlerTest {
         out.writeInt(4 + payload.length);
         out.write(payload);
         out.flush();
+    }
+
+    private static final String SLOT_FUNCTIONS_SQL = "SELECT 'install the slot functions'";
+
+    @FunctionalInterface
+    private interface BackendAnswers {
+        void write(DataOutputStream out) throws IOException;
+    }
+
+    /** A backend that takes a cleartext password, reports the login ready, then sends {@code answers}. */
+    private static MemorySocket loggedInBackend(BackendAnswers answers) throws IOException {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(input);
+        writeAuthentication(out, 3);
+        writeAuthentication(out, 0);
+        writeReadyForQuery(out);
+        answers.write(out);
+        return new MemorySocket(input.toByteArray());
+    }
+
+    private static PostgresProtocolHandler.BackendConnector backends(Socket... sockets) {
+        List<Socket> connections = new ArrayList<>(Arrays.asList(sockets));
+        return () -> {
+            if (connections.isEmpty()) {
+                throw new AssertionError("no further backend connection was expected");
+            }
+            return connections.removeFirst();
+        };
+    }
+
+    private PostgresProtocolHandler.AuthenticatedSession authenticateWithSlotFunctions(
+            MemorySocket client, PostgresProtocolHandler.BackendConnector backends, String slotFunctionsSql,
+            PostgresProtocolHandler.BackendLogin handoverLogin, int timeoutMillis) throws IOException {
+        return PostgresProtocolHandler.authenticate(client, backends, "dbadmin", "adminpass", "postgres",
+                false, testSigV4Validator(), testBinding(), testTlsCertificates(),
+                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, timeoutMillis, true, true,
+                (user, database, parameters) -> { }, null, false, handoverLogin, slotFunctionsSql);
+    }
+
+    private static void assertLoggedIn(MemorySocket client) throws IOException {
+        DataInputStream clientIn = new DataInputStream(
+                new ByteArrayInputStream(client.getOutputStream().toByteArray()));
+        readCleartextPasswordChallenge(clientIn);
+        readAuthenticationOk(clientIn);
+        readReadyForQuery(clientIn);
+    }
+
+    private static Map<String, String> frontendStartup(MemorySocket backend) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(backend.getOutputStream().toByteArray()));
+        int length = in.readInt();
+        assertEquals(STARTUP_PROTOCOL_VERSION, in.readInt());
+        return PostgresWire.startupParameters(in.readNBytes(length - 8));
+    }
+
+    /** What the proxy sent the backend after its startup: {@code p:} and the password, a query, or {@code X}. */
+    private static List<String> frontendMessages(MemorySocket backend) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(backend.getOutputStream().toByteArray()));
+        in.readNBytes(in.readInt() - 4);
+        List<String> messages = new ArrayList<>();
+        int type;
+        while ((type = in.read()) != -1) {
+            byte[] body = in.readNBytes(in.readInt() - 4);
+            String text = body.length == 0 ? "" : new String(body, 0, body.length - 1, StandardCharsets.UTF_8);
+            messages.add(switch (type) {
+                case 'p' -> "p:" + text;
+                case 'Q' -> text;
+                default -> String.valueOf((char) type);
+            });
+        }
+        return messages;
     }
 
     private static final class MemorySocket extends Socket {

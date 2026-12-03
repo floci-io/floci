@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
 import java.util.List;
@@ -39,7 +40,7 @@ class CfnResourceDispatcherTest {
 
     private static final String TYPE = "AWS::Test::Thing";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudFormationResourceRegistry registry = mock(CloudFormationResourceRegistry.class);
     private final CfnDynamicReferences dynamicReferences = mock(CfnDynamicReferences.class);
     private final CfnResourceDispatcher dispatcher =

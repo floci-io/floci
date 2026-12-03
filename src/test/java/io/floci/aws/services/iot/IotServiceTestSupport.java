@@ -1,8 +1,8 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -18,6 +18,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Set;
 
@@ -50,7 +51,7 @@ final class IotServiceTestSupport {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultRegion()).thenReturn(region);
         when(config.services().iot().ruleSqlStrict()).thenReturn(false);
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         service = new IotService(
                 accountAware ? things : new InMemoryStorage<>(),
                 accountAware ? certificates : new InMemoryStorage<>(),

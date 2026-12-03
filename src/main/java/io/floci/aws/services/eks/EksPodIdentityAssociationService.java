@@ -1,6 +1,5 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -19,6 +18,7 @@ import io.floci.aws.services.iam.IamService;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Instant;

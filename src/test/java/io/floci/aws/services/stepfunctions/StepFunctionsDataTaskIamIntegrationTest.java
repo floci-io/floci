@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -23,6 +22,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000461";
     private static final String OTHER_ACCOUNT = "000000000462";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
     private static final String ASSUME = allow("*", "sts:AssumeRole");
     private static final String SECRET = "arn:aws:secretsmanager:" + REGION + ":" + ACCOUNT + ":secret:db-AbCdEf";
@@ -184,7 +185,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         target.reached().check();
         assertEquals(taskRole, eventsOfType(execution, "TaskScheduled").getFirst()
-                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -265,7 +266,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
     }
 
     /** Each optimized API needs its own action: the same role with every other one is refused. */
@@ -670,6 +671,38 @@ class StepFunctionsDataTaskIamIntegrationTest {
         verify(redshiftDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString());
     }
 
+    /**
+     * Tags a table is created with need {@code dynamodb:TagResource} on it, as a direct {@code CreateTable}'s do, and
+     * {@code CreateTable} itself is checked with them: a role allowed {@code CreateTable} alone is refused and creates
+     * nothing, and with both the table carries the tags.
+     */
+    @Test
+    void tagsATableIsCreatedWithNeedTagResource() throws Exception {
+        String name = "sfn-iam-" + UUID.randomUUID();
+        cleanup.register(() -> sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DeleteTable",
+                "application/x-amz-json-1.0", Map.of("TableName", name)));
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:dynamodb:createTable",
+                "Parameters", Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
+                        "AttributeDefinitions", List.of(Map.of("AttributeName", "pk", "AttributeType", "S")),
+                        "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH")),
+                        "Tags", List.of(Map.of("Key", "team", "Value", "data"))),
+                "End", true);
+        Map<String, Object> createTable = Map.of("Effect", "Allow", "Action", "dynamodb:CreateTable",
+                "Resource", tableArn(name), "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable)))), "{}"));
+        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("dynamodb:TagResource"), refused.asString());
+        assertEquals(400, sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DescribeTable",
+                "application/x-amz-json-1.0", Map.of("TableName", name)).statusCode());
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable,
+                Map.of("Effect", "Allow", "Action", "dynamodb:TagResource", "Resource", tableArn(name)))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        Response tags = dynamoDb("ListTagsOfResource", Map.of("ResourceArn", tableArn(name)));
+        assertEquals(List.of(Map.of("Key", "team", "Value", "data")), tags.jsonPath().getList("Tags"), tags.asString());
+    }
+
     private static String allow(String resource, String... actions) {
         return allowEach(List.of(resource), actions);
     }
@@ -766,7 +799,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
                     verify(rdsDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
-                    return sent.getValue().path("sql").asText();
+                    return sent.getValue().path("sql").asString();
                 }, null);
     }
 
@@ -781,7 +814,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
                     verify(redshiftDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
-                    return sent.getValue().path("Sql").asText();
+                    return sent.getValue().path("Sql").asString();
                 }, null);
     }
 
@@ -812,7 +845,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         do {
             JsonNode items = MAPPER.readTree(dynamoDb("Scan", Map.of("TableName", table)).asString()).path("Items");
             if (!items.isEmpty()) {
-                return items.get(0).path("pk").path("S").asText();
+                return items.get(0).path("pk").path("S").asString();
             }
             Thread.sleep(25);
         } while (System.nanoTime() < deadline);

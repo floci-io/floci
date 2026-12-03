@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -32,7 +33,7 @@ class StepFunctionsNestedStartExecutionResultIntegrationTest {
     private static final List<String> ENVELOPE_KEYS = List.of("ExecutionArn", "Input", "InputDetails", "Name",
             "Output", "OutputDetails", "RedriveCount", "RedriveStatus", "RedriveStatusReason", "StartDate",
             "StateMachineArn", "Status", "StopDate");
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -86,18 +87,18 @@ class StepFunctionsNestedStartExecutionResultIntegrationTest {
 
         JsonNode requestResponse = output.path("rr");
         assertEquals(List.of("ExecutionArn", "StartDate"), fieldNames(requestResponse));
-        assertTrue(requestResponse.path("ExecutionArn").asText().contains(":execution:nested-result-child"),
+        assertTrue(requestResponse.path("ExecutionArn").asString().contains(":execution:nested-result-child"),
                 requestResponse.toString());
         assertTrue(requestResponse.path("StartDate").isIntegralNumber(), "epoch milliseconds: " + requestResponse);
 
         JsonNode sync = output.path("sync");
         assertEquals(ENVELOPE_KEYS, fieldNames(sync));
-        assertEquals("{\"k\":1}", sync.path("Input").asText());
-        assertEquals("{\"ok\":true}", sync.path("Output").asText());
-        assertEquals(childArn, sync.path("StateMachineArn").asText());
-        assertEquals("SUCCEEDED", sync.path("Status").asText());
-        assertEquals("NOT_REDRIVABLE", sync.path("RedriveStatus").asText());
-        assertEquals("Execution is SUCCEEDED and cannot be redriven", sync.path("RedriveStatusReason").asText());
+        assertEquals("{\"k\":1}", sync.path("Input").asString());
+        assertEquals("{\"ok\":true}", sync.path("Output").asString());
+        assertEquals(childArn, sync.path("StateMachineArn").asString());
+        assertEquals("SUCCEEDED", sync.path("Status").asString());
+        assertEquals("NOT_REDRIVABLE", sync.path("RedriveStatus").asString());
+        assertEquals("Execution is SUCCEEDED and cannot be redriven", sync.path("RedriveStatusReason").asString());
         assertTrue(sync.path("InputDetails").path("Included").asBoolean(), sync.toString());
         assertTrue(sync.path("OutputDetails").path("Included").asBoolean(), sync.toString());
         assertTrue(sync.path("StartDate").isIntegralNumber(), "epoch milliseconds: " + sync);
@@ -107,14 +108,14 @@ class StepFunctionsNestedStartExecutionResultIntegrationTest {
         assertEquals(ENVELOPE_KEYS, fieldNames(sync2));
         assertEquals(mapper.readTree("{\"k\":1}"), sync2.path("Input"));
         assertEquals(mapper.readTree("{\"ok\":true}"), sync2.path("Output"));
-        assertEquals("SUCCEEDED", sync2.path("Status").asText());
+        assertEquals("SUCCEEDED", sync2.path("Status").asString());
 
         assertTrue(output.path("unwrapped").path("ok").asBoolean(), "$.Output of .sync:2 is addressable: " + output);
     }
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        Iterator<String> it = node.fieldNames();
+        Iterator<String> it = node.propertyNames().iterator();
         while (it.hasNext()) {
             names.add(it.next());
         }

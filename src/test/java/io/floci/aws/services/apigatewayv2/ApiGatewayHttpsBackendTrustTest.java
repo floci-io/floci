@@ -1,8 +1,8 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -136,9 +136,9 @@ class ApiGatewayHttpsBackendTrustTest {
     // Calls the backend as a WebSocket integration of integrationType, through an invoker built the way CDI builds it.
     private IntegrationResult webSocket(String integrationType, Optional<String> extraCaPath) {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class),
-                mock(AwsServiceRouter.class), new ObjectMapper(), mock(VtlTemplateEngine.class),
-                ExtraCaConfigs.config(false, extraCaPath));
-        return invoker.invoke("us-east-1", integration(integrationType), "{}", Map.of(), Map.of(), Map.of());
+                mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class),
+                ExtraCaConfigs.config(false, extraCaPath), null, null, null);
+        return invoker.invoke("us-east-1", integration(integrationType), "$default", "{}", Map.of(), Map.of(), Map.of());
     }
 
     private Integration integration(String integrationType) {

@@ -13,6 +13,9 @@
 #   RESULTS_DIR          where junit-<file>.xml is written (default /results)
 #   BATS_PARALLEL_FILES  0 to run the files sequentially (bisecting a flake)
 #   IAC_BIN              terraform | tofu (default: whichever is on PATH)
+#   TF_LOG_PROVIDER      set (e.g. DEBUG) to keep the provider's log of every request a
+#                        failing file made, as <iac>-debug-<file>.log next to its report.
+#                        A file that passes deletes its log. An explicit TF_LOG_PATH wins.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -68,7 +71,8 @@ mkdir -p "$RESULTS_DIR"
 # a glob here would delete compat-terraform's reports when compat-opentofu starts, and both
 # would delete the junit.xml that sdk-test-awscli and compat-cdk write.
 for report in "${FILES[@]}"; do
-    rm -f "${RESULTS_DIR}/junit-$(basename "$report" .bats).xml"
+    rm -f "${RESULTS_DIR}/junit-$(basename "$report" .bats).xml" \
+        "${RESULTS_DIR}/${IAC_BIN}-debug-$(basename "$report" .bats).log"
 done
 
 # One shared provider download instead of one per file. Every fixture deletes its
@@ -109,17 +113,28 @@ EOF
 }
 
 run_one() {
-    local file="$1" name="$2" started status
+    local file="$1" name="$2" started status debug_log="" log_path="${TF_LOG_PATH:-}"
     started=$(date +%s)
+    # One provider log per file: the files run concurrently, and a shared TF_LOG_PATH would
+    # interleave their requests. Each SDK attempt is logged with its amz-sdk-request header
+    # ("attempt=N"), which is what shows a create the SDK sent twice.
+    if [ -n "${TF_LOG_PROVIDER:-}${TF_LOG:-}" ] && [ -z "$log_path" ]; then
+        debug_log="${RESULTS_DIR}/${IAC_BIN}-debug-${name}.log"
+        log_path="$debug_log"
+    fi
     if command -v timeout >/dev/null 2>&1; then
-        timeout -k 30s "$FILE_TIMEOUT" \
+        TF_LOG_PATH="$log_path" timeout -k 30s "$FILE_TIMEOUT" \
             "$BATS_BIN" --report-formatter junit -o "${WORK_DIR}/${name}" "$file" \
             > "${WORK_DIR}/${name}.log" 2>&1
     else
-        "$BATS_BIN" --report-formatter junit -o "${WORK_DIR}/${name}" "$file" \
+        TF_LOG_PATH="$log_path" "$BATS_BIN" --report-formatter junit -o "${WORK_DIR}/${name}" "$file" \
             > "${WORK_DIR}/${name}.log" 2>&1
     fi
     status=$?
+    # A passing file's log is megabytes nobody reads; keep only the ones that explain a failure.
+    if [ -n "$debug_log" ] && [ "$status" -eq 0 ]; then
+        rm -f "$debug_log"
+    fi
     if [ "$status" -eq 124 ]; then
         echo "# ${name}.bats: timed out after ${FILE_TIMEOUT}; the TAP output above ends at the test that hung" \
             >> "${WORK_DIR}/${name}.log"

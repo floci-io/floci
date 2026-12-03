@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -14,6 +14,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -49,7 +50,7 @@ import java.util.regex.Pattern;
 public class TlsCertificateManager implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(TlsCertificateManager.class);
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> BUILTIN_SUFFIXES = List.of("localhost", "localhost.floci.io", "localhost.localstack.cloud");
     private static final String LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     /** RFC 1123 labels, optionally one leading wildcard label (RFC 6125 section 6.4.3). */

@@ -1,7 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.s3tables.S3TablesService;
@@ -16,6 +15,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.List;
@@ -61,7 +61,7 @@ class GlueIcebergS3TablesRestIntegrationTest {
     @BeforeEach
     void federateATableBucket() throws Exception {
         String name = "rest-" + System.nanoTime();
-        ObjectNode input = (ObjectNode) new ObjectMapper().readTree("""
+        ObjectNode input = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
                 {"FederatedCatalog":{"Identifier":"arn:aws:s3tables:us-east-1:000000000000:bucket/%s",
                  "ConnectionName":"aws:s3tables"}}""".formatted(name));
         RequestScopes.runAs(ACCOUNT, REGION, () -> {

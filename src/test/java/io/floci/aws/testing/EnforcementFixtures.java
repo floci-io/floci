@@ -1,11 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.core.common.Totp;
 import io.restassured.filter.Filter;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -252,9 +252,14 @@ public final class EnforcementFixtures {
      * as {@link #auth}'s is.
      */
     public static String presignedQuery(String accessKeyId, String service) {
+        return presignedQuery(accessKeyId, service, "us-east-1");
+    }
+
+    /** A presigned query scoped to the named Region, for a request signed for a regional endpoint. */
+    public static String presignedQuery(String accessKeyId, String service, String region) {
         String amzDate = AMZ_DATE.format(Instant.now());
         String credential = URLEncoder.encode(
-                accessKeyId + "/" + amzDate.substring(0, 8) + "/us-east-1/" + service + "/aws4_request",
+                accessKeyId + "/" + amzDate.substring(0, 8) + "/" + region + "/" + service + "/aws4_request",
                 StandardCharsets.UTF_8);
         return "X-Amz-Algorithm=AWS4-HMAC-SHA256"
                 + "&X-Amz-Credential=" + credential

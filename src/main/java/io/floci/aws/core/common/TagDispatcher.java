@@ -1,14 +1,14 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -162,12 +162,12 @@ public class TagDispatcher {
                     }
                     continue;
                 }
-                if (handler.strictTagValidation() && (!k.isTextual() || !v.isTextual())) {
+                if (handler.strictTagValidation() && (!k.isString() || !v.isString())) {
                     throw SmithyValidationErrors.validationException(
                             "Tag entries at '" + key
                                     + "' must contain string Key and Value members");
                 }
-                tags.put(k.asText(), v.asText());
+                tags.put(JsonNodes.asText(k), JsonNodes.asText(v));
             }
         } else {
             if (!tagNode.isObject()) {
@@ -177,12 +177,12 @@ public class TagDispatcher {
                 }
                 return tags;
             }
-            tagNode.fields().forEachRemaining(e -> {
-                if (handler.strictTagValidation() && !e.getValue().isTextual()) {
+            tagNode.properties().iterator().forEachRemaining(e -> {
+                if (handler.strictTagValidation() && !e.getValue().isString()) {
                     throw SmithyValidationErrors.validationException(
                             "Tag values at '" + key + "' must be strings");
                 }
-                tags.put(e.getKey(), e.getValue().asText());
+                tags.put(e.getKey(), JsonNodes.asText(e.getValue()));
             });
         }
         return tags;
@@ -202,7 +202,7 @@ public class TagDispatcher {
     public String readResourceArn(String body) {
         try {
             JsonNode node = objectMapper.readTree((body == null || body.isBlank()) ? "{}" : body);
-            return node.path("resourceArn").asText(null);
+            return JsonNodes.asText(node.path("resourceArn"), null);
         } catch (Exception e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }

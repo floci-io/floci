@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -34,7 +35,7 @@ public final class CfnCreateOnlyProperties {
                 LOG.warnv("Resource {0} not found on classpath", resourceName);
                 return Collections.emptyMap();
             }
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             return mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {});
         } catch (Exception e) {
             LOG.warnv(e, "Failed to load {0}", resourceName);
@@ -200,7 +201,7 @@ public final class CfnCreateOnlyProperties {
         if (node == null || !node.isObject() || node.size() != 1) {
             return false;
         }
-        String key = node.fieldNames().next();
+        String key = node.propertyNames().iterator().next();
         return "Ref".equals(key) || key.startsWith("Fn::");
     }
 }

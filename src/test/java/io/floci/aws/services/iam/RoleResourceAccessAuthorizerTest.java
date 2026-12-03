@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -50,7 +50,7 @@ class RoleResourceAccessAuthorizerTest {
         when(iamService.findRole(ACCOUNT, "exec")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(anyString()))
                 .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING)));
-        authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(new ObjectMapper()),
+        authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, scps);
     }
 

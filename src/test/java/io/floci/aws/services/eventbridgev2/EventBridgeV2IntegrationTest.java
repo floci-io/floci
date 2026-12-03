@@ -1,10 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORParser;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -27,6 +23,10 @@ import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExists
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeyMetadata;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.net.URI;
 import java.time.Duration;
@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2IntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @Test
     void sdkCreatesAnEventBusAndReadsItsResponse() {
@@ -235,8 +235,8 @@ class EventBridgeV2IntegrationTest {
                 .post("/service/AWSEventsV2/operation/CreateEventBus")
                 .then().statusCode(200).header("smithy-protocol", "rpc-v2-cbor").extract().asByteArray();
         JsonNode response = CBOR_MAPPER.readTree(body);
-        assertEquals(name, response.path("Name").asText());
-        assertEquals("ACTIVE", response.path("State").asText());
+        assertEquals(name, response.path("Name").asString());
+        assertEquals("ACTIVE", response.path("State").asString());
         assertNull(response.get("Description"));
         assertNull(response.get("StorageConfiguration"));
         assertEquals(1, tagOf(body, "CreationTime"), "CreationTime is not a CBOR timestamp (tag 1)");
@@ -244,9 +244,9 @@ class EventBridgeV2IntegrationTest {
 
     /** The CBOR tag of a top-level member's value; -1 for none. */
     private static int tagOf(byte[] body, String member) throws Exception {
-        try (CBORParser parser = (CBORParser) CBOR_MAPPER.getFactory().createParser(body)) {
+        try (CBORParser parser = (CBORParser) CBOR_MAPPER.createParser(body)) {
             parser.nextToken();
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String field = parser.currentName();
                 parser.nextToken();
                 if (member.equals(field)) {

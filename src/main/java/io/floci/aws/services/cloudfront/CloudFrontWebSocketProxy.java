@@ -184,7 +184,7 @@ public class CloudFrontWebSocketProxy {
                     LOG.debugv("CloudFront WebSocket handshake with the origin failed: {0}", err.getMessage());
                     request.resume();
                     if (request.response().headWritten()) {
-                        request.response().close();
+                        request.connection().close();
                     } else {
                         request.response().setStatusCode(502).end("Bad Gateway.");
                     }

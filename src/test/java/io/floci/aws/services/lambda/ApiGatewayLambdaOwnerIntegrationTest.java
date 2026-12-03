@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
@@ -20,6 +19,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.stubbing.Answer;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -112,14 +112,14 @@ class ApiGatewayLambdaOwnerIntegrationTest {
         integrate(type, arn(TARGET_OWNER, targetRegion) + ":" + qualifier);
         String bodyPath = type.equals("AWS") ? "body" : "";
         String response = invoke(200);
-        String body = bodyPath.isEmpty() ? response : mapper.readTree(response).path(bodyPath).asText();
+        String body = bodyPath.isEmpty() ? response : mapper.readTree(response).path(bodyPath).asString();
         assertAll(
                 () -> assertEquals(TARGET_OWNER,
-                        mapper.readTree(body).path("account").asText()),
+                        mapper.readTree(body).path("account").asString()),
                 () -> assertEquals("1",
-                        mapper.readTree(body).path("version").asText()),
+                        mapper.readTree(body).path("version").asString()),
                 () -> assertTrue(
-                        mapper.readTree(body).path("arn").asText().contains(":" + targetRegion + ":" + TARGET_OWNER + ":")));
+                        mapper.readTree(body).path("arn").asString().contains(":" + targetRegion + ":" + TARGET_OWNER + ":")));
     }
 
     @Test

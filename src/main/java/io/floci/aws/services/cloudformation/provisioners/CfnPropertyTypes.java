@@ -1,17 +1,18 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.BooleanNode;
-import com.fasterxml.jackson.databind.node.IntNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -189,7 +190,7 @@ final class CfnPropertyTypes {
             if ("list".equals(shape.type()) && "string".equals(model.shapes().get(shape.element()).type())) {
                 return readStringList(path, property, raw);
             }
-            JsonNode value = raw.isContainerNode() && !CloudFormationTemplateEngine.callsIntrinsic(raw)
+            JsonNode value = raw.isContainer() && !CloudFormationTemplateEngine.callsIntrinsic(raw)
                     ? raw : engine.resolveNode(raw);
             if (value == null || value.isNull() || value.isMissingNode()) {
                 return null;
@@ -269,7 +270,7 @@ final class CfnPropertyTypes {
                 boolean strings = true;
                 for (int i = 0; i < raw.size(); i++) {
                     JsonNode item = raw.get(i);
-                    if (item.isContainerNode() && !CloudFormationTemplateEngine.callsIntrinsic(item)) {
+                    if (item.isContainer() && !CloudFormationTemplateEngine.callsIntrinsic(item)) {
                         mismatch(child(path, String.valueOf(i)), String.valueOf(i), "String", containerName(item));
                         strings = false;
                     }
@@ -291,12 +292,12 @@ final class CfnPropertyTypes {
         }
 
         private JsonNode readString(String path, String property, JsonNode value, Shape shape) {
-            if (value.isContainerNode()) {
+            if (value.isContainer()) {
                 mismatch(path, property, "String", containerName(value));
                 return null;
             }
-            JsonNode text = value.isTextual() ? value : TextNode.valueOf(value.asText());
-            checkString(path, shape, text.textValue());
+            JsonNode text = value.isString() ? value : StringNode.valueOf(JsonNodes.asText(value));
+            checkString(path, shape, text.stringValue(null));
             return text;
         }
 
@@ -357,8 +358,8 @@ final class CfnPropertyTypes {
 
         @Override
         JsonNode readInteger(String path, String property, JsonNode value) {
-            String text = value.isIntegralNumber() ? value.bigIntegerValue().toString() : value.asText();
-            if (value.isContainerNode() || value.isBoolean() || !WHOLE_NUMBER.matcher(text).matches()) {
+            String text = value.isIntegralNumber() ? value.bigIntegerValue().toString() : JsonNodes.asText(value);
+            if (value.isContainer() || value.isBoolean() || !WHOLE_NUMBER.matcher(text).matches()) {
                 throw templateMismatch(property, "Integer", scalarName(value));
             }
             BigDecimal number = new BigDecimal(text);
@@ -372,10 +373,10 @@ final class CfnPropertyTypes {
 
         @Override
         JsonNode readBoolean(String path, String property, JsonNode value) {
-            if (value.isContainerNode()) {
+            if (value.isContainer()) {
                 throw templateMismatch(property, "Boolean", containerName(value));
             }
-            String text = value.asText();
+            String text = JsonNodes.asText(value);
             if ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text)) {
                 return BooleanNode.valueOf(Boolean.parseBoolean(text));
             }
@@ -450,11 +451,11 @@ final class CfnPropertyTypes {
 
         @Override
         JsonNode readInteger(String path, String property, JsonNode value) {
-            if (value.isContainerNode()) {
+            if (value.isContainer()) {
                 mismatch(path, property, "Integer", containerName(value));
                 return null;
             }
-            String text = value.asText().trim();
+            String text = JsonNodes.asText(value).trim();
             Integer number = null;
             if (SIGNED_WHOLE_NUMBER.matcher(text).matches()) {
                 try {
@@ -470,11 +471,11 @@ final class CfnPropertyTypes {
 
         @Override
         JsonNode readBoolean(String path, String property, JsonNode value) {
-            if (value.isContainerNode()) {
+            if (value.isContainer()) {
                 mismatch(path, property, "Boolean", containerName(value));
                 return null;
             }
-            String text = value.asText().trim();
+            String text = JsonNodes.asText(value).trim();
             Boolean flag = TRUE_TEXT.contains(text) ? Boolean.TRUE : FALSE_TEXT.contains(text) ? Boolean.FALSE : null;
             record(new Violation(path, "expected type: Boolean, found: String", false), flag != null);
             return flag == null ? value : BooleanNode.valueOf(flag);
@@ -513,7 +514,7 @@ final class CfnPropertyTypes {
                         JsonNode resolved = engine.resolveNode(raw);
                         absent = resolved == null || resolved.isNull() || resolved.isMissingNode();
                         if (!absent && !hasStringConstraints(memberShape)) {
-                            absent = resolved.isTextual() && resolved.textValue().isBlank();
+                            absent = resolved.isString() && resolved.stringValue(null).isBlank();
                         }
                     }
                 }
@@ -626,7 +627,7 @@ final class CfnPropertyTypes {
 
     /** What template validation calls a value that is not a whole number where an integer is expected. */
     private static String scalarName(JsonNode value) {
-        if (value.isContainerNode()) {
+        if (value.isContainer()) {
             return containerName(value);
         }
         if (value.isBoolean()) {
@@ -636,7 +637,7 @@ final class CfnPropertyTypes {
             return "Float";
         }
         try {
-            new BigDecimal(value.asText());
+            new BigDecimal(JsonNodes.asText(value));
             return "Float";
         } catch (NumberFormatException notANumber) {
             return "String";

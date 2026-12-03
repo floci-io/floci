@@ -119,6 +119,32 @@ images:
     architecture: x86_64
     creationDate: "2026-05-15T00:00:00.000Z"
 
+  - imageId: ami-ubuntu2604-arm64
+    publicParameterNames:
+      - /aws/service/canonical/ubuntu/server/26.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+      - /aws/service/canonical/ubuntu/server/resolute/stable/current/arm64/hvm/ebs-gp3/ami-id
+    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04
+    name: ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-server-20260604
+    rootVolumeType: gp3
+    description: Canonical, Ubuntu, 26.04 LTS
+    ownerId: "099720109477"
+    imageOwnerAlias: canonical
+    architecture: arm64
+    creationDate: "2026-06-04T00:00:00.000Z"
+
+  - imageId: ami-ubuntu2604-amd64
+    publicParameterNames:
+      - /aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+      - /aws/service/canonical/ubuntu/server/resolute/stable/current/amd64/hvm/ebs-gp3/ami-id
+    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04
+    name: ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-20260604
+    rootVolumeType: gp3
+    description: Canonical, Ubuntu, 26.04 LTS
+    ownerId: "099720109477"
+    imageOwnerAlias: canonical
+    architecture: x86_64
+    creationDate: "2026-06-04T00:00:00.000Z"
+
   - imageId: ami-ubuntu2404-cloud-arm64
     aliases:
       - ami-ubuntu2404-cloud

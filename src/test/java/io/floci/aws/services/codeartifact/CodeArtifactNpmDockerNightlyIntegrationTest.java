@@ -1,9 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -18,6 +17,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -82,13 +83,13 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
         SidecarContainersProfile.requireDockerAndImage("floci.services.codeartifact.npm-image");
         RestAssuredJsonUtils.configureAwsContentTypes();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         try (InputStream in = CodeArtifactNpmDockerNightlyIntegrationTest.class
                 .getResourceAsStream("/codeartifact/npm-publish-fixture.json")) {
             publishFixture = in.readAllBytes();
         }
         JsonNode fixture = mapper.readTree(publishFixture);
-        String base64Tarball = fixture.path("_attachments").path(PACKAGE_NAME + "-1.0.0.tgz").path("data").asText();
+        String base64Tarball = fixture.path("_attachments").path(PACKAGE_NAME + "-1.0.0.tgz").path("data").asString();
         expectedTarballBytes = Base64.getDecoder().decode(base64Tarball);
     }
 
@@ -152,8 +153,8 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/" + REPO + "/" + PACKAGE_NAME)
                 .then().statusCode(200)
                 .extract().asString();
-        String tarballUrl = new ObjectMapper().readTree(metadataBody)
-                .path("versions").path("1.0.0").path("dist").path("tarball").asText();
+        String tarballUrl = JacksonConfig.jsonMapper().readTree(metadataBody)
+                .path("versions").path("1.0.0").path("dist").path("tarball").asString();
 
         // Pins VERDACCIO_PUBLIC_URL: without it this would be the container's own internal,
         // client-unreachable address instead of a URL back through this same proxy.
@@ -745,12 +746,12 @@ class CodeArtifactNpmDockerNightlyIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/other-repo/" + packageName)
                 .then().statusCode(200)
                 .extract().asString();
-        JsonNode copiedVersion = new ObjectMapper().readTree(metadataBody).path("versions").path("1.0.0");
-        assertEquals("^1.3.0", copiedVersion.path("dependencies").path("left-pad").asText());
+        JsonNode copiedVersion = JacksonConfig.jsonMapper().readTree(metadataBody).path("versions").path("1.0.0");
+        assertEquals("^1.3.0", copiedVersion.path("dependencies").path("left-pad").asString());
         // dist must still point at the copy's own tarball, not the source's.
-        assertTrue(copiedVersion.path("dist").path("tarball").asText().contains("other-repo"),
+        assertTrue(copiedVersion.path("dist").path("tarball").asString().contains("other-repo"),
                 "copied dist.tarball must point back at the destination repository, was: "
-                        + copiedVersion.path("dist").path("tarball").asText());
+                        + copiedVersion.path("dist").path("tarball").asString());
     }
 
     @Test

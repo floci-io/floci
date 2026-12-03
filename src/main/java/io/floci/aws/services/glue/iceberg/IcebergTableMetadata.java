@@ -1,9 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -63,7 +64,7 @@ final class IcebergTableMetadata {
     static ObjectNode forCreate(JsonNode request, String location, long nowMillis) {
         ObjectNode metadata = empty(nowMillis);
         JsonNode properties = request.path("properties");
-        int formatVersion = properties.path("format-version").asInt(DEFAULT_FORMAT_VERSION);
+        int formatVersion = JsonNodes.asInt(properties.path("format-version"), DEFAULT_FORMAT_VERSION);
         ArrayNode updates = JSON.arrayNode();
         updates.addObject().put("action", "upgrade-format-version").put("format-version", formatVersion);
         ObjectNode addSchema = updates.addObject().put("action", "add-schema");
@@ -94,7 +95,7 @@ final class IcebergTableMetadata {
      */
     static void check(JsonNode metadata, JsonNode requirements) {
         for (JsonNode requirement : requirements) {
-            String type = requirement.path("type").asText();
+            String type = JsonNodes.asText(requirement.path("type"));
             if ("assert-create".equals(type)) {
                 if (metadata != null) {
                     throw commitFailed("Requirement failed: table already exists");
@@ -105,34 +106,34 @@ final class IcebergTableMetadata {
                 throw commitFailed("Requirement failed: table does not exist (" + type + ")");
             }
             switch (type) {
-                case "assert-table-uuid" -> requireEqual(type, metadata.path("table-uuid").asText(),
-                        requirement.path("uuid").asText());
+                case "assert-table-uuid" -> requireEqual(type, JsonNodes.asText(metadata.path("table-uuid")),
+                        JsonNodes.asText(requirement.path("uuid")));
                 case "assert-ref-snapshot-id" -> {
-                    JsonNode ref = metadata.path("refs").path(requirement.path("ref").asText());
+                    JsonNode ref = metadata.path("refs").path(JsonNodes.asText(requirement.path("ref")));
                     JsonNode expected = requirement.path("snapshot-id");
                     if (expected.isNull() || expected.isMissingNode()) {
                         if (!ref.isMissingNode()) {
-                            throw commitFailed("Requirement failed: ref " + requirement.path("ref").asText()
+                            throw commitFailed("Requirement failed: ref " + JsonNodes.asText(requirement.path("ref"))
                                     + " was created concurrently");
                         }
-                    } else if (ref.isMissingNode() || ref.path("snapshot-id").asLong() != expected.asLong()) {
-                        throw commitFailed("Requirement failed: ref " + requirement.path("ref").asText()
-                                + " has changed: expected id " + expected.asLong() + " != "
-                                + (ref.isMissingNode() ? "null" : ref.path("snapshot-id").asLong()));
+                    } else if (ref.isMissingNode() || JsonNodes.asLong(ref.path("snapshot-id"), 0L) != JsonNodes.asLong(expected, 0L)) {
+                        throw commitFailed("Requirement failed: ref " + JsonNodes.asText(requirement.path("ref"))
+                                + " has changed: expected id " + JsonNodes.asLong(expected, 0L) + " != "
+                                + (ref.isMissingNode() ? "null" : JsonNodes.asLong(ref.path("snapshot-id"), 0L)));
                     }
                 }
-                case "assert-last-assigned-field-id" -> requireEqual(type, metadata.path("last-column-id").asLong(),
-                        requirement.path("last-assigned-field-id").asLong());
-                case "assert-current-schema-id" -> requireEqual(type, metadata.path("current-schema-id").asLong(),
-                        requirement.path("current-schema-id").asLong());
+                case "assert-last-assigned-field-id" -> requireEqual(type, JsonNodes.asLong(metadata.path("last-column-id"), 0L),
+                        JsonNodes.asLong(requirement.path("last-assigned-field-id"), 0L));
+                case "assert-current-schema-id" -> requireEqual(type, JsonNodes.asLong(metadata.path("current-schema-id"), 0L),
+                        JsonNodes.asLong(requirement.path("current-schema-id"), 0L));
                 case "assert-last-assigned-partition-id" -> requireEqual(type,
-                        metadata.path("last-partition-id").asLong(),
-                        requirement.path("last-assigned-partition-id").asLong());
-                case "assert-default-spec-id" -> requireEqual(type, metadata.path("default-spec-id").asLong(),
-                        requirement.path("default-spec-id").asLong());
+                        JsonNodes.asLong(metadata.path("last-partition-id"), 0L),
+                        JsonNodes.asLong(requirement.path("last-assigned-partition-id"), 0L));
+                case "assert-default-spec-id" -> requireEqual(type, JsonNodes.asLong(metadata.path("default-spec-id"), 0L),
+                        JsonNodes.asLong(requirement.path("default-spec-id"), 0L));
                 case "assert-default-sort-order-id" -> requireEqual(type,
-                        metadata.path("default-sort-order-id").asLong(),
-                        requirement.path("default-sort-order-id").asLong());
+                        JsonNodes.asLong(metadata.path("default-sort-order-id"), 0L),
+                        JsonNodes.asLong(requirement.path("default-sort-order-id"), 0L));
                 default -> throw IcebergRestException.badRequest("Unsupported requirement: " + type);
             }
         }
@@ -150,12 +151,12 @@ final class IcebergTableMetadata {
         int lastAddedSpec = -1;
         int lastAddedOrder = -1;
         for (JsonNode update : updates) {
-            String action = update.path("action").asText();
+            String action = JsonNodes.asText(update.path("action"));
             switch (action) {
-                case "assign-uuid" -> metadata.put("table-uuid", update.path("uuid").asText());
+                case "assign-uuid" -> metadata.put("table-uuid", JsonNodes.asText(update.path("uuid")));
                 case "upgrade-format-version" -> {
-                    int version = update.path("format-version").asInt();
-                    if (version < metadata.path("format-version").asInt(DEFAULT_FORMAT_VERSION)
+                    int version = JsonNodes.asInt(update.path("format-version"), 0);
+                    if (version < JsonNodes.asInt(metadata.path("format-version"), DEFAULT_FORMAT_VERSION)
                             && !metadata.path("schemas").isEmpty()) {
                         throw IcebergRestException.badRequest("Cannot downgrade format version to " + version);
                     }
@@ -167,12 +168,12 @@ final class IcebergTableMetadata {
                 case "add-schema" -> {
                     ObjectNode schema = ((ObjectNode) update.path("schema")).deepCopy();
                     lastAddedSchema = reuseOrAdd(metadata.withArray("schemas"), "schema-id", schema);
-                    long lastColumnId = update.has("last-column-id") ? update.path("last-column-id").asLong()
-                            : Math.max(metadata.path("last-column-id").asLong(), maxFieldId(schema));
-                    metadata.put("last-column-id", Math.max(metadata.path("last-column-id").asLong(), lastColumnId));
+                    long lastColumnId = update.has("last-column-id") ? JsonNodes.asLong(update.path("last-column-id"), 0L)
+                            : Math.max(JsonNodes.asLong(metadata.path("last-column-id"), 0L), maxFieldId(schema));
+                    metadata.put("last-column-id", Math.max(JsonNodes.asLong(metadata.path("last-column-id"), 0L), lastColumnId));
                 }
                 case "set-current-schema" -> metadata.put("current-schema-id",
-                        existing(metadata.path("schemas"), "schema-id", update.path("schema-id").asInt(),
+                        existing(metadata.path("schemas"), "schema-id", JsonNodes.asInt(update.path("schema-id"), 0),
                                 lastAddedSchema, "schema"));
                 case "add-spec" -> {
                     ObjectNode spec = ((ObjectNode) update.path("spec")).deepCopy();
@@ -180,47 +181,47 @@ final class IcebergTableMetadata {
                     lastAddedSpec = reuseOrAdd(metadata.withArray("partition-specs"), "spec-id", spec);
                     long maxField = NO_PARTITION_FIELDS;
                     for (JsonNode field : spec.path("fields")) {
-                        maxField = Math.max(maxField, field.path("field-id").asLong());
+                        maxField = Math.max(maxField, JsonNodes.asLong(field.path("field-id"), 0L));
                     }
-                    metadata.put("last-partition-id", Math.max(metadata.path("last-partition-id").asLong(), maxField));
+                    metadata.put("last-partition-id", Math.max(JsonNodes.asLong(metadata.path("last-partition-id"), 0L), maxField));
                 }
                 case "set-default-spec" -> metadata.put("default-spec-id",
-                        existing(metadata.path("partition-specs"), "spec-id", update.path("spec-id").asInt(),
+                        existing(metadata.path("partition-specs"), "spec-id", JsonNodes.asInt(update.path("spec-id"), 0),
                                 lastAddedSpec, "partition spec"));
                 case "add-sort-order" -> {
                     ObjectNode order = ((ObjectNode) update.path("sort-order")).deepCopy();
                     lastAddedOrder = reuseOrAdd(metadata.withArray("sort-orders"), "order-id", order);
                 }
                 case "set-default-sort-order" -> metadata.put("default-sort-order-id",
-                        existing(metadata.path("sort-orders"), "order-id", update.path("sort-order-id").asInt(),
+                        existing(metadata.path("sort-orders"), "order-id", JsonNodes.asInt(update.path("sort-order-id"), 0),
                                 lastAddedOrder, "sort order"));
                 case "add-snapshot" -> addSnapshot(metadata, (ObjectNode) update.path("snapshot"));
                 case "set-snapshot-ref" -> setRef(metadata, update, nowMillis);
-                case "remove-snapshot-ref" -> removeRef(metadata, update.path("ref-name").asText());
+                case "remove-snapshot-ref" -> removeRef(metadata, JsonNodes.asText(update.path("ref-name")));
                 case "remove-snapshots" -> removeSnapshots(metadata, update.path("snapshot-ids"));
-                case "set-location" -> metadata.put("location", update.path("location").asText());
+                case "set-location" -> metadata.put("location", JsonNodes.asText(update.path("location")));
                 case "set-properties" -> {
                     ObjectNode properties = metadata.withObject("properties");
-                    Iterator<Map.Entry<String, JsonNode>> fields = update.path("updates").fields();
+                    Iterator<Map.Entry<String, JsonNode>> fields = update.path("updates").properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> entry = fields.next();
-                        properties.put(entry.getKey(), entry.getValue().asText());
+                        properties.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
                     }
                 }
                 case "remove-properties" -> {
                     ObjectNode properties = metadata.withObject("properties");
                     for (JsonNode key : update.path("removals")) {
-                        properties.remove(key.asText());
+                        properties.remove(JsonNodes.asText(key));
                     }
                 }
                 case "set-statistics" -> replaceById(metadata.withArray("statistics"), "snapshot-id",
                         update.path("statistics").deepCopy());
                 case "remove-statistics" -> removeById(metadata.withArray("statistics"), "snapshot-id",
-                        update.path("snapshot-id").asLong());
+                        JsonNodes.asLong(update.path("snapshot-id"), 0L));
                 case "set-partition-statistics" -> replaceById(metadata.withArray("partition-statistics"),
                         "snapshot-id", update.path("partition-statistics").deepCopy());
                 case "remove-partition-statistics" -> removeById(metadata.withArray("partition-statistics"),
-                        "snapshot-id", update.path("snapshot-id").asLong());
+                        "snapshot-id", JsonNodes.asLong(update.path("snapshot-id"), 0L));
                 default -> throw IcebergRestException.badRequest("Unsupported update action: " + action);
             }
         }
@@ -229,9 +230,9 @@ final class IcebergTableMetadata {
 
     /** The schema {@code current-schema-id} names, or an empty one for a table with none. */
     static JsonNode currentSchema(JsonNode metadata) {
-        int current = metadata.path("current-schema-id").asInt();
+        int current = JsonNodes.asInt(metadata.path("current-schema-id"), 0);
         for (JsonNode schema : metadata.path("schemas")) {
-            if (schema.path("schema-id").asInt() == current) {
+            if (JsonNodes.asInt(schema.path("schema-id"), 0) == current) {
                 return schema;
             }
         }
@@ -239,40 +240,40 @@ final class IcebergTableMetadata {
     }
 
     private static void addSnapshot(ObjectNode metadata, ObjectNode snapshot) {
-        long id = snapshot.path("snapshot-id").asLong();
+        long id = JsonNodes.asLong(snapshot.path("snapshot-id"), 0L);
         for (JsonNode existing : metadata.withArray("snapshots")) {
-            if (existing.path("snapshot-id").asLong() == id) {
+            if (JsonNodes.asLong(existing.path("snapshot-id"), 0L) == id) {
                 throw IcebergRestException.badRequest("Snapshot already exists: " + id);
             }
         }
         ObjectNode added = snapshot.deepCopy();
-        int formatVersion = metadata.path("format-version").asInt(DEFAULT_FORMAT_VERSION);
+        int formatVersion = JsonNodes.asInt(metadata.path("format-version"), DEFAULT_FORMAT_VERSION);
         if (formatVersion >= 2) {
-            long sequence = added.path("sequence-number").asLong();
+            long sequence = JsonNodes.asLong(added.path("sequence-number"), 0L);
             // As Iceberg checks it: a snapshot with a parent must come after every sequence number the table used,
             // whether or not the snapshots that used them were expired since.
-            if (sequence <= metadata.path("last-sequence-number").asLong() && added.hasNonNull("parent-snapshot-id")) {
+            if (sequence <= JsonNodes.asLong(metadata.path("last-sequence-number"), 0L) && added.hasNonNull("parent-snapshot-id")) {
                 throw IcebergRestException.badRequest("Cannot add snapshot with sequence number " + sequence
-                        + " older than last sequence number " + metadata.path("last-sequence-number").asLong());
+                        + " older than last sequence number " + JsonNodes.asLong(metadata.path("last-sequence-number"), 0L));
             }
-            metadata.put("last-sequence-number", Math.max(sequence, metadata.path("last-sequence-number").asLong()));
+            metadata.put("last-sequence-number", Math.max(sequence, JsonNodes.asLong(metadata.path("last-sequence-number"), 0L)));
         }
         if (formatVersion >= 3 && added.has("added-rows")) {
-            long next = metadata.path("next-row-id").asLong();
+            long next = JsonNodes.asLong(metadata.path("next-row-id"), 0L);
             if (!added.has("first-row-id")) {
                 added.put("first-row-id", next);
             }
-            metadata.put("next-row-id", added.path("first-row-id").asLong() + added.path("added-rows").asLong());
+            metadata.put("next-row-id", JsonNodes.asLong(added.path("first-row-id"), 0L) + JsonNodes.asLong(added.path("added-rows"), 0L));
         }
         metadata.withArray("snapshots").add(added);
     }
 
     private static void setRef(ObjectNode metadata, JsonNode update, long nowMillis) {
-        String name = update.path("ref-name").asText();
-        long snapshotId = update.path("snapshot-id").asLong();
+        String name = JsonNodes.asText(update.path("ref-name"));
+        long snapshotId = JsonNodes.asLong(update.path("snapshot-id"), 0L);
         JsonNode snapshot = null;
         for (JsonNode existing : metadata.path("snapshots")) {
-            if (existing.path("snapshot-id").asLong() == snapshotId) {
+            if (JsonNodes.asLong(existing.path("snapshot-id"), 0L) == snapshotId) {
                 snapshot = existing;
             }
         }
@@ -281,7 +282,7 @@ final class IcebergTableMetadata {
         }
         ObjectNode ref = JSON.objectNode();
         ref.put("snapshot-id", snapshotId);
-        ref.put("type", update.path("type").asText("branch"));
+        ref.put("type", JsonNodes.asText(update.path("type"), "branch"));
         for (String retention : new String[] {"max-ref-age-ms", "max-snapshot-age-ms", "min-snapshots-to-keep"}) {
             if (update.hasNonNull(retention)) {
                 ref.set(retention, update.get(retention));
@@ -291,7 +292,7 @@ final class IcebergTableMetadata {
         if ("main".equals(name)) {
             metadata.put("current-snapshot-id", snapshotId);
             metadata.withArray("snapshot-log").addObject()
-                    .put("timestamp-ms", snapshot.path("timestamp-ms").asLong(nowMillis))
+                    .put("timestamp-ms", JsonNodes.asLong(snapshot.path("timestamp-ms"), nowMillis))
                     .put("snapshot-id", snapshotId);
         }
     }
@@ -299,28 +300,28 @@ final class IcebergTableMetadata {
     private static void removeSnapshots(ObjectNode metadata, JsonNode ids) {
         Set<Long> removed = new HashSet<>();
         for (JsonNode id : ids) {
-            removed.add(id.asLong());
+            removed.add(JsonNodes.asLong(id, 0L));
         }
         ArrayNode kept = JSON.arrayNode();
         for (JsonNode snapshot : metadata.withArray("snapshots")) {
-            if (!removed.contains(snapshot.path("snapshot-id").asLong())) {
+            if (!removed.contains(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L))) {
                 kept.add(snapshot);
             }
         }
         metadata.set("snapshots", kept);
         // A ref to a removed snapshot goes with it, as Iceberg removes it, and main's takes the current snapshot.
-        Iterator<Map.Entry<String, JsonNode>> refs = metadata.withObject("refs").fields();
+        Iterator<Map.Entry<String, JsonNode>> refs = metadata.withObject("refs").properties().iterator();
         List<String> dangling = new ArrayList<>();
         while (refs.hasNext()) {
             Map.Entry<String, JsonNode> ref = refs.next();
-            if (removed.contains(ref.getValue().path("snapshot-id").asLong())) {
+            if (removed.contains(JsonNodes.asLong(ref.getValue().path("snapshot-id"), 0L))) {
                 dangling.add(ref.getKey());
             }
         }
         dangling.forEach(name -> removeRef(metadata, name));
         ArrayNode log = JSON.arrayNode();
         for (JsonNode entry : metadata.withArray("snapshot-log")) {
-            if (!removed.contains(entry.path("snapshot-id").asLong())) {
+            if (!removed.contains(JsonNodes.asLong(entry.path("snapshot-id"), 0L))) {
                 log.add(entry);
             }
         }
@@ -330,7 +331,7 @@ final class IcebergTableMetadata {
             if (metadata.has(statistics)) {
                 ArrayNode keptStatistics = JSON.arrayNode();
                 for (JsonNode file : metadata.withArray(statistics)) {
-                    if (!removed.contains(file.path("snapshot-id").asLong())) {
+                    if (!removed.contains(JsonNodes.asLong(file.path("snapshot-id"), 0L))) {
                         keptStatistics.add(file);
                     }
                 }
@@ -351,7 +352,7 @@ final class IcebergTableMetadata {
             ObjectNode candidate = element.deepCopy();
             candidate.remove(idField);
             if (withoutId.equals(candidate)) {
-                return existing.path(idField).asInt();
+                return JsonNodes.asInt(existing.path(idField), 0);
             }
         }
         int id = nextId(array, idField);
@@ -367,7 +368,7 @@ final class IcebergTableMetadata {
             throw IcebergRestException.badRequest("Cannot set the last added " + what + ": none was added");
         }
         for (JsonNode element : array) {
-            if (element.path(idField).asInt() == resolved) {
+            if (JsonNodes.asInt(element.path(idField), 0) == resolved) {
                 return resolved;
             }
         }
@@ -384,7 +385,7 @@ final class IcebergTableMetadata {
 
     private static void replaceById(ArrayNode array, String idField, JsonNode element) {
         for (int i = 0; i < array.size(); i++) {
-            if (array.get(i).path(idField).asLong() == element.path(idField).asLong()) {
+            if (JsonNodes.asLong(array.get(i).path(idField), 0L) == JsonNodes.asLong(element.path(idField), 0L)) {
                 array.set(i, element);
                 return;
             }
@@ -394,7 +395,7 @@ final class IcebergTableMetadata {
 
     private static void removeById(ArrayNode array, String idField, long id) {
         for (int i = array.size() - 1; i >= 0; i--) {
-            if (array.get(i).path(idField).asLong() == id) {
+            if (JsonNodes.asLong(array.get(i).path(idField), 0L) == id) {
                 array.remove(i);
             }
         }
@@ -403,7 +404,7 @@ final class IcebergTableMetadata {
     private static int nextId(ArrayNode array, String idField) {
         int next = 0;
         for (JsonNode element : array) {
-            next = Math.max(next, element.path(idField).asInt() + 1);
+            next = Math.max(next, JsonNodes.asInt(element.path(idField), 0) + 1);
         }
         return next;
     }
@@ -412,11 +413,11 @@ final class IcebergTableMetadata {
         long max = 0;
         if (type.isObject()) {
             if (type.has("id")) {
-                max = Math.max(max, type.path("id").asLong());
+                max = Math.max(max, JsonNodes.asLong(type.path("id"), 0L));
             }
             for (String key : new String[] {"element-id", "key-id", "value-id"}) {
                 if (type.has(key)) {
-                    max = Math.max(max, type.path(key).asLong());
+                    max = Math.max(max, JsonNodes.asLong(type.path(key), 0L));
                 }
             }
             for (JsonNode child : type) {

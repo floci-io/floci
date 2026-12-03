@@ -1,13 +1,9 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -36,6 +32,11 @@ import io.floci.aws.services.batch.model.BatchTimeout;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -184,12 +185,12 @@ public class BatchService {
     public synchronized ObjectNode updateComputeEnvironment(JsonNode request) {
         BatchComputeEnvironment env = resolveComputeEnvironment(requiredText(request, "computeEnvironment"));
         if (request.hasNonNull("state")) {
-            String state = request.path("state").asText();
+            String state = JsonNodes.asText(request.path("state"));
             validateComputeEnvironmentState(state);
             env.setState(state);
         }
         if (request.hasNonNull("serviceRole")) {
-            env.setServiceRole(request.path("serviceRole").asText());
+            env.setServiceRole(JsonNodes.asText(request.path("serviceRole")));
         }
         if (request.hasNonNull("computeResources")) {
             // Partial update: AWS only overwrites the compute-resource fields the caller sends
@@ -251,7 +252,7 @@ public class BatchService {
         queue.setState(text(request, "state", "ENABLED"));
         queue.setStatus("VALID");
         queue.setStatusReason("Job queue is available");
-        queue.setPriority(request.path("priority").asInt());
+        queue.setPriority(JsonNodes.asInt(request.path("priority"), 0));
         queue.setJobQueueType(text(request, "jobQueueType", "ECS"));
         queue.setComputeEnvironmentOrder(orders);
         queue.setTags(stringMap(request.path("tags")));
@@ -270,10 +271,10 @@ public class BatchService {
     public synchronized ObjectNode updateJobQueue(JsonNode request) {
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
         if (request.hasNonNull("state")) {
-            queue.setState(request.path("state").asText());
+            queue.setState(JsonNodes.asText(request.path("state")));
         }
         if (request.hasNonNull("priority")) {
-            queue.setPriority(request.path("priority").asInt());
+            queue.setPriority(JsonNodes.asInt(request.path("priority"), 0));
         }
         if (request.hasNonNull("computeEnvironmentOrder")) {
             List<BatchComputeEnvironmentOrder> orders =
@@ -880,7 +881,7 @@ public class BatchService {
         if (!arrayProperties.isObject() || !arrayProperties.hasNonNull("size")) {
             return null;
         }
-        int size = arrayProperties.path("size").asInt();
+        int size = JsonNodes.asInt(arrayProperties.path("size"), 0);
         if (size < MIN_ARRAY_SIZE || size > MAX_ARRAY_SIZE) {
             throw client("arrayProperties.size must be between " + MIN_ARRAY_SIZE + " and " + MAX_ARRAY_SIZE);
         }
@@ -926,7 +927,7 @@ public class BatchService {
         String effectiveStatusFilter = filter == null && status == null ? BatchStatus.RUNNING.name() : status;
         int maxResults = request.hasNonNull("maxResults")
                 ? Math.max(1, Math.min(filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS,
-                        request.path("maxResults").asInt()))
+                        JsonNodes.asInt(request.path("maxResults"), 0)))
                 : filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS;
         int offset = parseNextToken(textOrNull(request, "nextToken"));
 
@@ -960,7 +961,7 @@ public class BatchService {
     private ObjectNode listArrayChildren(String arrayJobId, JsonNode request) {
         String status = textOrNull(request, "jobStatus");
         int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(FILTERED_MAX_RESULTS, request.path("maxResults").asInt()))
+                ? Math.max(1, Math.min(FILTERED_MAX_RESULTS, JsonNodes.asInt(request.path("maxResults"), 0)))
                 : FILTERED_MAX_RESULTS;
         int offset = parseNextToken(textOrNull(request, "nextToken"));
 
@@ -985,7 +986,7 @@ public class BatchService {
 
     private ObjectNode listMultiNodeJobNodes(String jobId, JsonNode request) {
         int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(DEFAULT_MAX_RESULTS, request.path("maxResults").asInt()))
+                ? Math.max(1, Math.min(DEFAULT_MAX_RESULTS, JsonNodes.asInt(request.path("maxResults"), 0)))
                 : DEFAULT_MAX_RESULTS;
         int offset = parseNextToken(textOrNull(request, "nextToken"));
         ArrayNode summaries = objectMapper.createArrayNode();
@@ -2003,8 +2004,8 @@ public class BatchService {
         List<BatchComputeEnvironmentOrder> orders = new ArrayList<>();
         for (JsonNode item : node) {
             BatchComputeEnvironmentOrder order = new BatchComputeEnvironmentOrder();
-            order.setOrder(item.path("order").asInt());
-            order.setComputeEnvironment(item.path("computeEnvironment").asText(null));
+            order.setOrder(JsonNodes.asInt(item.path("order"), 0));
+            order.setComputeEnvironment(JsonNodes.asText(item.path("computeEnvironment"), null));
             orders.add(order);
         }
         return orders;
@@ -2104,7 +2105,7 @@ public class BatchService {
         if (!request.hasNonNull("maxResults")) {
             return DEFAULT_MAX_RESULTS;
         }
-        return Math.max(1, Math.min(DESCRIBE_JOBS_LIMIT, request.path("maxResults").asInt()));
+        return Math.max(1, Math.min(DESCRIBE_JOBS_LIMIT, JsonNodes.asInt(request.path("maxResults"), 0)));
     }
 
     /** The request's Region's job {@code jobId}: job ids are unique, but a job is visible only in its own Region. */
@@ -2183,7 +2184,7 @@ public class BatchService {
     }
 
     private String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node != null && node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
     }
 
     private List<String> stringList(JsonNode node) {
@@ -2191,14 +2192,14 @@ public class BatchService {
             return List.of();
         }
         List<String> out = new ArrayList<>();
-        node.forEach(v -> out.add(v.asText()));
+        node.forEach(v -> out.add(JsonNodes.asText(v)));
         return out;
     }
 
     private Map<String, String> stringMap(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return out;
     }

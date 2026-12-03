@@ -21,6 +21,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.streams.ReadStream;
 import io.vertx.ext.web.Router;
@@ -98,9 +99,8 @@ public class LambdaWebDataPlane {
         this.serviceConfigAccess = serviceConfigAccess;
         this.vertx = vertx;
         this.client = vertx.createHttpClient(new HttpClientOptions()
-                .setMaxPoolSize(256)
                 .setConnectTimeout(5_000)
-                .setKeepAlive(false));
+                .setKeepAlive(false), new PoolOptions().setHttp1MaxSize(256));
     }
 
     void register(@Observes Router router) {
@@ -146,7 +146,7 @@ public class LambdaWebDataPlane {
         }
         HttpServerResponse response = request.response();
         response.setStatusCode(initialLine > MAX_INITIAL_LINE_LENGTH ? 414 : 431).end();
-        response.close();
+        request.connection().close();
     }
 
     void handle(RoutingContext context) {
@@ -297,7 +297,7 @@ public class LambdaWebDataPlane {
                     upstream.reset();
                     if (request.response().headWritten()) {
                         exchange.relayed(LambdaWebErrorPages.REQUEST_TIMEOUT.errorType());
-                        request.response().close();
+                        request.connection().close();
                     } else {
                         exchange.replaced(LambdaWebErrorPages.REQUEST_TIMEOUT);
                         page(request, LambdaWebErrorPages.REQUEST_TIMEOUT, requestId, false);
@@ -325,7 +325,7 @@ public class LambdaWebDataPlane {
                         if (request.response().headWritten()) {
                             if (exchange.finish()) {
                                 exchange.relayed(null);
-                                request.response().close();
+                                request.connection().close();
                             }
                             return;
                         }
@@ -389,7 +389,7 @@ public class LambdaWebDataPlane {
             }
             if (out.headWritten()) {
                 exchange.relayed(null);
-                out.close();
+                request.connection().close();
             } else {
                 exchange.replaced(LambdaWebErrorPages.ORIGIN_REQUEST_ERROR);
                 page(request, LambdaWebErrorPages.ORIGIN_REQUEST_ERROR, requestId, false);
@@ -655,7 +655,7 @@ public class LambdaWebDataPlane {
         response.headers().set("content-length", String.valueOf(html.getBytes(StandardCharsets.UTF_8).length));
         response.end(html).onComplete(ignored -> {
             if (close) {
-                response.close();
+                request.connection().close();
             }
         });
     }
@@ -676,7 +676,7 @@ public class LambdaWebDataPlane {
         response.headers().set("Content-Type", "text/html; charset=utf-8");
         response.headers().set("Lambda-Web-Error-Type", errorType);
         response.headers().set("Content-Length", String.valueOf(html.getBytes(StandardCharsets.UTF_8).length));
-        response.end(html).onComplete(ignored -> response.close());
+        response.end(html).onComplete(ignored -> request.connection().close());
     }
 
     private static void uriTooLong(HttpServerRequest request) {
@@ -685,7 +685,7 @@ public class LambdaWebDataPlane {
         response.headers().set("connection", "close");
         response.headers().set("content-length", "0");
         response.headers().set("date", LambdaWebErrorPages.platformDate(Instant.now()));
-        response.end().onComplete(ignored -> response.close());
+        response.end().onComplete(ignored -> request.connection().close());
     }
 
     /** AWS answers its own failures with 502 and no error type, so nothing is revealed. */

@@ -1,7 +1,6 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
@@ -10,6 +9,8 @@ import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.when;
 class EcsEventPublisherTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private EcsTask runningTask() {
         EcsTask t = new EcsTask();
@@ -63,7 +64,7 @@ class EcsEventPublisherTest {
         assertEquals(List.of("PROVISIONING", "PENDING", "ACTIVATING", "RUNNING"),
                 entries.stream().map(e -> {
                     try {
-                        return objectMapper.readTree((String) e.get("Detail")).path("lastStatus").asText();
+                        return objectMapper.readTree((String) e.get("Detail")).path("lastStatus").asString();
                     } catch (Exception ex) { throw new RuntimeException(ex); }
                 }).toList());
         Map<String, Object> first = entries.getFirst();
@@ -85,7 +86,7 @@ class EcsEventPublisherTest {
 
         List<Map<String, Object>> entries = capture(eb, 4);
         JsonNode lastDetail = objectMapper.readTree((String) entries.get(3).get("Detail"));
-        assertEquals("STOPPED", lastDetail.path("lastStatus").asText());
+        assertEquals("STOPPED", lastDetail.path("lastStatus").asString());
         assertEquals(137, lastDetail.path("containers").path(0).path("exitCode").asInt());
     }
 
@@ -112,8 +113,8 @@ class EcsEventPublisherTest {
         publisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_FAILED", "Alarm triggered", REGION);
 
         JsonNode detail = objectMapper.readTree((String) capture(eb, 1).getFirst().get("Detail"));
-        assertEquals("ERROR", detail.path("eventType").asText());
-        assertEquals("SERVICE_DEPLOYMENT_FAILED", detail.path("eventName").asText());
-        assertEquals("ecs-svc/failed", detail.path("deploymentId").asText());
+        assertEquals("ERROR", detail.path("eventType").asString());
+        assertEquals("SERVICE_DEPLOYMENT_FAILED", detail.path("eventName").asString());
+        assertEquals("ecs-svc/failed", detail.path("deploymentId").asString());
     }
 }

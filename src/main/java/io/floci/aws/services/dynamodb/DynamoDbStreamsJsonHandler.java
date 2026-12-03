@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
@@ -9,6 +8,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The public DynamoDB Streams entry point, for requests with X-Amz-Target prefix

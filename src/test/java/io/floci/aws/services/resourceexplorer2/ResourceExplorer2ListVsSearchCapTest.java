@@ -1,8 +1,6 @@
 package io.floci.aws.services.resourceexplorer2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -16,6 +14,9 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,7 +45,7 @@ class ResourceExplorer2ListVsSearchCapTest {
     private final StorageBackend<String, View> viewStore = new InMemoryStorage<>();
     private final StorageBackend<String, String> defaultViewStore = new InMemoryStorage<>();
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private ResourceExplorer2Service newServiceWith(int resourceCount) {
         ResourceProvider provider = new ResourceProvider() {
@@ -87,9 +88,9 @@ class ResourceExplorer2ListVsSearchCapTest {
         do {
             ObjectNode r = service.listResources(null, 500, token, null, REGION);
             for (JsonNode n : r.get("Resources")) {
-                seen.add(n.get("Arn").asText());
+                seen.add(n.get("Arn").asString());
             }
-            token = r.has("NextToken") ? r.get("NextToken").asText() : null;
+            token = r.has("NextToken") ? r.get("NextToken").asString() : null;
             pages++;
         } while (token != null);
 
@@ -124,11 +125,11 @@ class ResourceExplorer2ListVsSearchCapTest {
             // Empty query string matches all resources (see search()'s blank-query branch).
             ObjectNode r = service.search("", null, token, null, REGION);
             for (JsonNode n : r.get("Resources")) {
-                seen.add(n.get("Arn").asText());
+                seen.add(n.get("Arn").asString());
             }
             lastComplete = r.get("Count").get("Complete").asBoolean();
             lastTotal = r.get("Count").get("TotalResources").asInt();
-            token = r.has("NextToken") ? r.get("NextToken").asText() : null;
+            token = r.has("NextToken") ? r.get("NextToken").asString() : null;
         } while (token != null);
 
         assertEquals(1000, seen.size());
@@ -188,6 +189,6 @@ class ResourceExplorer2ListVsSearchCapTest {
 
         assertEquals(1, r.get("Resources").size());
         assertEquals("arn:aws:test:" + REGION + ":" + ACCOUNT + ":thing/ok",
-                r.get("Resources").get(0).get("Arn").asText());
+                r.get("Resources").get(0).get("Arn").asString());
     }
 }

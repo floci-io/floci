@@ -1,9 +1,8 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageBackend;
@@ -11,6 +10,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -60,15 +61,15 @@ public class IotAuthorizerService {
 
     public IotAuthorizer createAuthorizer(String name, JsonNode body, String region) {
         requireNameLike("authorizerName", name, NAME_PATTERN);
-        String functionArn = body.path("authorizerFunctionArn").asText(null);
+        String functionArn = JsonNodes.asText(body.path("authorizerFunctionArn"), null);
         if (functionArn == null) {
             throw constraint("authorizerFunctionArn", "Member must not be null");
         }
-        String status = status(body.path("status").asText(null));
+        String status = status(JsonNodes.asText(body.path("status"), null));
         String tokenKeyName = tokenKeyName(body);
         Map<String, String> keys = keys(body);
         requireFunctionArn(name, functionArn);
-        boolean signingDisabled = body.path("signingDisabled").asBoolean(false);
+        boolean signingDisabled = JsonNodes.asBoolean(body.path("signingDisabled"), false);
         if (signingDisabled && keys != null) {
             throw keysMustBeNull(name);
         }
@@ -91,7 +92,7 @@ public class IotAuthorizerService {
         authorizer.setTokenSigningPublicKeys(keys);
         authorizer.setStatus(status == null ? "INACTIVE" : status);
         authorizer.setSigningDisabled(signingDisabled);
-        authorizer.setEnableCachingForHttp(body.path("enableCachingForHttp").asBoolean(false));
+        authorizer.setEnableCachingForHttp(JsonNodes.asBoolean(body.path("enableCachingForHttp"), false));
         Instant now = Instant.now();
         authorizer.setCreationDate(now);
         authorizer.setLastModifiedDate(now);
@@ -114,8 +115,8 @@ public class IotAuthorizerService {
     /** A partial update: absent members stay, signing keys merge per key name. */
     public IotAuthorizer updateAuthorizer(String name, JsonNode body, String region) {
         requireNameLike("authorizerName", name, NAME_PATTERN);
-        String functionArn = body.path("authorizerFunctionArn").asText(null);
-        String status = status(body.path("status").asText(null));
+        String functionArn = JsonNodes.asText(body.path("authorizerFunctionArn"), null);
+        String status = status(JsonNodes.asText(body.path("status"), null));
         String tokenKeyName = tokenKeyName(body);
         Map<String, String> keys = keys(body);
         JsonNode caching = body.path("enableCachingForHttp");
@@ -279,7 +280,7 @@ public class IotAuthorizerService {
     }
 
     private static String tokenKeyName(JsonNode body) {
-        String tokenKeyName = body.path("tokenKeyName").asText(null);
+        String tokenKeyName = JsonNodes.asText(body.path("tokenKeyName"), null);
         if (tokenKeyName != null) {
             requireNameLike("tokenKeyName", tokenKeyName, TOKEN_KEY_NAME_PATTERN);
         }
@@ -299,7 +300,7 @@ public class IotAuthorizerService {
                         SmithyValidationErrors.Violations.WITHOUT_VALUES.mapKeys("tokenSigningPublicKeys", null,
                                 SmithyValidationErrors.constraintSet(1, 128, "[a-zA-Z0-9:_-]+", null)))));
             }
-            keys.put(entry.getKey(), entry.getValue().asText(null));
+            keys.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null));
         }
         return keys;
     }

@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -24,6 +22,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.mockito.stubbing.OngoingStubbing;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -55,14 +57,14 @@ class EventsCfnProvisionerTest {
     private static final String RULE_ARN = "arn:aws:events:us-east-1:000000000000:rule/my-stack-Rule-ab12cd";
 
     private final EventBridgeService events = mock(EventBridgeService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events);
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
@@ -70,12 +72,12 @@ class EventsCfnProvisionerTest {
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             List<String> values = new ArrayList<>();
-            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
+            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asString()));
             return values;
         });
         when(engine.resolveLiteralList(any())).thenAnswer(inv -> {
             List<String> values = new ArrayList<>();
-            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
+            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asString()));
             return values;
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
@@ -1280,8 +1282,8 @@ class EventsCfnProvisionerTest {
         ArgumentCaptor<List<Target>> put = ArgumentCaptor.forClass(List.class);
         verify(events).putTargets(eq("orders"), any(), put.capture(), anyString());
         JsonNode stored = mapper.valueToTree(put.getValue().getFirst());
-        assertEquals(operation, stored.path("appSyncParameters").path("GraphQLOperation").asText());
-        assertEquals("arn:aws:iam::000000000000:role/events-appsync", stored.path("roleArn").asText());
+        assertEquals(operation, stored.path("appSyncParameters").path("GraphQLOperation").asString());
+        assertEquals("arn:aws:iam::000000000000:role/events-appsync", stored.path("roleArn").asString());
     }
 
     @Test

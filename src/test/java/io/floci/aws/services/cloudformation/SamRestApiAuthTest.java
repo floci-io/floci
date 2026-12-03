@@ -1,19 +1,20 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SamRestApiAuthTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SamTransformProcessor processor = new SamTransformProcessor(mapper);
 
     @ParameterizedTest
@@ -25,7 +26,7 @@ class SamRestApiAuthTest {
         JsonNode result = processor.expandSamTemplate(template);
         JsonNode body = result.at("/Resources/Api/Properties/Body");
 
-        assertEquals("AWS::ApiGateway::RestApi", result.at("/Resources/Api/Type").asText());
+        assertEquals("AWS::ApiGateway::RestApi", result.at("/Resources/Api/Type").asString());
         assertEquals(inputBody.at("/paths/~1items/get/x-amazon-apigateway-integration"),
                 body.at("/paths/~1items/get/x-amazon-apigateway-integration"));
         assertEquals(inputBody.get("x-amazon-apigateway-policy"), body.get("x-amazon-apigateway-policy"));
@@ -39,8 +40,8 @@ class SamRestApiAuthTest {
         }
         JsonNode schemes = swagger ? body.path("securityDefinitions")
                 : body.path("components").path("securitySchemes");
-        assertEquals("awsSigv4", schemes.path("AWS_IAM").path("x-amazon-apigateway-authtype").asText());
-        assertEquals("x-api-key", schemes.path("api_key").path("name").asText());
+        assertEquals("awsSigv4", schemes.path("AWS_IAM").path("x-amazon-apigateway-authtype").asString());
+        assertEquals("x-api-key", schemes.path("api_key").path("name").asString());
     }
 
     @ParameterizedTest
@@ -224,7 +225,7 @@ class SamRestApiAuthTest {
                 {"custom":{"type":"apiKey","name":"Authorization","in":"header",
                   "x-amazon-apigateway-authorizer":{"type":"request","authorizerUri":"unused"}}}
                 """);
-        setSchemes(body, false, definitions.deepCopy());
+        setSchemes(body, false, (ObjectNode) definitions.deepCopy());
         body.set("securityDefinitions", definitions.deepCopy());
         JsonNode expanded = processor.expandSamTemplate(template).at("/Resources/Api/Properties/Body");
         assertEquals(definitions.get("custom"), expanded.at("/components/securitySchemes/custom"));

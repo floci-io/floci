@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
@@ -12,6 +11,9 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,7 +46,7 @@ class SqsCfnProvisionerTest {
 
     private final SqsService sqs = mock(SqsService.class);
     private final SqsCfnProvisioner provisioner = new SqsCfnProvisioner(sqs);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // The engine is a collaborator; for scalar properties it just returns the node's text,
@@ -52,7 +54,7 @@ class SqsCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         // Mirrors the engine's resolveNode contract for the flat objects these tests use:
         // Fn::GetAtt collapses to a text ARN, everything else passes through untouched.
@@ -62,7 +64,7 @@ class SqsCfnProvisionerTest {
                 return node;
             }
             ObjectNode resolved = mapper.createObjectNode();
-            node.fields().forEachRemaining(e -> {
+            node.properties().iterator().forEachRemaining(e -> {
                 if (e.getValue().isObject() && e.getValue().has("Fn::GetAtt")) {
                     resolved.put(e.getKey(), "arn:aws:sqs:us-east-1:000000000000:my-stack-Dlq.fifo");
                 } else {
@@ -73,14 +75,14 @@ class SqsCfnProvisionerTest {
         });
         when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> {
             JsonNode resolved = engine.resolveNode(inv.getArgument(0));
-            return resolved != null && resolved.isTextual() ? resolved.asText() : resolved.toString();
+            return resolved != null && resolved.isString() ? resolved.asString() : resolved.toString();
         });
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             List<String> out = new ArrayList<>();
             if (node != null && node.isArray()) {
                 for (JsonNode item : node) {
-                    out.add(item.asText());
+                    out.add(item.asString());
                 }
             }
             return out;

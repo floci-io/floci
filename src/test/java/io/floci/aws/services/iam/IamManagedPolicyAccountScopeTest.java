@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -315,7 +315,7 @@ class IamManagedPolicyAccountScopeTest {
         assertTrue(caller.identityPolicies().stream()
                 .anyMatch(document -> document.contains("logs:CreateLogGroup")));
         assertTrue(caller.boundaryPolicyDocument().contains("NotAction"));
-        assertFalse(caller.boundaryPolicyDocument().contains("\"Action\":\"*\""));        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+        assertFalse(caller.boundaryPolicyDocument().contains("\"Action\":\"*\""));        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         String logArn = "arn:aws:logs:us-east-1:" + REQUEST_ACCT + ":log-group:/aws/lambda/task-role:*";
         for (String action : List.of("logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents")) {
             assertEquals(IamPolicyEvaluator.Decision.ALLOW,

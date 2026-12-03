@@ -1,11 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -19,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -28,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,8 +52,8 @@ class EventBridgeV2ServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-10-28T12:00:00.123Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final ObjectMapper SNAPSHOTS = JsonMapper.builder().addModule(new JavaTimeModule()).build();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper SNAPSHOTS = JacksonConfig.jsonMapperBuilder().build();
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 
@@ -68,14 +68,7 @@ class EventBridgeV2ServiceTest {
         kms = mock(KmsService.class);
         keys = new KmsKeyStubs(kms);
         keys.customerKey("alias/orders");
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                kms);
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        service = serviceAt(NOW);
     }
 
     @Test
@@ -383,7 +376,7 @@ class EventBridgeV2ServiceTest {
         assertEquals("RUNNING", subscriber.getState());
         assertEquals("UNORDERED", subscriber.getType());
         assertEquals("LATEST", subscriber.getStartingPosition());
-        assertEquals(QUEUE, subscriber.getInvokeConfiguration().path("TargetArn").asText());
+        assertEquals(QUEUE, subscriber.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals(NOW, subscriber.getCreationTime());
     }
 
@@ -556,7 +549,7 @@ class EventBridgeV2ServiceTest {
         assertTrue(pointInTime.path("StartingPoint").isNumber());
         assertEquals(0, new BigDecimal("1767225600.25").compareTo(pointInTime.path("StartingPoint").decimalValue()));
         assertEquals(0, new BigDecimal("1767312000").compareTo(pointInTime.path("EndPoint").decimalValue()));
-        assertEquals("TIMESTAMP", pointInTime.path("PointType").asText());
+        assertEquals("TIMESTAMP", pointInTime.path("PointType").asString());
     }
 
     @Test
@@ -643,11 +636,11 @@ class EventBridgeV2ServiceTest {
         assertEquals("STOPPED", updated.getState());
         assertEquals("d", updated.getDescription());
         assertEquals("{\"source\":[\"a\"]}", updated.getFilterConfiguration().path("Filters").path(0).path("Pattern")
-                .asText());
+                .asString());
         assertEquals(Map.of("team", "orders"), updated.getTags());
-        assertEquals(QUEUE, updated.getInvokeConfiguration().path("TargetArn").asText(), "the target is kept");
-        assertEquals("arn:aws:iam::000000000000:role/Other", updated.getInvokeConfiguration().path("RoleArn").asText());
-        assertEquals("g", updated.getInvokeConfiguration().path("SqsParameters").path("MessageGroupId").asText());
+        assertEquals(QUEUE, updated.getInvokeConfiguration().path("TargetArn").asString(), "the target is kept");
+        assertEquals("arn:aws:iam::000000000000:role/Other", updated.getInvokeConfiguration().path("RoleArn").asString());
+        assertEquals("g", updated.getInvokeConfiguration().path("SqsParameters").path("MessageGroupId").asString());
         assertEquals(createdAt, updated.getCreationTime());
     }
 
@@ -744,17 +737,109 @@ class EventBridgeV2ServiceTest {
         assertEquals(large.getArn(), delivered.getValue().getArn());
         assertEquals(1, events.getValue().size());
         JsonNode data = events.getValue().getFirst().data();
-        assertEquals("0", data.path("version").asText());
-        assertEquals(results.getFirst().eventId(), data.path("id").asText());
-        assertEquals("Order Placed", data.path("detail-type").asText());
-        assertEquals("shop", data.path("source").asText());
-        assertEquals(ACCOUNT, data.path("account").asText());
-        assertEquals(REGION, data.path("region").asText());
-        assertEquals("2026-10-28T12:00:00Z", data.path("time").asText());
+        assertEquals("0", data.path("version").asString());
+        assertEquals(results.getFirst().eventId(), data.path("id").asString());
+        assertEquals("Order Placed", data.path("detail-type").asString());
+        assertEquals("shop", data.path("source").asString());
+        assertEquals(ACCOUNT, data.path("account").asString());
+        assertEquals(REGION, data.path("region").asString());
+        assertEquals("2026-10-28T12:00:00Z", data.path("time").asString());
         assertEquals(750, data.path("detail").path("total").asInt());
         PublishedEvent published = events.getValue().getFirst();
-        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asText());
-        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asText());
+        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asString());
+        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asString());
+    }
+
+    @Test
+    void putEventsWithoutSystemMetadata_usesOneRandomUuidForBothIds() {
+        List<PublishedEvent> published = putAndCapture("");
+
+        JsonNode system = published.getFirst().systemMetadata();
+        String id = system.path("DeduplicationId").asString();
+        assertEquals(id, UUID.fromString(id).toString());
+        assertEquals(id, system.path("EventGroupId").asString());
+        assertNotEquals(published.getFirst().data().path("id").asString(), id);
+    }
+
+    @Test
+    void putEventsWithEmptySystemMetadata_usesOneRandomUuidForBothIds() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{}").getFirst().systemMetadata();
+
+        String id = system.path("DeduplicationId").asString();
+        assertEquals(id, UUID.fromString(id).toString());
+        assertEquals(id, system.path("EventGroupId").asString());
+    }
+
+    @Test
+    void putEventsWithOnlyADeduplicationId_usesItForTheGroupToo() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{\"DeduplicationId\":\"d1\"}").getFirst()
+                .systemMetadata();
+
+        assertEquals("d1", system.path("DeduplicationId").asString());
+        assertEquals("d1", system.path("EventGroupId").asString());
+    }
+
+    @Test
+    void putEventsWithOnlyAGroupId_getsARandomUuidDeduplicationId() {
+        PublishedEvent published = putAndCapture(",\"SystemMetadata\":{\"EventGroupId\":\"g1\"}").getFirst();
+
+        JsonNode system = published.systemMetadata();
+        String id = system.path("DeduplicationId").asString();
+        assertEquals("g1", system.path("EventGroupId").asString());
+        assertEquals(id, UUID.fromString(id).toString());
+        assertNotEquals(published.data().path("id").asString(), id);
+    }
+
+    @Test
+    void putEventsWithBothIds_keepsThem() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{\"EventGroupId\":\"g2\","
+                + "\"DeduplicationId\":\"d2\"}").getFirst().systemMetadata();
+
+        assertEquals("g2", system.path("EventGroupId").asString());
+        assertEquals("d2", system.path("DeduplicationId").asString());
+    }
+
+    @Test
+    void putEvents_twoEntries_getDifferentGeneratedIds() {
+        String bus = bus("orders");
+        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\"},{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery).deliver(any(), events.capture());
+        List<String> ids = events.getValue().stream()
+                .map(event -> event.systemMetadata().path("DeduplicationId").asString()).toList();
+        assertEquals(2, ids.size());
+        assertNotEquals(ids.get(0), ids.get(1));
+    }
+
+    @Test
+    void putEvents_systemMetadataKeysFollowTheAwsOrder() {
+        JsonNode system = putAndCapture("").getFirst().systemMetadata();
+
+        assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:Source",
+                "aws:DetailType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"),
+                system.propertyStream().map(Map.Entry::getKey).toList());
+    }
+
+    @Test
+    void putEvents_ingestionTimeKeepsThreeFractionDigitsAtAWholeSecond() {
+        EventBridgeV2Service at = serviceAt(Instant.parse("2026-12-02T06:13:46Z"));
+
+        JsonNode system = putAndCapture(at, "").getFirst().systemMetadata();
+
+        assertEquals("2026-12-02T06:13:46.000Z", system.path("aws:IngestionTime").asString());
+    }
+
+    @Test
+    void putEvents_ingestionTimeTruncatesToMilliseconds() {
+        EventBridgeV2Service at = serviceAt(Instant.parse("2026-12-02T06:13:46.379987654Z"));
+
+        JsonNode system = putAndCapture(at, "").getFirst().systemMetadata();
+
+        assertEquals("2026-12-02T06:13:46.379Z", system.path("aws:IngestionTime").asString());
     }
 
     @Test
@@ -795,7 +880,7 @@ class EventBridgeV2ServiceTest {
         doAnswer(invocation -> {
             List<PublishedEvent> events = invocation.getArgument(1);
             for (PublishedEvent event : events) {
-                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asString()));
             }
             Thread.yield();
             return null;
@@ -837,6 +922,30 @@ class EventBridgeV2ServiceTest {
     /** A copy of what the service stores, as a CloudFormation update snapshots it before changing it. */
     private static <T> T snapshot(T resource, Class<T> type) throws Exception {
         return SNAPSHOTS.readValue(SNAPSHOTS.writeValueAsString(resource), type);
+    }
+
+    private EventBridgeV2Service serviceAt(Instant instant) {
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        Clock clock = Clock.fixed(instant, ZoneOffset.UTC);
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
+        return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+    }
+
+    private List<PublishedEvent> putAndCapture(String extraEntryMembers) {
+        return putAndCapture(service, extraEntryMembers);
+    }
+
+    private List<PublishedEvent> putAndCapture(EventBridgeV2Service target, String extraEntryMembers) {
+        String bus = target.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        target.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        target.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
+                + "\"DetailType\":\"t\"" + extraEntryMembers + "}]}"), REGION);
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery).deliver(any(), events.capture());
+        return events.getValue();
     }
 
     private String bus(String name) {

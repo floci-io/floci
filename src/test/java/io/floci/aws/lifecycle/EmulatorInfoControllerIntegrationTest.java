@@ -1,8 +1,7 @@
 package io.floci.aws.lifecycle;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class EmulatorInfoControllerIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -58,14 +59,14 @@ class EmulatorInfoControllerIntegrationTest {
                 .extract().body().asString();
 
         JsonNode tree = MAPPER.readTree(body);
-        assertEquals("community", tree.get("edition").asText());
-        assertEquals("floci-always-free", tree.get("original_edition").asText());
-        assertEquals(FlociVersion.current(), tree.get("version").asText());
+        assertEquals("community", tree.get("edition").asString());
+        assertEquals("floci-always-free", tree.get("original_edition").asString());
+        assertEquals(FlociVersion.current(), tree.get("version").asString());
 
         JsonNode services = tree.get("services");
         assertNotNull(services, "services field must be present");
         for (String service : CORE_SERVICES) {
-            assertEquals("running", services.path(service).asText(),
+            assertEquals("running", services.path(service).asString(),
                     "Service '" + service + "' must be running");
         }
     }
@@ -152,7 +153,7 @@ class EmulatorInfoControllerIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/_floci/state/reset", "/_localstack/state/reset", "/_floci/state/nuke", "/_localstack/state/nuke"})
+    @ValueSource(strings = {"/_floci/state/reset", "/_localstack/state/reset"})
     void stateReset_returnsOkOnAllPaths(String path) {
         given()
             .when().post(path)

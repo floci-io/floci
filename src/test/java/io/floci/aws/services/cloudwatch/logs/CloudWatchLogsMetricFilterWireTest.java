@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -27,7 +28,7 @@ import static org.mockito.Mockito.when;
 
 class CloudWatchLogsMetricFilterWireTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PUT = """
             {"logGroupName":"/synthetic","filterName":"synthetic","filterPattern":"",
              "metricTransformations":[{"metricName":"Count","metricNamespace":"Synthetic","metricValue":"1"}]}
@@ -132,10 +133,10 @@ class CloudWatchLogsMetricFilterWireTest {
             AwsException error = assertThrows(AwsException.class,
                     () -> handler.handle("PutMetricFilter", request, "eu-west-1"));
 
-            assertEquals("Verified on Live AWS", observation.path("provenance").path("verification").textValue());
+            assertEquals("Verified on Live AWS", observation.path("provenance").path("verification").stringValue());
             assertEquals(observation.path("response").path("status").intValue(), error.getHttpStatus());
-            assertEquals(observation.path("response").path("body").path("__type").textValue(), error.getErrorCode());
-            assertEquals(observation.path("response").path("body").path("Message").textValue(), error.getMessage());
+            assertEquals(observation.path("response").path("body").path("__type").stringValue(), error.getErrorCode());
+            assertEquals(observation.path("response").path("body").path("Message").stringValue(), error.getMessage());
             verifyNoInteractions(service);
         }
     }

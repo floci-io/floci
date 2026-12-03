@@ -1,8 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -24,15 +24,15 @@ class NpmPublishEnvelopeScannerTest {
     @Test
     void theRealPublishFixtureHashesToItsOwnDistIntegrity() throws Exception {
         Path fixture = Path.of("src/test/resources/codeartifact/npm-publish-fixture.json");
-        JsonNode raw = new ObjectMapper().readTree(Files.readAllBytes(fixture));
+        JsonNode raw = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(fixture));
 
         NpmPublishEnvelopeScanner.Envelope envelope = NpmPublishEnvelopeScanner.scan(Files.newInputStream(fixture));
 
         assertEquals("floci-verdaccio-spike", envelope.name());
         assertEquals(Map.of("latest", "1.0.0"), envelope.distTags());
         NpmPublishEnvelopeScanner.Version version = envelope.versions().get("1.0.0");
-        assertEquals(raw.at("/versions/1.0.0/dist/integrity").asText(), version.integrity());
-        String filename = raw.at("/versions/1.0.0/dist/tarball").asText().replaceAll(".*/", "");
+        assertEquals(raw.at("/versions/1.0.0/dist/integrity").asString(), version.integrity());
+        String filename = raw.at("/versions/1.0.0/dist/tarball").asString().replaceAll(".*/", "");
         assertEquals(version.integrity(), envelope.attachments().get(filename).integrity());
     }
 

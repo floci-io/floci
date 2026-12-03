@@ -1,10 +1,9 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -29,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -115,7 +115,7 @@ class MskScramServiceTest {
         });
         when(kms.describeKey(eq("customer-key"), anyString()))
             .thenReturn(new KmsKey());
-        mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        mapper = JacksonConfig.jsonMapper();
         clusterService = spy(new MskService(storageFactory, config, regionResolver, redpanda));
         service = new MskScramSecretsService(storageFactory, config, clusterService, redpanda, secrets, kms, mapper);
         cluster = clusterService.createCluster("scram");

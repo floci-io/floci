@@ -1,12 +1,14 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cognito.model.IdentityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -85,7 +87,7 @@ public class CognitoOidcClient {
         HttpRequest request = buildRequest(discoveryUrl, providerName, "discovery", builder -> builder
                 .header("Accept", "application/json").GET().build());
         JsonNode discovery = send(request, "discovery request");
-        if (!googleIssuer.equals(discovery.path("issuer").asText())) {
+        if (!googleIssuer.equals(JsonNodes.asText(discovery.path("issuer")))) {
             throw new AwsException("InvalidParameterException", "Identity provider discovery issuer does not match "
                     + "the configured Google issuer", 400);
         }
@@ -112,10 +114,10 @@ public class CognitoOidcClient {
 
     private String discoveryEndpoint(JsonNode discovery, String name, String providerName) {
         JsonNode endpoint = discovery.get(name);
-        if (endpoint == null || !endpoint.isTextual() || endpoint.asText().isBlank()) {
+        if (endpoint == null || !endpoint.isString() || JsonNodes.asText(endpoint).isBlank()) {
             throw new AwsException("InvalidParameterException", "Identity provider discovery is missing " + name, 400);
         }
-        String value = endpoint.asText();
+        String value = JsonNodes.asText(endpoint);
         buildRequest(value, providerName, name, builder -> builder.GET().build());
         return value;
     }
@@ -169,7 +171,7 @@ public class CognitoOidcClient {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AwsException("NotAuthorizedException", "Identity provider " + operation + " was interrupted", 400);
-        } catch (IOException | IllegalArgumentException e) {
+        } catch ( JacksonException |IOException | IllegalArgumentException e) {
             throw new AwsException("NotAuthorizedException", "Identity provider " + operation + " failed", 400);
         }
     }

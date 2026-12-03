@@ -10,7 +10,9 @@
 # its inference profiles can be called from that Region. A profile is listed in a Region only
 # when that Region is one of its source Regions, and its models are the foundation models in the
 # destination Regions the card gives for that source Region. Inference profiles are seeded in
-# commercial Regions; foundation models follow each model card.
+# commercial Regions; foundation models follow each model card. A global profile lists its
+# source Regions under globalRegions; each routes to itself, because the model card does not
+# give a destination list per source Region.
 
 foundationModels:
   - modelId: amazon.nova-micro-v1:0
@@ -69,6 +71,15 @@ foundationModels:
     responseStreamingSupported: true
     lifecycleStatus: LEGACY
     inRegion: []
+
+  - modelId: anthropic.claude-sonnet-4-6
+    modelName: Claude Sonnet 4.6
+    providerName: Anthropic
+    inputModalities: [TEXT, IMAGE]
+    outputModalities: [TEXT]
+    responseStreamingSupported: true
+    lifecycleStatus: ACTIVE
+    inRegion: [eu-west-2]
 
 inferenceProfiles:
   - inferenceProfileId: us.amazon.nova-micro-v1:0
@@ -149,3 +160,57 @@ inferenceProfiles:
       eu-west-1: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
       eu-west-2: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3]
       eu-west-3: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+
+  - inferenceProfileId: us.anthropic.claude-sonnet-4-6
+    inferenceProfileName: US Claude Sonnet 4.6
+    modelId: anthropic.claude-sonnet-4-6
+    createdAt: 2026-02-17T00:00:00Z
+    routes:
+      us-east-1: [us-east-1, us-east-2, us-west-2]
+      us-east-2: [us-east-1, us-east-2, us-west-2]
+      us-west-1: [us-east-1, us-east-2, us-west-1, us-west-2]
+      us-west-2: [us-east-1, us-east-2, us-west-2]
+      ca-central-1: [ca-central-1, us-east-1, us-east-2, us-west-2]
+      ca-west-1: [ca-west-1, us-east-1, us-east-2, us-west-2]
+
+  - inferenceProfileId: eu.anthropic.claude-sonnet-4-6
+    inferenceProfileName: EU Claude Sonnet 4.6
+    modelId: anthropic.claude-sonnet-4-6
+    createdAt: 2026-02-17T00:00:00Z
+    routes:
+      eu-central-1: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+      eu-central-2: [eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+      eu-north-1: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+      eu-south-1: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+      eu-south-2: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+      eu-west-1: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+      eu-west-2: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3]
+      eu-west-3: [eu-central-1, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-3]
+
+  - inferenceProfileId: au.anthropic.claude-sonnet-4-6
+    inferenceProfileName: AU Claude Sonnet 4.6
+    modelId: anthropic.claude-sonnet-4-6
+    createdAt: 2026-02-17T00:00:00Z
+    routes:
+      ap-southeast-2: [ap-southeast-2, ap-southeast-4]
+      ap-southeast-4: [ap-southeast-2, ap-southeast-4]
+      ap-southeast-6: [ap-southeast-2, ap-southeast-4, ap-southeast-6]
+
+  - inferenceProfileId: jp.anthropic.claude-sonnet-4-6
+    inferenceProfileName: JP Claude Sonnet 4.6
+    modelId: anthropic.claude-sonnet-4-6
+    createdAt: 2026-02-17T00:00:00Z
+    routes:
+      ap-northeast-1: [ap-northeast-1, ap-northeast-3]
+      ap-northeast-3: [ap-northeast-1, ap-northeast-3]
+
+  - inferenceProfileId: global.anthropic.claude-sonnet-4-6
+    inferenceProfileName: GLOBAL Claude Sonnet 4.6
+    modelId: anthropic.claude-sonnet-4-6
+    createdAt: 2026-02-17T00:00:00Z
+    globalRegions: [us-east-1, us-east-2, us-west-1, us-west-2, ca-central-1, ca-west-1, sa-east-1,
+                    mx-central-1, eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2,
+                    eu-west-1, eu-west-2, eu-west-3, il-central-1, me-central-1, me-south-1,
+                    af-south-1, ap-east-2, ap-northeast-1, ap-northeast-2, ap-northeast-3,
+                    ap-south-1, ap-south-2, ap-southeast-1, ap-southeast-2, ap-southeast-3,
+                    ap-southeast-4, ap-southeast-5, ap-southeast-6, ap-southeast-7]

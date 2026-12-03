@@ -1,14 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -25,8 +25,8 @@ import static org.hamcrest.Matchers.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DynamoDbCborIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
-    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void legacyDynamoDbTargetDoesNotEnterModernCborHandling() throws Exception {
@@ -35,7 +35,7 @@ class DynamoDbCborIntegrationTest {
             byte[] result = given().contentType(contentType).accept(contentType)
                     .header("X-Amz-Target", "DynamoDB_20111205.DescribeTable").body(body)
                     .post("/").then().statusCode(404).extract().asByteArray();
-            assertThat(CBOR_MAPPER.readTree(result).path("__type").asText(), containsString("UnknownOperation"));
+            assertThat(CBOR_MAPPER.readTree(result).path("__type").asString(), containsString("UnknownOperation"));
         }
         given().contentType("application/cbor").body(body)
                 .post("/service/DynamoDB_20111205/operation/DescribeTable").then().statusCode(404);
@@ -74,8 +74,8 @@ class DynamoDbCborIntegrationTest {
             .extract().asByteArray();
 
         JsonNode response = CBOR_MAPPER.readTree(responseBytes);
-        assertThat(response.path("TableDescription").path("TableName").asText(), equalTo("CborTable"));
-        assertThat(response.path("TableDescription").path("TableStatus").asText(), equalTo("ACTIVE"));
+        assertThat(response.path("TableDescription").path("TableName").asString(), equalTo("CborTable"));
+        assertThat(response.path("TableDescription").path("TableStatus").asString(), equalTo("ACTIVE"));
     }
 
     @Test
@@ -99,8 +99,8 @@ class DynamoDbCborIntegrationTest {
             .extract().asByteArray();
 
         JsonNode response = CBOR_MAPPER.readTree(responseBytes);
-        assertThat(response.path("Table").path("TableName").asText(), equalTo("CborTable"));
-        assertThat(response.path("Table").path("TableStatus").asText(), equalTo("ACTIVE"));
+        assertThat(response.path("Table").path("TableName").asString(), equalTo("CborTable"));
+        assertThat(response.path("Table").path("TableStatus").asString(), equalTo("ACTIVE"));
     }
 
     @Test
@@ -123,7 +123,7 @@ class DynamoDbCborIntegrationTest {
             .extract().asByteArray();
 
         JsonNode response = CBOR_MAPPER.readTree(responseBytes);
-        assertThat(response.path("__type").asText(), equalTo("ResourceNotFoundException"));
+        assertThat(response.path("__type").asString(), equalTo("ResourceNotFoundException"));
     }
 
     @Test
@@ -166,7 +166,7 @@ class DynamoDbCborIntegrationTest {
             .extract().asByteArray();
 
         JsonNode response = CBOR_MAPPER.readTree(responseBytes);
-        assertThat(response.path("Item").path("data").path("S").asText(), equalTo("hello cbor"));
+        assertThat(response.path("Item").path("data").path("S").asString(), equalTo("hello cbor"));
     }
 
     @Test
@@ -187,6 +187,6 @@ class DynamoDbCborIntegrationTest {
             .extract().asByteArray();
 
         JsonNode response = CBOR_MAPPER.readTree(responseBytes);
-        assertThat(response.path("TableDescription").path("TableStatus").asText(), equalTo("ACTIVE"));
+        assertThat(response.path("TableDescription").path("TableStatus").asString(), equalTo("ACTIVE"));
     }
 }

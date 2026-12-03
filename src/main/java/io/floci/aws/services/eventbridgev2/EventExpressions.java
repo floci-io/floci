@@ -1,6 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,7 +51,7 @@ final class EventExpressions {
         if (node == null || node.isNull()) {
             return Optional.empty();
         }
-        return Optional.of(node.isTextual() ? node.textValue() : node.toString());
+        return Optional.of(node.isString() ? node.stringValue(null) : node.toString());
     }
 
     private static List<String> segments(String path) {

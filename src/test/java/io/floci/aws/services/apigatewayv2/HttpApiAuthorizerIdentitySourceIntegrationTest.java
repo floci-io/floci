@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.quarkus.test.InjectMock;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -31,7 +32,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class HttpApiAuthorizerIdentitySourceIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     LambdaService lambdaService;
@@ -50,7 +51,7 @@ class HttpApiAuthorizerIdentitySourceIntegrationTest {
                 return result("{\"principalId\":\"user\",\"policyDocument\":{\"Version\":\"2012-10-17\","
                         + "\"Statement\":[{\"Action\":\"execute-api:Invoke\",\"Effect\":\""
                         + (allowed ? "Allow" : "Deny") + "\",\"Resource\":\""
-                        + event.path("methodArn").asText() + "\"}]}}");
+                        + event.path("methodArn").asString() + "\"}]}}");
             }
             return result("{\"isAuthorized\":" + allowed + "}");
         });
@@ -80,7 +81,7 @@ class HttpApiAuthorizerIdentitySourceIntegrationTest {
         JsonNode event = authorizerEvent.get();
         assertNotNull(event);
         assertIdentities(List.of("GET /items", "stage-tenant", "query-value", "header-value", "test",
-                event.path("requestContext").path("requestId").asText()));
+                event.path("requestContext").path("requestId").asString()));
     }
 
     @Test
@@ -89,9 +90,9 @@ class HttpApiAuthorizerIdentitySourceIntegrationTest {
                 "$context.identity.userAgent", "$context.requestTime", "$context.requestTimeEpoch", "$context.extendedRequestId"));
         given().header("User-Agent", "identity-client").get(path()).then().statusCode(200);
         JsonNode context = authorizerEvent.get().path("requestContext");
-        assertIdentities(List.of("GET", "HTTP/1.1", context.path("http").path("sourceIp").asText(),
-                "identity-client", context.path("time").asText(), context.path("timeEpoch").asText(),
-                context.path("requestId").asText()));
+        assertIdentities(List.of("GET", "HTTP/1.1", context.path("http").path("sourceIp").asString(),
+                "identity-client", context.path("time").asString(), context.path("timeEpoch").asString(),
+                context.path("requestId").asString()));
     }
 
     @ParameterizedTest
@@ -146,9 +147,9 @@ class HttpApiAuthorizerIdentitySourceIntegrationTest {
         given().header("Authorization", "Bearer identity").queryParam("Token", "query-value")
                 .get(path()).then().statusCode(200);
         String expected = "Bearer identity,query-value,stage-tenant,GET /items,test,"
-                + authorizerEvent.get().path("requestContext").path("requestId").asText();
-        assertEquals(expected, authorizerEvent.get().path("identitySource").asText());
-        assertEquals(expected, authorizerEvent.get().path("authorizationToken").asText());
+                + authorizerEvent.get().path("requestContext").path("requestId").asString();
+        assertEquals(expected, authorizerEvent.get().path("identitySource").asString());
+        assertEquals(expected, authorizerEvent.get().path("authorizationToken").asString());
     }
 
     @Test
@@ -158,9 +159,9 @@ class HttpApiAuthorizerIdentitySourceIntegrationTest {
                 "$context.identity.userAgent", "$context.requestTime", "$context.requestTimeEpoch", "$context.extendedRequestId"));
         given().header("User-Agent", "identity-client").get(path()).then().statusCode(200);
         JsonNode context = authorizerEvent.get().path("requestContext");
-        assertEquals(String.join(",", "GET", "HTTP/1.1", context.path("identity").path("sourceIp").asText(),
-                "identity-client", context.path("requestTime").asText(), context.path("requestTimeEpoch").asText(),
-                context.path("requestId").asText()), authorizerEvent.get().path("identitySource").asText());
+        assertEquals(String.join(",", "GET", "HTTP/1.1", context.path("identity").path("sourceIp").asString(),
+                "identity-client", context.path("requestTime").asString(), context.path("requestTimeEpoch").asString(),
+                context.path("requestId").asString()), authorizerEvent.get().path("identitySource").asString());
     }
 
     @ParameterizedTest

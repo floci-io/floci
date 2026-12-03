@@ -1,7 +1,5 @@
 package io.floci.aws.services.bedrockruntime;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,6 +8,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -86,6 +86,6 @@ class BedrockProxyPassthroughIntegrationTest {
             .body("output.message.content[0].text", equalTo("passthrough ok"));
 
         JsonNode sentRequest = objectMapper.readTree(receivedBody.get());
-        assertEquals(RAW_MODEL_ID, sentRequest.path("model").asText());
+        assertEquals(RAW_MODEL_ID, sentRequest.path("model").asString());
     }
 }

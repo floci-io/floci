@@ -1,11 +1,11 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Optional;
 import java.util.Set;
@@ -23,8 +23,8 @@ class AwsJsonControllerSerializationTest {
     void sqsSerializationFailurePreservesOriginalResponse() throws Exception {
         ObjectMapper mapper = new ObjectMapper() {
             @Override
-            public byte[] writeValueAsBytes(Object value) throws JsonProcessingException {
-                throw new JsonProcessingException("expected serialization failure") {};
+            public byte[] writeValueAsBytes(Object value) {
+                throw new JacksonException("expected serialization failure") {};
             }
         };
         ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);

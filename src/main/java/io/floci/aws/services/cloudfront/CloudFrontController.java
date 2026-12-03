@@ -1667,7 +1667,7 @@ public class CloudFrontController {
     @Path("/key-group/{Id}")
     public Response getKeyGroup(@PathParam("Id") String id) {
         try {
-            KeyGroup group = service.getKeyGroup(id);
+            KeyGroup group = service.describeKeyGroup(id);
             return Response.ok(xmlKeyGroupResponse(group), XML).header("ETag", group.getEtag()).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -2050,7 +2050,7 @@ public class CloudFrontController {
     @Path("/field-level-encryption-profile/{Id}")
     public Response getFieldLevelEncryptionProfile(@PathParam("Id") String id) {
         try {
-            FieldLevelEncryptionProfile profile = service.getFieldLevelEncryptionProfile(id);
+            FieldLevelEncryptionProfile profile = service.describeFieldLevelEncryptionProfile(id);
             return Response.ok(xmlFieldLevelEncryptionProfileResponse(profile), XML)
                     .header("ETag", profile.getEtag()).build();
         } catch (AwsException e) {
@@ -2980,7 +2980,8 @@ public class CloudFrontController {
                 .start("Error")
                 .elem("Type", "Client")
                 .elem("Code", e.getErrorCode())
-                .elem("Message", e.getMessage())
+                // AWS omits the element for an empty message (botocore reads it back as "")
+                .elem("Message", e.getMessage().isEmpty() ? null : e.getMessage())
                 .end("Error")
                 .elem("RequestId", "00000000-0000-0000-0000-000000000000")
                 .end("ErrorResponse")
@@ -4055,20 +4056,14 @@ public class CloudFrontController {
                     400);
         }
         if (quantity != itemCount) {
-            throw new AwsException(
-                    "InconsistentQuantities",
-                    "The value of Quantity does not match the number of items.",
-                    400);
+            throw CloudFrontErrors.inconsistentTrustedKeyGroupQuantity(quantity, itemCount);
         }
     }
 
     private static void validateEnabledTrustedKeyGroups(
             boolean enabled, int itemCount) {
         if (enabled && itemCount == 0) {
-            throw new AwsException(
-                    "InvalidArgument",
-                    "TrustedKeyGroups cannot be enabled without a key group.",
-                    400);
+            throw CloudFrontErrors.trustedKeyGroupsEnabledWithoutItems();
         }
     }
 
@@ -4142,6 +4137,16 @@ public class CloudFrontController {
      * Text of a direct child of the config root. Policy configs nest other {@code Name} elements
      * (cookie, header and query-string items) that a flat first-match lookup would pick up.
      */
+    /** The one child of {@code parent} named {@code name}, or null for none; more than one is refused. */
+    private static XmlParser.XmlElement onlyChild(XmlParser.XmlElement parent, String name) {
+        List<XmlParser.XmlElement> named = parent.children().stream().filter(child -> name.equals(child.name())).toList();
+        if (named.size() > 1) {
+            throw new AwsException("InvalidArgument", "An argument is invalid: a " + parent.name() + " holds one "
+                    + name + ", but the request submits " + named.size(), 400);
+        }
+        return named.isEmpty() ? null : named.getFirst();
+    }
+
     private static String directChildText(XmlParser.XmlElement root, String name) {
         XmlParser.XmlElement child = root == null ? null : root.child(name);
         return child == null ? null : child.rawText();
@@ -4442,12 +4447,23 @@ public class CloudFrontController {
         cfg.setSamplingRate(rate);
         cfg.setFields(XmlParser.extractAll(body, "Field"));
         List<Map<String, Object>> endPoints = new ArrayList<>();
-        XmlParser.XmlElement eps = XmlParser.extractElementTree(body, "EndPoints");
-        for (XmlParser.XmlElement member : eps == null ? List.<XmlParser.XmlElement>of() : eps.children()) {
+        // Each endpoint is a <member> of the request's own EndPoints, as botocore's EndPointList serializes it, where IAM
+        // checks the role it names; an element under another name, or an EndPoints elsewhere in the body, is none, as
+        // AWS's deserializer reads none of it.
+        XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(body);
+        List<XmlParser.XmlElement> members = root == null ? List.of() : root.children().stream()
+                .filter(child -> "EndPoints".equals(child.name()))
+                .flatMap(list -> list.children().stream())
+                .filter(child -> "member".equals(child.name()))
+                .toList();
+        for (XmlParser.XmlElement member : members) {
             Map<String, Object> ep = new LinkedHashMap<>();
             String streamType = directChildText(member, "StreamType");
             ep.put("StreamType", streamType);
-            XmlParser.XmlElement k = member.child("KinesisStreamConfig");
+            // IAM reads the role of every KinesisStreamConfig's every RoleARN and reads none from a body where one holds
+            // elements, so an endpoint holding more than one of either, or an ARN holding elements, is refused rather
+            // than saved from one the check did not read.
+            XmlParser.XmlElement k = onlyChild(member, "KinesisStreamConfig");
             if (!"Kinesis".equals(streamType)) {
                 throw new AwsException("InvalidArgument", "An argument is invalid: the only valid EndPoint "
                         + "StreamType is Kinesis but the request submits " + streamType, 400);
@@ -4459,6 +4475,11 @@ public class CloudFrontController {
             }
             Map<String, Object> kin = new LinkedHashMap<>();
             for (String child : List.of("RoleARN", "StreamARN")) {
+                XmlParser.XmlElement held = onlyChild(k, child);
+                if (held != null && !held.children().isEmpty()) {
+                    throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig's "
+                            + child + " holds elements rather than an ARN", 400);
+                }
                 String v = directChildText(k, child);
                 if (v == null || v.isEmpty()) {
                     throw new AwsException("InvalidArgument", "An argument is invalid: a KinesisStreamConfig "

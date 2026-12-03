@@ -1,10 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -14,6 +11,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -47,7 +48,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     private final LambdaService lambdaService = mock(LambdaService.class);
     private final LambdaEventSourceMappingCfnProvisioner provisioner =
             new LambdaEventSourceMappingCfnProvisioner(lambdaService);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     LambdaEventSourceMappingCfnProvisionerTest() {
         when(lambdaService.updateEventSourceMapping(anyString(), any()))
@@ -74,13 +75,13 @@ class LambdaEventSourceMappingCfnProvisionerTest {
                 return null;
             }
             if (node.isObject() && node.has("Ref")) {
-                return "resolved-" + node.get("Ref").asText();
+                return "resolved-" + node.get("Ref").asString();
             }
             if (node.isObject() && node.has("Fn::GetAtt")) {
                 JsonNode getAtt = node.get("Fn::GetAtt");
-                return "resolved-" + getAtt.get(0).asText() + "." + getAtt.get(1).asText();
+                return "resolved-" + getAtt.get(0).asString() + "." + getAtt.get(1).asString();
             }
-            return node.asText();
+            return node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> resolveMockNode((JsonNode) inv.getArgument(0), engine));
 
@@ -105,7 +106,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
             }
             List<String> list = new ArrayList<>();
             for (JsonNode elem : props.get(propName)) {
-                list.add(elem.isTextual() ? elem.asText() : engine.resolve(elem));
+                list.add(elem.isString() ? elem.asString() : engine.resolve(elem));
             }
             return list;
         });
@@ -122,7 +123,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
                 return mapper.getNodeFactory().textNode(engine.resolve(node));
             }
             ObjectNode resolved = mapper.createObjectNode();
-            node.fields().forEachRemaining(e -> resolved.set(e.getKey(), resolveMockNode(e.getValue(), engine)));
+            node.properties().iterator().forEachRemaining(e -> resolved.set(e.getKey(), resolveMockNode(e.getValue(), engine)));
             return resolved;
         }
         if (node.isArray()) {

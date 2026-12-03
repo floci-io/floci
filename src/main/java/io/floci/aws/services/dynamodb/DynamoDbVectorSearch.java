@@ -1,13 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -296,10 +297,10 @@ final class DynamoDbVectorSearch {
                 continue;
             }
             JsonNode value = exprAttrValues == null ? null : exprAttrValues.get(placeholder.name());
-            if (value == null || !value.fieldNames().hasNext()) {
+            if (value == null || !value.propertyNames().iterator().hasNext()) {
                 continue;
             }
-            String valueType = value.fieldNames().next();
+            String valueType = value.propertyNames().iterator().next();
             if (!valueType.equals(attributeType)) {
                 throw new AwsException("ValidationException",
                         "Type of '" + attribute + "' attribute in SearchConditionExpression ("
@@ -316,7 +317,7 @@ final class DynamoDbVectorSearch {
                 String segment = path.segments().get(0);
                 return segment.startsWith("#") && exprAttrNames != null
                         && exprAttrNames.hasNonNull(segment)
-                        ? exprAttrNames.get(segment).asText() : segment;
+                        ? JsonNodes.asText(exprAttrNames.get(segment)) : segment;
             }
         }
         throw new IllegalStateException("A search condition leaf has no attribute");
@@ -365,7 +366,7 @@ final class DynamoDbVectorSearch {
                 return null;
             }
             try {
-                values[i] = Float.parseFloat(number.asText());
+                values[i] = Float.parseFloat(JsonNodes.asText(number));
             } catch (NumberFormatException expected) {
                 // Not a number the index can hold, which the caller reports its own way.
                 return null;

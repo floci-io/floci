@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +35,7 @@ class StepFunctionsDescribeMapRunIntegrationTest {
     private static final String ISO_INSTANT = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
     /** AWS reports an unbounded Map run as Integer.MAX_VALUE, not as the ASL default of 0. */
     private static final int UNBOUNDED_CONCURRENCY = 2147483647;
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String threeItemMapRunArn;
     private static String threeItemExecutionArn;
@@ -56,7 +57,7 @@ class StepFunctionsDescribeMapRunIntegrationTest {
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"),
                 "cause: " + describe.jsonPath().getString("cause"));
         threeItemMapRunArn = mapper.readTree(describe.jsonPath().getString("output"))
-                .path("MapRunArn").asText();
+                .path("MapRunArn").asString();
         assertTrue(threeItemMapRunArn.contains(":mapRun:describe-map-run-three/"),
                 "unexpected MapRunArn: " + threeItemMapRunArn);
     }
@@ -127,7 +128,7 @@ class StepFunctionsDescribeMapRunIntegrationTest {
         assertEquals("SUCCEEDED", describe.jsonPath().getString("status"),
                 "cause: " + describe.jsonPath().getString("cause"));
         String mapRunArn = mapper.readTree(describe.jsonPath().getString("output"))
-                .path("MapRunArn").asText();
+                .path("MapRunArn").asString();
 
         Response response = describeMapRun(mapRunArn);
         response.then().statusCode(200);
@@ -175,9 +176,9 @@ class StepFunctionsDescribeMapRunIntegrationTest {
                 "cause: " + describe.jsonPath().getString("cause"));
         JsonNode result = mapper.readTree(describe.jsonPath().getString("output"));
 
-        assertEquals(threeItemMapRunArn, result.path("MapRunArn").asText());
-        assertEquals(threeItemExecutionArn, result.path("ExecutionArn").asText());
-        assertEquals("SUCCEEDED", result.path("Status").asText());
+        assertEquals(threeItemMapRunArn, result.path("MapRunArn").asString());
+        assertEquals(threeItemExecutionArn, result.path("ExecutionArn").asString());
+        assertEquals("SUCCEEDED", result.path("Status").asString());
         assertEquals(UNBOUNDED_CONCURRENCY, result.path("MaxConcurrency").asInt());
         assertEquals(0, result.path("ToleratedFailureCount").asInt());
         assertEquals(0.0, result.path("ToleratedFailurePercentage").asDouble());
@@ -185,9 +186,9 @@ class StepFunctionsDescribeMapRunIntegrationTest {
         assertFalse(result.has("RedriveDate"), "RedriveDate is absent until a run is redriven");
 
         // The aws-sdk: family renders a timestamp as the SDK's ISO-8601, not as epoch seconds.
-        assertTrue(result.path("StartDate").asText().matches(ISO_INSTANT),
+        assertTrue(result.path("StartDate").asString().matches(ISO_INSTANT),
                 "StartDate is not the SDK's ISO-8601 rendering: " + result.path("StartDate"));
-        assertTrue(result.path("StopDate").asText().matches(ISO_INSTANT),
+        assertTrue(result.path("StopDate").asString().matches(ISO_INSTANT),
                 "StopDate is not the SDK's ISO-8601 rendering: " + result.path("StopDate"));
 
         assertTaskCounters(result.path("ItemCounts"), 3);
@@ -467,8 +468,8 @@ class StepFunctionsDescribeMapRunIntegrationTest {
                 .when().post("/");
         history.then().statusCode(200);
         for (JsonNode event : mapper.readTree(history.asString()).path("events")) {
-            if ("MapRunStarted".equals(event.path("type").asText())) {
-                return event.path("mapRunStartedEventDetails").path("mapRunArn").asText();
+            if ("MapRunStarted".equals(event.path("type").asString())) {
+                return event.path("mapRunStartedEventDetails").path("mapRunArn").asString();
             }
         }
         return fail("no MapRunStarted event in the history of " + execArn);

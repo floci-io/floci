@@ -97,7 +97,7 @@ class AthenaTimestampColumnSidecarIntegrationTest {
         assertEquals(EXPECTED, glue.query(SELECT + glue.view("events") + " ORDER BY id"));
     }
 
-    /** The views pin the session to UTC, so a session that starts in another zone still reads UTC. */
+    /** A query's macros pin the session to UTC, so a session that starts in another zone still reads UTC. */
     @Test
     void theUtcWallClockTimeDoesNotDependOnTheSessionsZone() {
         writeParquet("events/part-0.parquet");
@@ -105,7 +105,7 @@ class AthenaTimestampColumnSidecarIntegrationTest {
         String sql = "SELECT CAST(ts AS VARCHAR) AS ts FROM " + glue.view("events") + " WHERE id = 1";
 
         List<Map<String, Object>> rows = duck.query(sql, "SET TimeZone = 'America/Toronto';\n"
-                + glue.builder().build(null, sql));
+                + TrinoSqlCompatibility.FUNCTION_MACROS + glue.builder().build(null, sql));
 
         assertEquals("2026-03-14 09:30:00", rows.getFirst().get("ts"));
     }

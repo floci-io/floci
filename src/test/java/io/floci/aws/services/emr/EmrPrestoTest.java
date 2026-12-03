@@ -2,6 +2,8 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -99,7 +101,9 @@ class EmrPrestoTest {
                 "ldap.url", "ldaps://ldap.example.com:636")));
     }
 
+    // The entrypoint edits files with GNU sed's "-i" as the image has it, which BSD sed reads as a backup suffix.
     @Test
+    @EnabledOnOs(OS.LINUX)
     void theEntrypointNamesTheNodeWithoutDotsAndGivesPrestoItsContainersMemory(@TempDir Path etc) throws Exception {
         runEntrypoint(etc, Map.of(EmrQueryEngine.CONFIG_VARIABLE, "coordinator=true",
                 EmrQueryEngine.NODE_VARIABLE, "node.environment=production",
@@ -117,7 +121,9 @@ class EmrPrestoTest {
         assertFalse(Files.exists(etc.resolve("password-authenticator.properties")));
     }
 
+    // The entrypoint edits files with GNU sed's "-i" as the image has it, which BSD sed reads as a backup suffix.
     @Test
+    @EnabledOnOs(OS.LINUX)
     void aNodeIdTheClusterGivesIsPrestosOwn(@TempDir Path etc) throws Exception {
         runEntrypoint(etc, Map.of(EmrQueryEngine.CONFIG_VARIABLE, "coordinator=true",
                 EmrQueryEngine.NODE_VARIABLE, "node.id=presto-node-1"));

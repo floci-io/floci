@@ -11,8 +11,8 @@ import java.util.TreeMap;
 
 /**
  * The committed {@code drop-policy.tsv}: what an update does with a property the previous template
- * declared and the new one drops, one row per writable property that a provisioner arm calling
- * {@code ProvisionContext.droppedProperties} reads. Shared by {@link CfnSchemaCoverageTest}, which
+ * declared and the new one drops, one row per writable property that a provisioner arm that
+ * decides drops (reads {@code ctx.changes(...).dropped()}) reads. Shared by {@link CfnSchemaCoverageTest}, which
  * checks the rows against the sources, and by the AppSync provisioner test, which checks them
  * against {@code AppSyncCfnProvisioner.dropPolicy}.
  *

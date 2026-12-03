@@ -1,8 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -15,6 +14,7 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
 import java.util.List;
@@ -165,7 +165,7 @@ class CodeDeployServicePersistenceTest {
     private static CodeDeployService serviceWithStorage(StorageFactory storage) {
         CodeDeployService service = new CodeDeployService(
                 mock(LambdaService.class), mock(EcsService.class), mock(ElbV2Service.class),
-                mock(SsmCommandService.class), mock(Ec2Service.class), new ObjectMapper(),
+                mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, "000000000000"), storage);
         service.initializeStorage();
         return service;

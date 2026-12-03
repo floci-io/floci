@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudcontrol;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +11,8 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudControlIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
     private static final String IAM_AUTH =
@@ -48,7 +48,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void listResourcesReturnsCreatedS3Ec2AndIamResources() throws JsonProcessingException {
+    void listResourcesReturnsCreatedS3Ec2AndIamResources() {
         String bucket = "cloudcontrol-test-bucket";
         given().when().put("/" + bucket).then().statusCode(200);
 
@@ -433,25 +433,25 @@ class CloudControlIntegrationTest {
     }
 
     private void assertListedWithTag(
-            String typeName, String identifier, String key, String value) throws JsonProcessingException {
+            String typeName, String identifier, String key, String value) {
         JsonNode response = MAPPER.readTree(listResources(typeName, "application/x-amz-json-1.1"));
         JsonNode description = null;
         for (JsonNode candidate : response.path("ResourceDescriptions")) {
-            if (identifier.equals(candidate.path("Identifier").asText())) {
+            if (identifier.equals(candidate.path("Identifier").asString())) {
                 description = candidate;
                 break;
             }
         }
 
         assertNotNull(description);
-        assertEquals(identifier, description.path("Identifier").asText());
-        JsonNode tags = MAPPER.readTree(description.path("Properties").asText()).path("Tags");
+        assertEquals(identifier, description.path("Identifier").asString());
+        JsonNode tags = MAPPER.readTree(description.path("Properties").asString()).path("Tags");
         assertTrue(tags.isArray());
         assertTrue(tags.valueStream().anyMatch(tag ->
-                key.equals(tag.path("Key").asText())
-                        && tag.path("Key").isTextual()
-                        && value.equals(tag.path("Value").asText())
-                        && tag.path("Value").isTextual()));
+                key.equals(tag.path("Key").asString())
+                        && tag.path("Key").isString()
+                        && value.equals(tag.path("Value").asString())
+                        && tag.path("Value").isString()));
     }
 
     private void assertListedWithAuth(String typeName, String identifier, String auth, String contentType) {

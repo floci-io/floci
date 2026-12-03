@@ -1,8 +1,7 @@
 package io.floci.aws.services.inspector2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -10,6 +9,8 @@ import io.floci.aws.services.inspector2.model.InspectorState;
 import io.floci.aws.services.organizations.OrganizationsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -252,11 +253,11 @@ public class Inspector2Service implements Resettable {
         }
         List<String> result = new ArrayList<>(resourceTypes.size());
         for (JsonNode resourceType : resourceTypes) {
-            if (!resourceType.isTextual() || !RESOURCE_TYPES.contains(resourceType.textValue())) {
+            if (!resourceType.isString() || !RESOURCE_TYPES.contains(resourceType.stringValue(null))) {
                 throw new AwsException("ValidationException", "resourceTypes contains an invalid resource type.", 400);
             }
-            if (!result.contains(resourceType.textValue())) {
-                result.add(resourceType.textValue());
+            if (!result.contains(resourceType.stringValue(null))) {
+                result.add(resourceType.stringValue(null));
             }
         }
         return result;
@@ -281,8 +282,8 @@ public class Inspector2Service implements Resettable {
         }
         List<String> result = new ArrayList<>(accountIds.size());
         for (JsonNode accountId : accountIds) {
-            requireAccountId(accountId.asText(null));
-            result.add(accountId.asText());
+            requireAccountId(JsonNodes.asText(accountId, null));
+            result.add(JsonNodes.asText(accountId));
         }
         return result;
     }
@@ -346,7 +347,7 @@ public class Inspector2Service implements Resettable {
         if (value == null || !value.isBoolean()) {
             throw new AwsException("ValidationException", "autoEnable." + field + " is required.", 400);
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static boolean optionalBoolean(JsonNode node, String field) {
@@ -357,7 +358,7 @@ public class Inspector2Service implements Resettable {
         if (!value.isBoolean()) {
             throw new AwsException("ValidationException", "autoEnable." + field + " must be a boolean.", 400);
         }
-        return value.booleanValue();
+        return value.booleanValue(false);
     }
 
     private static AwsException accessDenied(String message) {

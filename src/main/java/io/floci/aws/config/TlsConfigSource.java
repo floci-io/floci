@@ -1,15 +1,17 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import org.bouncycastle.asn1.x509.Extension;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -64,7 +66,7 @@ public class TlsConfigSource implements ConfigSource {
     private static final String SERVER_KEY_NAME = "floci-server.key";
     private static final String SERVER_METADATA_NAME = "floci-server.metadata.json";
     private static final String TLS_DIR = "tls";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // host.docker.internal: how Lambda containers reach Floci when it runs on the host (not in a container).
     // A wildcard SAN covers one label, so every two-label service form needs its own entry.
@@ -397,7 +399,7 @@ public class TlsConfigSource implements ConfigSource {
                 }
             }
             return new ArrayList<>(learned);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: could not read learned hostnames from {0} ({1}); the new certificate starts without them",
                     metadataFile, e.getMessage());
             return List.of();
@@ -568,7 +570,7 @@ public class TlsConfigSource implements ConfigSource {
             
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             // Log warning but don't fail startup - metadata is for optimization, not critical
             LOG.warnv("TLS: failed to write certificate metadata (will regenerate on next restart): {0}", e.getMessage());
         }
@@ -617,7 +619,7 @@ public class TlsConfigSource implements ConfigSource {
             LOG.debugv("TLS: hostname configuration unchanged, reusing certificate");
             return false;
             
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             // Handle read/parse failures gracefully - trigger regeneration
             LOG.warnv("TLS: failed to read metadata file (will regenerate certificate): {0}", e.getMessage());
             return true;

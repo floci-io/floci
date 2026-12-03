@@ -1,9 +1,7 @@
 package io.floci.aws.services.ssoadmin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -30,6 +28,9 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -52,7 +53,7 @@ class SsoAdminServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String PRINCIPAL_ID = "11111111-2222-3333-4444-555555555555";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private SsoAdminService service;
     private SsoPermissionSetRoleProvisioner roleProvisioner;
     private final MutableClock clock = new MutableClock();
@@ -800,7 +801,7 @@ class SsoAdminServiceTest {
         method.withObject("Iam").withObject("ActorPolicy").put("Id", "updated");
         service.putApplicationAuthenticationMethod(request);
         assertEquals("updated", service.getApplicationAuthenticationMethod(request)
-                .authenticationMethod().path("Iam").path("ActorPolicy").path("Id").asText());
+                .authenticationMethod().path("Iam").path("ActorPolicy").path("Id").asString());
 
         ObjectNode missingActorPolicy = request.deepCopy();
         ((ObjectNode) missingActorPolicy.path("AuthenticationMethod").path("Iam")).remove("ActorPolicy");
@@ -932,7 +933,7 @@ class SsoAdminServiceTest {
 
         service.putApplicationGrant(request);
         assertEquals("https://example.com/callback", service.getApplicationGrant(request)
-                .grant().path("AuthorizationCode").path("RedirectUris").get(0).asText());
+                .grant().path("AuthorizationCode").path("RedirectUris").get(0).asString());
 
         ObjectNode refresh = mapper.createObjectNode();
         refresh.put("ApplicationArn", application.applicationArn());

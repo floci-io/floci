@@ -1,13 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorIntrinsicFunctionsTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -62,20 +63,20 @@ class AslExecutorIntrinsicFunctionsTest {
     void base64EncodeMatchesAwsDocExample() throws Exception {
         JsonNode root = mapper.readTree("{\"data\":\"Data to encode\"}");
         assertEquals("RGF0YSB0byBlbmNvZGU=",
-                executor.resolvePath("States.Base64Encode($.data)", root).asText());
+                executor.resolvePath("States.Base64Encode($.data)", root).asString());
     }
 
     @Test
     void base64EncodeUsesBasicAlphabetNotUrlSafe() {
-        assertEquals("Pj4+", executor.resolvePath("States.Base64Encode('>>>')", obj()).asText());
-        assertEquals("Pz8/", executor.resolvePath("States.Base64Encode('???')", obj()).asText());
+        assertEquals("Pj4+", executor.resolvePath("States.Base64Encode('>>>')", obj()).asString());
+        assertEquals("Pz8/", executor.resolvePath("States.Base64Encode('???')", obj()).asString());
     }
 
     @Test
     void base64EncodeDoesNotMimeWrapLongOutput() {
         ObjectNode root = mapper.createObjectNode();
         root.put("s", "a".repeat(100));
-        String out = executor.resolvePath("States.Base64Encode($.s)", root).asText();
+        String out = executor.resolvePath("States.Base64Encode($.s)", root).asString();
         assertEquals(136, out.length());
         assertFalse(out.contains("\n"), "Basic encoder must not insert line breaks");
         assertFalse(out.contains("\r"), "Basic encoder must not insert carriage returns");
@@ -83,14 +84,14 @@ class AslExecutorIntrinsicFunctionsTest {
 
     @Test
     void base64EncodeOfEmptyStringIsEmptyString() {
-        assertEquals("", executor.resolvePath("States.Base64Encode('')", obj()).asText());
+        assertEquals("", executor.resolvePath("States.Base64Encode('')", obj()).asString());
     }
 
     @Test
     void base64EncodeAtExactly10000CharsSucceeds() {
         ObjectNode root = mapper.createObjectNode();
         root.put("s", "a".repeat(10_000));
-        assertEquals(13_336, executor.resolvePath("States.Base64Encode($.s)", root).asText().length());
+        assertEquals(13_336, executor.resolvePath("States.Base64Encode($.s)", root).asString().length());
     }
 
     @Test
@@ -106,7 +107,7 @@ class AslExecutorIntrinsicFunctionsTest {
         // based cap would wrongly reject this; the code-point cap accepts it.
         ObjectNode root = mapper.createObjectNode();
         root.put("s", "😀".repeat(5_001));
-        assertFalse(executor.resolvePath("States.Base64Encode($.s)", root).asText().isEmpty());
+        assertFalse(executor.resolvePath("States.Base64Encode($.s)", root).asString().isEmpty());
     }
 
     @Test
@@ -125,14 +126,14 @@ class AslExecutorIntrinsicFunctionsTest {
     @Test
     void base64DecodeMatchesAwsDocExample() {
         assertEquals("Data to encode",
-                executor.resolvePath("States.Base64Decode('RGF0YSB0byBlbmNvZGU=')", obj()).asText());
+                executor.resolvePath("States.Base64Decode('RGF0YSB0byBlbmNvZGU=')", obj()).asString());
     }
 
     @Test
     void base64RoundTripsThroughNestedIntrinsics() throws Exception {
         JsonNode root = mapper.readTree("{\"s\":\"round trip value\"}");
         assertEquals("round trip value",
-                executor.resolvePath("States.Base64Decode(States.Base64Encode($.s))", root).asText());
+                executor.resolvePath("States.Base64Decode(States.Base64Encode($.s))", root).asString());
     }
 
     @Test
@@ -175,11 +176,11 @@ class AslExecutorIntrinsicFunctionsTest {
         JsonNode out = executor.resolvePath("States.StringSplit($.inputString, $.splitter)", root);
         assertTrue(out.isArray());
         assertEquals(5, out.size());
-        assertEquals("This", out.get(0).asText());
-        assertEquals("is", out.get(1).asText());
-        assertEquals("a", out.get(2).asText());
-        assertEquals("test", out.get(3).asText());
-        assertEquals("string", out.get(4).asText());
+        assertEquals("This", out.get(0).asString());
+        assertEquals("is", out.get(1).asString());
+        assertEquals("a", out.get(2).asString());
+        assertEquals("test", out.get(3).asString());
+        assertEquals("string", out.get(4).asString());
     }
 
     @Test
@@ -189,7 +190,7 @@ class AslExecutorIntrinsicFunctionsTest {
         JsonNode out = executor.resolvePath(
                 "States.StringSplit('This.is+a,test=string', '.+,=')", obj());
         assertEquals(5, out.size());
-        assertEquals("string", out.get(4).asText());
+        assertEquals("string", out.get(4).asString());
     }
 
     @Test
@@ -197,8 +198,8 @@ class AslExecutorIntrinsicFunctionsTest {
         JsonNode root = mapper.readTree("{\"s\":\",,a,,b,,\"}");
         JsonNode out = executor.resolvePath("States.StringSplit($.s, ',')", root);
         assertEquals(2, out.size());
-        assertEquals("a", out.get(0).asText());
-        assertEquals("b", out.get(1).asText());
+        assertEquals("a", out.get(0).asString());
+        assertEquals("b", out.get(1).asString());
     }
 
     @Test
@@ -215,9 +216,9 @@ class AslExecutorIntrinsicFunctionsTest {
         JsonNode root = mapper.readTree("{\"s\":\"a😀b😀c\",\"d\":\"😀\"}");
         JsonNode out = executor.resolvePath("States.StringSplit($.s, $.d)", root);
         assertEquals(3, out.size());
-        assertEquals("a", out.get(0).asText());
-        assertEquals("b", out.get(1).asText());
-        assertEquals("c", out.get(2).asText());
+        assertEquals("a", out.get(0).asString());
+        assertEquals("b", out.get(1).asString());
+        assertEquals("c", out.get(2).asString());
     }
 
     @Test
@@ -228,7 +229,7 @@ class AslExecutorIntrinsicFunctionsTest {
         JsonNode root = mapper.readTree("{\"s\":\"😁\",\"d\":\"😀\"}");
         JsonNode out = executor.resolvePath("States.StringSplit($.s, $.d)", root);
         assertEquals(1, out.size());
-        assertEquals("😁", out.get(0).asText());
+        assertEquals("😁", out.get(0).asString());
     }
 
     @Test
@@ -301,7 +302,7 @@ class AslExecutorIntrinsicFunctionsTest {
     void hashSha256ProducesLowercaseHexDigest() throws Exception {
         JsonNode root = mapper.readTree("{\"data\":\"input data\"}");
         assertEquals("b4a697a057313163aee33cd8d40c66e9f0f177e00cac2de32475ffff6169c3e3",
-                executor.resolvePath("States.Hash($.data, 'SHA-256')", root).asText());
+                executor.resolvePath("States.Hash($.data, 'SHA-256')", root).asString());
     }
 
     @Test
@@ -309,18 +310,18 @@ class AslExecutorIntrinsicFunctionsTest {
         // AWS's doc example prints a 39-char typo (missing a digit); this is the true SHA-1 digest.
         JsonNode root = mapper.readTree("{\"data\":\"input data\"}");
         assertEquals("aaff4a450a104cd177d28d18d74485e8cae074b7",
-                executor.resolvePath("States.Hash($.data, 'SHA-1')", root).asText());
+                executor.resolvePath("States.Hash($.data, 'SHA-1')", root).asString());
     }
 
     @Test
     void hashMd5Sha384Sha512Digests() throws Exception {
         JsonNode root = mapper.readTree("{\"data\":\"input data\"}");
         assertEquals("812f45842bc6d66ee14572ce20db8e86",
-                executor.resolvePath("States.Hash($.data, 'MD5')", root).asText());
+                executor.resolvePath("States.Hash($.data, 'MD5')", root).asString());
         assertEquals("d28a7d5cf25a74f11a50a18452b75e04bb3d70c9dd0510d6123aa008c756511b87525bdc835ebb27e1fb9e9374a15562",
-                executor.resolvePath("States.Hash($.data, 'SHA-384')", root).asText());
+                executor.resolvePath("States.Hash($.data, 'SHA-384')", root).asString());
         assertEquals("6ce4adb348546d4f449c4d25aad9a7c9cb711d9e91982d3f0b29ca2f3f47d4ce2deba23bf2954f0f1d593fc50283731a533d30d425402d4f91316d871303aac4",
-                executor.resolvePath("States.Hash($.data, 'SHA-512')", root).asText());
+                executor.resolvePath("States.Hash($.data, 'SHA-512')", root).asString());
     }
 
     @Test
@@ -360,7 +361,7 @@ class AslExecutorIntrinsicFunctionsTest {
         // implementation would drop them and return 30 hex chars instead of the fixed-width 32.
         JsonNode root = mapper.readTree("{\"data\":\"v787\"}");
         assertEquals("0003ec0d0c76934ba8a8b39809c825b3",
-                executor.resolvePath("States.Hash($.data, 'MD5')", root).asText());
+                executor.resolvePath("States.Hash($.data, 'MD5')", root).asString());
     }
 
     @Test
@@ -385,7 +386,7 @@ class AslExecutorIntrinsicFunctionsTest {
     void hashAtExactly10000CharsSucceeds() {
         ObjectNode root = mapper.createObjectNode();
         root.put("data", "a".repeat(10_000));
-        assertEquals(64, executor.resolvePath("States.Hash($.data, 'SHA-256')", root).asText().length());
+        assertEquals(64, executor.resolvePath("States.Hash($.data, 'SHA-256')", root).asString().length());
     }
 
     @Test
@@ -409,7 +410,7 @@ class AslExecutorIntrinsicFunctionsTest {
         JsonNode params = mapper.readTree("{\"encoded.$\":\"States.Base64Encode($.data)\"}");
         JsonNode input = mapper.readTree("{\"data\":\"Data to encode\"}");
         JsonNode out = executor.resolveParameters(params, input, null);
-        assertEquals("RGF0YSB0byBlbmNvZGU=", out.path("encoded").asText());
+        assertEquals("RGF0YSB0byBlbmNvZGU=", out.path("encoded").asString());
     }
 
     @Test
@@ -491,9 +492,9 @@ class AslExecutorIntrinsicFunctionsTest {
         assertEquals(1, executor.resolvePath("States.StringToJson($.s)",
                 mapper.readTree("{\"s\":\"{\\\"a\\\":1}\"}")).path("a").asInt());
         assertEquals("{\"a\":1}", executor.resolvePath("States.JsonToString($.o)",
-                mapper.readTree("{\"o\":{\"a\":1}}")).asText());
+                mapper.readTree("{\"o\":{\"a\":1}}")).asString());
         assertEquals("Hello world", executor.resolvePath("States.Format('Hello {}', $.n)",
-                mapper.readTree("{\"n\":\"world\"}")).asText());
+                mapper.readTree("{\"n\":\"world\"}")).asString());
         JsonNode arr = executor.resolvePath("States.Array(1, $.n)", mapper.readTree("{\"n\":2}"));
         assertEquals(2, arr.size());
         assertEquals(1, arr.get(0).asInt());
@@ -504,7 +505,7 @@ class AslExecutorIntrinsicFunctionsTest {
                 mapper.readTree("{\"a\":2,\"b\":3}")).asLong());
         assertTrue(executor.resolvePath("States.ArrayContains($.arr, $.v)",
                 mapper.readTree("{\"arr\":[1,2,3],\"v\":2}")).asBoolean());
-        assertTrue(executor.resolvePath("States.UUID()", obj()).asText()
+        assertTrue(executor.resolvePath("States.UUID()", obj()).asString()
                 .matches("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
         JsonNode merged = executor.resolvePath("States.JsonMerge($.a, $.b, false)",
                 mapper.readTree("{\"a\":{\"x\":1},\"b\":{\"y\":2}}"));

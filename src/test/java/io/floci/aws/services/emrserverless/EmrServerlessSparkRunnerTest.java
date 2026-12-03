@@ -1,6 +1,4 @@
 package io.floci.aws.services.emrserverless;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
@@ -12,6 +10,7 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -35,6 +34,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
@@ -1613,7 +1613,7 @@ class EmrServerlessSparkRunnerTest {
         // The Management Guide's bootstrap action, which tells the primary node from the others.
         String guide = "if grep isMaster " + instance + " | grep false > /dev/null; then echo other;"
                 + " else echo primary; fi";
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         for (String role : List.of("MASTER", "CORE", "TASK")) {
             ProcessBuilder shell = new ProcessBuilder("bash", "-c", script + "\n" + guide);
             shell.environment().put("FLOCI_INSTANCE_ROLE", role);
@@ -1624,7 +1624,7 @@ class EmrServerlessSparkRunnerTest {
             assertEquals("{\"isMaster\": " + "MASTER".equals(role) + "}\n", Files.readString(instance));
             assertEquals("{\"instanceRole\": \"" + role + "\"}\n", Files.readString(extra));
             // AWS's Knowledge Center reads it with jq and compares it, lowercased, with master, core and task.
-            assertEquals(role.toLowerCase(Locale.ROOT), json.readTree(extra.toFile()).path("instanceRole").asText()
+            assertEquals(role.toLowerCase(Locale.ROOT), json.readTree(extra.toFile()).path("instanceRole").asString()
                     .toLowerCase(Locale.ROOT));
             assertEquals(PosixFilePermissions.fromString("rw-r--r--"), Files.getPosixFilePermissions(instance));
         }

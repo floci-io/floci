@@ -1,6 +1,7 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.DsqlClusterFixture;
 import io.floci.aws.services.dsql.DsqlWireClient;
 import io.floci.aws.testing.MutableClock;
@@ -19,7 +20,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.util.PSQLException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -347,6 +347,6 @@ class DsqlTransactionAgeIntegrationTest {
         Properties properties = cluster.properties("admin", cluster.adminToken());
         properties.setProperty("preferQueryMode", queryMode);
         properties.setProperty("prepareThreshold", "1");
-        return DriverManager.getConnection(cluster.url(), properties);
+        return JdbcConnections.open(cluster.url(), properties);
     }
 }

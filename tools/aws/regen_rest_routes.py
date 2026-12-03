@@ -108,6 +108,7 @@ MODELS: dict[str, str] = {
     "pinpoint-email": "ses",
     "pipes": "pipes",
     "quicksight": "quicksight",
+    "kafka": "kafka",
     "ram": "ram",
     "rds-data": "rds-data",
     "resource-explorer-2": "resource-explorer-2",

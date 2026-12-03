@@ -39,6 +39,7 @@ import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -112,7 +113,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.MARIADB, "mariadb:11").isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-latest").isEmpty());
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04").isEmpty());
     }
 
     @Test
@@ -191,7 +192,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.POSTGRES, "postgres:18", Map.of("max_connections", "500")).isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-latest",
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04",
                 Map.of("max_connections", "500")).isEmpty());
     }
 
@@ -266,7 +267,7 @@ class RdsContainerManagerTest {
     void sqlServerUsesPersistentDataDirectory() {
         assertEquals("/var/opt/mssql",
                 RdsContainerManager.engineDefaultDataPath(DatabaseEngine.SQLSERVER,
-                        "mcr.microsoft.com/mssql/server:2022-latest"));
+                        "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"));
     }
 
     @Test
@@ -287,11 +288,11 @@ class RdsContainerManagerTest {
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
 
         manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
-                "mcr.microsoft.com/mssql/server:2022-latest", "sa", "Password123!", null);
+                "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04", "sa", "Password123!", null);
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(spec.capture());
-        assertEquals("mcr.microsoft.com/mssql/server:2022-latest", spec.getValue().image());
+        assertEquals("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04", spec.getValue().image());
         assertTrue(spec.getValue().env().contains("ACCEPT_EULA=Y"));
         assertTrue(spec.getValue().env().contains("MSSQL_SA_PASSWORD=Password123!"));
         assertEquals(1433, spec.getValue().portBindings().keySet().iterator().next());
@@ -361,7 +362,7 @@ class RdsContainerManagerTest {
         assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD 'it''s';\n"));
         assertTrue(sql.contains("ALTER ROLE \"ad\"\"min\" WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE"
                 + " NOREPLICATION NOBYPASSRLS VALID UNTIL 'infinity';"));
-        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\";"));
+        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\" WITH ADMIN OPTION;"));
         assertTrue(sql.contains("ALTER DATABASE postgres OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.contains("ALTER DATABASE template1 OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.endsWith("ALTER DATABASE \"appdb\" OWNER TO \"ad\"\"min\";\n"));
@@ -396,6 +397,80 @@ class RdsContainerManagerTest {
         assertTrue(script.contains("ALTER DATABASE postgres OWNER TO CURRENT_USER"));
         assertTrue(owners >= 0 && owners < drops, "A kept database must not keep a role from being dropped");
         assertTrue(script.indexOf("SELECT 'closing';") > replay);
+    }
+
+    @Test
+    void restoreScriptInstallsTheSlotFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
+        Files.writeString(tempDir.resolve("dump.sql"), """
+                CREATE ROLE other;
+                \\connect template1
+                SELECT 1;
+                \\connect -reuse-previous=on "dbname='app db'"
+                CREATE VIEW changes AS SELECT 1;
+                """);
+        writeStubPsql("""
+                while [ $# -gt 0 ]; do
+                  if [ "$1" = -f ]; then
+                    cp "$2" "$CAPTURE/replayed.sql"
+                    cp "$CAPTURE/slot-functions.sql" "$CAPTURE/installed.sql"
+                  fi
+                  shift
+                done
+                """);
+
+        runStubbedScript(RdsContainerManager.postgresRestoreScript());
+
+        String install = "\\i " + tempDir + "/slot-functions.sql\n";
+        assertEquals("CREATE ROLE other;\n\\connect template1\n" + install + "SELECT 1;\n"
+                        + "\\connect -reuse-previous=on \"dbname='app db'\"\n" + install
+                        + "CREATE VIEW changes AS SELECT 1;\n",
+                Files.readString(tempDir.resolve("replayed.sql")));
+        assertEquals(RdsContainerManager.postgresSlotFunctionsSql(),
+                Files.readString(tempDir.resolve("installed.sql")));
+    }
+
+    @Test
+    void slotFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
+        writeStubPsql("""
+                while [ $# -gt 0 ]; do
+                  case "$1" in
+                    -U) user=$2 ;;
+                    -o) out=$2 ;;
+                    -c) sql=$2 ;;
+                  esac
+                  shift
+                done
+                if [ -n "$out" ]; then
+                  printf 'postgres\\0odd\\nname \\0template1\\0' > "$out"
+                  exit 0
+                fi
+                printf '%s:%s\\0' "$user" "$PGDATABASE" >> "$CAPTURE/runs"
+                printf '%s' "$sql" > "$CAPTURE/sql"
+                """);
+
+        runStubbedScript(RdsContainerManager.postgresSlotFunctionsScript());
+
+        assertEquals("admin:postgres\0admin:odd\nname \0admin:template1\0",
+                Files.readString(tempDir.resolve("runs")));
+        assertEquals(RdsContainerManager.postgresSlotFunctionsSql().stripTrailing(),
+                Files.readString(tempDir.resolve("sql")));
+    }
+
+    private void writeStubPsql(String body) throws IOException {
+        Path psql = tempDir.resolve("psql");
+        Files.writeString(psql, "#!/bin/sh\n" + body + "exit 0\n");
+        assertTrue(psql.toFile().setExecutable(true));
+    }
+
+    /** Runs {@code script} as the superuser admin, its files under the temp directory and psql stubbed. */
+    private void runStubbedScript(String script) throws Exception {
+        ProcessBuilder builder = new ProcessBuilder("sh", "-c", script.replace("/tmp/", tempDir + "/"), "sh",
+                "admin").redirectErrorStream(true);
+        builder.environment().put("CAPTURE", tempDir.toString());
+        builder.environment().put("PATH", tempDir + ":" + System.getenv("PATH"));
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), output);
     }
 
     @Test

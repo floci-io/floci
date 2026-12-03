@@ -507,15 +507,6 @@ public final class GlueTableResolver {
     }
 
     /**
-     * Whether the view of {@code table} reads a Parquet column as a timestamp, which converts in the
-     * session's time zone and so is only correct in a UTC session, Athena's own: see
-     * {@link #parquetTimestamp}.
-     */
-    public static boolean readsParquetTimestamps(Table table) {
-        return !parquetTimestamps(table).isEmpty();
-    }
-
-    /**
      * The Parquet data columns {@code table} declares {@code timestamp}, by lowercased name.
      *
      * <p>Athena types such a column by its declaration, and DuckDB by what the file stores, which
@@ -548,8 +539,8 @@ public final class GlueTableResolver {
      * {@code name} its declared name.
      *
      * <p>A timestamp column is cast to a plain {@code TIMESTAMP}, which every timestamp DuckDB reads
-     * from Parquet converts to: a UTC-adjusted one (taken at UTC, the session's zone, see
-     * {@link #readsParquetTimestamps}), MICROS, NANOS and the legacy INT96. A NANOS one that is not
+     * from Parquet converts to: a UTC-adjusted one (taken at UTC, the zone Athena's
+     * queries pin the session to), MICROS, NANOS and the legacy INT96. A NANOS one that is not
      * UTC-adjusted ({@code TIMESTAMP_NS}, pandas' naive unit) is floored to milliseconds first,
      * because that cast truncates towards zero, which before 1970 is towards the future: the floor is
      * integer arithmetic on {@code epoch_ns}, since DuckDB divides a {@code DECIMAL} as a

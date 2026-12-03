@@ -12,6 +12,7 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -62,7 +63,7 @@ class ElbV2WebSocketIntegrationTest {
     Ec2Service ec2Service;
 
     private HttpServer backend;
-    private HttpClient client;
+    private WebSocketClient client;
     private String loadBalancerArn;
     private String targetGroupArn;
     private String listenerArn;
@@ -75,7 +76,7 @@ class ElbV2WebSocketIntegrationTest {
                         request.response().setStatusCode(400).end("not an upgrade");
                     } else if (request.path().startsWith("/broken/")) {
                         request.response().setChunked(true).setStatusCode(503).write("partial")
-                                .onSuccess(ignored -> request.response().close());
+                                .onSuccess(ignored -> request.connection().close());
                     } else if (!request.path().startsWith("/socket.io/")) {
                         request.response().headers()
                                 .add("Set-Cookie", "a=1; Path=/")
@@ -95,7 +96,7 @@ class ElbV2WebSocketIntegrationTest {
                 .toCompletionStage()
                 .toCompletableFuture()
                 .get(2, TimeUnit.SECONDS);
-        client = vertx.createHttpClient();
+        client = vertx.createWebSocketClient();
         loadBalancerArn = createLoadBalancer("websocket-lb");
         targetGroupArn = createTargetGroup("websocket-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
@@ -293,7 +294,7 @@ class ElbV2WebSocketIntegrationTest {
     }
 
     private WebSocket connect(String uri) throws Exception {
-        return client.webSocket(new WebSocketConnectOptions()
+        return client.connect(new WebSocketConnectOptions()
                         .setHost("127.0.0.1")
                         .setPort(LISTENER_PORT)
                         .setURI(uri))

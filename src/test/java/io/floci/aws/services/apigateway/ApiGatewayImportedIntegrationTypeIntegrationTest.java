@@ -1,11 +1,12 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 @QuarkusTest
 class ApiGatewayImportedIntegrationTypeIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String LAMBDA_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/"
             + "functions/arn:aws:lambda:us-east-1:000000000000:function:fixture:live/invocations";
 
@@ -153,8 +154,8 @@ class ApiGatewayImportedIntegrationTypeIntegrationTest {
     private static String methodPath(String apiId, String verb) throws Exception {
         JsonNode resources = get("/restapis/" + apiId + "/resources").path("item");
         for (JsonNode resource : resources) {
-            if ("/status".equals(resource.path("path").asText())) {
-                return "/restapis/" + apiId + "/resources/" + resource.path("id").asText() + "/methods/" + verb;
+            if ("/status".equals(resource.path("path").asString())) {
+                return "/restapis/" + apiId + "/resources/" + resource.path("id").asString() + "/methods/" + verb;
             }
         }
         throw new AssertionError("Imported status resource is missing");
@@ -165,7 +166,7 @@ class ApiGatewayImportedIntegrationTypeIntegrationTest {
         String path = methodPath(apiId, verb);
         JsonNode method = get(path);
         JsonNode integration = get(path + "/integration");
-        assertEquals(expectedType, integration.path("type").asText());
+        assertEquals(expectedType, integration.path("type").asString());
         assertEquals(integration, method.path("methodIntegration"));
         for (Map.Entry<String, Object> field : expected.entrySet()) {
             if (!List.of("type", "responses").contains(field.getKey())) {
