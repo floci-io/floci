@@ -245,11 +245,15 @@ public class CloudWatchLogsHandler {
 
     private Response handleDescribeResourcePolicies(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String scope = JsonNodes.asText(request.path("policyScope"), resourceArn != null ? "RESOURCE" : "ACCOUNT");
+        String scope = JsonNodes.asText(request.path("policyScope"), "ACCOUNT");
         if (!scope.equals("ACCOUNT") && !scope.equals("RESOURCE")) {
             throw new AwsException("InvalidParameterException",
                     "1 validation error detected: Value at 'policyScope' failed to satisfy constraint: "
                     + "Member must satisfy enum value set: [ACCOUNT, RESOURCE]", 400);
+        }
+        if (resourceArn != null && !scope.equals("RESOURCE")) {
+            throw new AwsException("InvalidParameterException",
+                    "Cannot provide ResourceArn for PolicyScope " + scope, 400);
         }
         ArrayNode policies = objectMapper.createArrayNode();
         logsService.describeResourcePolicies(scope.equals("RESOURCE"), resourceArn, region).forEach(

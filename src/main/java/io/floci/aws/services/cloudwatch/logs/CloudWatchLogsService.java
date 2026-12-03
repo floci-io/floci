@@ -1442,11 +1442,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String resourceArn, String region) {
-        String prefix = resourceScope ? scopedKeyPrefix(region) : resourcePolicyKeyPrefix(region);
-        List<ResourcePolicy> policies = resourcePolicyStore.scan(key -> key.startsWith(prefix));
+        List<ResourcePolicy> policies;
         if (resourceScope && resourceArn != null) {
-            String wanted = scopedGroupName(resourceArn, region);
-            policies.removeIf(p -> !wanted.equals(logGroupNameOf(p.getResourceArn())));
+            policies = new ArrayList<>(resourcePolicyStore
+                    .get(scopedKey(region, scopedGroupName(resourceArn, region))).stream().toList());
+        } else {
+            String prefix = resourceScope ? scopedKeyPrefix(region) : resourcePolicyKeyPrefix(region);
+            policies = resourcePolicyStore.scan(key -> key.startsWith(prefix));
         }
         policies.sort(Comparator.comparing(ResourcePolicy::getPolicyName));
         return policies;
@@ -1471,11 +1473,6 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             }
             resourcePolicyStore.delete(key);
         }
-    }
-
-    private static String logGroupNameOf(String resourceArn) {
-        String name = resourceArn.replaceAll(":\\*$", "");
-        return name.substring(name.indexOf("log-group:") + "log-group:".length());
     }
 
     /** The group a scoped policy names: only a log-group ARN of this account and region, never a bare name. */

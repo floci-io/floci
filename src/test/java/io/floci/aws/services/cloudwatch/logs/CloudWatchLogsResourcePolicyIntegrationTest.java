@@ -168,6 +168,12 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
             assertTrue(logs.describeResourcePolicies(request -> request.resourceArn(arn + "-none")
                     .policyScope(PolicyScope.RESOURCE)).resourcePolicies().isEmpty());
 
+            CloudWatchLogsException noScope = assertThrows(CloudWatchLogsException.class,
+                    () -> logs.describeResourcePolicies(request -> request.resourceArn(arn)));
+            assertEquals("InvalidParameterException", noScope.awsErrorDetails().errorCode());
+            assertEquals("Cannot provide ResourceArn for PolicyScope ACCOUNT",
+                    noScope.awsErrorDetails().errorMessage());
+
             CloudWatchLogsException bogus = assertThrows(CloudWatchLogsException.class,
                     () -> logs.describeResourcePolicies(request -> request.policyScope("BOGUS")));
             assertEquals("InvalidParameterException", bogus.awsErrorDetails().errorCode());
