@@ -1097,14 +1097,15 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
         String subscriber = regionResolver.getAccountId();
-        requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn);
+        requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn, attributes);
         // A subscription belongs to the topic, so it is stored with the topic's account, where the
         // topic's own fan-out looks for it, whichever account asked to subscribe.
         return asTopicOwner(topicArn,
                 () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber));
     }
 
-    private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn) {
+    private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
+                                             Map<String, String> attributes) {
         if (protocol == null || endpoint == null || !ARN_ENDPOINT_PROTOCOLS.contains(protocol)) {
             return;
         }
@@ -1113,7 +1114,10 @@ public class SnsService implements Resettable, ResourceProvider {
             return;
         }
         String endpointOwner = endpointAccount(endpoint);
-        if (!subscriber.equals(endpointOwner)) {
+        String deadLetterArn = deadLetterTargetArn(
+                attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY), topicArn);
+        if (!subscriber.equals(endpointOwner)
+                || (deadLetterArn != null && !subscriber.equals(AwsArnUtils.parse(deadLetterArn).accountId()))) {
             throw new AwsException("AuthorizationError",
                     "Not authorized to subscribe an endpoint of another account to this topic.", 403);
         }
@@ -2995,7 +2999,10 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {
-        String redrivePolicy = sub.getAttributes().get(SUBSCRIPTION_REDRIVE_POLICY);
+        return deadLetterTargetArn(sub.getAttributes().get(SUBSCRIPTION_REDRIVE_POLICY), sub.getSubscriptionArn());
+    }
+
+    private String deadLetterTargetArn(String redrivePolicy, String subscriptionArn) {
         if (redrivePolicy == null || redrivePolicy.isBlank()) {
             return null;
         }
@@ -3005,7 +3012,7 @@ public class SnsService implements Resettable, ResourceProvider {
             return AwsArnUtils.isArnFor(targetArn, "sqs") ? targetArn : null;
         } catch (Exception e) {
             LOG.warnv("Ignoring invalid SNS subscription RedrivePolicy for {0}: {1}",
-                    sub.getSubscriptionArn(), e.getMessage());
+                    subscriptionArn, e.getMessage());
             return null;
         }
     }

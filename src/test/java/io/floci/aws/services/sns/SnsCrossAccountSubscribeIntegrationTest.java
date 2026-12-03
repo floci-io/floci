@@ -75,9 +75,13 @@ class SnsCrossAccountSubscribeIntegrationTest {
     void anotherTenantsQueueCannotBeNamedAsTheEndpointOfASubscriptionToAForeignTopic() {
         try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
              SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
-             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1)) {
+             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1);
+             SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String topicArn = ownerSns.createTopic(r -> r.name("xacct-aim-" + suffix)).topicArn();
+            String subscriberQueueUrl = subscriberSqs.createQueue(r -> r.queueName("xacct-own-" + suffix)).queueUrl();
+            String subscriberQueueArn = subscriberSqs.getQueueAttributes(r -> r.queueUrl(subscriberQueueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
             String tenantQueueUrl = tenantSqs.createQueue(r -> r.queueName("xacct-aim-" + suffix)).queueUrl();
             String tenantQueueArn = tenantSqs.getQueueAttributes(r -> r.queueUrl(tenantQueueUrl)
                     .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
@@ -92,6 +96,11 @@ class SnsCrossAccountSubscribeIntegrationTest {
             SnsException refusedTruncated = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
                     r -> r.topicArn(topicArn).protocol("sqs").endpoint("arn:aws:sqs")));
             assertEquals(403, refusedTruncated.statusCode());
+            SnsException refusedDeadLetter = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(subscriberQueueArn)
+                            .attributes(Map.of("RedrivePolicy",
+                                    "{\"deadLetterTargetArn\":\"" + tenantQueueArn + "\"}"))));
+            assertEquals(403, refusedDeadLetter.statusCode());
             ownerSns.publish(r -> r.topicArn(topicArn).message("must-not-arrive"));
             assertEquals(0, tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl).waitTimeSeconds(1))
                     .messages().size());
