@@ -206,6 +206,25 @@ class DynamoDbExportIntegrationTest {
             .body("__type", containsString("ExportConflictException"));
     }
 
+    /** The token binds the KMS key too, and the export returns the key as AWS does. */
+    @Test
+    void exportTableToPointInTime_sameClientTokenOtherKmsKey_conflicts() {
+        String body = """
+            {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-kms", "S3SseAlgorithm": "KMS",
+             "S3SseKmsKeyId": "%s", "ClientToken": "export-token-kms"}
+            """;
+        String exportArn = ddb("ExportTableToPointInTime", body.formatted(TABLE_ARN, BUCKET_NAME, "key-a"))
+            .statusCode(200)
+            .body("ExportDescription.S3SseKmsKeyId", equalTo("key-a"))
+            .extract().path("ExportDescription.ExportArn");
+        ddb("DescribeExport", "{\"ExportArn\": \"" + exportArn + "\"}")
+            .statusCode(200)
+            .body("ExportDescription.S3SseKmsKeyId", equalTo("key-a"));
+
+        expectError(ddb("ExportTableToPointInTime", body.formatted(TABLE_ARN, BUCKET_NAME, "key-b")),
+                "ExportConflictException", "Export conflict: Duplicate request detected with conflicting parameters");
+    }
+
     /** Identical concurrent requests share one export, as ImportTable does. */
     @Test
     void exportTableToPointInTime_concurrentSameClientToken_startsOneExport() throws Exception {

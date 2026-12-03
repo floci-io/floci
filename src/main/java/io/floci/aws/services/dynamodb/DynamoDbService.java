@@ -5527,6 +5527,7 @@ public class DynamoDbService {
                 && Objects.equals(orDefault(existing.getExportType(), "FULL_EXPORT"),
                         orDefault(request.get("ExportType"), "FULL_EXPORT"))
                 && Objects.equals(existing.getS3SseAlgorithm(), orDefault(request.get("S3SseAlgorithm"), "AES256"))
+                && Objects.equals(existing.getS3SseKmsKeyId(), request.get("S3SseKmsKeyId"))
                 && (exportTime == null || sameTime(existing.getExportTime(), exportTime))
                 && sameIncrementalExport(existing.getIncrementalExportSpecification(), incremental);
     }
@@ -5559,6 +5560,7 @@ public class DynamoDbService {
         String exportType = (String) request.get("ExportType");
         String clientToken = request.containsKey("ClientToken") ? (String) request.get("ClientToken") : null;
         String s3SseAlgorithm = request.containsKey("S3SseAlgorithm") ? (String) request.get("S3SseAlgorithm") : null;
+        String s3SseKmsKeyId = request.containsKey("S3SseKmsKeyId") ? (String) request.get("S3SseKmsKeyId") : null;
         String s3BucketOwner = request.containsKey("S3BucketOwner") ? (String) request.get("S3BucketOwner") : null;
 
         List<String> violations = new ArrayList<>();
@@ -5663,6 +5665,7 @@ public class DynamoDbService {
         desc.setStartTime(epochSeconds(startTime));
         desc.setClientToken(clientToken);
         desc.setS3SseAlgorithm(s3SseAlgorithm != null ? s3SseAlgorithm : "AES256");
+        desc.setS3SseKmsKeyId(s3SseKmsKeyId);
         desc.setS3BucketOwner(s3BucketOwner);
 
         if (exportStore != null) {
@@ -5830,7 +5833,7 @@ public class DynamoDbService {
         root.put("s3Bucket", desc.getS3Bucket());
         root.put("s3Prefix", desc.getS3Prefix());
         root.put("s3SseAlgorithm", desc.getS3SseAlgorithm());
-        root.putNull("s3SseKmsKeyId");
+        root.put("s3SseKmsKeyId", desc.getS3SseKmsKeyId());
         root.put("manifestFilesS3Key", manifestFilesKey);
         root.put("billedSizeBytes", desc.getBilledSizeBytes());
         root.put("itemCount", desc.getItemCount());
