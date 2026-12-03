@@ -233,6 +233,13 @@ public final class CfnRollback {
     public static final String S3_BUCKET_UPDATE_SNAPSHOT_ATTR = "__FlociS3BucketUpdateSnapshot";
 
     /**
+     * The tags, image tag mutability, scan-on-push setting, lifecycle policy and repository policy an
+     * ECR repository carried before an in-place update changed them, so a failed stack update can put
+     * them back. Written and spent by {@code EcrCfnProvisioner}.
+     */
+    public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
+
+    /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an
      * in-place update changed them, so a failed stack update can put them back. Written by
      * {@code EventsArchiveCfnProvisioner} before its update call and spent by its
