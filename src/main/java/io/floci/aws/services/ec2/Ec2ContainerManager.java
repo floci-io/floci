@@ -198,6 +198,7 @@ public class Ec2ContainerManager {
      */
     private volatile Consumer<Instance> persister = instance -> { };
     private volatile Consumer<Instance> guestShutdownHandler = instance -> { };
+    private volatile NamespaceListener namespaceListener;
     /** Containers Floci itself is stopping or restarting while their instance stays running. */
     private final Set<String> flociStoppedContainers = ConcurrentHashMap.newKeySet();
     /** Instances whose service-network lookup failed and is retried on the next address read. */
@@ -703,6 +704,9 @@ public class Ec2ContainerManager {
                         ? containerId : started.namespace().helperId(), instanceId,
                         metadataHost(started.vpcNetwork(), flociHost), imdsPort);
 
+                // Routes from the subnet's route table, before UserData, which may use them.
+                networkReady(instance);
+
                 installInstanceConnectTrustAnchor(containerId, instanceId);
 
                 // Publish security-group TCP ingress ports on the host via socat sidecars.
@@ -997,6 +1001,59 @@ public class Ec2ContainerManager {
 
     void setPersister(Consumer<Instance> persister) {
         this.persister = persister;
+    }
+
+    /** Told when an instance's network namespace comes up and when it goes. */
+    interface NamespaceListener {
+
+        /** The namespace is up: at launch, before user data runs; when the instance starts again; after a reboot. */
+        void namespaceReady(Instance instance);
+
+        /** The instance stopped (its state stored), so it no longer runs in its namespace. */
+        void namespaceGone(Instance instance);
+    }
+
+    void setNamespaceListener(NamespaceListener namespaceListener) {
+        this.namespaceListener = namespaceListener;
+    }
+
+    private void networkReady(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceReady(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error preparing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    private void networkGone(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceGone(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    /**
+     * Runs {@code script} in {@code instance}'s network namespace (its firewall helper's, when security groups are
+     * enforced), through {@link SecurityGroupFirewallManager#runInNamespace}.
+     *
+     * @return the result, or empty for an instance without a container, or when Floci has no firewall manager
+     */
+    Optional<ContainerExec.Result> runInNetworkNamespace(Instance instance, String script, int timeoutSeconds) {
+        if (firewallManager == null || instance.getDockerContainerId() == null) {
+            return Optional.empty();
+        }
+        ProtectedNamespace namespace = protectedNamespace(instance);
+        String owner = namespace != null ? namespace.helperId() : instance.getDockerContainerId();
+        return Optional.of(firewallManager.runInNamespace(owner, script, timeoutSeconds));
     }
 
     /**
@@ -1348,6 +1405,7 @@ public class Ec2ContainerManager {
             }
             if (instance.compareAndSetState(stopping, InstanceState.stopped())) {
                 persist(instance);
+                networkGone(instance);
             }
         });
     }
@@ -1477,6 +1535,7 @@ public class Ec2ContainerManager {
             }
             persist(instance);
             watchForGuestShutdown(instance, containerId);
+            networkReady(instance);
             if (postStart != null) {
                 try {
                     postStart.run();
@@ -2085,6 +2144,10 @@ public class Ec2ContainerManager {
                 LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
             } finally {
                 watchForGuestShutdown(instance, containerId);
+                // Even a restart that reported an error may have given the container a new namespace; it is
+                // programmed again. The instance stays running throughout, so others keep their routes through it,
+                // as on AWS.
+                networkReady(instance);
             }
         });
     }
