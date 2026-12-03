@@ -1211,6 +1211,39 @@ class ApiGatewayV2CfnProvisionerTest {
         verify(apiGatewayV2Service).replaceIntegrationCredentials(REGION, API_ID, "int-1", null);
     }
 
+    private void stubApiProtocol(String protocol) {
+        Api api = new Api();
+        api.setProtocolType(protocol);
+        when(apiGatewayV2Service.getApi(REGION, API_ID)).thenReturn(api);
+    }
+
+    @Test
+    void removedWebSocketIntegrationMembersAreExplicitlyCleared() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        stubApiProtocol("WEBSOCKET");
+        provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
+                mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend"}
+                        """), engine(), REGION, "000000000000", "test-stack", "int-1", Map.of(),
+                event -> { }, mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "Description":"d","PassthroughBehavior":"NEVER","ContentHandlingStrategy":"CONVERT_TO_BINARY"}
+                        """));
+        verify(apiGatewayV2Service).clearIntegrationMembers(REGION, API_ID, "int-1", true, true, true);
+    }
+
+    @Test
+    void httpIntegrationIgnoredMembersDoNotBlockRollbackReporting() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        stubApiProtocol("HTTP");
+        StackResource integration = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2",
+                 "PassthroughBehavior":"NEVER","ContentHandlingStrategy":"CONVERT_TO_BINARY"}
+                """);
+        assertTrue(provisioner.rollbackUpdate(integration));
+    }
+
     @Test
     void removedAuthorizerCredentialsAndTtlAreClearedTogether() throws Exception {
         Authorizer auth = new Authorizer();

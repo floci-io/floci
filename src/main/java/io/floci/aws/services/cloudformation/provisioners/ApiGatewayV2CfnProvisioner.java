@@ -1033,8 +1033,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, r.getPhysicalId(), null);
                 }
                 integration = apiGatewayV2Service.updateIntegration(region, apiId, r.getPhysicalId(), req);
-                if (ctx.droppedProperties(props).contains("CredentialsArn")) {
+                Set<String> dropped = ctx.droppedProperties(props);
+                if (dropped.contains("CredentialsArn")) {
                     apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, r.getPhysicalId(), null);
+                }
+                boolean websocketMember = dropped.contains("PassthroughBehavior")
+                        || dropped.contains("ContentHandlingStrategy");
+                boolean websocket = websocketMember && isWebSocket(region, apiId);
+                if (dropped.contains("Description") || websocket) {
+                    apiGatewayV2Service.clearIntegrationMembers(region, apiId, r.getPhysicalId(),
+                            dropped.contains("Description"),
+                            websocket && dropped.contains("PassthroughBehavior"),
+                            websocket && dropped.contains("ContentHandlingStrategy"));
                 }
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
@@ -1066,8 +1076,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 || changes(req.get("integrationUri"), prior.getIntegrationUri())
                 || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion())
                 || changes(req.get("description"), prior.getDescription())
-                || changes(req.get("passthroughBehavior"), prior.getPassthroughBehavior())
-                || changes(req.get("contentHandlingStrategy"), prior.getContentHandlingStrategy());
+                || ((req.get("passthroughBehavior") != null || req.get("contentHandlingStrategy") != null)
+                    && isWebSocket(region, apiId)
+                    && (changes(req.get("passthroughBehavior"), prior.getPassthroughBehavior())
+                        || changes(req.get("contentHandlingStrategy"), prior.getContentHandlingStrategy())));
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("apiId", apiId);
@@ -1083,6 +1095,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("credentialsArn", prior.getCredentialsArn());
         snapshot.put("otherFieldChanged", otherFieldChanged);
         return snapshot.toString();
+    }
+
+    // UpdateIntegration applies PassthroughBehavior and ContentHandlingStrategy on WebSocket APIs only.
+    private boolean isWebSocket(String region, String apiId) {
+        return "WEBSOCKET".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
     }
 
     private static boolean changes(Object requested, String current) {

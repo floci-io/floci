@@ -867,6 +867,23 @@ public class ApiGatewayV2Service {
         integrationStore.put(integrationKey(region, apiId, integrationId), resource);
     }
 
+    /** Clears members a CloudFormation update removed; UpdateIntegration keeps a member it is not given. */
+    public void clearIntegrationMembers(String region, String apiId, String integrationId,
+                                        boolean description, boolean passthroughBehavior,
+                                        boolean contentHandlingStrategy) {
+        Integration resource = new Integration(getIntegration(region, apiId, integrationId));
+        if (description) {
+            resource.setDescription(null);
+        }
+        if (passthroughBehavior) {
+            resource.setPassthroughBehavior(null);
+        }
+        if (contentHandlingStrategy) {
+            resource.setContentHandlingStrategy(null);
+        }
+        integrationStore.put(integrationKey(region, apiId, integrationId), resource);
+    }
+
     public Integration updateIntegration(String region, String apiId, String integrationId,
                                          Map<String, Object> request) {
         Integration integration = getIntegration(region, apiId, integrationId);
