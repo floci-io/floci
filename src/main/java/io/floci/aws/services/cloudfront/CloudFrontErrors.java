@@ -25,8 +25,8 @@ final class CloudFrontErrors {
 
     /** An id outside the UUID shape is an unreadable identifier, not an absent resource. */
     static AwsException noSuchResponseHeadersPolicy(String id) {
-        return new AwsException("NoSuchResponseHeadersPolicy", UUID_ID.matcher(id).matches()
-                ? "The specified response headers policy does not exist." : ID_FORMAT_INVALID, 404);
+        return UUID_ID.matcher(id).matches() ? noSuchResponseHeadersPolicy()
+                : new AwsException("NoSuchResponseHeadersPolicy", ID_FORMAT_INVALID, 404);
     }
 
     static AwsException noSuchResponseHeadersPolicy() {
@@ -40,8 +40,8 @@ final class CloudFrontErrors {
 
     /** GetKeyGroup alone treats an id outside the UUID shape as unreadable. */
     static AwsException noSuchKeyGroup(String id) {
-        return new AwsException("NoSuchResource", UUID_ID.matcher(id).matches()
-                ? "The specified key group does not exist." : ID_FORMAT_INVALID, 404);
+        return UUID_ID.matcher(id).matches() ? noSuchKeyGroup()
+                : new AwsException("NoSuchResource", ID_FORMAT_INVALID, 404);
     }
 
     /** The id of another resource kind (an E- or K-prefixed id) was never a profile id. */
@@ -52,8 +52,9 @@ final class CloudFrontErrors {
 
     /** GetFieldLevelEncryptionProfile alone applies the other-kind id rule. */
     static AwsException noSuchFieldLevelEncryptionProfile(String id) {
-        return new AwsException("NoSuchFieldLevelEncryptionProfile", PREFIXED_ID.matcher(id).matches()
-                ? ID_FORMAT_INVALID : "The specified field level encryption profile does not exist.", 404);
+        return PREFIXED_ID.matcher(id).matches()
+                ? new AwsException("NoSuchFieldLevelEncryptionProfile", ID_FORMAT_INVALID, 404)
+                : noSuchFieldLevelEncryptionProfile();
     }
 
     static AwsException noSuchFieldLevelEncryptionConfig() {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPublicKey;
 import java.util.Base64;
 import java.util.UUID;
 
@@ -57,10 +59,7 @@ class CloudFrontErrorMessagesIntegrationTest {
     private static String publicKeyPem() throws Exception {
         KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
         gen.initialize(2048);
-        byte[] der = gen.generateKeyPair().getPublic().getEncoded();
-        return "-----BEGIN PUBLIC KEY-----\n"
-                + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.UTF_8)).encodeToString(der)
-                + "\n-----END PUBLIC KEY-----\n";
+        return SshPublicKeys.toPem((RSAPublicKey) gen.generateKeyPair().getPublic());
     }
 
     private static String publicKeyBody(String callerRef, String name, String pem) {
