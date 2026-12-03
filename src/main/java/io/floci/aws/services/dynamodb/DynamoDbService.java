@@ -732,12 +732,21 @@ public class DynamoDbService {
         lastCheck.run();
 
         synchronized (capacityLock) {
+            // The check above is only a fast path: a creator that ran its whole validation while
+            // this one was still in it can have stored the table by now, so the name is decided
+            // here, next to the write that makes it visible.
+            if (tableStore.get(storageKey).isPresent()) {
+                throw new AwsException("ResourceInUseException",
+                        "Table already exists: " + tableName, 400);
+            }
             if (!"PAY_PER_REQUEST".equals(billingMode)) {
                 DynamoDbCapacityQuotas.requireNewTableWithinQuotas(table, reservedCapacity(region), region);
             }
+            // The items go in before the table is visible, so a write another caller acknowledges
+            // against it can never be dropped by this call replacing the map afterwards.
+            itemsByTable.put(scopedItemsKey(storageKey), new ConcurrentSkipListMap<>());
             tableStore.put(storageKey, table);
         }
-        itemsByTable.put(scopedItemsKey(storageKey), new ConcurrentSkipListMap<>());
         LOG.infov("Created table: {0} in region {1}", tableName, region);
         return table;
     }
