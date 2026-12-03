@@ -62,10 +62,10 @@ class DockerHostOverrideTest {
 
     @Test
     void readsBothKeysFromTheConfig() {
-        assertEquals(Optional.of("floci.docker"), DockerHostOverride.of(config("floci.docker", null)));
-        assertEquals(Optional.of("floci.lambda"), DockerHostOverride.of(config(null, "floci.lambda")));
-        assertEquals(Optional.of("floci.docker"), DockerHostOverride.of(config("floci.docker", "floci.lambda")));
-        assertEquals(Optional.empty(), DockerHostOverride.of(config(null, null)));
+        assertEquals(Optional.of("floci.docker"), config("floci.docker", null).effectiveDockerHostOverride());
+        assertEquals(Optional.of("floci.lambda"), config(null, "floci.lambda").effectiveDockerHostOverride());
+        assertEquals(Optional.of("floci.docker"), config("floci.docker", "floci.lambda").effectiveDockerHostOverride());
+        assertEquals(Optional.empty(), config(null, null).effectiveDockerHostOverride());
     }
 
     private static EmulatorConfig config(String hostOverride, String lambdaDockerHostOverride) {
@@ -78,6 +78,7 @@ class DockerHostOverrideTest {
         when(services.lambda()).thenReturn(lambda);
         when(docker.hostOverride()).thenReturn(Optional.ofNullable(hostOverride));
         when(lambda.dockerHostOverride()).thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         return config;
     }
 }

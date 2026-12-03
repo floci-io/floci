@@ -85,6 +85,7 @@ class TlsProxyServerTest {
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
         when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
         when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
         when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);

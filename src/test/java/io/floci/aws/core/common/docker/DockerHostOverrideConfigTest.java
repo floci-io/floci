@@ -23,7 +23,7 @@ class DockerHostOverrideConfigTest {
 
     @Test
     void unsetByDefault() throws IOException {
-        assertEquals(Optional.empty(), DockerHostOverride.of(config(Map.of())));
+        assertEquals(Optional.empty(), config(Map.of()).effectiveDockerHostOverride());
     }
 
     @Test
@@ -31,7 +31,7 @@ class DockerHostOverrideConfigTest {
         EmulatorConfig config = config(Map.of("FLOCI_DOCKER_HOST_OVERRIDE", "floci.docker"));
 
         assertEquals(Optional.of("floci.docker"), config.docker().hostOverride());
-        assertEquals(Optional.of("floci.docker"), DockerHostOverride.of(config));
+        assertEquals(Optional.of("floci.docker"), config.effectiveDockerHostOverride());
     }
 
     @Test
@@ -39,7 +39,7 @@ class DockerHostOverrideConfigTest {
         EmulatorConfig config = config(Map.of("FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE", "floci.lambda"));
 
         assertEquals(Optional.empty(), config.docker().hostOverride());
-        assertEquals(Optional.of("floci.lambda"), DockerHostOverride.of(config));
+        assertEquals(Optional.of("floci.lambda"), config.effectiveDockerHostOverride());
     }
 
     @Test
@@ -48,7 +48,7 @@ class DockerHostOverrideConfigTest {
                 "FLOCI_DOCKER_HOST_OVERRIDE", "floci.docker",
                 "FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE", "floci.lambda"));
 
-        assertEquals(Optional.of("floci.docker"), DockerHostOverride.of(config));
+        assertEquals(Optional.of("floci.docker"), config.effectiveDockerHostOverride());
     }
 
     private static EmulatorConfig config(Map<String, String> env) throws IOException {

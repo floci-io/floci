@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.docker.DockerHostOverride;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
@@ -55,6 +56,17 @@ public interface EmulatorConfig {
                 .map(String::strip)
                 .filter(address -> !address.isEmpty())
                 .orElseGet(() -> URI.create(effectiveBaseUrl()).getAuthority());
+    }
+
+    /**
+     * The address containers Floci starts use to reach it, when one is configured: {@code
+     * floci.docker.host-override}, or else the deprecated {@code
+     * floci.services.lambda.docker-host-override}, whose first use logs a warning. Empty when
+     * neither is set; a blank value is returned as configured, and callers treat it as unset.
+     */
+    default Optional<String> effectiveDockerHostOverride() {
+        return DockerHostOverride.resolve(docker().hostOverride().orElse(null),
+                services().lambda().dockerHostOverride().orElse(null));
     }
 
     @WithDefault("us-east-1") // partition-literal: the configurable default region
@@ -3738,7 +3750,7 @@ public interface EmulatorConfig {
         /**
          * Deprecated: use {@code floci.docker.host-override}, which wins when both are set. Still
          * honoured when that key is unset, with a warning. Read it only through
-         * {@link io.floci.aws.core.common.docker.DockerHostOverride}.
+         * {@link EmulatorConfig#effectiveDockerHostOverride()}.
          */
         Optional<String> dockerHostOverride();
 
@@ -4756,7 +4768,7 @@ public interface EmulatorConfig {
          * container's IP when Floci runs in Docker, {@code host.docker.internal} on the host). The
          * self-signed TLS certificate does not name it. Env var: {@code FLOCI_DOCKER_HOST_OVERRIDE}.
          *
-         * <p>Read through {@link io.floci.aws.core.common.docker.DockerHostOverride}. The former key
+         * <p>Read through {@link EmulatorConfig#effectiveDockerHostOverride()}. The former key
          * {@code floci.services.lambda.docker-host-override} (env
          * {@code FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE}) still works when this one is unset, but
          * is deprecated.

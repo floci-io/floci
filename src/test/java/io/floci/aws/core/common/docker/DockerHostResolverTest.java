@@ -122,6 +122,7 @@ class DockerHostResolverTest {
         when(services.lambda()).thenReturn(lambda);
         when(docker.hostOverride()).thenReturn(Optional.ofNullable(hostOverride));
         when(lambda.dockerHostOverride()).thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         return config;
     }
 }
