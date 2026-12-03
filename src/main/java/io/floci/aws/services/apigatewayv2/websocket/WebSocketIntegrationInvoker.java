@@ -394,11 +394,6 @@ public class WebSocketIntegrationInvoker {
                     account, sqsResources)) {
                 target.resources().forEach(resource -> checks.add(Map.entry(target.action(), resource)));
             }
-            if ("StartMessageMoveTask".equals(action) && params.getFirst("DestinationArn") == null) {
-                // Without DestinationArn, SQS moves each message back to the queue it came from, which the request
-                // does not name and the table cannot read. Those queues are not checked, so the move is refused.
-                checks.add(Map.entry("sqs:SendMessage", "*"));
-            }
         } else if (RequestResources.reads(operation) && !RequestResources.actsOnNoResource(operation)) {
             RequestResources.ofBody(operation, body, partition, region, account, sqsResources)
                     .forEach(resource -> checks.add(Map.entry(iamAction, resource)));
