@@ -127,9 +127,7 @@ class ApiGatewayAwsStatusSelectionIntegrationTest {
     @Test
     void lambdaFunctionErrorStillMatchesErrorTextPattern() {
         byte[] errorPayload = "{\"errorMessage\":\"boom\"}".getBytes(StandardCharsets.UTF_8);
-        when(lambdaService.invokeTarget(eq("us-east-1"), eq(LAMBDA_ARN), any(byte[].class),
-                eq(InvocationType.RequestResponse)))
-                .thenReturn(new InvokeResult(200, "Unhandled", errorPayload, null, "function-error"));
+        functionError(errorPayload);
         String apiId = lambdaApi(502, ".*boom.*");
 
         given().contentType(ContentType.JSON).body(MESSAGE)
@@ -143,9 +141,7 @@ class ApiGatewayAwsStatusSelectionIntegrationTest {
     void lambdaFunctionErrorIsSelectedByItsErrorMessageAlone() {
         byte[] errorPayload = "{\"errorMessage\":\"Malformed input: id\",\"errorType\":\"Error\"}"
                 .getBytes(StandardCharsets.UTF_8);
-        when(lambdaService.invokeTarget(eq("us-east-1"), eq(LAMBDA_ARN), any(byte[].class),
-                eq(InvocationType.RequestResponse)))
-                .thenReturn(new InvokeResult(200, "Unhandled", errorPayload, null, "function-error"));
+        functionError(errorPayload);
         String apiId = lambdaApi(502, "Malformed.*");
 
         given().contentType(ContentType.JSON).body(MESSAGE)
@@ -156,14 +152,18 @@ class ApiGatewayAwsStatusSelectionIntegrationTest {
     @Test
     void lambdaFunctionErrorWithoutAnErrorMessageStillMatchesAnyPattern() {
         byte[] errorPayload = "not json".getBytes(StandardCharsets.UTF_8);
-        when(lambdaService.invokeTarget(eq("us-east-1"), eq(LAMBDA_ARN), any(byte[].class),
-                eq(InvocationType.RequestResponse)))
-                .thenReturn(new InvokeResult(200, "Unhandled", errorPayload, null, "function-error"));
+        functionError(errorPayload);
         String apiId = lambdaApi(502, ".*");
 
         given().contentType(ContentType.JSON).body(MESSAGE)
                 .post("/execute-api/" + apiId + "/test/send")
                 .then().statusCode(502).body("result", equalTo("matched"));
+    }
+
+    private void functionError(byte[] payload) {
+        when(lambdaService.invokeTarget(eq("us-east-1"), eq(LAMBDA_ARN), any(byte[].class),
+                eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, "Unhandled", payload, null, "function-error"));
     }
 
     private String createQueue(String queueName) {

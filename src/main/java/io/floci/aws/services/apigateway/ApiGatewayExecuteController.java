@@ -19,6 +19,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -2050,7 +2051,7 @@ public class ApiGatewayExecuteController {
                 if (invokeResult.getFunctionError() != null) {
                     errorType = invokeResult.getFunctionError();
                     errorMessage = lambdaResponseBody;
-                    functionErrorMessage = errorMessageOf(lambdaResponseBody);
+                    functionErrorMessage = LambdaFunctionErrors.errorMessage(objectMapper.reader(), lambdaResponseBody);
                 }
                 serviceResponse = Response.status(lambdaStatus)
                         .entity(lambdaResponseBody)
@@ -2220,17 +2221,6 @@ public class ApiGatewayExecuteController {
                                             String defaultContentType) {
         return mapIntegrationResponse(integration, selectionMatchString, responseBodyStr, null,
                 fallbackStatus, integrationResponseHeaders, responseMappingCtx, defaultContentType);
-    }
-
-    /** The textual {@code errorMessage} of a Lambda error payload, or null when the payload carries none. */
-    private String errorMessageOf(String payload) {
-        try {
-            JsonNode message = objectMapper.readTree(payload).path("errorMessage");
-            return message.isTextual() ? message.asText() : null;
-        } catch (JacksonException e) {
-            LOG.debugv("execute-api: Lambda error payload is not JSON: {0}", e.getMessage());
-            return null;
-        }
     }
 
     private Response mapIntegrationResponse(Integration integration, String selectionMatchString,

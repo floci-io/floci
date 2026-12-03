@@ -2,7 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -16,7 +16,6 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
@@ -2011,19 +2010,8 @@ final class CognitoAuthFlowHandler {
     }
 
     private static String lambdaFunctionErrorMessage(InvokeResult result) {
-        byte[] payload = result.getPayload();
-        if (payload == null || payload.length == 0) {
-            return result.getFunctionError();
-        }
-        try {
-            JsonNode errorMessage = MAPPER.readTree(payload).path("errorMessage");
-            if (errorMessage.isString() && !JsonNodes.asText(errorMessage).isBlank()) {
-                return JsonNodes.asText(errorMessage);
-            }
-        } catch (Exception e) {
-            LOG.debugv(e, "Unable to parse Cognito Lambda function error payload");
-        }
-        return result.getFunctionError();
+        String message = LambdaFunctionErrors.errorMessage(MAPPER.reader(), result.getPayload());
+        return message != null && !message.isBlank() ? message : result.getFunctionError();
     }
 
     private Map<String, Object> requireCustomAuthTriggerResponse(TriggerResult result, String triggerName) {
