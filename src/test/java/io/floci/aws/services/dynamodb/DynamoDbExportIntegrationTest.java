@@ -20,7 +20,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
@@ -116,6 +123,177 @@ class DynamoDbExportIntegrationTest {
         // Poll DescribeExport until COMPLETED (max 10s)
         String status = pollUntilCompleted(exportArn, 10_000);
         assertEquals("COMPLETED", status, "Export should complete within 10 seconds");
+    }
+
+    @Test
+    void exportTableToPointInTime_sameClientToken_returnsTheSameExport() {
+        String body = """
+            {
+                "TableArn": "%s",
+                "S3Bucket": "%s",
+                "S3Prefix": "token-exports",
+                "ClientToken": "export-token-1"
+            }
+            """.formatted(TABLE_ARN, BUCKET_NAME);
+        String first = ddb("ExportTableToPointInTime", body).statusCode(200).extract().path("ExportDescription.ExportArn");
+        assertEquals("COMPLETED", pollUntilCompleted(first, 10_000));
+
+        ddb("ExportTableToPointInTime", body)
+            .statusCode(200)
+            .body("ExportDescription.ExportArn", equalTo(first))
+            .body("ExportDescription.ExportStatus", equalTo("COMPLETED"))
+            .body("ExportDescription.ClientToken", equalTo("export-token-1"));
+    }
+
+    @Test
+    void exportTableToPointInTime_sameClientTokenOtherParameters_conflicts() {
+        ddb("ExportTableToPointInTime", """
+            {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-a", "ClientToken": "export-token-2"}
+            """.formatted(TABLE_ARN, BUCKET_NAME)).statusCode(200);
+
+        expectError(ddb("ExportTableToPointInTime", """
+            {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-b", "ClientToken": "export-token-2"}
+            """.formatted(TABLE_ARN, BUCKET_NAME)), "ExportConflictException",
+                "Export conflict: Duplicate request detected with conflicting parameters");
+    }
+
+    /**
+     * A caller starts a point-in-time export, crashes before it records the ExportArn and
+     * retries the identical request: once while the export runs and once after it completed.
+     * Both retries get the first export back. The retry does not take a new snapshot "now",
+     * so a write after ExportTime stays out of the data.
+     */
+    @Test
+    void exportTableToPointInTime_retryWithSameClientToken_resumesTheFirstExport() throws Exception {
+        String table = "ExportTokenRetry";
+        createHashTable(table);
+        enablePointInTimeRecovery(table);
+        putHashItem(table, "a", "before");
+        BigDecimal exportTime = pause();
+        putHashItem(table, "a", "after");
+        putHashItem(table, "b", "after");
+        String body = pointInTimeExport(table, "token-retry", exportTime, "export-token-retry");
+
+        String first = ddb("ExportTableToPointInTime", body).statusCode(200).extract().path("ExportDescription.ExportArn");
+        ddb("ExportTableToPointInTime", body).statusCode(200).body("ExportDescription.ExportArn", equalTo(first));
+        assertEquals("COMPLETED", pollUntilCompleted(first, 10_000));
+
+        ddb("ExportTableToPointInTime", body)
+            .statusCode(200)
+            .body("ExportDescription.ExportArn", equalTo(first))
+            .body("ExportDescription.ExportStatus", equalTo("COMPLETED"))
+            .body("ExportDescription.ItemCount", equalTo(1))
+            .body("ExportDescription.ClientToken", equalTo("export-token-retry"));
+        ddb("ListExports", "{\"TableArn\": \"" + TABLE_ARN_PREFIX + table + "\"}")
+            .statusCode(200)
+            .body("ExportSummaries", hasSize(1));
+        assertEquals(List.of("a=before"), exportedItems(first, "token-retry"));
+    }
+
+    /** The token binds the snapshot time: the same token for another ExportTime is a different request. */
+    @Test
+    void exportTableToPointInTime_sameClientTokenOtherExportTime_conflicts() {
+        String table = "ExportTokenTime";
+        createHashTable(table);
+        enablePointInTimeRecovery(table);
+        putHashItem(table, "a", "one");
+        BigDecimal firstTime = pause();
+        BigDecimal secondTime = pause();
+
+        ddb("ExportTableToPointInTime", pointInTimeExport(table, "token-time", firstTime, "export-token-time")).statusCode(200);
+        ddb("ExportTableToPointInTime", pointInTimeExport(table, "token-time", secondTime, "export-token-time"))
+            .statusCode(400)
+            .body("__type", containsString("ExportConflictException"));
+    }
+
+    /** The token binds the KMS key too, and the export returns the key as AWS does. */
+    @Test
+    void exportTableToPointInTime_sameClientTokenOtherKmsKey_conflicts() {
+        String body = """
+            {"TableArn": "%s", "S3Bucket": "%s", "S3Prefix": "token-kms", "S3SseAlgorithm": "KMS",
+             "S3SseKmsKeyId": "%s", "ClientToken": "export-token-kms"}
+            """;
+        String exportArn = ddb("ExportTableToPointInTime", body.formatted(TABLE_ARN, BUCKET_NAME, "key-a"))
+            .statusCode(200)
+            .body("ExportDescription.S3SseKmsKeyId", equalTo("key-a"))
+            .extract().path("ExportDescription.ExportArn");
+        ddb("DescribeExport", "{\"ExportArn\": \"" + exportArn + "\"}")
+            .statusCode(200)
+            .body("ExportDescription.S3SseKmsKeyId", equalTo("key-a"));
+
+        expectError(ddb("ExportTableToPointInTime", body.formatted(TABLE_ARN, BUCKET_NAME, "key-b")),
+                "ExportConflictException", "Export conflict: Duplicate request detected with conflicting parameters");
+    }
+
+    /** Identical concurrent requests share one export, as ImportTable does. */
+    @Test
+    void exportTableToPointInTime_concurrentSameClientToken_startsOneExport() throws Exception {
+        String table = "ExportTokenRace";
+        createHashTable(table);
+        enablePointInTimeRecovery(table);
+        putHashItem(table, "a", "one");
+        String body = pointInTimeExport(table, "token-race", pause(), "export-token-race");
+        int threads = 8;
+        CountDownLatch startGate = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    startGate.await();
+                    return ddb("ExportTableToPointInTime", body).statusCode(200).extract().<String>path("ExportDescription.ExportArn");
+                }));
+            }
+            startGate.countDown();
+            Set<String> exportArns = new HashSet<>();
+            for (Future<String> future : futures) {
+                exportArns.add(future.get(30, TimeUnit.SECONDS));
+            }
+            assertEquals(1, exportArns.size(), exportArns.toString());
+        } finally {
+            pool.shutdownNow();
+        }
+        ddb("ListExports", "{\"TableArn\": \"" + TABLE_ARN_PREFIX + table + "\"}")
+            .statusCode(200)
+            .body("ExportSummaries", hasSize(1));
+    }
+
+    /** Without a token, or with distinct tokens, every request still starts its own export. */
+    @Test
+    void exportTableToPointInTime_withoutOrWithDistinctClientTokens_startsNewExports() {
+        String table = "ExportTokenFresh";
+        createHashTable(table);
+        enablePointInTimeRecovery(table);
+        putHashItem(table, "a", "one");
+        BigDecimal exportTime = pause();
+
+        Set<String> exportArns = new HashSet<>();
+        for (int i = 0; i < 2; i++) {
+            exportArns.add(exportAt(table, "token-none", exportTime)
+                    .statusCode(200).extract().path("ExportDescription.ExportArn"));
+        }
+        for (String token : List.of("export-token-x", "export-token-y")) {
+            exportArns.add(ddb("ExportTableToPointInTime", pointInTimeExport(table, "token-distinct", exportTime, token))
+                    .statusCode(200).extract().path("ExportDescription.ExportArn"));
+        }
+        assertEquals(4, exportArns.size(), exportArns.toString());
+    }
+
+    /** The request shape of a full point-in-time export with every optional member set. */
+    private static String pointInTimeExport(String table, String prefix, BigDecimal exportTime, String clientToken) {
+        return """
+            {
+                "TableArn": "%s",
+                "S3Bucket": "%s",
+                "S3Prefix": "%s",
+                "S3BucketOwner": "000000000000",
+                "S3SseAlgorithm": "AES256",
+                "ExportTime": %s,
+                "ExportFormat": "DYNAMODB_JSON",
+                "ExportType": "FULL_EXPORT",
+                "ClientToken": "%s"
+            }
+            """.formatted(TABLE_ARN_PREFIX + table, BUCKET_NAME, prefix, exportTime.toPlainString(), clientToken);
     }
 
     @Test
