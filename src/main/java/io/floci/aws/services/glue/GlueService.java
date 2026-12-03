@@ -680,8 +680,7 @@ public class GlueService {
     }
 
     private static Comparator<Table> searchComparator(List<SearchSort> sortCriteria) {
-        Comparator<Table> byName = Comparator.comparing(Table::getDatabaseName, Comparator.nullsLast(String::compareTo))
-                .thenComparing(Table::getName, Comparator.nullsLast(String::compareTo));
+        Comparator<Table> byName = defaultSearchOrder(Table::getDatabaseName, Table::getName);
         if (sortCriteria == null || sortCriteria.isEmpty()) {
             return byName;
         }
@@ -696,6 +695,11 @@ public class GlueService {
             result = result == null ? next : result.thenComparing(next);
         }
         return result.thenComparing(byName);
+    }
+
+    static <T> Comparator<T> defaultSearchOrder(Function<T, String> databaseName, Function<T, String> tableName) {
+        return Comparator.comparing(databaseName, Comparator.nullsLast(String::compareTo))
+                .thenComparing(tableName, Comparator.nullsLast(String::compareTo));
     }
 
     private static Comparator<Table> sortField(String fieldName) {
