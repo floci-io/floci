@@ -14,6 +14,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The Trino date and time functions Athena queries call, answered by the real floci-duck sidecar
@@ -159,6 +160,53 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertEquals(List.of("timestamp with time zone"), types);
     }
 
+    /**
+     * New York's clocks go back at 02:00 on 2026-11-01 and forward at 02:00 on 2026-03-08. Athena reads 01:30 on
+     * the first, which happens twice, as the earlier instant ({@code -04:00}), and 02:30 on the second, which never
+     * happens, as 03:30 {@code -04:00}.
+     */
+    @Test
+    void withTimezoneReadsAWallTimeAClockChangeRepeatsOrSkipsAsAthenaDoes() {
+        Map<String, Object> row = row("SELECT "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-11-01 00:30:00', 'America/New_York')) AS before_repeat, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-11-01 01:30:00', 'America/New_York')) AS repeated, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-11-01 02:30:00', 'America/New_York')) AS after_repeat, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-03-08 01:30:00', 'America/New_York')) AS before_skip, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-03-08 02:30:00', 'America/New_York')) AS skipped, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-03-08 03:30:00', 'America/New_York')) AS after_skip");
+
+        assertEquals("2026-11-01T04:30:00.000Z", row.get("before_repeat"));
+        assertEquals("2026-11-01T05:30:00.000Z", row.get("repeated"));
+        assertEquals("2026-11-01T07:30:00.000Z", row.get("after_repeat"));
+        assertEquals("2026-03-08T06:30:00.000Z", row.get("before_skip"));
+        assertEquals("2026-03-08T07:30:00.000Z", row.get("skipped"));
+        assertEquals("2026-03-08T07:30:00.000Z", row.get("after_skip"));
+    }
+
+    /** Athena coerces a date to a timestamp at midnight. */
+    @Test
+    void withTimezoneReadsADateAsItsMidnight() {
+        Map<String, Object> row = row("SELECT "
+                + "with_timezone(DATE '2026-12-02', 'UTC') = TIMESTAMP '2026-12-02 00:00:00 UTC' AS utc, "
+                + "with_timezone(DATE '2026-12-02', 'Asia/Tokyo') = TIMESTAMP '2026-12-01 15:00:00 UTC' AS ahead");
+
+        assertEquals(true, row.get("utc"));
+        assertEquals(true, row.get("ahead"));
+    }
+
+    /** Athena has no {@code with_timezone} for these, where DuckDB would cast them to a timestamp. */
+    @Test
+    void withTimezoneRejectsATextAndAZonedTimestamp() {
+        RuntimeException text = assertThrows(RuntimeException.class,
+                () -> row("SELECT with_timezone('2026-12-02 08:22:50', 'UTC') AS t"));
+        assertTrue(text.getMessage().contains("FUNCTION_NOT_FOUND: Unexpected parameters (varchar, varchar) for"
+                + " function with_timezone. Expected: with_timezone(timestamp(p), varchar(x))"), text.getMessage());
+        RuntimeException zoned = assertThrows(RuntimeException.class,
+                () -> row("SELECT with_timezone(from_iso8601_timestamp('2026-12-02T08:22:50Z'), 'Asia/Tokyo') AS t"));
+        assertTrue(zoned.getMessage().contains("Unexpected parameters (timestamp with time zone, varchar) for"
+                + " function with_timezone."), zoned.getMessage());
+    }
+
     @Test
     void withTimezoneIsNullForANullTimestamp() {
         assertNull(row("SELECT with_timezone(CAST(NULL AS TIMESTAMP), 'UTC') AS t").get("t"));
@@ -205,9 +253,17 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertNull(row.get("zoned"));
     }
 
+    /** A text column too, which DuckDB would cast to a timestamp, and not only a literal. */
     @Test
     void toIso8601RejectsATextArgument() {
-        assertThrows(RuntimeException.class, () -> row("SELECT to_iso8601('2026-12-02') AS t"));
+        String expected = "FUNCTION_NOT_FOUND: Unexpected parameters (varchar) for function to_iso8601. Expected:"
+                + " to_iso8601(date), to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))";
+        RuntimeException literal = assertThrows(RuntimeException.class,
+                () -> row("SELECT to_iso8601('2026-12-02') AS t"));
+        assertTrue(literal.getMessage().contains(expected), literal.getMessage());
+        RuntimeException column = assertThrows(RuntimeException.class,
+                () -> row("SELECT to_iso8601(c) AS t FROM (VALUES ('2026-12-02')) AS v(c)"));
+        assertTrue(column.getMessage().contains(expected), column.getMessage());
     }
 
     /** A timestamp column written the way a varchar column of ISO 8601 text is, so the two union and sort together. */

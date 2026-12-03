@@ -22,10 +22,14 @@ import java.util.regex.Pattern;
  * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
  * the session's time zone, which the macros pin to UTC, Athena's: floci-duck's sessions default to
  * UTC only because its container does. {@code with_timezone} is DuckDB's {@code timezone} with its
- * arguments in Trino's order, the cast keeping it from reading a zoned value back into a plain one.
+ * arguments in Trino's order. A wall time a zone has twice, when its clocks go back, is the earlier
+ * instant on Trino and the later on DuckDB, so the macro first reads the wall time three hours before
+ * and adds the three hours back: that is the earlier instant when it shows the asked wall time, and
+ * otherwise DuckDB's own reading stands (a wall time the zone skips is the same instant on both).
  * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
  * a {@code Z} after them: the session is UTC and DuckDB keeps no zone on a value, so UTC is the only
- * zone it can show. DuckDB keeps
+ * zone it can show. Both refuse an argument of a type Trino has no such function for, which DuckDB
+ * would otherwise cast. DuckDB keeps
  * macros and views apart, so a Glue table named like one of them still gets its view.
  *
  * <p>{@link #translate} rewrites, outside string literals, quoted identifiers and comments:
@@ -51,6 +55,10 @@ final class TrinoSqlCompatibility {
 
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
     private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
+    private static final String PLAIN_TIMESTAMP_TYPES = "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP_NS'";
+    private static final String WALL_TIME = "CAST(t AS TIMESTAMP)";
+    private static final String EARLIER_INSTANT =
+            "timezone(z, " + WALL_TIME + " - INTERVAL 3 HOUR) + INTERVAL 3 HOUR";
 
     static final String FUNCTION_MACROS = String.join("\n",
             "SET TimeZone = 'UTC';",
@@ -68,10 +76,22 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
                     + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
                     + " AS TIMESTAMP WITH TIME ZONE));",
-            "CREATE OR REPLACE MACRO with_timezone(t, z) AS timezone(z, CAST(t AS TIMESTAMP));",
-            "CREATE OR REPLACE MACRO to_iso8601(t) AS CASE typeof(t) WHEN 'DATE' THEN strftime(t, '%Y-%m-%d')"
-                    + " WHEN 'TIMESTAMP WITH TIME ZONE' THEN strftime(t, '" + ISO_8601_MILLIS + "') || 'Z'"
-                    + " ELSE strftime(CAST(t AS TIMESTAMP), '" + ISO_8601_MILLIS + "') END;",
+            "CREATE OR REPLACE MACRO with_timezone(t, z) AS CASE"
+                    + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", 'DATE', '\"NULL\"')"
+                    + " THEN error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+                    + " || ', varchar) for function with_timezone."
+                    + " Expected: with_timezone(timestamp(p), varchar(x))')"
+                    + " WHEN timezone(z, " + EARLIER_INSTANT + ") = " + WALL_TIME + " THEN " + EARLIER_INSTANT
+                    + " ELSE timezone(z, " + WALL_TIME + ") END;",
+            "CREATE OR REPLACE MACRO to_iso8601(t) AS CASE"
+                    + " WHEN typeof(t) = 'DATE' THEN strftime(CAST(t AS DATE), '%Y-%m-%d')"
+                    + " WHEN typeof(t) = 'TIMESTAMP WITH TIME ZONE'"
+                    + " THEN strftime(CAST(t AS TIMESTAMP WITH TIME ZONE), '" + ISO_8601_MILLIS + "') || 'Z'"
+                    + " WHEN typeof(t) IN (" + PLAIN_TIMESTAMP_TYPES + ", '\"NULL\"')"
+                    + " THEN strftime(" + WALL_TIME + ", '" + ISO_8601_MILLIS + "')"
+                    + " ELSE error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+                    + " || ') for function to_iso8601. Expected: to_iso8601(date),"
+                    + " to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))') END;",
             "");
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
