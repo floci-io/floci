@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
@@ -889,6 +890,26 @@ class SesCfnProvisionerTest {
     }
 
     @Test
+    void booleanOptionsAcceptEveryFormCloudFormationAccepts() throws Exception {
+        ArgumentCaptor<ConfigurationSet> created = ArgumentCaptor.forClass(ConfigurationSet.class);
+
+        provisioner.provision(configurationSetResource(null), props("""
+                {"Name":"delivery","SendingOptions":{"SendingEnabled":"True"},
+                 "ReputationOptions":{"ReputationMetricsEnabled":"FALSE"}}
+                """), context(null));
+        provisioner.provision(configurationSetResource(null), props("""
+                {"Name":"other","SendingOptions":{"SendingEnabled":false},
+                 "ReputationOptions":{"ReputationMetricsEnabled":true}}
+                """), context(null));
+
+        verify(ses, times(2)).createConfigurationSet(created.capture(), eq("us-east-1"));
+        assertEquals(Boolean.TRUE, created.getAllValues().get(0).getSendingEnabled());
+        assertEquals(Boolean.FALSE, created.getAllValues().get(0).getReputationMetricsEnabled());
+        assertEquals(Boolean.FALSE, created.getAllValues().get(1).getSendingEnabled());
+        assertEquals(Boolean.TRUE, created.getAllValues().get(1).getReputationMetricsEnabled());
+    }
+
+    @Test
     void unknownPropertiesAndMalformedOptionsFailBeforeCreation() throws Exception {
         for (String body : List.of(
                 "{\"Name\":\"delivery\",\"Bogus\":true}",
@@ -959,6 +980,10 @@ class SesCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(call -> call.getArgument(0));
+        when(engine.resolve(any())).thenAnswer(call -> {
+            JsonNode node = call.getArgument(0);
+            return node == null ? null : JsonNodes.asText(node);
+        });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "ses-stack", priorPhysicalId);
     }
 

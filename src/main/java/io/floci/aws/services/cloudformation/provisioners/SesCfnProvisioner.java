@@ -163,7 +163,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (resolved != null && !resolved.isObject()) {
             throw invalid("Properties must be an object.");
         }
-        ConfigurationSetProperties desired = readConfigurationSetProperties(resolved);
+        ConfigurationSetProperties desired = readConfigurationSetProperties(resolved, ctx);
         String explicitName = desired.name();
         if (explicitName != null && explicitName.isBlank()) {
             throw invalid("Name must not be empty.");
@@ -416,7 +416,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
      * (enums, ranges, a verified redirect domain, an existing dedicated IP pool) are checked by
      * the SES service, as the CloudFormation handler leaves them to the API.
      */
-    private ConfigurationSetProperties readConfigurationSetProperties(JsonNode resolved) {
+    private ConfigurationSetProperties readConfigurationSetProperties(JsonNode resolved, ProvisionContext ctx) {
         if (resolved == null) {
             return new ConfigurationSetProperties(null, Set.of(), new LinkedHashMap<>(), null, null, null, null,
                     null, null, null);
@@ -457,9 +457,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
         JsonNode reputationNode = child(resolved, "ReputationOptions", Set.of("ReputationMetricsEnabled"));
         Boolean reputation = reputationNode == null
-                ? null : optionalSchemaBoolean(reputationNode, "ReputationMetricsEnabled");
+                ? null : ctx.resolveOptionalBoolean(reputationNode, "ReputationMetricsEnabled");
         JsonNode sendingNode = child(resolved, "SendingOptions", Set.of("SendingEnabled"));
-        Boolean sending = sendingNode == null ? null : optionalSchemaBoolean(sendingNode, "SendingEnabled");
+        Boolean sending = sendingNode == null ? null : ctx.resolveOptionalBoolean(sendingNode, "SendingEnabled");
 
         JsonNode suppressionNode = child(resolved, "SuppressionOptions",
                 Set.of("SuppressedReasons", "ValidationOptions"));
@@ -529,21 +529,6 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         }
         validateKeys(node, allowed, name);
         return node;
-    }
-
-    /** A schema boolean: JSON true/false, or the strings a parameter reference resolves to. */
-    private Boolean optionalSchemaBoolean(JsonNode object, String name) {
-        JsonNode node = object.get(name);
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        if (node.isBoolean()) {
-            return node.booleanValue(false);
-        }
-        if (node.isString() && ("true".equals(node.stringValue(null)) || "false".equals(node.stringValue(null)))) {
-            return Boolean.valueOf(node.stringValue(null));
-        }
-        throw invalid(name + " must be a boolean.");
     }
 
     /** A schema number SES stores as a long: a JSON number or numeric string with no fraction. */

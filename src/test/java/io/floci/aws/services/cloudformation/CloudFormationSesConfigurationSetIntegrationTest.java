@@ -354,6 +354,35 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 """.formatted(setName, tags, dependent);
     }
 
+    @Test
+    void booleanOptionsTakeTheCapitalisedStringsAParameterResolvesTo() {
+        String setName = stackName + "-params";
+        String template = """
+                {
+                  "Parameters": {
+                    "Sending": {"Type": "String", "Default": "False"},
+                    "Reputation": {"Type": "String", "Default": "True"}
+                  },
+                  "Resources": {
+                    "ConfigurationSet": {
+                      "Type": "AWS::SES::ConfigurationSet",
+                      "Properties": {
+                        "Name": "%s",
+                        "SendingOptions": {"SendingEnabled": {"Ref": "Sending"}},
+                        "ReputationOptions": {"ReputationMetricsEnabled": {"Ref": "Reputation"}}
+                      }
+                    }
+                  }
+                }
+                """.formatted(setName);
+        cfn.createStack(request -> request.stackName(stackName).templateBody(template));
+        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+
+        getConfigurationSet(setName)
+                .body("SendingOptions.SendingEnabled", equalTo(false))
+                .body("ReputationOptions.ReputationMetricsEnabled", equalTo(true));
+    }
+
     /** A CDK app tagging its stack with {@code Tags.of(...)}, plus a suppression setting Floci does not emulate. */
     @Test
     void unmodelledSuppressionValidationOptionsAreAcceptedAndNotStored() {
