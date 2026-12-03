@@ -1363,14 +1363,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             versionCounters.remove(versionCounterKey(region, fn));
             versionCounters.remove(legacyVersionCounterKey(region, functionName));
             failedReactiveSyncs.remove(arn);
-            String eventInvokePrefix = region + ":" + arn + ":";
-            List<String> eventInvokeKeys = new ArrayList<>();
-            for (Map.Entry<String, FunctionEventInvokeConfig> entry : eventInvokeConfigs.entrySet()) {
-                if (entry.getKey().startsWith(eventInvokePrefix)) {
-                    eventInvokeKeys.add(entry.getKey());
-                }
-            }
-            eventInvokeKeys.forEach(eventInvokeConfigs::remove);
+            eventInvokeEntries(region, arn).forEach(entry -> eventInvokeConfigs.remove(entry.getKey()));
             if (aliasStore != null) {
                 for (LambdaAlias alias : aliasStore.list(region, functionName)) {
                     aliasStore.delete(region, functionName, alias.getName());
@@ -4733,14 +4726,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public List<FunctionEventInvokeConfig> listEventInvokeConfigs(String region, String functionName) {
         LambdaFunction fn = getFunction(region, functionName);
-        String prefix = region + ":" + fn.getFunctionArn() + ":";
-        List<FunctionEventInvokeConfig> result = new ArrayList<>();
-        for (Map.Entry<String, FunctionEventInvokeConfig> entry : eventInvokeConfigs.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                result.add(entry.getValue());
-            }
-        }
-        return result;
+        return eventInvokeEntries(region, fn.getFunctionArn()).stream().map(Map.Entry::getValue).toList();
     }
 
     public Optional<FunctionEventInvokeConfig> findEventInvokeConfig(LambdaFunction fn) {
@@ -4778,7 +4764,23 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private String eventInvokeKey(String region, String functionArn, String qualifier) {
-        return region + ":" + functionArn + ":" + (qualifier != null ? qualifier : "$LATEST");
+        return eventInvokePrefix(region, functionArn) + (qualifier != null ? qualifier : "$LATEST");
+    }
+
+    private String eventInvokePrefix(String region, String functionArn) {
+        return region + ":" + functionArn + ":";
+    }
+
+    /** Every stored event invoke config of one function, whatever its qualifier, as a snapshot safe to remove from. */
+    private List<Map.Entry<String, FunctionEventInvokeConfig>> eventInvokeEntries(String region, String functionArn) {
+        String prefix = eventInvokePrefix(region, functionArn);
+        List<Map.Entry<String, FunctionEventInvokeConfig>> entries = new ArrayList<>();
+        for (Map.Entry<String, FunctionEventInvokeConfig> entry : eventInvokeConfigs.entrySet()) {
+            if (entry.getKey().startsWith(prefix)) {
+                entries.add(Map.entry(entry.getKey(), entry.getValue()));
+            }
+        }
+        return entries;
     }
 
     private String qualifiedArn(String functionArn, String qualifier) {
