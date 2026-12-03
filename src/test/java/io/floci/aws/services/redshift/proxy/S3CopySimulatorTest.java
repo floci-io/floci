@@ -1830,20 +1830,16 @@ class S3CopySimulatorTest {
 
         simBackend.setSoTimeout(100);
 
-        Thread backend = backendThread(() -> {
-            new PostgresWireDecoder(testBackend.getInputStream()).nextMessage();
-            try {
-                Thread.sleep(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-
+        // Keep the peer connected without sending a CopyInResponse.
         boolean handled = S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I');
-        joinBackend(backend);
         assertTrue(handled);
 
         assertTrue(simBackend.isClosed(), "simBackend must be closed upon timeout");
+
+        PostgresWireDecoder.FrontendMessage query = nextFromSimulatorToBackend();
+        assertNotNull(query, "the backend must receive the COPY query before the timeout");
+        assertEquals('Q', query.type());
+        assertTrue(query.getSql().contains("FROM STDIN"));
 
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
