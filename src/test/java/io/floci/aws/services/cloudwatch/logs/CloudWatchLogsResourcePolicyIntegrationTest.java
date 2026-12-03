@@ -258,6 +258,36 @@ class CloudWatchLogsResourcePolicyIntegrationTest {
     }
 
     @Test
+    void anAccountPolicyNamedLikeAScopedKeyNeitherOverwritesNorDeletesTheScopedPolicy() {
+        String arn = newGroupArn();
+        try (CloudWatchLogsClient logs = client()) {
+            String revision = logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT))
+                    .revisionId();
+            String lookalike = ":" + arn;
+            logs.putResourcePolicy(request -> request.policyName(lookalike).policyDocument("{\"Statement\":[]}"));
+            assertEquals(revision, resourcePolicyFor(logs, arn).revisionId());
+            logs.deleteResourcePolicy(request -> request.policyName(lookalike));
+            assertNotNull(resourcePolicyFor(logs, arn));
+        }
+    }
+
+    @Test
+    void aScopedPutRefusesAForeignAccountRegionOrBareNameForALocalGroup() {
+        String arn = newGroupArn();
+        String name = arn.substring(arn.indexOf("log-group:") + "log-group:".length());
+        try (CloudWatchLogsClient logs = client()) {
+            logs.putResourcePolicy(request -> request.resourceArn(arn).policyDocument(DOCUMENT));
+            for (String other : List.of(arn.replace(":000000000000:", ":111111111111:"),
+                    arn.replace(":us-east-1:", ":eu-west-1:"), name)) {
+                assertThrows(CloudWatchLogsException.class, () -> logs.putResourcePolicy(
+                        request -> request.resourceArn(other).policyDocument(DOCUMENT)), other);
+            }
+            assertEquals(1, logs.describeResourcePolicies(request -> request.policyScope(PolicyScope.RESOURCE)
+                    .resourceArn(arn)).resourcePolicies().size());
+        }
+    }
+
+    @Test
     void anAccountPolicyReportsAccountScope() {
         String name = "acct-" + UUID.randomUUID();
         try (CloudWatchLogsClient logs = client()) {

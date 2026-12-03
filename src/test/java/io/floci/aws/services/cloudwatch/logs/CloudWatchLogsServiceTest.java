@@ -2307,7 +2307,7 @@ class CloudWatchLogsServiceTest {
     void anAccountPolicyNamedLikeAScopedStorageKeyDoesNotCollideWithTheScopedPolicy() {
         service.createLogGroup("rp", null, null, REGION);
         ResourcePolicy scoped = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION);
-        service.putResourcePolicy("arn:" + POLICY_ARN, DOC, null, null, REGION);
+        service.putResourcePolicy(":" + POLICY_ARN, DOC, null, null, REGION);
         assertEquals(scoped.getRevisionId(), service.describeResourcePolicies(true, POLICY_ARN, REGION)
                 .get(0).getRevisionId());
         assertEquals(1, service.describeResourcePolicies(false, null, REGION).size());
@@ -2318,9 +2318,10 @@ class CloudWatchLogsServiceTest {
         service.createLogGroup("rp", null, null, REGION);
         service.createLogGroup("rp", null, null, "eu-west-1");
         String issued = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
-        service.putResourcePolicy(null, DOC, POLICY_ARN, null, "eu-west-1");
+        String euArn = POLICY_ARN.replace(REGION, "eu-west-1");
+        service.putResourcePolicy(null, DOC, euArn, null, "eu-west-1");
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
-                () -> service.putResourcePolicy(null, DOC, POLICY_ARN, issued, "eu-west-1")).getErrorCode());
+                () -> service.putResourcePolicy(null, DOC, euArn, issued, "eu-west-1")).getErrorCode());
     }
 
     @Test

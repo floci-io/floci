@@ -360,10 +360,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             // After the group is gone, so a concurrent scoped put either lands first and is removed
             // here, or sees no group and is refused.
             synchronized (resourcePolicyStore) {
-                resourcePolicyStore.scan(k -> k.startsWith(resourcePolicyKeyPrefix(region) + ":")).stream()
-                        .filter(p -> name.equals(logGroupNameOf(p.getResourceArn())))
-                        .forEach(p -> resourcePolicyStore.delete(
-                                resourcePolicyKey(region, scopedKey(p.getResourceArn()))));
+                resourcePolicyStore.delete(scopedKey(region, name));
             }
             LOG.infov("Deleted log group: {0}", name);
             if (logGroupDeleted != null) {
@@ -1407,11 +1404,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String resourceArn,
                                             String expectedRevisionId, String region) {
         boolean scoped = resourceArn != null;
-        String key = resourcePolicyKey(region, scoped ? scopedKey(resourceArn) : policyName);
+        String groupName = scoped ? scopedGroupName(resourceArn, region) : null;
+        String key = scoped ? scopedKey(region, groupName) : resourcePolicyKey(region, policyName);
         synchronized (resourcePolicyStore) {
             ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
             if (scoped) {
-                if (!logGroupExists(logGroupNameOf(resourceArn), region)) {
+                if (!logGroupExists(groupName, region)) {
                     throw new AwsException("ResourceNotFoundException", "The specified log group does not exist.", 400);
                 }
                 if (existing == null && expectedRevisionId != null) {
@@ -1444,11 +1442,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String resourceArn, String region) {
-        List<ResourcePolicy> policies = resourcePolicyStore.scan(
-                key -> key.startsWith(resourcePolicyKeyPrefix(region)));
-        policies.removeIf(p -> (p.getResourceArn() != null) != resourceScope
-                || (resourceArn != null && !scopedKey(resourceArn).equals(
-                        p.getResourceArn() == null ? null : scopedKey(p.getResourceArn()))));
+        String prefix = resourceScope ? scopedKeyPrefix(region) : resourcePolicyKeyPrefix(region);
+        List<ResourcePolicy> policies = resourcePolicyStore.scan(key -> key.startsWith(prefix));
+        if (resourceScope && resourceArn != null) {
+            String wanted = scopedGroupName(resourceArn, region);
+            policies.removeIf(p -> !wanted.equals(logGroupNameOf(p.getResourceArn())));
+        }
         policies.sort(Comparator.comparing(ResourcePolicy::getPolicyName));
         return policies;
     }
@@ -1463,7 +1462,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     public void deleteResourcePolicyByArn(String resourceArn, String expectedRevisionId, String region) {
-        String key = resourcePolicyKey(region, scopedKey(resourceArn));
+        String key = scopedKey(region, scopedGroupName(resourceArn, region));
         synchronized (resourcePolicyStore) {
             ResourcePolicy policy = resourcePolicyStore.get(key).orElseThrow(() -> new AwsException(
                     "ResourceNotFoundException", "The specified resource policy does not exist.", 400));
@@ -1476,16 +1475,24 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     private static String logGroupNameOf(String resourceArn) {
         String name = resourceArn.replaceAll(":\\*$", "");
-        if (!AwsArnUtils.isArn(name)) {
-            return name;
-        }
-        String resource = AwsArnUtils.parse(name).resource();
-        return resource.startsWith("log-group:") ? resource.substring("log-group:".length()) : name;
+        return name.substring(name.indexOf("log-group:") + "log-group:".length());
     }
 
-    private static String scopedKey(String resourceArn) {
-        // ":" cannot occur in an account policy name, so the two scopes never share a key
-        return ":" + resourceArn.replaceAll(":\\*$", "");
+    /** The group a scoped policy names: only a log-group ARN of this account and region, never a bare name. */
+    private String scopedGroupName(String resourceArn, String region) {
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            throw new AwsException("InvalidParameterException", "resourceArn must be a log group ARN", 400);
+        }
+        return resolveTagTarget(resourceArn, region).name();
+    }
+
+    // Its own prefix, so no account policy name can ever select a scoped entry
+    private static String scopedKeyPrefix(String region) {
+        return region + "::scopedpolicy::";
+    }
+
+    private static String scopedKey(String region, String groupName) {
+        return scopedKeyPrefix(region) + groupName;
     }
 
     /** A revision this store never issued is invalid; one it issued and has since superseded is a conflict. */
