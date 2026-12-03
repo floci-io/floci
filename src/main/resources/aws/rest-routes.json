@@ -1252,6 +1252,42 @@
         "UpdateLandingZone": {"method": "POST", "requestUri": "/update-landingzone"}
       }
     },
+    "detective": {
+      "credentialScope": "detective",
+      "apiVersion": "2018-10-26",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "AcceptInvitation": {"method": "PUT", "requestUri": "/invitation"},
+        "BatchGetGraphMemberDatasources": {"method": "POST", "requestUri": "/graph/datasources/get"},
+        "BatchGetMembershipDatasources": {"method": "POST", "requestUri": "/membership/datasources/get"},
+        "CreateGraph": {"method": "POST", "requestUri": "/graph"},
+        "CreateMembers": {"method": "POST", "requestUri": "/graph/members"},
+        "DeleteGraph": {"method": "POST", "requestUri": "/graph/removal"},
+        "DeleteMembers": {"method": "POST", "requestUri": "/graph/members/removal"},
+        "DescribeOrganizationConfiguration": {"method": "POST", "requestUri": "/orgs/describeOrganizationConfiguration"},
+        "DisableOrganizationAdminAccount": {"method": "POST", "requestUri": "/orgs/disableAdminAccount"},
+        "DisassociateMembership": {"method": "POST", "requestUri": "/membership/removal"},
+        "EnableOrganizationAdminAccount": {"method": "POST", "requestUri": "/orgs/enableAdminAccount"},
+        "GetInvestigation": {"method": "POST", "requestUri": "/investigations/getInvestigation"},
+        "GetMembers": {"method": "POST", "requestUri": "/graph/members/get"},
+        "ListDatasourcePackages": {"method": "POST", "requestUri": "/graph/datasources/list"},
+        "ListGraphs": {"method": "POST", "requestUri": "/graphs/list"},
+        "ListIndicators": {"method": "POST", "requestUri": "/investigations/listIndicators"},
+        "ListInvestigations": {"method": "POST", "requestUri": "/investigations/listInvestigations"},
+        "ListInvitations": {"method": "POST", "requestUri": "/invitations/list"},
+        "ListMembers": {"method": "POST", "requestUri": "/graph/members/list"},
+        "ListOrganizationAdminAccounts": {"method": "POST", "requestUri": "/orgs/adminAccountslist"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{ResourceArn}"},
+        "RejectInvitation": {"method": "POST", "requestUri": "/invitation/removal"},
+        "StartInvestigation": {"method": "POST", "requestUri": "/investigations/startInvestigation"},
+        "StartMonitoringMember": {"method": "POST", "requestUri": "/graph/member/monitoringstate"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{ResourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{ResourceArn}"},
+        "UpdateDatasourcePackages": {"method": "POST", "requestUri": "/graph/datasources/update"},
+        "UpdateInvestigationState": {"method": "POST", "requestUri": "/investigations/updateInvestigationState"},
+        "UpdateOrganizationConfiguration": {"method": "POST", "requestUri": "/orgs/updateOrganizationConfiguration"}
+      }
+    },
     "dsql": {
       "credentialScope": "dsql",
       "apiVersion": "2018-05-10",
