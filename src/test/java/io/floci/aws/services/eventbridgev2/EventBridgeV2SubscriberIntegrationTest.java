@@ -30,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -126,6 +127,78 @@ class EventBridgeV2SubscriberIntegrationTest {
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
             events.deleteEventBus(request -> request.eventBusArn(bus));
             sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void aMissingQueueIsDeadLetteredToTheOnFailureQueue() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String deadUrl = sqs.createQueue(request -> request.queueName("v2-gone-dead-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-gone-" + suffix)).eventBusArn();
+            String missing = "arn:aws:sqs:us-east-1:000000000000:v2-gone-" + suffix;
+            String subscriber = events.createSubscriber(request -> request.name("gone").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(missing).roleArn(ROLE))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn(sqs, deadUrl)))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+
+            List<Message> messages = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, deadUrl), found -> !found.isEmpty());
+            assertEquals(1, messages.size(), messages.toString());
+            JsonNode body = MAPPER.readTree(messages.getFirst().body());
+            assertEquals("RESOURCE_NOT_FOUND", body.path("errorCode").asString(), body.toString());
+            String requestId = body.at("/failedMessages/0/targetRequestId").asString();
+            assertEquals("The specified queue does not exist. (Service: Sqs, Status Code: 400, Request ID: "
+                    + requestId + ") (SDK Attempt Count: 1)", body.path("errorMessage").asString(), body.toString());
+            assertEquals(missing, body.path("targetArn").asString(), body.toString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(deadUrl));
+        }
+    }
+
+    @Test
+    void aDelayTheQueueRefusesDeliversTheOtherEventsAndDeadLettersAPartialBatchFailure() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-delay-" + suffix)).queueUrl();
+            String deadUrl = sqs.createQueue(request -> request.queueName("v2-delay-dead-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-delay-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("delay").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn(sqs, queueUrl)).roleArn(ROLE)
+                            .sqsParameters(parameters -> parameters.delaySeconds("{% $events.Data.detail.delay %}")))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn(sqs, deadUrl)))).subscriberArn();
+
+            PutEventsResponse published = events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
+                    entry -> entry.source("com.shop").detailType("Order Placed")
+                            .detail("{\"id\":\"o-2\",\"delay\":9999}"),
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
+
+            List<String> ids = new ArrayList<>();
+            for (Message message : receive(sqs, queueUrl)) {
+                ids.add(MAPPER.readTree(message.body()).path("detail").path("id").asString());
+            }
+            assertEquals(List.of("o-1", "o-3"), ids);
+            List<Message> messages = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, deadUrl), found -> !found.isEmpty());
+            assertEquals(1, messages.size(), messages.toString());
+            JsonNode body = MAPPER.readTree(messages.getFirst().body());
+            assertEquals("PARTIAL_BATCH_FAILURE", body.path("errorCode").asString(), body.toString());
+            assertEquals("The target rejected one or more batch entries. Target error codes: InvalidParameterValue.",
+                    body.path("errorMessage").asString(), body.toString());
+            assertEquals(3, body.path("failedMessages").size(), body.toString());
+            assertEquals(published.entries().get(1).eventId(), body.at("/failedMessages/1/eventId").asString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            sqs.deleteQueue(request -> request.queueUrl(deadUrl));
         }
     }
 
