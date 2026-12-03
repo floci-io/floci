@@ -112,7 +112,7 @@ NAMESPACES = (
     "bcm-data-exports", "bcm-pricing-calculator", "bedrock", "budgets", "ce", "cloudformation", "cloudhsm",
     "cloudtrail", "cloudwatch", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "controltower", "cur",
-    "datasync", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache", "elasticfilesystem",
+    "datasync", "detective", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache", "elasticfilesystem",
     "elasticloadbalancing", "elasticmapreduce", "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator",
     "glue",
     "guardduty", "iam", "inspector2", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb",
@@ -135,7 +135,7 @@ NOT_COVERED = {
     "bedrock-agentcore": _NO_ROUTES,
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
     "connect": _NO_ROUTES,
-    "detective": _NO_ROUTES, "dlm": _NO_ROUTES,
+    "dlm": _NO_ROUTES,
     "iot": _NO_ROUTES,
     "mq": _NO_ROUTES,
     "quicksight": "metadata-only REST subset; creation-tag IAM authorization is not implemented",
@@ -460,8 +460,6 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
     name = operation.split(":", 1)[1]
     if operation in NOT_READ:
         return {**head, "notRead": NOT_READ[operation]}
-    if len(upstream["tagging"]) != 1:
-        raise ValueError(f"{operation}: needs one of {upstream['tagging']}; check it by hand (BY_HAND)")
     readings = [tag_members(model, name) for model in models.values()]
     members: dict[str, dict] = {}
     for found, _reason in readings:
@@ -479,6 +477,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
                       NO_TAGS if NO_TAGS in reasons or any(found for found, _reason in readings)
                       else NOT_IN_BOTOCORE)
         return {**head, "notRead": reason}
+    # Which of several tagging actions checks the tags is a question only for tags the request carries.
+    if len(upstream["tagging"]) != 1:
+        raise ValueError(f"{operation}: needs one of {upstream['tagging']}; check it by hand (BY_HAND)")
     return {**head, "tags": [members[path] for path in sorted(members)]}
 
 
