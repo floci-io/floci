@@ -46,6 +46,14 @@ class AutoScalingDescribeAttachmentsNextTokenIntegrationTest {
                     .loadBalancers().size());
             assertEquals(0, client.describeTrafficSources(r -> r.autoScalingGroupName("nt-asg"))
                     .trafficSources().size());
+
+            // A NextToken sent with MaxRecords is accepted.
+            assertEquals(0, client.describeLoadBalancers(
+                    r -> r.autoScalingGroupName("nt-asg").nextToken("bogus").maxRecords(1))
+                    .loadBalancers().size());
+            assertEquals(0, client.describeTrafficSources(
+                    r -> r.autoScalingGroupName("nt-asg").nextToken("bogus").maxRecords(1))
+                    .trafficSources().size());
         }
     }
 }
