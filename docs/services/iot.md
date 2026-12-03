@@ -158,7 +158,7 @@ A search of `AWS_ThingGroups` reports the caller's thing groups in the `thingGro
 Results:
 
 - A thing has `thingName` and `thingId`, and `thingTypeName`, `thingGroupNames` and `attributes` only when it has them. `shadow` and `deviceDefender` are never returned: Floci keeps no indexed shadow document.
-- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models static groups, so no group has a parent.
+- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models no group hierarchy, so no group has a parent. Dynamic thing groups are listed in this index too.
 - Things and thing groups come in their own name order. AWS does not specify an order.
 - `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last document returned, so the next page continues after it even when documents before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
 - An index answers at once: a thing or a thing group is searchable as soon as it is created, where AWS takes a few seconds.
