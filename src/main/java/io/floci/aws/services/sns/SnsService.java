@@ -1102,14 +1102,30 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn) {
-        if (protocol == null || !ARN_ENDPOINT_PROTOCOLS.contains(protocol) || !AwsArnUtils.isArn(endpoint)) {
+        if (protocol == null || endpoint == null || !ARN_ENDPOINT_PROTOCOLS.contains(protocol)) {
             return;
         }
         String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
-        String endpointOwner = AwsArnUtils.parse(endpoint).accountId();
-        if (!subscriber.equals(topicOwner) && endpointOwner != null && !endpointOwner.equals(subscriber)) {
+        if (subscriber.equals(topicOwner)) {
+            return;
+        }
+        String endpointOwner = endpointAccount(endpoint);
+        if (!subscriber.equals(endpointOwner)) {
             throw new AwsException("AuthorizationError",
                     "Not authorized to subscribe an endpoint of another account to this topic.", 403);
+        }
+    }
+
+    private static String endpointAccount(String endpoint) {
+        if (AwsArnUtils.isArn(endpoint)) {
+            return AwsArnUtils.parse(endpoint).accountId();
+        }
+        try {
+            String[] segments = URI.create(endpoint).getPath().split("/");
+            return segments.length >= 2 ? segments[segments.length - 2] : null;
+        } catch (IllegalArgumentException ignored) {
+            // an endpoint that is neither an ARN nor a URI names no account, so it is refused
+            return null;
         }
     }
 
