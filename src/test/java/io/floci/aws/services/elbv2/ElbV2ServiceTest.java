@@ -1920,6 +1920,23 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void restorePreservesGrpcCodesFromOlderCloudFormationSnapshots() {
+        TargetGroup group = service.createTargetGroup(REGION, "grpc-rollback", "HTTP", "GRPC", 50051,
+                "vpc-local", "ip", null, null, null, "/grpc.health.v1.Health/Check",
+                null, null, null, null, null, null, Map.of());
+        String arn = group.getTargetGroupArn();
+        service.modifyTargetGroup(REGION, arn, null, null, null, null, null, null, null, null, null, "5,7");
+        assertEquals("5,7", ElbV2Service.effectiveGrpcMatcher(storedGroup(arn)));
+
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("HTTP");
+        saved.setHealthCheckPath("/grpc.health.v1.Health/Check");
+        saved.setMatcher("0-2");
+        service.restoreHealthCheck(REGION, arn, saved);
+        assertEquals("0-2", ElbV2Service.effectiveGrpcMatcher(storedGroup(arn)));
+    }
+
+    @Test
     void modifyStillRejectsIntervalBelowRangeWhenRestoreWouldAccept() {
         String arn = healthCheckedGroup("strict-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
         Integer before = storedGroup(arn).getHealthCheckIntervalSeconds();

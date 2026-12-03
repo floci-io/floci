@@ -24,6 +24,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -255,7 +256,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         ObjectNode saved = MAPPER.valueToTree(group);
         saved.retain("healthCheckProtocol", "healthCheckPort", "healthCheckEnabled", "healthCheckPath",
                 "healthCheckIntervalSeconds", "healthCheckTimeoutSeconds", "healthyThresholdCount",
-                "unhealthyThresholdCount", "matcher");
+                "unhealthyThresholdCount", "matcher", "grpcMatcher");
         resource.getAttributes().put(HEALTH_UPDATE_SNAPSHOT_ATTR, saved.toString());
     }
 
@@ -444,7 +445,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Integer hcTimeout = ctx.resolveOptionalInt(props, "HealthCheckTimeoutSeconds");
         Integer healthyThreshold = ctx.resolveOptionalInt(props, "HealthyThresholdCount");
         Integer unhealthyThreshold = ctx.resolveOptionalInt(props, "UnhealthyThresholdCount");
-        String matcher = parseMatcher(props, ctx);
+        JsonNode matcher = props != null && props.hasNonNull("Matcher")
+                ? ctx.engine().resolveNode(props.path("Matcher")) : MissingNode.getInstance();
+        String httpCode = JsonNodes.asText(matcher.path("HttpCode"), null);
+        String grpcCode = JsonNodes.asText(matcher.path("GrpcCode"), null);
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         List<TargetDescription> targets = declaredTargets(props, ctx);
@@ -457,7 +461,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         try {
             tg = elbV2Service.createTargetGroup(ctx.region(), name, protocol, protocolVersion, port, vpcId, targetType,
                     hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                    healthyThreshold, unhealthyThreshold, matcher, ipAddressType, tags);
+                    healthyThreshold, unhealthyThreshold, httpCode, grpcCode, ipAddressType, tags);
         } catch (AwsException e) {
             if (!"DuplicateTargetGroupName".equals(e.getErrorCode())) {
                 throw e;
@@ -481,11 +485,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     if (ctx.reusesPriorEntity(group.getTargetGroupArn())
                             && (hcProtocol != null || hcPort != null || hcEnabled != null || hcPath != null
                             || hcInterval != null || hcTimeout != null || healthyThreshold != null
-                            || unhealthyThreshold != null || matcher != null)) {
+                            || unhealthyThreshold != null || httpCode != null || grpcCode != null)) {
                         recordPriorHealth(r, group);
                         elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(),
                                 hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                                healthyThreshold, unhealthyThreshold, matcher);
+                                healthyThreshold, unhealthyThreshold, httpCode, grpcCode);
                     }
                     reconcileTargets(r, group, targets, ctx);
                 });
@@ -901,20 +905,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /** The target group full name keeps its prefix: {@code targetgroup/<name>/<id>}. */
     private static String targetGroupFullName(String tgArn) {
         return AwsArnUtils.parse(tgArn).resource();
-    }
-
-    private static String parseMatcher(JsonNode props, ProvisionContext ctx) {
-        if (props == null || !props.has("Matcher") || props.get("Matcher").isNull()) {
-            return null;
-        }
-        JsonNode m = ctx.engine().resolveNode(props.get("Matcher"));
-        if (m.hasNonNull("HttpCode")) {
-            return JsonNodes.asText(m.path("HttpCode"));
-        }
-        if (m.hasNonNull("GrpcCode")) {
-            return JsonNodes.asText(m.path("GrpcCode"));
-        }
-        return null;
     }
 
     private static List<String> parseCertificates(JsonNode props, ProvisionContext ctx) {
