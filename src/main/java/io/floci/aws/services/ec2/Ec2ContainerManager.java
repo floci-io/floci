@@ -48,8 +48,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.Inet4Address;
-import java.net.InetAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -1060,37 +1058,23 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * The IPv4 addresses at which {@code instance} reaches Floci: its metadata endpoint's host, Floci's address on
-     * the Docker host, and the service endpoint's host. A route to one of them would send the instance's metadata
-     * and AWS requests, role credentials among them, somewhere else.
+     * The host names (or addresses) at which {@code instance} reaches Floci: its metadata endpoint's host, Floci's
+     * address on the Docker host, and its AWS service endpoint's host, as the instance's own environment names them.
+     * They are resolved in the instance's namespace, where they may mean something else than in Floci's.
      */
-    Set<String> flociAddresses(Instance instance) {
+    List<String> flociHosts(Instance instance) {
         Set<String> hosts = new LinkedHashSet<>();
         hosts.add(dockerHostResolver.resolve());
         try {
             hosts.add(URI.create(reachableEndpoint.baseUrl()).getHost());
         } catch (RuntimeException e) {
-            LOG.debugv("Could not read the service endpoint''s host: {0}", e.getMessage());
+            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
+            hosts.add("");
         }
         if (instance.getDockerContainerId() != null) {
             hosts.add(metadataHost(instance, instance.getDockerContainerId()));
         }
-        Set<String> addresses = new LinkedHashSet<>();
-        for (String host : hosts) {
-            if (host == null || host.isBlank()) {
-                continue;
-            }
-            try {
-                for (InetAddress address : InetAddress.getAllByName(host)) {
-                    if (address instanceof Inet4Address) {
-                        addresses.add(address.getHostAddress());
-                    }
-                }
-            } catch (Exception e) {
-                LOG.debugv("Could not resolve Floci''s address {0}: {1}", host, e.getMessage());
-            }
-        }
-        return addresses;
+        return hosts.stream().map(host -> host == null ? "" : host).toList();
     }
 
     /**

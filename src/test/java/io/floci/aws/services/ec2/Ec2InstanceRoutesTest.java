@@ -48,6 +48,7 @@ class Ec2InstanceRoutesTest {
     /** The subnet's own table; a subnet without one would take {@link #main}. */
     private final RouteTable subnetTable = table("rtb-a", false, "subnet-a");
     private final RouteTable main = table("rtb-main", true, null);
+    private static final List<String> FLOCI_HOSTS = List.of("floci.test", "10.0.9.9");
     private final List<VpcRoutes.Entry> throughRouter = List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5",
             "i-router"));
 
@@ -63,6 +64,7 @@ class Ec2InstanceRoutesTest {
         when(ec2.runningInstancesInVpc(ACCOUNT, REGION, VPC)).thenReturn(List.of(app));
         when(containers.runInNetworkNamespace(any(), anyString(), anyInt()))
                 .thenReturn(Optional.of(new ContainerExec.Result(0, "", "", false)));
+        when(containers.flociHosts(any())).thenReturn(FLOCI_HOSTS);
     }
 
     @Test
@@ -119,7 +121,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceReady(app, false);
         routes.namespaceReady(app, false);
 
-        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter)),
+        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter, FLOCI_HOSTS)),
                 anyInt());
     }
 
@@ -142,7 +144,7 @@ class Ec2InstanceRoutesTest {
         routes.onRouteTableUpdated(REGION, subnetTable);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of())), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     /** Stored stopped or terminated before the instances of its VPC hear of it. */
@@ -155,7 +157,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceGone(router);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of())), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     @Test
@@ -168,7 +170,7 @@ class Ec2InstanceRoutesTest {
         routes.awaitUpdates();
 
         verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(
-                List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")))), anyInt());
+                List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")), FLOCI_HOSTS)), anyInt());
     }
 
     @Test
@@ -190,7 +192,7 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
     }
 
     /** Its namespace may hold Floci's routes from before Floci restarted, even with none due now. */
@@ -199,7 +201,7 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of())), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     /** A restore reconciles the instance once; its VPC, without routes, still runs nothing for later events. */
@@ -222,19 +224,30 @@ class Ec2InstanceRoutesTest {
         routes.vpcChanged(ACCOUNT, REGION, VPC);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
     }
 
-    /** On AWS a route table never sees an instance's metadata or AWS requests; here they go to Floci's addresses. */
+    /** Where the instance reaches its metadata; routes covering Floci's own addresses are left out by the script. */
     @Test
-    void aRouteCoveringAnAddressTheInstanceReachesFlociAtIsLeftOut() {
-        when(containers.flociAddresses(app)).thenReturn(Set.of("10.0.1.200"));
-        subnetTable.getRoutes().add(route("10.0.1.200/32", "i-router"));
-        subnetTable.getRoutes().add(route("10.0.0.0/8", "i-router"));
+    void aLinkLocalRouteIsLeftOut() {
         subnetTable.getRoutes().add(route("169.254.169.254/32", "i-router"));
+        subnetTable.getRoutes().add(route("169.254.0.0/16", "i-router"));
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
 
         assertEquals(throughRouter, routes.routesOf(app));
+    }
+
+    /** A host name the script can't quote is as unresolvable: the script fails closed. */
+    @Test
+    void aFlociHostThatIsNotAHostNameFailsTheScriptClosed() {
+        assertEquals("""
+                status=0
+                floci=''
+                echo 'Floci''s address is not a host name: no route programmed' >&2
+                ip -4 route show proto 252 | while read -r destination rest; do \
+                ip route del "$destination" proto 252; done
+                exit 3
+                """, Ec2InstanceRoutes.script(throughRouter, List.of("floci.test; reboot")));
     }
 
     /** A firewall helper's namespace outlives the workload: a route deleted meanwhile must still go. */
@@ -242,7 +255,7 @@ class Ec2InstanceRoutesTest {
     void aNamespaceThatMayHoldRoutesIsReconciledEvenWithNoneDue() {
         routes.namespaceReady(app, true);
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of())), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     /** Only the primary interface's address is assigned in Docker. */
@@ -283,24 +296,63 @@ class Ec2InstanceRoutesTest {
     @Test
     void theScriptDeletesFlocisOtherRoutesAndSetsEachOfItsOwn() {
         String script = Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
-                new VpcRoutes.Entry("192.0.2.7/32", "10.0.1.6", "i-other")));
+                new VpcRoutes.Entry("192.0.2.7/32", "10.0.1.6", "i-other")), FLOCI_HOSTS);
 
         assertEquals("""
                 status=0
-                keep=' 10.99.0.0/16 192.0.2.7/32 192.0.2.7 '
+                floci=''
+                addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
+                if [ -z "$addresses" ]; then
+                  echo 'could not resolve floci.test, where the instance reaches Floci: no route programmed' >&2
+                  ip -4 route show proto 252 | while read -r destination rest; do ip route del "$destination" proto \
+                252; done
+                  exit 3
+                fi
+                floci="$floci $addresses"
+                addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
+                if [ -z "$addresses" ]; then
+                  echo 'could not resolve 10.0.9.9, where the instance reaches Floci: no route programmed' >&2
+                  ip -4 route show proto 252 | while read -r destination rest; do ip route del "$destination" proto \
+                252; done
+                  exit 3
+                fi
+                floci="$floci $addresses"
+                floci="$floci $(ip -4 route show default | awk '{print $3}')"
+                covers() {
+                  echo $floci | awk -v cidr="$1" 'function n(a, p) { split(a, p, "."); return ((p[1] * 256 + p[2]) \
+                * 256 + p[3]) * 256 + p[4] }
+                    { split(cidr, c, "/"); base = n(c[1]); size = 2 ^ (32 - c[2]); for (i = 1; i <= NF; i++) { x = \
+                n($i); if (x >= base && x < base + size) found = 1 } }
+                    END { exit !found }'
+                }
+                keep=' '
+                if covers 10.99.0.0/16; then
+                  echo 'left out the route to 10.99.0.0/16: it covers an address the instance reaches Floci at' >&2
+                else
+                  keep="${keep}10.99.0.0/16 "
+                fi
+                if covers 192.0.2.7/32; then
+                  echo 'left out the route to 192.0.2.7/32: it covers an address the instance reaches Floci at' >&2
+                else
+                  keep="${keep}192.0.2.7/32 192.0.2.7 "
+                fi
                 ip -4 route show proto 252 | while read -r destination rest; do
-                  case "$keep" in *" $destination "*) ;; *) ip route del "$destination" proto 252 \
-                || echo "could not delete $destination" >&2 ;; esac
+                  case "$keep" in *" $destination "*) ;; *) ip route del "$destination" proto 252 || echo "could \
+                not delete $destination" >&2 ;; esac
                 done
-                case "$(ip -4 route show exact 10.99.0.0/16)" in
-                  ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 \
-                || { echo 'could not route 10.99.0.0/16 via 10.0.1.5' >&2; status=1; } ;;
-                  *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                case "$keep" in *" 10.99.0.0/16 "*)
+                  case "$(ip -4 route show exact 10.99.0.0/16)" in
+                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 || { echo 'could not \
+                route 10.99.0.0/16 via 10.0.1.5' >&2; status=1; } ;;
+                    *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                  esac ;;
                 esac
-                case "$(ip -4 route show exact 192.0.2.7/32)" in
-                  ''|*'proto 252'*) ip route replace 192.0.2.7/32 via 10.0.1.6 proto 252 \
-                || { echo 'could not route 192.0.2.7/32 via 10.0.1.6' >&2; status=1; } ;;
-                  *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
+                case "$keep" in *" 192.0.2.7/32 "*)
+                  case "$(ip -4 route show exact 192.0.2.7/32)" in
+                    ''|*'proto 252'*) ip route replace 192.0.2.7/32 via 10.0.1.6 proto 252 || { echo 'could not \
+                route 192.0.2.7/32 via 10.0.1.6' >&2; status=1; } ;;
+                    *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
+                  esac ;;
                 esac
                 exit $status
                 """, script);

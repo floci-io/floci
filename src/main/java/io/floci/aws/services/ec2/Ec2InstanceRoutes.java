@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import org.jboss.logging.Logger;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -18,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 /**
  * Gives each running EC2 instance the routes of its subnet's route table whose target is a running instance or a
@@ -43,6 +45,8 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     static final int ROUTE_PROTOCOL = 252;
     private static final int TIMEOUT_SECONDS = 30;
     private static final Cidr4 LINK_LOCAL = Cidr4.parse("169.254.0.0/16").orElseThrow();
+    /** A host name or IPv4 address, nothing a shell would read otherwise. */
+    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9.-]+");
 
     private final Ec2Service ec2;
     private final Ec2ContainerManager containers;
@@ -222,7 +226,8 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
             }
             Optional<ContainerExec.Result> result;
             try {
-                result = containers.runInNetworkNamespace(instance, script(routes), TIMEOUT_SECONDS);
+                result = containers.runInNetworkNamespace(instance, script(routes, containers.flociHosts(instance)),
+                        TIMEOUT_SECONDS);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not program the routes of EC2 instance {0}: {1}", instanceId, e.getMessage());
                 return;
@@ -247,9 +252,8 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /**
      * The routes of {@code instance}'s subnet's table that it can be given: none through itself, nor through an
      * instance that isn't running, to which AWS blackholes the route, and whose Docker address may by then be another
-     * container's. Nor one whose destination covers an address the instance reaches Floci at, or is link-local:
-     * it would send the instance's metadata and AWS requests, role credentials among them, through another instance,
-     * where on AWS they never cross a route table.
+     * container's. Nor a link-local one; one covering an address the instance reaches Floci at is left out by
+     * {@link #script}, which resolves those addresses as the instance does.
      */
     List<VpcRoutes.Entry> routesOf(Instance instance) {
         if (instance.getVpcId() == null || instance.getSubnetId() == null) {
@@ -259,25 +263,23 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                 Map.of("vpc-id", List.of(instance.getVpcId())));
         List<RouteTable> applicable = VpcRoutes.applicableTables(instance.getVpcId(),
                 List.of(instance.getSubnetId()), tables);
-        List<Cidr4> floci = containers.flociAddresses(instance).stream()
-                .flatMap(address -> Cidr4.parse(address + "/32").stream()).toList();
         return VpcRoutes.resolve("EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
                         instance.getRegion(), applicable, ec2).stream()
-                .filter(entry -> reachesFlociUnchanged(instance, entry, floci))
+                .filter(entry -> notLinkLocal(instance, entry))
                 .filter(entry -> !instance.getInstanceId().equals(entry.targetInstanceId()))
                 .filter(entry -> entry.targetInstanceId() == null || isRunning(instance.getOwnerId(),
                         entry.targetInstanceId()))
                 .toList();
     }
 
-    private static boolean reachesFlociUnchanged(Instance instance, VpcRoutes.Entry entry, List<Cidr4> floci) {
+    private static boolean notLinkLocal(Instance instance, VpcRoutes.Entry entry) {
         Optional<Cidr4> destination = Cidr4.parse(entry.destinationCidrBlock());
         if (destination.isEmpty()) {
             return false;
         }
-        if (destination.get().overlaps(LINK_LOCAL) || floci.stream().anyMatch(destination.get()::contains)) {
-            LOG.warnv("Left out the route {0} of EC2 instance {1}: it covers an address the instance reaches Floci at",
-                    entry.destinationCidrBlock(), instance.getInstanceId());
+        if (destination.get().overlaps(LINK_LOCAL)) {
+            LOG.warnv("Left out the route {0} of EC2 instance {1}: it is link-local, where the instance reaches its "
+                    + "metadata", entry.destinationCidrBlock(), instance.getInstanceId());
             return false;
         }
         return true;
@@ -289,13 +291,48 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     }
 
     /**
-     * The {@code sh} script that brings a namespace to {@code routes}: Floci's routes that aren't among them are
-     * deleted, and each of them is added or replaced, unless the namespace has a route to that destination that
-     * isn't Floci's (the guest's own, or the connected route of a subnet it is on), which is kept and reported. A
-     * route that can't be set is reported and the others still are; the script then exits non-zero.
+     * The {@code sh} script that brings a namespace to {@code routes}, run in that namespace.
+     *
+     * <p>First it resolves {@code flociHosts}, the names the instance reaches Floci at (its metadata endpoint, its AWS
+     * endpoint), as the instance does: the runner shares its namespace, hosts file and resolver. Those addresses and
+     * the namespace's default gateway are where the instance's metadata and AWS requests, role credentials among
+     * them, go, which on AWS no route table can redirect: a route covering one of them is left out and reported. A
+     * name that doesn't resolve fails the script closed: Floci's routes are deleted and none is set.
+     *
+     * <p>Then Floci's routes that aren't among the ones left are deleted, and each of those is added or replaced,
+     * unless the namespace has a route to that destination that isn't Floci's (the guest's own, or the connected
+     * route of a subnet it is on), which is kept and reported. A route that can't be set is reported and the others
+     * still are; the script then exits non-zero.
      */
-    static String script(List<VpcRoutes.Entry> routes) {
-        StringBuilder keep = new StringBuilder(" ");
+    static String script(List<VpcRoutes.Entry> routes, Collection<String> flociHosts) {
+        StringBuilder script = new StringBuilder();
+        String deleteAll = "ip -4 route show proto " + ROUTE_PROTOCOL + " | while read -r destination rest; do"
+                + " ip route del \"$destination\" proto " + ROUTE_PROTOCOL + "; done\n";
+        script.append("status=0\nfloci=''\n");
+        for (String host : flociHosts) {
+            if (!HOST.matcher(host).matches()) {
+                // Not a name this script can quote: as unresolvable.
+                return script.append("echo 'Floci''s address is not a host name: no route programmed' >&2\n")
+                        .append(deleteAll).append("exit 3\n").toString();
+            }
+            script.append("addresses=$(getent ahostsv4 '").append(host).append("' | awk '{print $1}' | sort -u)\n")
+                    .append("if [ -z \"$addresses\" ]; then\n")
+                    .append("  echo 'could not resolve ").append(host)
+                    .append(", where the instance reaches Floci: no route programmed' >&2\n")
+                    .append("  ").append(deleteAll)
+                    .append("  exit 3\n")
+                    .append("fi\n")
+                    .append("floci=\"$floci $addresses\"\n");
+        }
+        script.append("floci=\"$floci $(ip -4 route show default | awk '{print $3}')\"\n")
+                .append("covers() {\n")
+                .append("  echo $floci | awk -v cidr=\"$1\" 'function n(a, p) { split(a, p, \".\");")
+                .append(" return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }\n")
+                .append("    { split(cidr, c, \"/\"); base = n(c[1]); size = 2 ^ (32 - c[2]);")
+                .append(" for (i = 1; i <= NF; i++) { x = n($i); if (x >= base && x < base + size) found = 1 } }\n")
+                .append("    END { exit !found }'\n")
+                .append("}\n")
+                .append("keep=' '\n");
         StringBuilder replace = new StringBuilder();
         for (VpcRoutes.Entry route : routes) {
             Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
@@ -304,25 +341,32 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
             }
             String cidr = destination.get().toString();
             // iproute2 lists a host route without its /32.
-            keep.append(cidr).append(' ');
-            if (cidr.endsWith("/32")) {
-                keep.append(cidr, 0, cidr.length() - 3).append(' ');
-            }
-            replace.append("case \"$(ip -4 route show exact ").append(cidr).append(")\" in\n")
-                    .append("  ''|*'proto ").append(ROUTE_PROTOCOL).append("'*) ip route replace ").append(cidr)
+            String listed = cidr.endsWith("/32") ? cidr + " " + cidr.substring(0, cidr.length() - 3) : cidr;
+            script.append("if covers ").append(cidr).append("; then\n")
+                    .append("  echo 'left out the route to ").append(cidr)
+                    .append(": it covers an address the instance reaches Floci at' >&2\n")
+                    .append("else\n")
+                    .append("  keep=\"${keep}").append(listed).append(" \"\n")
+                    .append("fi\n");
+            replace.append("case \"$keep\" in *\" ").append(cidr).append(" \"*)\n")
+                    .append("  case \"$(ip -4 route show exact ").append(cidr).append(")\" in\n")
+                    .append("    ''|*'proto ").append(ROUTE_PROTOCOL).append("'*) ip route replace ").append(cidr)
                     .append(" via ").append(route.gatewayIp()).append(" proto ").append(ROUTE_PROTOCOL)
                     .append(" || { echo 'could not route ").append(cidr).append(" via ").append(route.gatewayIp())
                     .append("' >&2; status=1; } ;;\n")
-                    .append("  *) echo 'kept the route to ").append(cidr).append(" that is not Floci'\"'\"'s' >&2 ;;\n")
+                    .append("    *) echo 'kept the route to ").append(cidr)
+                    .append(" that is not Floci'\"'\"'s' >&2 ;;\n")
+                    .append("  esac ;;\n")
                     .append("esac\n");
         }
-        return "status=0\n"
-                + "keep='" + keep + "'\n"
-                + "ip -4 route show proto " + ROUTE_PROTOCOL + " | while read -r destination rest; do\n"
-                + "  case \"$keep\" in *\" $destination \"*) ;; *) ip route del \"$destination\" proto "
-                + ROUTE_PROTOCOL + " || echo \"could not delete $destination\" >&2 ;; esac\n"
-                + "done\n"
-                + replace
-                + "exit $status\n";
+        return script
+                .append("ip -4 route show proto ").append(ROUTE_PROTOCOL)
+                .append(" | while read -r destination rest; do\n")
+                .append("  case \"$keep\" in *\" $destination \"*) ;; *) ip route del \"$destination\" proto ")
+                .append(ROUTE_PROTOCOL).append(" || echo \"could not delete $destination\" >&2 ;; esac\n")
+                .append("done\n")
+                .append(replace)
+                .append("exit $status\n")
+                .toString();
     }
 }

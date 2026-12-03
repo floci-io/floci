@@ -28,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class Ec2InstanceRoutesDockerNightlyIntegrationTest {
 
+    /** Where the namespace reaches "Floci" in these tests: an address none of the first routes covers. */
+    private static final List<String> FLOCI = List.of("192.0.2.200");
+
     @Inject SecurityGroupFirewallManager firewall;
     @Inject ContainerLifecycleManager lifecycle;
     @Inject ContainerBuilder builder;
@@ -92,12 +95,14 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
 
     /**
      * A route through {@code gateway} is programmed with Floci's protocol; a later run without it deletes it, and
-     * leaves a route the guest added itself, even to a destination Floci is then asked to route.
+     * leaves a route the guest added itself, even to a destination Floci is then asked to route. A route covering
+     * where the namespace reaches Floci, or its default gateway, is left out, and a Floci name that doesn't resolve
+     * there fails the run closed.
      */
     private void assertRoutesProgrammedAndReconciled(String namespaceOwner, String gateway) {
         ContainerExec.Result programmed = firewall.runInNamespace(namespaceOwner,
                 Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
-                        new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"))), 60);
+                        new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, programmed.exitCode(), programmed.summary());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0\n192.0.2.7 via " + gateway + " dev eth0",
                 flociRoutes(namespaceOwner));
@@ -107,7 +112,7 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         assertEquals(0, guestsOwn.exitCode(), guestsOwn.summary());
 
         ContainerExec.Result reconciled = firewall.runInNamespace(namespaceOwner,
-                Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"))), 60);
+                Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, reconciled.exitCode(), reconciled.summary());
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
         assertEquals("10.98.0.0/16 via " + gateway + " dev eth0",
@@ -116,10 +121,29 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         // A destination the guest routes itself is kept as the guest set it, and reported.
         ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner,
                 Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
-                        new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"))), 60);
+                        new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
         assertEquals("kept the route to 10.98.0.0/16 that is not Floci's", kept.stdout().trim());
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
+
+        // Routes covering where the namespace reaches Floci, or its default gateway, are left out; a name that doesn't
+        // resolve fails closed, and Floci's routes go.
+        String defaultGateway = firewall.runInNamespace(namespaceOwner,
+                "ip -4 route show default | awk '{print $3}'", 30).stdout().trim();
+        ContainerExec.Result guarded = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+                new VpcRoutes.Entry("192.0.2.0/24", gateway, "i-target"),
+                new VpcRoutes.Entry(defaultGateway + "/32", gateway, "i-target"),
+                new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target")), FLOCI), 60);
+        assertEquals(0, guarded.exitCode(), guarded.summary());
+        assertEquals("left out the route to 192.0.2.0/24: it covers an address the instance reaches Floci at\n"
+                + "left out the route to " + defaultGateway + "/32: it covers an address the instance reaches Floci at",
+                guarded.stdout().trim());
+        assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
+
+        ContainerExec.Result unresolved = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+                new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target")), List.of("nothing.invalid")), 60);
+        assertEquals(3, unresolved.exitCode(), unresolved.summary());
+        assertEquals("", flociRoutes(namespaceOwner));
     }
 
     private String flociRoutes(String namespaceOwner) {
