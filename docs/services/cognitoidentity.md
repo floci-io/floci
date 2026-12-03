@@ -5,7 +5,8 @@
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
 API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool
-management plane; the identity and credential-vending data plane is not emulated.
+management plane and developer-authenticated OpenID token issuance
+(`GetOpenIdTokenForDeveloperIdentity`).
 
 ## Supported Actions
 
@@ -24,6 +25,7 @@ management plane; the identity and credential-vending data plane is not emulated
 | `ListTagsForResource` | List a pool's tags |
 | `SetPrincipalTagAttributeMap` | Map principal tags to user attributes for one provider |
 | `GetPrincipalTagAttributeMap` | Read a provider's principal tag attribute map |
+| `GetOpenIdTokenForDeveloperIdentity` | Mint or reuse an identity id and return an RS512-signed OIDC JWT for a developer identity |
 <!-- floci:actions:end -->
 
 Pool ids use the AWS `<region>:<uuid>` format (`us-east-1:0f4a...`), and pool ARNs the
@@ -43,12 +45,19 @@ visible on the next `DescribeIdentityPool` and vice versa.
 `SetIdentityPoolRoles` has run, never as null, so a provider read that dereferences them
 does not crash.
 
+`GetOpenIdTokenForDeveloperIdentity` looks up or mints a `{region}:{uuid}` identity id for
+the `(DeveloperProviderName, developerUserIdentifier)` pair (or reuses an explicit
+`IdentityId`) and returns an RS512-signed OIDC JWT with `iss`, `aud`, `sub`, `amr`, `iat`,
+`exp`, and (when `PrincipalTags` are supplied) `https://aws.amazon.com/tags` claims. Relying
+parties can fetch the AWS-shaped OIDC discovery document and public signing keys from
+`/.well-known/openid-configuration` and `/.well-known/jwks_uri`.
+
 ## Not implemented
 
-The identity and credential-vending operations are absent and return
+The remaining identity and credential-vending operations are absent and return
 `UnknownOperationException`:
 
-`GetId`, `GetCredentialsForIdentity`, `GetOpenIdToken`, `GetOpenIdTokenForDeveloperIdentity`,
+`GetId`, `GetCredentialsForIdentity`, `GetOpenIdToken`,
 `DescribeIdentity`, `ListIdentities`, `DeleteIdentities`, `UnlinkIdentity`,
 `UnlinkDeveloperIdentity`, `LookupDeveloperIdentity`, `MergeDeveloperIdentities`.
 

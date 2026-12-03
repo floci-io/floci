@@ -48,7 +48,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     static final Set<String> COVERED_PACKAGES = Set.of(
             "accessanalyzer", "acm", "amazonmq", "apigateway", "apigatewayv2", "applicationautoscaling", "appsync",
             "aps", "autoscaling", "backup", "batch", "bcmdataexports", "bedrock", "bedrockagentcorecontrol", "ce",
-            "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito",
+            "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito", "cognitoidentity",
             "configservice", "connect", "controlcatalog", "controltower", "datasync", "dlm", "dms", "dsql", "dynamodb", "ec2",
             "ec2instanceconnect", "ecr", "ecs", "efs", "eks", "elasticache", "elasticbeanstalk", "elb", "elbv2", "emr", "emrcontainers", "emrserverless",
             "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
@@ -713,6 +713,26 @@ class PartitionCrossServiceSmokeIntegrationTest {
         cleanup.register(() -> json11(region, "cognito-idp", "AWSCognitoIdentityProviderService.DeleteUserPool",
                 "{\"UserPoolId\":\"" + poolId + "\"}").when().post("/"));
         PartitionMatrix.assertArnIn(partitionCase, created.jsonPath().getString("UserPool.Arn"));
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void cognitoIdentityDeveloperOpenIdIssuer(PartitionCase partitionCase) throws Exception {
+        String region = offered(partitionCase, "cognito-identity");
+        String name = unique("smoke-id-pool", partitionCase);
+        String poolId = json11(region, "cognito-identity", "AWSCognitoIdentityService.CreateIdentityPool",
+                "{\"IdentityPoolName\":\"" + name + "\",\"AllowUnauthenticatedIdentities\":false,"
+                        + "\"DeveloperProviderName\":\"login.example.com\"}")
+        .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+        cleanup.register(() -> json11(region, "cognito-identity", "AWSCognitoIdentityService.DeleteIdentityPool",
+                "{\"IdentityPoolId\":\"" + poolId + "\"}").when().post("/"));
+        String token = json11(region, "cognito-identity",
+                "AWSCognitoIdentityService.GetOpenIdTokenForDeveloperIdentity",
+                "{\"IdentityPoolId\":\"" + poolId + "\",\"Logins\":{\"login.example.com\":\"workload-1\"}}")
+        .when().post("/").then().statusCode(200).extract().path("Token");
+        String payloadJson = Base64Url.decode(token.split("\\.")[1]);
+        String issuer = new ObjectMapper().readTree(payloadJson).get("iss").asString();
+        assertEquals("https://cognito-identity." + region + "." + partitionCase.dnsSuffix(), issuer);
     }
 
     @ParameterizedTest
