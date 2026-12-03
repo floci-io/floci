@@ -3133,12 +3133,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public CognitoUser provisionFederatedUser(String userPoolId, IdentityProvider provider, String subject,
                                                String issuer, Map<String, String> mappedAttributes) {
-        describeUserPool(userPoolId);
+        UserPool pool = describeUserPool(userPoolId);
         while (true) {
             String targetUsername = findFederatedUser(userPoolId, provider.getProviderName(), subject)
                     .map(CognitoUser::getUsername)
-                    .orElseGet(() -> provider.getProviderName() + "_"
-                            + ("Google".equals(provider.getProviderType()) ? subject : UUID.randomUUID().toString()));
+                    .orElseGet(() -> generatedFederatedUsername(pool, provider, subject));
             Object lock = userLock(userPoolId, targetUsername);
             synchronized (lock) {
                 synchronized (identityLinkLock) {
@@ -3189,6 +3188,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 }
             }
         }
+    }
+
+    /**
+     * A SAML user is named {@code <providerName>_<NameID>}, the whole name in lower case when the pool
+     * is case-insensitive, as "Map attributes from IdPs" describes; a Google user after its subject.
+     */
+    private String generatedFederatedUsername(UserPool pool, IdentityProvider provider, String subject) {
+        if (CognitoSamlProtocol.PROVIDER_TYPE.equals(provider.getProviderType())) {
+            return signInKey(pool, provider.getProviderName() + "_" + subject);
+        }
+        return provider.getProviderName() + "_"
+                + ("Google".equals(provider.getProviderType()) ? subject : UUID.randomUUID().toString());
     }
 
     private void updateFederatedIdentity(CognitoUser user, IdentityProvider provider, String subject, String issuer) {
@@ -4888,6 +4899,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return findCustomDomainForPool(poolId)
                 .map(d -> "https://" + d.getDomain() + "/oauth2/idpresponse")
                 .orElse(baseUrl + "/cognito-idp/oauth2/idpresponse");
+    }
+
+    /**
+     * The assertion consumer service a SAML identity provider posts its response to, the
+     * {@code saml2/idpresponse} endpoint of the pool's domain.
+     */
+    public String getSamlResponseEndpoint(String poolId) {
+        return findCustomDomainForPool(poolId)
+                .map(d -> "https://" + d.getDomain() + "/saml2/idpresponse")
+                .orElse(baseUrl + "/cognito-idp/saml2/idpresponse");
     }
 
     private String oauthEndpoint(String poolId, String operation) {

@@ -58,6 +58,11 @@ public class CognitoFederationService {
     public String beginAuthorization(String userPoolId, String clientId, String redirectUri,
                                      List<String> requestedScopes, List<String> grantedScopes, String nonce,
                                      String providerName, String relyingPartyState, String codeChallenge) {
+        IdentityProvider stored = cognitoService.describeIdentityProvider(userPoolId, providerName);
+        if (CognitoSamlProtocol.PROVIDER_TYPE.equals(stored.getProviderType())) {
+            return beginSamlAuthorization(stored, clientId, redirectUri, grantedScopes, nonce,
+                    relyingPartyState, codeChallenge);
+        }
         IdentityProvider provider = federationProvider(userPoolId, providerName);
         String authorizeEndpoint = requiredProviderDetail(provider, "authorize_url", "authorize endpoint");
         String providerClientId = requiredProviderDetail(provider, "client_id", "client_id");
@@ -96,6 +101,60 @@ public class CognitoFederationService {
         String issuer = optionalText(claims, "iss");
         CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), provider,
                 subject, issuer, mapAttributes(provider, claims));
+        Instant signedInAt = clock.instant();
+        CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
+                transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),
+                transaction.scopes(), transaction.nonce(), transaction.codeChallenge(),
+                signedInAt, signedInAt.plus(AUTHORIZATION_CODE_LIFETIME));
+        return stateStore.putAuthorizationCode(authorizationCode);
+    }
+
+    /**
+     * Sends the browser to the SAML provider's sign-in endpoint with an {@code AuthnRequest} whose
+     * id is derived from the transaction's state, which also travels as the {@code RelayState}.
+     */
+    private String beginSamlAuthorization(IdentityProvider provider, String clientId, String redirectUri,
+                                          List<String> grantedScopes, String nonce, String relyingPartyState,
+                                          String codeChallenge) {
+        String userPoolId = provider.getUserPoolId();
+        CognitoSamlProtocol.Metadata metadata = CognitoSamlProtocol.metadata(provider.getProviderDetails(),
+                provider.getProviderName());
+        Instant now = clock.instant();
+        CognitoAuthorizationTransaction transaction = new CognitoAuthorizationTransaction(userPoolId, clientId,
+                redirectUri, grantedScopes, nonce, provider.getProviderName(), relyingPartyState, codeChallenge,
+                now.plus(TRANSACTION_LIFETIME));
+        String state = stateStore.putTransaction(transaction);
+        return CognitoSamlProtocol.authnRequestUrl(metadata, provider.getProviderName(), userPoolId,
+                CognitoSamlProtocol.requestId(state), cognitoService.getSamlResponseEndpoint(userPoolId), state, now);
+    }
+
+    /**
+     * Verifies the provider's {@code SAMLResponse} for the transaction its {@code RelayState} named,
+     * reconciles the user its {@code NameID} identifies, and issues the authorization code the
+     * relying party redeems at the token endpoint.
+     */
+    String completeSamlAuthorization(CognitoAuthorizationTransaction transaction, String relayState,
+                                     String samlResponse) {
+        IdentityProvider provider = cognitoService.describeIdentityProvider(transaction.userPoolId(),
+                transaction.providerName());
+        if (!CognitoSamlProtocol.PROVIDER_TYPE.equals(provider.getProviderType())) {
+            throw new AwsException("InvalidParameterException", "Identity provider " + provider.getProviderName()
+                    + " must have ProviderType SAML", 400);
+        }
+        CognitoSamlProtocol.Metadata metadata = CognitoSamlProtocol.metadata(provider.getProviderDetails(),
+                provider.getProviderName());
+        CognitoSamlProtocol.Assertion assertion = CognitoSamlProtocol.verify(samlResponse, metadata,
+                transaction.userPoolId(), CognitoSamlProtocol.requestId(relayState),
+                cognitoService.getSamlResponseEndpoint(transaction.userPoolId()), clock.instant());
+        Map<String, String> attributes = new LinkedHashMap<>();
+        for (Map.Entry<String, String> mapping : provider.getAttributeMapping().entrySet()) {
+            List<String> values = assertion.attributes().get(mapping.getValue());
+            if (values != null && !values.isEmpty()) {
+                attributes.put(mapping.getKey(), CognitoSamlProtocol.mappedValue(values));
+            }
+        }
+        CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), provider,
+                assertion.nameId(), assertion.issuer(), attributes);
         Instant signedInAt = clock.instant();
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),

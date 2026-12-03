@@ -198,19 +198,58 @@ class GlueS3TablesCatalogIntegrationTest {
     }
 
     @Test
-    void unsupportedFederatedSearchDoesNotReadTheDefaultCatalog() {
+    void searchTablesUsesTheNamedFederatedCatalog() {
         integrate();
         glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
         glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"local_orders\"}}")
                 .statusCode(200);
         try {
             String catalogId = "s3tablescatalog/" + bucket.getName();
-            glue("SearchTables", "{\"CatalogId\":\"" + catalogId + "\"}").statusCode(400)
-                    .body("__type", equalTo("InvalidInputException"));
-            glue("SearchTables", "{}").statusCode(200).body("TableList.Name", hasItem("local_orders"));
+            glue("SearchTables", "{\"CatalogId\":\"" + catalogId + "\",\"SearchText\":\"orders\"}")
+                    .statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("orders")))
+                    .body("TableList[0].CatalogId", equalTo(ACCOUNT + ":" + catalogId));
+            glue("SearchTables", "{\"SearchText\":\"orders\"}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("local_orders")));
+            glue("SearchTables", "{\"CatalogId\":\"" + ACCOUNT + "\",\"SearchText\":\"orders\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("local_orders")));
+            glue("SearchTables", "{\"CatalogId\":\"missing-catalog\"}").statusCode(400)
+                    .body("TableList", nullValue());
         } finally {
             glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"local_orders\"}");
             glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
+    void federatedSearchFiltersSortsAndPagesAcrossNamespaces() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3Tables.createNamespace(bucket.getArn(), List.of("warehouse"), REGION);
+            s3Tables.createTable(bucket.getArn(), "warehouse", "stock_orders", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+        });
+        try {
+            String catalogId = "s3tablescatalog/" + bucket.getName();
+            glue("SearchTables", "{\"CatalogId\":\"" + catalogId
+                    + "\",\"Filters\":[{\"Key\":\"DatabaseName\",\"Value\":\"warehouse\"}]}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("stock_orders")));
+            String firstPage = "{\"CatalogId\":\"" + catalogId
+                    + "\",\"SortCriteria\":[{\"FieldName\":\"DatabaseName\",\"Sort\":\"DESC\"}],"
+                    + "\"MaxResults\":1}";
+            String nextToken = glue("SearchTables", firstPage).statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("stock_orders")))
+                    .extract().path("NextToken");
+            assertTrue(nextToken != null && !nextToken.isBlank());
+            glue("SearchTables", firstPage.substring(0, firstPage.length() - 1)
+                    + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("orders")))
+                    .body("NextToken", nullValue());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> {
+                s3Tables.deleteTable(bucket.getArn(), "warehouse", "stock_orders", REGION);
+                s3Tables.deleteNamespace(bucket.getArn(), "warehouse", REGION);
+            });
         }
     }
 

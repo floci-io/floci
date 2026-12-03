@@ -524,9 +524,15 @@ public class GlueService {
      */
     public Page<Table> searchTables(String searchText, List<SearchFilter> filters,
                                     List<SearchSort> sortCriteria, Integer maxResults, String nextToken) {
+        List<Table> tables = tableStore.scan(k -> true).stream()
+                .map(this::withResolvedSchemaReference).toList();
+        return searchTables(tables, searchText, filters, sortCriteria, maxResults, nextToken);
+    }
+
+    static Page<Table> searchTables(List<Table> tables, String searchText, List<SearchFilter> filters,
+                                    List<SearchSort> sortCriteria, Integer maxResults, String nextToken) {
         List<Table> matches = new ArrayList<>();
-        for (Table stored : tableStore.scan(k -> true)) {
-            Table table = withResolvedSchemaReference(stored);
+        for (Table table : tables) {
             if (matchesSearchText(table, searchText) && matchesFilters(table, filters)) {
                 matches.add(table);
             }
@@ -3566,7 +3572,7 @@ public class GlueService {
 
     public record Page<T>(List<T> items, String nextToken) {}
 
-    <T> Page<T> paginate(List<T> all, Integer maxResults, String nextToken) {
+    static <T> Page<T> paginate(List<T> all, Integer maxResults, String nextToken) {
         return paginate(() -> all, maxResults, nextToken, 1000);
     }
 
@@ -3579,7 +3585,7 @@ public class GlueService {
         return new Page<>(page.items(), page.nextToken());
     }
 
-    private <T> Page<T> paginate(Supplier<List<T>> items, Integer maxResults, String nextToken, int maximum) {
+    private static <T> Page<T> paginate(Supplier<List<T>> items, Integer maxResults, String nextToken, int maximum) {
         int limit = pageLimit(maxResults, maximum);
         List<T> all = items.get();
         int start = 0;

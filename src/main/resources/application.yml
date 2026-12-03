@@ -481,6 +481,12 @@ floci:
     # step with the @WithDefault on EmulatorConfig.DockerConfig.logDriverPort.
     log-driver-port: 12201
     resource-namespace: ""          # FLOCI_DOCKER_RESOURCE_NAMESPACE; scopes child container/volume names
+    # FLOCI_DOCKER_HOST_OVERRIDE: the address containers Floci starts use to reach it, instead of the
+    # detected one (this container's IP in Docker, host.docker.internal on the host). The self-signed
+    # TLS certificate does not name it. Unset by default. The former floci.services.lambda.docker-host-override
+    # (FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE) still works when this is unset, with a deprecation
+    # warning; this key wins when both are set.
+    # host-override: floci
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
@@ -879,6 +885,7 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
@@ -1300,6 +1307,7 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
       # cedar-url: http://floci-cedar:8180  # set to skip sidecar container management
