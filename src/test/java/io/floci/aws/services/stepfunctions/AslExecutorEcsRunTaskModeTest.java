@@ -9,6 +9,7 @@ import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -31,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -97,7 +97,7 @@ class AslExecutorEcsRunTaskModeTest {
     void requestResponseDoesNotFailWhenNoTasksLaunched() throws Exception {
         // No tasks could be placed (AWS: 200 with a non-empty Failures list). Request-response
         // must return the envelope and let execution continue, not fail the state.
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         Execution execution = run("arn:aws:states:::ecs:runTask",
@@ -112,7 +112,7 @@ class AslExecutorEcsRunTaskModeTest {
 
     @Test
     void syncFailsWithAmazonEcsUnknownWhenNoTasksLaunched() throws Exception {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         Execution execution = run("arn:aws:states:::ecs:runTask.sync",
@@ -132,12 +132,12 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         assertEquals("Unsupported resource: arn:aws:states:::ecs:runTask.sync:2", execution.getCause());
-        verify(ecsService, never()).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(ecsService, never()).runTask(any(RunTaskRequest.class), any());
     }
 
     @Test
     void networkConfigurationIsThreadedThroughToRunTask() throws Exception {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(new ArrayList<>());
 
         run("arn:aws:states:::ecs:runTask", """
@@ -154,16 +154,39 @@ class AslExecutorEcsRunTaskModeTest {
                 }
                 """);
 
-        ArgumentCaptor<NetworkConfiguration> captor = ArgumentCaptor.forClass(NetworkConfiguration.class);
-        verify(ecsService).runTask(
-                any(), any(), anyInt(), any(), any(), any(), any(), captor.capture(), any());
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), any());
 
-        NetworkConfiguration passed = captor.getValue();
+        NetworkConfiguration passed = captor.getValue().getNetworkConfiguration();
         assertNotNull(passed, "NetworkConfiguration should be parsed and passed, not dropped");
         assertNotNull(passed.getAwsvpcConfiguration());
         assertEquals(List.of("subnet-123"), passed.getAwsvpcConfiguration().getSubnets());
         assertEquals(List.of("sg-abc"), passed.getAwsvpcConfiguration().getSecurityGroups());
         assertEquals("ENABLED", passed.getAwsvpcConfiguration().getAssignPublicIp());
+    }
+
+    /**
+     * The tags a task sends, which are authorized as a direct RunTask's are, tag the tasks it launches as a direct
+     * RunTask's do, with its tag propagation and managed tags.
+     */
+    @Test
+    void tagsArePassedToRunTask() throws Exception {
+        when(ecsService.runTask(any(RunTaskRequest.class), any())).thenReturn(new ArrayList<>());
+
+        run("arn:aws:states:::ecs:runTask", """
+                {
+                  "TaskDefinition": "my-task-def",
+                  "Tags": [{"Key": "team", "Value": "data"}],
+                  "PropagateTags": "TASK_DEFINITION",
+                  "EnableECSManagedTags": true
+                }
+                """);
+
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), eq(REGION));
+        assertEquals(Map.of("team", "data"), captor.getValue().getTags());
+        assertEquals("TASK_DEFINITION", captor.getValue().getPropagateTags());
+        assertTrue(captor.getValue().isEnableECSManagedTags());
     }
 
     @Test
@@ -434,7 +457,7 @@ class AslExecutorEcsRunTaskModeTest {
     }
 
     private void launchOneTask() {
-        when(ecsService.runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any()))
+        when(ecsService.runTask(any(RunTaskRequest.class), any()))
                 .thenReturn(List.of(task("PENDING")));
     }
 

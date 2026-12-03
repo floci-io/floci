@@ -31,11 +31,13 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -150,6 +152,37 @@ class EventBridgeV2SubscriberIntegrationTest {
             assertEquals("application/eventbridge+json", body.path("SystemMetadata").path("ContentType").asString());
             assertEquals("customer-1", body.path("SystemMetadata").path("EventGroupId").asString());
             assertEquals("LIVE", body.path("SystemMetadata").path("aws:DeliveryType").asString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void putEventsFillsTheGroupAndDeduplicationIdsOfTheSystemMetadata() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-ids-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String bus = events.createEventBus(request -> request.name("v2-ids-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("all").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))
+                    .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")));
+            JsonNode none = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body()).path("SystemMetadata");
+            String generated = none.path("DeduplicationId").asString();
+            assertEquals(generated, UUID.fromString(generated).toString());
+            assertEquals(generated, none.path("EventGroupId").asString());
+            assertNotEquals(none.path("aws:EventId").asString(), generated);
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")
+                    .systemMetadata(system -> system.eventGroupId("g1"))));
+            JsonNode groupOnly = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body()).path("SystemMetadata");
+            String deduplicationId = groupOnly.path("DeduplicationId").asString();
+            assertEquals("g1", groupOnly.path("EventGroupId").asString());
+            assertEquals(deduplicationId, UUID.fromString(deduplicationId).toString());
 
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
             events.deleteEventBus(request -> request.eventBusArn(bus));

@@ -425,10 +425,26 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 owner.accountId(), null);
         List<Map<String, List<String>>> contexts = input.isObject()
                 ? dynamoDbConditionKeys(namedAs, input, owner.region(), lookups) : List.of(Map.of());
-        return accessDenied(DYNAMODB_SDK_PREFIX, (named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
+        // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
+        // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
+        List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
+        String action = IamAuthorizedActions.actionFor("dynamodb", operation);
+        List<Map<String, List<String>>> tagContexts = direct.stream().filter(check -> check.action().equals(action))
+                .map(Permission::conditionKeys).distinct().toList();
+        List<Map<String, List<String>>> merged = tagContexts.isEmpty() ? contexts : contexts.stream()
+                .flatMap(context -> tagContexts.stream().map(tags -> {
+                    Map<String, List<String>> both = new LinkedHashMap<>(context);
+                    both.putAll(tags);
+                    return Map.copyOf(both);
+                }))
+                .distinct()
+                .toList();
+        List<Permission> permissions = new ArrayList<>((named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
                 .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
-                .flatMap(resource -> contexts.stream().map(context -> new Permission(namedAs, resource, context)))
+                .flatMap(resource -> merged.stream().map(context -> new Permission(namedAs, resource, context)))
                 .toList());
+        direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
+        return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
     }
 
     /**
@@ -554,37 +570,38 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The ECS call an API makes, checked as the vendored request resources check the same call made directly, on what
-     * its request names, its members read in either casing as the integration recases them: {@code RunTask} on the
+     * The ECS call an API makes, checked as the same call made directly is ({@link #requestChecks}), on what its
+     * request names, its members read in either casing as the integration recases them: {@code RunTask} on the
      * revision ECS resolves its task definition to, a family alone being its latest, and a service on the cluster the
-     * request names, or the default one. {@code ListServices} acts on no resource type. A request that is no object is
-     * answered by the service. The roles the call passes need {@code iam:PassRole}, as the same call's made directly
-     * do: a task definition's task role and execution role, and a role override, which the CDK grants for a
-     * {@code RunTask} task as well.
+     * request names, or the default one. {@code ListServices} acts on no resource type. The roles the call passes need
+     * {@code iam:PassRole}: a task definition's task role and execution role, and a role override, which the CDK grants
+     * for a {@code RunTask} task as well; and the tags a {@code RunTask} sends need {@code ecs:TagResource}, the call
+     * itself being checked with them. A request that is no object, or that names nothing it can reach, is answered by
+     * the service, whatever roles or tags it names.
      */
     private static List<Permission> ecs(String operation, JsonNode input, StateMachine machine,
                                         StoredResourceArns ecs, RequestLookups lookups) {
         JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        return withPassedRoles(requestPermissions("ecs", operation, request, machine, ecs), "ecs", operation, request,
-                machine, lookups);
+        if (requestPermissions("ecs", operation, request, machine, ecs).isEmpty()) {
+            return List.of();
+        }
+        return requestChecks("ecs:" + operation, request, machine, ecs, lookups);
     }
 
     /**
-     * {@code permissions} and, when they are any, {@code iam:PassRole} on each role the request passes, as the same
-     * request made directly is checked ({@link RequestChecks#passedRoles}). A request needing no permission is left
-     * to its service, whatever roles it names.
+     * The checks the same request made directly needs, in the state machine's partition, Region and account
+     * ({@link RequestChecks#of}): the operation's action on each resource the request names, {@code stored} finding the
+     * ones only its service knows, or on any resource when it names none; {@code iam:PassRole} on each role it passes;
+     * and the service's tagging action on what it creates, for the tags it carries, which the operation's own action
+     * is checked with too where it takes them. An operation the table does not read needs nothing here.
      */
-    private static List<Permission> withPassedRoles(List<Permission> permissions, String namespace, String operation,
-                                                    JsonNode request, StateMachine machine, RequestLookups lookups) {
-        if (permissions.isEmpty() || !request.isObject()) {
-            return permissions;
-        }
+    private static List<Permission> requestChecks(String operation, JsonNode request, StateMachine machine,
+                                                  StoredResourceArns stored, RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        List<Permission> checked = new ArrayList<>(permissions);
-        RequestChecks.passedRoles(namespace + ":" + operation, request, owner.partition(),
-                        owner.region(), owner.accountId(), lookups.roles())
-                .forEach(check -> checked.add(new Permission(check.action(), check.resource(), check.context())));
-        return checked;
+        return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
+                        lookups.roles()).stream()
+                .map(check -> new Permission(check.action(), check.resource(), check.context()))
+                .toList();
     }
 
     /**
@@ -609,34 +626,28 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The EMR calls the API's {@code start} makes, each checked as the vendored request resources check the same
-     * call made directly: the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
-     * in the member that call names it by. {@code RunJobFlow} acts on no resource type, and passes the cluster's roles,
-     * which need {@code iam:PassRole}, as the CDK grants it on the service role, the cluster role and the auto scaling
-     * role. A request naming no cluster is refused by the integration.
+     * The EMR calls the API's {@code start} makes, each checked as the same call made directly is
+     * ({@link #requestChecks}): the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
+     * in the member that call names it by. {@code RunJobFlow} is the task's own request, which acts on no resource
+     * type, passes the cluster's roles, which need {@code iam:PassRole}, as the CDK grants it on the service role, the
+     * cluster role and the auto scaling role, and needs {@code elasticmapreduce:AddTags} for the tags it sends, being
+     * checked with them itself. A request naming no cluster is refused by the integration.
      */
     private static TaskPermissions emr(String api, JsonNode input, StateMachine machine, RequestLookups lookups) {
         String clusterId = text(input.path("ClusterId"));
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         List<Permission> permissions = new ArrayList<>();
         for (String operation : EMR_CALLS.getOrDefault(api, List.of())) {
             String namedAs = "elasticmapreduce:" + operation;
-            String action = IamAuthorizedActions.actionFor("elasticmapreduce", operation);
-            if (RequestResources.actsOnNoResource(namedAs)) {
-                permissions.add(new Permission(action, ANY_RESOURCE));
+            if ("RunJobFlow".equals(operation)) {
+                permissions.addAll(requestChecks(namedAs, input, machine, null, lookups));
                 continue;
             }
             if (clusterId == null) {
                 return accessDenied(EMR_PREFIX, List.of());
             }
-            for (String resource : RequestResources.ofBody(namedAs, emrRequest(operation, clusterId),
-                    owner.partition(), owner.region(), owner.accountId(), null)) {
-                permissions.add(new Permission(action, resource));
-            }
+            permissions.addAll(requestChecks(namedAs, emrRequest(operation, clusterId), machine, null, lookups));
         }
-        return accessDenied(EMR_PREFIX, "createCluster".equals(api)
-                ? withPassedRoles(permissions, "elasticmapreduce", "RunJobFlow", input, machine, lookups)
-                : permissions);
+        return accessDenied(EMR_PREFIX, permissions);
     }
 
     /**
@@ -674,30 +685,23 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 || "cancelJobRun".equals(api) && !request.has("jobRunId")) {
             return accessDenied(EMR_SERVERLESS_PREFIX, List.of());
         }
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return accessDenied(EMR_SERVERLESS_PREFIX, RequestChecks.of("emr-serverless:" + AslExecutor.capitalizeFirst(api),
-                        request, owner.partition(), owner.region(), owner.accountId(), null, lookups.roles()).stream()
-                .map(check -> new Permission(check.action(), check.resource(), check.context())).toList());
+        return accessDenied(EMR_SERVERLESS_PREFIX, requestChecks("emr-serverless:" + AslExecutor.capitalizeFirst(api),
+                request, machine, null, lookups));
     }
 
     /**
-     * The action on the schedule the request names, as the request-resources table reads it for a direct Scheduler
-     * request: its name and group, a group left out being the one {@code stored} gives as Scheduler's default, and
-     * {@code iam:PassRole} on the role its target runs as, which the CDK grants. A request naming no schedule is
-     * refused by Scheduler.
+     * The check the same Scheduler request made directly gets ({@link #requestChecks}): its action on the schedule it
+     * names, by its name and group, a group left out being the one {@code stored} gives as Scheduler's default, and
+     * {@code iam:PassRole} on the role its target runs as, which the CDK grants. A schedule takes no tags. A request
+     * naming no schedule is refused by Scheduler.
      */
     private static TaskPermissions scheduler(String api, JsonNode input, StateMachine machine,
                                              StoredResourceArns stored, RequestLookups lookups) {
         if (text(input.path("Name")) == null) {
             return accessDenied(SCHEDULER_PREFIX, List.of());
         }
-        String operation = AslExecutor.capitalizeFirst(api);
-        String action = IamAuthorizedActions.actionFor("scheduler", operation);
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return accessDenied(SCHEDULER_PREFIX, withPassedRoles(RequestResources.ofBody("scheduler:" + operation, input,
-                        owner.partition(), owner.region(), owner.accountId(), stored).stream()
-                .map(resource -> new Permission(action, resource))
-                .toList(), "scheduler", operation, input, machine, lookups));
+        return accessDenied(SCHEDULER_PREFIX, requestChecks("scheduler:" + AslExecutor.capitalizeFirst(api), input,
+                machine, stored, lookups));
     }
 
     /**
@@ -709,17 +713,21 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The check the vendored request resources give the same call made directly ({@link #requestPermissions}),
-     * {@code stored} finding the stack or the stack set a name names; on any resource when the request names none,
-     * whatever its input is, as a direct request naming none is checked. The service role a stack operation names and
-     * a StackSet's administration role need {@code iam:PassRole}, as they do made directly.
+     * The checks the same call made directly gets ({@link #requestChecks}), {@code stored} finding the stack or the
+     * stack set a name names; on any resource when the request names none, whatever its input is, as a direct request
+     * naming none is checked. The service role a stack operation names and a StackSet's administration role need
+     * {@code iam:PassRole}, and the tags a stack or stack set operation sends need {@code cloudformation:TagResource},
+     * the operation itself being checked with them, as they do made directly. An input that is no object names
+     * nothing, and is checked on any resource alone.
      */
     private static TaskPermissions cloudFormation(String operation, JsonNode input, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
-        List<Permission> permissions = requestPermissions("cloudformation", operation, input, machine, stored);
-        return accessDenied(CLOUDFORMATION_PREFIX, withPassedRoles(permissions.isEmpty()
-                ? List.of(new Permission(IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE))
-                : permissions, "cloudformation", operation, input, machine, lookups));
+        if (!input.isObject()) {
+            return accessDenied(CLOUDFORMATION_PREFIX, List.of(new Permission(
+                    IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE)));
+        }
+        return accessDenied(CLOUDFORMATION_PREFIX, requestChecks("cloudformation:" + operation, input, machine, stored,
+                lookups));
     }
 
     /**

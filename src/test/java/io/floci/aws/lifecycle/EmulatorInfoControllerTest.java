@@ -5,7 +5,7 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;

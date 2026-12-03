@@ -84,6 +84,6 @@ class WebSocketIntegrationInvokerTemplateTest {
         integration.setTemplateSelectionExpression("$default");
         integration.setRequestTemplates(requestTemplates);
         integration.setResponseTemplates(responseTemplates);
-        invoker.invoke("us-east-1", integration, event, Map.of(), Map.of(), Map.of());
+        invoker.invoke("us-east-1", integration, "$default", event, Map.of(), Map.of(), Map.of());
     }
 }

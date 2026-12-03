@@ -2967,11 +2967,7 @@ public class GlueService {
 
     /** Deletes what it can; the names that could not be deleted come back keyed in the errors map. */
     public BatchDeleteConnectionResult batchDeleteConnections(List<String> names, String region) {
-        validateRequired(names, "ConnectionNameList");
-        if (names.size() > MAX_BATCH_DELETE_CONNECTIONS) {
-            throw new AwsException("InvalidInputException",
-                    "ConnectionNameList must have at most " + MAX_BATCH_DELETE_CONNECTIONS + " items.", 400);
-        }
+        validateBatchDeleteConnectionNames(names);
         List<String> succeeded = new ArrayList<>();
         Map<String, ErrorDetail> errors = new LinkedHashMap<>();
         for (String name : names) {
@@ -2983,6 +2979,14 @@ public class GlueService {
             }
         }
         return new BatchDeleteConnectionResult(succeeded, errors);
+    }
+
+    void validateBatchDeleteConnectionNames(List<String> names) {
+        validateRequired(names, "ConnectionNameList");
+        if (names.size() > MAX_BATCH_DELETE_CONNECTIONS) {
+            throw new AwsException("InvalidInputException",
+                    "ConnectionNameList must have at most " + MAX_BATCH_DELETE_CONNECTIONS + " items.", 400);
+        }
     }
 
     /**

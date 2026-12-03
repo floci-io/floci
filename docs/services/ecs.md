@@ -329,7 +329,10 @@ converging reports none. Each `deployments` entry carries the placement it runs 
 `networkConfiguration`, not only its id and counts.
 
 `RunTask` places at most 10 tasks per call and rejects `propagateTags: SERVICE`, which is a
-service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task.
+service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task beside the
+request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
+50 tags that way is refused with `InvalidParameterException` before any task is launched. Under IAM enforcement only the request's
+`tags` are checked (`aws:RequestTag`, `aws:TagKeys` and `ecs:TagResource`), not the propagated ones.
 `StartTask` requires the `containerInstances` it places onto, at most 10 of them.
 
 `RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task

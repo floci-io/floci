@@ -433,11 +433,20 @@ public class EcsJsonHandler {
         request.setPlatformVersion(req.hasNonNull("platformVersion")
                 ? JsonNodes.asText(req.path("platformVersion")) : null);
         request.setEnableExecuteCommand(JsonNodes.asBoolean(req.path("enableExecuteCommand"), false));
+        request.setReferenceId(req.has("referenceId") ? JsonNodes.asText(req.path("referenceId")) : null);
+        readRunTaskTagging(req, request);
+        return request;
+    }
+
+    /**
+     * Reads the members of a RunTask request that tag the tasks it launches, {@code tags}, {@code propagateTags} and
+     * {@code enableECSManagedTags}, into {@code request}, as a direct RunTask reads them: a Step Functions
+     * {@code ecs:runTask} task, whose tags are authorized as a direct RunTask's are, tags its tasks the same way.
+     */
+    public void readRunTaskTagging(JsonNode req, RunTaskRequest request) {
         request.setEnableECSManagedTags(JsonNodes.asBoolean(req.path("enableECSManagedTags"), false));
         request.setPropagateTags(parseChoice(req, "propagateTags", PROPAGATE_TAGS));
-        request.setReferenceId(req.has("referenceId") ? JsonNodes.asText(req.path("referenceId")) : null);
         request.setTags(parseTagMap(req.path("tags")));
-        return request;
     }
 
     private Response handleStopTask(JsonNode req, String region) {
@@ -1714,7 +1723,7 @@ public class EcsJsonHandler {
         return result;
     }
 
-    private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final int MAX_TAGS_PER_RESOURCE = EcsService.MAX_TAGS_PER_RESOURCE;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
 

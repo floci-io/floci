@@ -66,7 +66,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         Integration integration = new Integration();
         integration.setIntegrationType(type);
         integration.setIntegrationUri(uri);
-        return invoker.invoke("us-east-1", integration, "{}", Map.of(), Map.of(), Map.of());
+        return invoker.invoke("us-east-1", integration, "$default", "{}", Map.of(), Map.of(), Map.of());
     }
 
     @Test
@@ -125,7 +125,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         integration.setIntegrationType(integrationType);
         integration.setIntegrationUri(uri);
 
-        IntegrationResult result = pinnedInvoker.invoke("us-east-1", integration, "{}", Map.of(), Map.of(), Map.of());
+        IntegrationResult result = pinnedInvoker.invoke("us-east-1", integration, "$default", "{}", Map.of(), Map.of(), Map.of());
 
         assertEquals(200, result.statusCode());
         assertEquals("ok", result.body());
