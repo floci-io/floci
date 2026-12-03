@@ -19,7 +19,7 @@ import java.util.Optional;
  *
  * <p>This is the single definition of "how a container reaches Floci", shared by:
  * <ul>
- *   <li>{@link LaunchedContainerAwsEnv}, which sets the AWS endpoint for Lambda, ECS, Flink and MWAA
+ *   <li>{@code LaunchedContainerAwsEnv}, which sets the AWS endpoint for Lambda, ECS, Flink and MWAA
  *       containers</li>
  *   <li>{@code Ec2ContainerManager}, for the {@code AWS_ENDPOINT_URL} of EC2 instance containers</li>
  *   <li>{@code CustomResourceCfnProvisioner}, for the {@code ResponseURL} a custom resource

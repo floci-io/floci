@@ -406,7 +406,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
               "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
-              "kafka", "airflow")
+              "kafka", "airflow", "detective")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -749,7 +749,6 @@ NOT_COVERED: dict[str, str] = {
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
     "connect": _REST,
-    "detective": _REST,
     "dlm": _REST,
     "elasticbeanstalk": "not read yet: an environment's ARN carries its application's name, "
                         "`environment/<application>/<name>`, while most of its requests name it by EnvironmentName "

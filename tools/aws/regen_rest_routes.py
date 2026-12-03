@@ -85,6 +85,7 @@ MODELS: dict[str, str] = {
     "codeguru-reviewer": "codeguru-reviewer",
     "controlcatalog": "controlcatalog",
     "controltower": "controltower",
+    "detective": "detective",
     "dsql": "dsql",
     "efs": "elasticfilesystem",
     "eks": "eks",
