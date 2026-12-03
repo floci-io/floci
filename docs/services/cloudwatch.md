@@ -550,6 +550,7 @@ returns HTTP 404.
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |
 | `SetAlarmState` | Manually set alarm state |
 | `DescribeAlarmHistory` | List alarm state transitions and configuration changes (see [Alarm history](#alarm-history)) |
+| `DescribeAlarmContributors` | List the contributors in `ALARM` of a PromQL alarm (see [PromQL alarms](#promql-alarms)) |
 | `PutMetricStream` | Create or update a metric stream definition |
 | `GetMetricStream` | Read a metric stream definition |
 | `ListMetricStreams` | List metric streams |
@@ -838,14 +839,14 @@ Tags supplied to `PutMetricAlarm` apply only when creating an alarm; use `TagRes
 `UntagResource` to change existing tags. `SetAlarmState` requires `StateReason` and rejects
 missing or unknown state values before changing the alarm.
 
-`PutMetricAlarm` refuses an `EvaluationInterval` on an alarm configured with `MetricName` or `Metrics`
-with `InvalidParameterCombination`: the API reference allows it only with `EvaluationCriteria`, which
-Floci does not model and accepts without keeping the interval. Over Query and through CloudFormation an
-integer outside 10 to 3600, of any size, is a `ValidationError`; a value that is not an integer is an
-`InvalidParameterValue` over Query, a `SerializationException` over JSON and CBOR (as is a number beyond
-32 bits) and a failed resource through CloudFormation. AWS documents none of these answers. An
-`AWS::CloudWatch::Alarm` fails the same way on create and on update, so a stack that sets the property
-cannot change that alarm until its template drops it.
+`PutMetricAlarm` takes an `EvaluationInterval` only with `EvaluationCriteria`, and refuses one on any
+other alarm with the `ValidationError` AWS answers, `EvaluationCriteria is required when
+EvaluationInterval is specified` (see [PromQL alarms](#promql-alarms)). An integer outside 10 to 3600,
+of any size, is a `ValidationError`; a value that is not an integer is an `InvalidParameterValue` over
+Query, a `SerializationException` over JSON and CBOR (as is a number beyond 32 bits) and a failed
+resource through CloudFormation, and so are `PendingPeriod` and `RecoveryPeriod`. AWS documents none of
+these answers. An `AWS::CloudWatch::Alarm` fails the same way on create and on update, so a stack that
+sets the property on an alarm without criteria cannot change that alarm until its template drops it.
 
 `StateTransitionedTimestamp` records when an alarm's `StateValue` last changed, while
 `StateUpdatedTimestamp` moves on every state update, including one that keeps the value.
@@ -854,6 +855,62 @@ Alarms stored before Floci recorded it report their last state update.
 `SetAlarmState` enforces the modeled maximum lengths of 1023 characters for
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
+
+### PromQL alarms {#promql-alarms}
+
+`PutMetricAlarm` with `EvaluationCriteria.PromQLCriteria` creates a PromQL alarm over the metrics
+ingested at the [OTLP endpoint](#promql), over Query, JSON, CBOR and CloudFormation
+(`AWS::CloudWatch::Alarm`). It needs an `EvaluationInterval` of 10, 20 or 30 seconds or a multiple of
+60, and refuses the members of an alarm on a metric (`MetricName`, `Namespace`, `Statistic`,
+`ExtendedStatistic`, `Dimensions`, `Period`, `Unit`, `EvaluationPeriods`, `DatapointsToAlarm`,
+`Threshold`, `ComparisonOperator`, `Metrics`, `ThresholdMetricId` and `EvaluationWindow`), with the
+`ValidationError`s AWS answers: `Unnecessary parameters provided for Alarm configured on PromQL
+Criteria: [metricName]`, naming each member it was given, and `EvaluationInterval must be 10, 20, 30 or
+a multiple of 60`. Criteria without an interval are refused with `EvaluationInterval is required when
+EvaluationCriteria is specified`, Floci's wording, as AWS's answer is not recorded. A new PromQL alarm
+is in `OK` with the reason `No time series evaluated to ALARM`, and `DescribeAlarms` returns its
+`EvaluationCriteria` and `EvaluationInterval` without the members of an alarm on a metric. The query
+itself is only checked when the alarm runs it. The quota of 15,000 PromQL alarms per Region is not
+enforced.
+
+The alarm evaluator, which runs every 10 seconds, runs the alarm's instant query once its
+`EvaluationInterval` has passed since it last did, as the account that owns the alarm. PromQL alarms
+run apart from the other alarms, on up to four threads, each account's one after the other on one of
+them. An account's turn starts no query after 10 seconds, its alarms run longest ago going first, so
+an account whose queries are slow holds a thread for about a turn and its query, and delays other
+accounts' PromQL alarms by about as long. A run is dropped when the
+alarm was stored again, deleted or evaluated while its query ran. Each series the
+query returns is a contributor, identified by its labels without `__name__`, as Prometheus labels an
+alert, and given a `ContributorId` of 16 hexadecimal digits derived from them. A contributor goes to
+`ALARM` once it has been returned for `PendingPeriod` seconds, and back to `OK` once it has been absent
+for `RecoveryPeriod` seconds, both 0 when not set; one that stops being returned before it reaches
+`ALARM` is dropped, as Prometheus drops a pending alert. The alarm is in `ALARM` while a contributor
+is, with the reason `N time series evaluated to ALARM`. At most 100 contributors are in `ALARM`, the
+reason reading `100+ time series evaluated to ALARM` beyond that and the others staying pending, and a
+query that returns more than 500 series is evaluated over the first 500 with `EvaluationState`
+`PARTIAL_DATA`. A query that fails, that does not return an instant vector, or whose series share
+their labels once `__name__` is dropped sets `EvaluationState` to `EVALUATION_ERROR`, with the failure
+as the state reason, a character in it that XML 1.0 cannot carry written as U+FFFD, and keeps the
+state and the contributors. An update keeps the state and the
+contributors. A PromQL alarm can be a composite alarm's child.
+
+`DescribeAlarmContributors` lists the contributors in `ALARM`, with an empty `StateReason`, as PromQL
+notifications carry none. Over Query, a character in a contributor's attributes that XML 1.0 cannot
+carry, such as a control character in a label, is written as U+FFFD, and so is one in the query
+`DescribeAlarms` returns. It answers `ResourceNotFoundException` (`No alarm for name <name> was
+found`) for a missing alarm, `ValidationError` (`Alarm <name> is not a multi time series alarm`) for an
+alarm that is neither a PromQL alarm nor one on a Metrics Insights query with `GROUP BY`, which has no
+contributors as Floci does not evaluate it, and `InvalidNextToken` for any `NextToken`, as every
+contributor comes back in one response.
+
+A contributor's change of state publishes to the SNS topics among the actions of its new state, with
+its `AlarmContributorId` and `AlarmContributorAttributes` and without `NewStateReason` or a `Trigger`,
+as the guide describes PromQL notifications at contributor level; the alarm's own change of state
+publishes nothing. While the alarm is in `ALARM`, its Application Auto Scaling step actions run when
+its query returns one series and ends in a comparison with a number (`avg(...) > 5`), with that
+series' value and the number as the threshold, as the guide asks of a PromQL alarm that triggers
+scaling. Floci runs no Lambda alarm actions and sends no EventBridge alarm events, for PromQL alarms
+as for the others.
 
 ### Composite alarm evaluation
 
@@ -900,6 +957,7 @@ not cancel actions that have already passed that check.
 Scaling action retries remain independent.
 Failures are logged per target without blocking other targets. Notifications include a
 single-metric `Trigger`; durable retries, FIFO topics, and metric-math payloads are not covered.
+PromQL alarms notify at contributor level instead (see [PromQL alarms](#promql-alarms)).
 
 ### Metric-math alarm definitions
 
@@ -911,7 +969,7 @@ Updating an alarm replaces its metric definition, so changing between `Metrics` 
 metric does not retain the previous definition.
 
 This is management-plane support: the alarm evaluator currently evaluates only single-metric
-alarms, not metric-math expressions. `SetAlarmState` remains available for manual transitions.
+alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions.
 
 ### DescribeAlarms filters {#describealarms-filters}
 
@@ -930,7 +988,7 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
 
 ### Alarm history {#alarm-history}
 
-`DescribeAlarmHistory` lists two kinds of items, newest first unless `ScanBy` is
+`DescribeAlarmHistory` lists three kinds of items, newest first unless `ScanBy` is
 `TimestampAscending`:
 
 - `StateUpdate` for every real state transition, whether it comes from `SetAlarmState`, the alarm
@@ -940,11 +998,17 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
   when `EnableAlarmActions` or `DisableAlarmActions` changes its action setting, and when
   `DeleteAlarms` deletes one. An update lists the previous value of each changed field under
   `originalUpdatedFields`.
+- `AlarmContributorStateUpdate` for every change of state of a [PromQL alarm](#promql-alarms)'s
+  contributor, with its `AlarmContributorId` and `AlarmContributorAttributes`. Its summary
+  (`Contributor updated from OK to ALARM`) and its `HistoryData`, the old and new `stateValue`, are
+  Floci's, as AWS documents neither. An alarm keeps its newest 10,000 contributor items, Floci's
+  limit, so one whose contributors keep changing stays bounded within the 30 days.
 
 History survives the deletion of its alarm and is kept for 30 days. Without `AlarmTypes` only
-metric alarm history is listed; request `CompositeAlarm` to include composite alarms. `Action`,
-`AlarmContributorStateUpdate` and `AlarmContributorAction` are accepted filters, but Floci never
-records those items, so they match nothing. `MaxRecords` defaults to 50, and a `NextToken` issued
+metric alarm history is listed; request `CompositeAlarm` to include composite alarms. `Action` and
+`AlarmContributorAction` are accepted filters, but Floci never records those items, so they match
+nothing. `AlarmContributorId` lists one contributor's items and, like the contributor item types,
+needs `AlarmName`. `MaxRecords` defaults to 50, and a `NextToken` issued
 for the other `ScanBy` direction returns an empty page, as on AWS.
 
 The alarm snapshots in `ConfigurationUpdate` items use Floci's field names, such as `okActions`
