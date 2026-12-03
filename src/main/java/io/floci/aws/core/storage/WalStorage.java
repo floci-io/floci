@@ -1,11 +1,11 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonExceptions;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -89,9 +89,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
         this.walPath = walPath;
         this.typeReference = typeReference;
 
-        this.snapshotMapper = StorageJson.mapper().enable(SerializationFeature.INDENT_OUTPUT);
+        this.snapshotMapper = StorageJson.builder().enable(SerializationFeature.INDENT_OUTPUT).build();
 
-        this.walMapper = StorageJson.mapper(new CBORFactory());
+        this.walMapper = StorageJson.cborMapper();
 
         this.scheduler = StorageFiles.scheduleEvery("wal-storage-compaction", compactionIntervalMs, this::compact);
     }
@@ -137,8 +137,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
         byte[] payload;
         try {
             payload = walMapper.writeValueAsBytes(replacements);
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Failed to encode atomic WAL batch", exception);
+        } catch (JacksonException exception) {
+            throw new UncheckedIOException("Failed to encode atomic WAL batch", JacksonExceptions.asIOException(exception));
         }
         commitBatch(OP_BATCH, payload, replacements, Set.of());
     }
@@ -152,8 +152,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
         byte[] payload;
         try {
             payload = walMapper.writeValueAsBytes(deletions);
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Failed to encode atomic WAL deletions", exception);
+        } catch (JacksonException exception) {
+            throw new UncheckedIOException("Failed to encode atomic WAL deletions", JacksonExceptions.asIOException(exception));
         }
         commitBatch(OP_DELETE_BATCH, payload, Map.of(), deletions);
     }
@@ -223,8 +223,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                 store.clear();
                 store.putAll(data);
                 LOG.infov("Loaded {0} entries from snapshot {1}", store.size(), snapshotPath);
-            } catch (IOException e) {
-                StorageQuarantine.quarantine(snapshotPath, e, LOG);
+            } catch (JacksonException e) {
+                StorageQuarantine.quarantine(snapshotPath, JacksonExceptions.asIOException(e), LOG);
             }
         }
 
@@ -277,7 +277,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
      * Reads the store a snapshot and its log hold, replaying the log over the snapshot, and
      * leaves both files as they are: nothing is compacted or deleted.
      */
-    static <K, V> Map<K, V> readContents(Path snapshotPath, Path walPath, TypeReference<Map<K, V>> typeReference) {
+    public static <K, V> Map<K, V> readContents(Path snapshotPath, Path walPath, TypeReference<Map<K, V>> typeReference) {
         WalStorage<K, V> reader = new WalStorage<>(snapshotPath, walPath, typeReference, Long.MAX_VALUE);
         boolean hadLog = Files.exists(walPath);
         try {
@@ -315,7 +315,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
             }
 
             LOG.debugv("Compacted {0} entries to snapshot, WAL truncated", store.size());
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to compact WAL storage");
         } finally {
             compactionLock.writeLock().unlock();
@@ -441,8 +441,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
             }
             records.flush();
             return batch.toByteArray();
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Failed to encode PUT WAL entries", exception);
+        } catch (JacksonException | IOException exception) {
+            throw new UncheckedIOException("Failed to encode PUT WAL entries", JacksonExceptions.asIOException(exception));
         }
     }
 
@@ -456,8 +456,8 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
             record.write(encodedKey);
             record.flush();
             return bytes.toByteArray();
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Failed to encode DELETE WAL entry", exception);
+        } catch (JacksonException | IOException exception) {
+            throw new UncheckedIOException("Failed to encode DELETE WAL entry", JacksonExceptions.asIOException(exception));
         }
     }
 
@@ -529,7 +529,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                 consumed += recordLength;
                 replayed++;
             }
-        } catch (EOFException | JsonProcessingException e) {
+        } catch (EOFException | JacksonException e) {
             LOG.warnv("WAL {0} is unreadable from offset {1}: {2}", walPath, consumed, e.getMessage());
         } catch (IOException e) {
             cutTail = false;

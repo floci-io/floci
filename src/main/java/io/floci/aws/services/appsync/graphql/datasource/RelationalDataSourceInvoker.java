@@ -1,17 +1,18 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -245,7 +246,7 @@ public class RelationalDataSourceInvoker implements AppSyncDataSourceInvoker {
     /** Carries a statement's records, metadata and update count into the wrapper. */
     private ObjectNode sqlStatementResult(ObjectNode response) {
         ObjectNode result = objectMapper.createObjectNode();
-        result.put("numberOfRecordsUpdated", response.path("numberOfRecordsUpdated").asLong(0));
+        result.put("numberOfRecordsUpdated", JsonNodes.asLong(response.path("numberOfRecordsUpdated"), 0));
         JsonNode records = response.get("records");
         result.set("records", records == null || records.isNull()
                 ? objectMapper.createArrayNode() : records);

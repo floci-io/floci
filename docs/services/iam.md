@@ -2610,6 +2610,22 @@ requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which retur
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied. The routed protocol determines the status, not just the request's content type.
 
+The message names the caller, the action, the resource and the policy type that refused the request,
+in the format the IAM User Guide gives most denials ("Access denied error message examples"):
+`User: <caller ARN> is not authorized to perform: <action> on resource: <resource> because no
+identity-based policy allows the <action> action`, or `... with an explicit deny in an identity-based
+policy: <policy ARN>` for an explicit deny, with no ARN when an inline policy denies. The caller is an
+IAM user, the account root, or an assumed role's session (`assumed-role/<role>/<session>`). The policy
+type is the first that refuses, by its explicit deny or by the allow it lacks, in the order AWS was
+recorded naming them: service control policies, identity-based policies, the permissions boundary,
+then the session policy. A resource-based policy's explicit deny is named first, and its missing allow
+across accounts last, as S3 names them. The policy evaluator's decision record says which, so the message comes from the same
+evaluation that refused the request. The guide notes that some services word their denials otherwise;
+Floci gives this format for every service, except that S3 answers `Access Denied` alone to a caller
+outside the bucket owner's organization and EC2's `UnauthorizedOperation` puts `You are not authorized to
+perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
+object, keeps `User is not authorized to perform: <action>`.
+
 A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
 Secrets Manager, Elastic Load Balancing, ECR,
 Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud
@@ -2951,7 +2967,9 @@ calls on the file system or access point EFS answers their `MountTargetId` or `R
 routes are checked the same way: a compute environment, a job queue or a job definition by its name or its ARN, the
 compute environments a job queue's `computeEnvironmentOrder` names, the job definition revision a `name:revision`
 names, and for a job submitted from a definition's name alone the latest active revision it runs ("the request ARN
-includes the revision"), each as Batch resolves it, and a job by its id. AWS AppSync's routes are checked the
+includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
+a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
+`aws:ResourceTag` condition reads the tags MSK holds on a cluster. AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
 API's side (`DisassociateMergedGraphqlApi`) on the `mergedApiAssociation` the Service Reference gives it,
@@ -3011,7 +3029,15 @@ developer guide asks permission to call that action's API on, which its own scri
 (`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API
 on the layer version". The resource is each value of the request's member holding botocore's ARN shape for its type
 (`LayerVersionArn`), so `CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on
-each layer version their `Layers` give, and a request giving none is not checked as it. A package a request names with no `namespace` is checked with its namespace empty, as the guide writes
+each layer version their `Layers` give, and a request giving none is not checked as it. CloudWatch's PromQL
+operations, which neither botocore nor the Service Reference model, are authorized as the CloudWatch user guide's "IAM
+permissions for PromQL" table gives the paths of each, which its own script vendors
+(`tools/aws/fetch_cloudwatch_promql_permissions.py`) with the paths each operation's page gives as its valid URIs: an
+operation is authorized as the first action its paths require, and needs each further one on every request (a
+companion with `always`, which a request is checked as whatever it sets). So `GetSeries` and `GetLabels` are
+checked as `cloudwatch:ListMetrics`, and `QueryMetrics` as `cloudwatch:GetMetricData` with `cloudwatch:ListMetrics`
+always. A
+package a request names with no `namespace` is checked with its namespace empty, as the guide writes
 such an ARN (`package/my_domain/my_repo/npm//react`), and a package group by its pattern percent-encoded as
 CodeArtifact writes it into the group's ARN (`/npm/team/*` is `/npm/team/%2a`): a variable the reference names
 `Encoded` and a botocore shape's name is filled from the member of that shape and encoded as its service encodes it.
@@ -3350,8 +3376,11 @@ when the caller may not pass the role.
   models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
   the generator reads as soon as a release that has it is pinned. EC2's `RequestSpotFleet` names
-  its roles in EC2's own protocol, one of them as an instance profile. The REST services whose
-  routes no rule maps yet are not read either.
+  its roles in EC2's own protocol, one of them as an instance profile. A REST service is read once
+  Floci routes its requests by operation, as Access Analyzer, Bedrock, CloudFront (its XML body,
+  the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
+  yet is not read, nor OpenSearch's `AssociatePackage`, whose role is in the `opensearch` client's
+  request while the Service Reference lists only the `es` client for it.
 
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced
@@ -3462,7 +3491,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   serve and the botocore it is pinned to does not have yet. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
   keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
-  creates with tags itself, and the REST services whose routes no rule maps yet are not read.
+  creates with tags itself. A REST service is read once Floci routes its requests by operation, as
+  Inspector2 is; one it does not route yet is not read.
 
 A request that names its operation, in a Query `Action`, an `X-Amz-Target` header or a Smithy RPC v2
 path (`/service/<service>/operation/<operation>`), is authorized as the action AWS checks for that
@@ -3505,7 +3535,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - EventBridge event bus policies, the statements `PutPermission` adds, take part the same way for a call on the bus; see [EventBridge](eventbridge.md#event-bus-policies-under-iam-enforcement).
 - A role's trust policy takes part the same way for `sts:AssumeRole` on the role, with the role as its resource: a trust policy names no `Resource`. It is not consulted for IAM actions on the role, such as `iam:GetRole` or `iam:PassRole`. See [STS trust policy enforcement](sts.md#trust-policy-enforcement).
 - API Gateway REST API policies are stored but not evaluated.
-- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, and API Gateway REST API Lambda integrations when they invoke a function, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior) and [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
+- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, and API Gateway WebSocket SQS integrations without `credentialsArn`, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior) and [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
 
 ### Service control policies (SCPs)
 

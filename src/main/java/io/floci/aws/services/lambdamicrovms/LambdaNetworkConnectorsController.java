@@ -1,10 +1,8 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.ConnectorVersion;
@@ -23,6 +21,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -37,7 +39,7 @@ import java.util.List;
  * unlike the camelCase Lambda Microvms model.
  */
 @Path("/2026-04-04")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaNetworkConnectorsController {
 
@@ -270,7 +272,7 @@ public class LambdaNetworkConnectorsController {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private List<String> stringList(JsonNode node) {
@@ -278,7 +280,7 @@ public class LambdaNetworkConnectorsController {
             return null;
         }
         List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(item.asText()));
+        node.forEach(item -> out.add(JsonNodes.asText(item)));
         return out;
     }
 }

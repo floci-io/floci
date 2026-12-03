@@ -1,10 +1,9 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.services.ec2.model.Instance;
@@ -22,6 +21,8 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -199,10 +200,10 @@ class EmrServiceContainerStepsTest {
         assertEquals("RUNNING", service.describeStep(cluster.getId(), cluster.getSteps().get(1).getId()).getState());
         // The step's FAILED, then the next one's RUNNING.
         JsonNode event = fixture.published.get(fixture.published.size() - 2).path("detail");
-        assertEquals("FAILED", event.path("state").asText());
-        assertEquals("ERROR", event.path("severity").asText());
+        assertEquals("FAILED", event.path("state").asString());
+        assertEquals("ERROR", event.path("severity").asString());
         assertEquals("Step " + failedId + " (breaks) in Amazon EMR cluster " + cluster.getId() + " (continuing) failed"
-                + " at 2026-01-01 00:00 UTC.", event.path("message").asText());
+                + " at 2026-01-01 00:00 UTC.", event.path("message").asString());
         runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
         fixture.runStepThread();
         assertEquals("WAITING", service.describeCluster(cluster.getId()).getState());
@@ -225,11 +226,11 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of("STARTING", "PENDING breaks", "PENDING never", "RUNNING breaks", "FAILED breaks",
                 "CANCELLED never", "TERMINATED_WITH_ERRORS"), fixture.states());
         JsonNode event = fixture.published.get(fixture.published.size() - 1).path("detail");
-        assertEquals("CRITICAL", event.path("severity").asText());
+        assertEquals("CRITICAL", event.path("severity").asString());
         assertEquals("{\"code\":\"STEP_FAILURE\",\"message\":\"Shut down as step failed\"}",
-                event.path("stateChangeReason").asText());
+                event.path("stateChangeReason").asString());
         assertEquals("Amazon EMR Cluster " + cluster.getId() + " (doomed) has terminated with errors at"
-                + " 2026-01-01 00:00 UTC with a reason of STEP_FAILURE.", event.path("message").asText());
+                + " 2026-01-01 00:00 UTC with a reason of STEP_FAILURE.", event.path("message").asString());
     }
 
     @Test
@@ -1514,7 +1515,7 @@ class EmrServiceContainerStepsTest {
         EmrCluster cluster = service.runJobFlow(cluster("described", true, sparkStep("breaks", "CONTINUE")), REGION);
         runner.outcome = SparkJobRunner.Outcome.couldNotStart("Could not pull image: Downloading");
         fixture.runStepThread();
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
         JsonNode answer = (JsonNode) new EmrHandler(service, mock(EmrStudioService.class),
                 mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper)
@@ -1522,10 +1523,10 @@ class EmrServiceContainerStepsTest {
                         .put("StepId", cluster.getSteps().get(0).getId()), REGION).getEntity();
 
         JsonNode status = answer.path("Step").path("Status");
-        assertEquals("FAILED", status.path("State").asText());
-        assertEquals("Unknown Error", status.path("FailureDetails").path("Reason").asText());
+        assertEquals("FAILED", status.path("State").asString());
+        assertEquals("Unknown Error", status.path("FailureDetails").path("Reason").asString());
         assertEquals("The step could not start: Could not pull image: Downloading",
-                status.path("FailureDetails").path("Message").asText());
+                status.path("FailureDetails").path("Message").asString());
     }
 
     @Test
@@ -1949,7 +1950,7 @@ class EmrServiceContainerStepsTest {
             RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
 
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
-                    new EmrEventPublisher(mock(EventBridgeService.class), new ObjectMapper(), regionResolver),
+                    new EmrEventPublisher(mock(EventBridgeService.class), JacksonConfig.jsonMapper(), regionResolver),
                     sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
                     mock(SparkConnectProxy.class))
                     .shutdown();
@@ -2536,7 +2537,7 @@ class EmrServiceContainerStepsTest {
         String failedId = bootstrapping.service.runJobFlow(bootstrapped(cluster("failed", true)), REGION).getId();
         bootstrapping.runStepThread();
         String waitingId = bootstrapping.service.runJobFlow(cluster("waiting", true), REGION).getId();
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmrHandler handler = new EmrHandler(bootstrapping.service, mock(EmrStudioService.class),
                 mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper);
         String page = ERROR_CODE_PAGES + "BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE.html";
@@ -2557,7 +2558,7 @@ class EmrServiceContainerStepsTest {
         assertFalse(statuses.get(waitingId).has("ErrorDetails"));
         assertEquals(2, listed.size());
         for (JsonNode summary : listed) {
-            assertEquals(statuses.get(summary.path("Id").asText()), summary.path("Status"));
+            assertEquals(statuses.get(summary.path("Id").asString()), summary.path("Status"));
         }
     }
 

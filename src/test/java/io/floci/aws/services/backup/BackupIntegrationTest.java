@@ -1,7 +1,5 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -12,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -1984,7 +1984,7 @@ class BackupIntegrationTest {
         String capturedId = backupService.describeBackupVault(vault, "us-east-1").getVaultId();
         assertEquals(capturedId, stored.getVaultId());
         JsonNode before = mapper.valueToTree(stored);
-        assertEquals(capturedId, before.path("FlociVaultId").asText());
+        assertEquals(capturedId, before.path("FlociVaultId").asString());
         given().header("Authorization", AUTH)
                 .when().get("/backup-jobs/" + jid).then().statusCode(200)
                 .body("$", not(hasKey("FlociVaultId")))

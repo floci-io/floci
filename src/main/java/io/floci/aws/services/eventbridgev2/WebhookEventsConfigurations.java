@@ -1,9 +1,10 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -85,7 +86,7 @@ final class WebhookEventsConfigurations {
 
     /** The {@code KmsKeyIdentifier} of a webhook configuration, or null when it is absent or empty. */
     static String keyIdentifier(JsonNode webhook) {
-        String identifier = webhook.path(KMS_KEY_IDENTIFIER).textValue();
+        String identifier = webhook.path(KMS_KEY_IDENTIFIER).stringValue(null);
         return identifier == null || identifier.isEmpty() ? null : identifier;
     }
 
@@ -158,7 +159,7 @@ final class WebhookEventsConfigurations {
             }
             case STATIC_TOKEN -> {
                 refuseAuthHeader(STATIC_TOKEN, "TokenHttpHeader",
-                        auth.get(STATIC_TOKEN).path("TokenHttpHeader").asText());
+                        JsonNodes.asText(auth.get(STATIC_TOKEN).path("TokenHttpHeader")));
                 yield "TokenHttpHeader";
             }
             default -> {
@@ -171,7 +172,7 @@ final class WebhookEventsConfigurations {
             return;
         }
         validateMetadataHeaders(webhook.get("MetadataHttpHeaders"),
-                auth.get(present.getFirst()).path(authHeaderMember).asText(),
+                JsonNodes.asText(auth.get(present.getFirst()).path(authHeaderMember)),
                 present.getFirst() + "." + authHeaderMember);
     }
 
@@ -194,10 +195,10 @@ final class WebhookEventsConfigurations {
                         + "SecretEncoding is BASE64");
             }
         }
-        String signature = hmac.path("SignatureHttpHeader").asText(null);
-        String timestamp = hmac.path("TimestampHttpHeader").asText(null);
-        String messageId = hmac.path("MessageIdHttpHeader").asText(null);
-        String composition = hmac.path("SignedMessageComposition").asText(null);
+        String signature = JsonNodes.asText(hmac.path("SignatureHttpHeader"), null);
+        String timestamp = JsonNodes.asText(hmac.path("TimestampHttpHeader"), null);
+        String messageId = JsonNodes.asText(hmac.path("MessageIdHttpHeader"), null);
+        String composition = JsonNodes.asText(hmac.path("SignedMessageComposition"), null);
         boolean signsTimestamp = "TIMESTAMP_DOT_BODY".equals(composition)
                 || "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY".equals(composition);
 
@@ -249,7 +250,7 @@ final class WebhookEventsConfigurations {
         }
         Set<String> seen = new HashSet<>();
         for (JsonNode node : headers) {
-            String header = node.asText();
+            String header = JsonNodes.asText(node);
             String key = header.toLowerCase(Locale.ROOT);
             if (REFUSED_METADATA_HEADERS.contains(key)) {
                 throw invalidInput(METADATA + " can't include the header " + header + ": it is not allowed");
@@ -277,14 +278,14 @@ final class WebhookEventsConfigurations {
      */
     static String hmacSecretValue(JsonNode hmac) {
         JsonNode node = hmac.get("SecretValue");
-        if (node == null || !node.isTextual()) {
+        if (node == null || !node.isString()) {
             return null;
         }
-        return storedHmacSecret(node.textValue(), isBase64(hmac));
+        return storedHmacSecret(node.stringValue(null), isBase64(hmac));
     }
 
     private static boolean isBase64(JsonNode hmac) {
-        return "BASE64".equals(hmac.path("SecretEncoding").asText(null));
+        return "BASE64".equals(JsonNodes.asText(hmac.path("SecretEncoding"), null));
     }
 
     private static String storedHmacSecret(String value, boolean base64) {

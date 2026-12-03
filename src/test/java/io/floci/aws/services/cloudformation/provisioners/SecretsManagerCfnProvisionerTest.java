@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,6 +11,9 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -44,7 +45,7 @@ class SecretsManagerCfnProvisionerTest {
 
     private final SecretsManagerService secrets = mock(SecretsManagerService.class);
     private final SecretsManagerCfnProvisioner provisioner = new SecretsManagerCfnProvisioner(secrets);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(),
@@ -310,7 +311,7 @@ class SecretsManagerCfnProvisionerTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
         return new SecretsManagerService(storageFactory, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                new RegionResolver(REGION, "000000000000"), null, new ObjectMapper(), null);
+                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), null);
     }
 
     private StackResource deploySecret(SecretsManagerService real, String properties) throws Exception {

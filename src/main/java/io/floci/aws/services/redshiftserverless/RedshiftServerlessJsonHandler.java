@@ -1,13 +1,10 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
 import io.floci.aws.services.redshift.TempCredential;
@@ -23,6 +20,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -674,10 +675,10 @@ public class RedshiftServerlessJsonHandler {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToLong()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToLong(node)) {
             throw ServerlessSupport.validation(field + " must be an integer.");
         }
-        return node.asLong();
+        return JsonNodes.asLong(node, 0L);
     }
 
     private Map<String, String> parseTagList(JsonNode tagsNode, String field) {

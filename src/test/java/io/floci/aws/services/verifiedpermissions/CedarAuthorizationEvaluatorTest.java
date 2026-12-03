@@ -1,8 +1,9 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,7 +22,7 @@ class CedarAuthorizationEvaluatorTest {
               "read":{"memberOf":[{"id":"Read"},{"type":"Other::Action","id":"Audit"},{"type":"Action","id":"All"}]}
             }}}""";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final CedarAuthorizationEvaluator evaluator =
             new CedarAuthorizationEvaluator(objectMapper, mock(CedarSidecarClient.class));
 
@@ -81,12 +82,12 @@ class CedarAuthorizationEvaluatorTest {
     }
 
     private JsonNode cedarEntities(JsonNode request) throws Exception {
-        return objectMapper.readTree(request.path("entities").path("cedarJson").asText());
+        return objectMapper.readTree(request.path("entities").path("cedarJson").asString());
     }
 
     private static JsonNode entity(JsonNode entities, String id) {
         for (JsonNode entity : entities) {
-            if (id.equals(entity.path("uid").path("id").asText())) {
+            if (id.equals(entity.path("uid").path("id").asString())) {
                 return entity;
             }
         }
@@ -97,7 +98,7 @@ class CedarAuthorizationEvaluatorTest {
         List<String> out = new ArrayList<>();
         nodes.forEach(node -> {
             JsonNode uid = node.has("uid") ? node.get("uid") : node;
-            out.add(uid.path("type").asText() + "/" + uid.path("id").asText());
+            out.add(uid.path("type").asString() + "/" + uid.path("id").asString());
         });
         return out;
     }

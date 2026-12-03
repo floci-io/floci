@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -31,6 +30,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1121,22 +1121,24 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         private final String failureReason;
         private boolean cancelled;
 
-        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long completeAtMs) {
-            this(rows, recordsScanned, completeAtMs, null);
+        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                    long recordsMatched, long completeAtMs) {
+            this(rows, recordsScanned, recordsMatched, completeAtMs, null);
         }
 
-        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long completeAtMs,
+        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                             long recordsMatched, long completeAtMs,
                              String failureReason) {
             this.rows = rows;
             this.recordsScanned = recordsScanned;
-            this.recordsMatched = rows.size();
+            this.recordsMatched = recordsMatched;
             this.completeAtMs = completeAtMs;
             this.failureReason = failureReason;
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
         static QueryRecord failed(long recordsScanned, long completeAtMs, String failureReason) {
-            return new QueryRecord(List.of(), recordsScanned, completeAtMs, failureReason);
+            return new QueryRecord(List.of(), recordsScanned, 0, completeAtMs, failureReason);
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1153,7 +1155,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
          * Snapshot this query in the AWS GetQueryResults shape. Rows are exposed only once
          * {@code Complete}, and always as a defensive copy (the cached list is never handed out); while
          * Running or Cancelled the rows are masked empty, but {@code recordsMatched} still reports the
-         * full match count. A Failed query exposes neither: it has no rows and no matches to report,
+         * evaluated count (matched events for stats, returned rows otherwise). A Failed query exposes
+         * neither: it has no rows and no matches to report,
          * so both fields are empty and zero respectively.
          */
         synchronized QueryState snapshot(long nowMs) {
@@ -1232,9 +1235,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
 
         int effectiveLimit = (limit != null && limit > 0) ? Math.min(limit, maxEventsPerQuery) : maxEventsPerQuery;
-        List<LinkedHashMap<String, String>> rows = parsedQuery.evaluate(gathered, effectiveLimit);
+        LogsInsightsQuery.Evaluation evaluation = parsedQuery.evaluate(gathered, effectiveLimit);
+        List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
-        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), completeAtMs));
+        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
@@ -1243,7 +1247,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     /**
      * Return a query's status and, once {@code Complete}, its rows. Mirrors AWS: while {@code Running}
      * or after a StopQuery ({@code Cancelled}) the result set is empty, though {@code recordsMatched}
-     * still reports the full match count; once the query string is found to contain unsupported syntax
+     * still reports the evaluated count; once the query string contains unsupported syntax
      * ({@code Failed}) both the rows and {@code recordsMatched} are empty, since such a query is never
      * evaluated. Only a Complete query exposes rows. An unknown queryId is an error on real AWS, and a
      * query that has fallen out of the bounded LRU cache 404s the same way.

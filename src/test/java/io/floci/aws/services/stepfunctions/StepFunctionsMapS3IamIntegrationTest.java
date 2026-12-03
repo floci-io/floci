@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -16,6 +15,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -42,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class StepFunctionsMapS3IamIntegrationTest {
     private static final String ACCOUNT = "000000000473";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
     private static final String READER_REFUSED = "States.ItemReaderFailed";
     private static final String WRITER_REFUSED = "States.ResultWriterFailed";
@@ -365,7 +366,7 @@ class StepFunctionsMapS3IamIntegrationTest {
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         JsonNode output = MAPPER.readTree(completed.jsonPath().getString("output"));
-        String manifest = output.path("ResultWriterDetails").path("Key").asText();
+        String manifest = output.path("ResultWriterDetails").path("Key").asString();
         assertTrue(manifest.startsWith("out/"), manifest);
         List<String> keys = keys(bucket);
         assertEquals(2, keys.size(), keys.toString());
@@ -387,7 +388,7 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals(List.of(), keys(bucket));
         assertEquals(1, eventsOfType(execution, "MapRunFailed").size());
         String mapRun = eventsOfType(execution, "MapRunStarted").getFirst()
-                .path("mapRunStartedEventDetails").path("mapRunArn").asText();
+                .path("mapRunStartedEventDetails").path("mapRunArn").asString();
         Response described = request("DescribeMapRun", Map.of("mapRunArn", mapRun));
         assertEquals("FAILED", described.jsonPath().getString("status"), described.asString());
         assertEquals(2, described.jsonPath().getInt("itemCounts.succeeded"), described.asString());
@@ -536,7 +537,7 @@ class StepFunctionsMapS3IamIntegrationTest {
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         JsonNode caught = MAPPER.readTree(completed.jsonPath().getString("output")).path("caught");
-        assertEquals(error, caught.path("Error").asText(), completed.asString());
+        assertEquals(error, caught.path("Error").asString(), completed.asString());
         JsonNode described = MAPPER.readTree(completed.asString());
         assertTrue(described.path("stopDate").asDouble() - described.path("startDate").asDouble() >= 1,
                 completed.asString());
@@ -556,7 +557,7 @@ class StepFunctionsMapS3IamIntegrationTest {
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(WRITER_REFUSED, MAPPER.readTree(completed.jsonPath().getString("output"))
-                .path("caught").path("Error").asText(), completed.asString());
+                .path("caught").path("Error").asString(), completed.asString());
         assertEquals(2, eventsOfType(execution, "MapRunFailed").size());
         assertEquals(List.of(), keys(bucket));
     }

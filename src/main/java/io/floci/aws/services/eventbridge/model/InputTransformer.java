@@ -1,8 +1,9 @@
 package io.floci.aws.services.eventbridge.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -28,9 +29,9 @@ public class InputTransformer {
         Map<String, String> pathsMap = new HashMap<>();
         JsonNode pathsNode = transformerNode.path("InputPathsMap");
         if (pathsNode.isObject()) {
-            pathsNode.fields().forEachRemaining(e -> pathsMap.put(e.getKey(), e.getValue().asText()));
+            pathsNode.properties().iterator().forEachRemaining(e -> pathsMap.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
-        return new InputTransformer(pathsMap, transformerNode.path("InputTemplate").asText(null));
+        return new InputTransformer(pathsMap, JsonNodes.asText(transformerNode.path("InputTemplate"), null));
     }
 
     public Map<String, String> getInputPathsMap() { return inputPathsMap; }

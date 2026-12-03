@@ -1,8 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.lambda.LambdaController;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -19,7 +20,7 @@ import static org.mockito.Mockito.*;
 
 class SdkManagementTaskInvokerTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EcsJsonHandler ecs = mock(EcsJsonHandler.class);
     private final LambdaController lambda = mock(LambdaController.class);
     private final ServiceRegistry registry = mock(ServiceRegistry.class);
@@ -51,9 +52,9 @@ class SdkManagementTaskInvokerTest {
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(lambda).updateEventSourceMapping(eq("mapping-id"), body.capture());
         assertEquals(mapper.readTree("{\"Enabled\":false,\"BatchSize\":3}"), mapper.readTree(body.getValue()));
-        assertEquals("mapping-id", request.path("Uuid").asText());
-        assertEquals("mapping-id", result.path("UUID").asText());
-        assertEquals("Disabled", result.path("State").asText());
+        assertEquals("mapping-id", request.path("Uuid").asString());
+        assertEquals("mapping-id", result.path("UUID").asString());
+        assertEquals("Disabled", result.path("State").asString());
     }
 
     @ParameterizedTest
@@ -90,7 +91,7 @@ class SdkManagementTaskInvokerTest {
         verify(ecs).handle(eq("UpdateService"), input.capture(), eq("eu-west-2"));
         assertEquals(request.path("ServiceConnectConfiguration").path("LogConfiguration").path("Options"),
                 input.getValue().path("serviceConnectConfiguration").path("logConfiguration").path("options"));
-        assertEquals("1970-01-01T00:00:01.500Z", result.path("Service").path("CreatedAt").asText());
+        assertEquals("1970-01-01T00:00:01.500Z", result.path("Service").path("CreatedAt").asString());
         assertEquals(response.path("service").path("serviceConnectConfiguration").path("logConfiguration").path("options"),
                 result.path("Service").path("ServiceConnectConfiguration").path("LogConfiguration").path("Options"));
     }
@@ -109,9 +110,9 @@ class SdkManagementTaskInvokerTest {
                 mapper.readTree("{\"Cluster\":\"example\",\"Services\":[\"example\"]}"), "us-east-1");
 
         JsonNode taskSet = result.path("Services").path(0).path("TaskSets").path(0);
-        assertEquals("1970-01-01T00:00:01.500Z", taskSet.path("CreatedAt").asText());
-        assertEquals("1970-01-01T00:00:02.000Z", taskSet.path("UpdatedAt").asText());
-        assertEquals("1970-01-01T00:00:03.250Z", taskSet.path("StabilityStatusAt").asText());
+        assertEquals("1970-01-01T00:00:01.500Z", taskSet.path("CreatedAt").asString());
+        assertEquals("1970-01-01T00:00:02.000Z", taskSet.path("UpdatedAt").asString());
+        assertEquals("1970-01-01T00:00:03.250Z", taskSet.path("StabilityStatusAt").asString());
     }
 
     @Test

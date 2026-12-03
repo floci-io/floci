@@ -783,6 +783,39 @@ Floci configures `--kubelet-arg=register-with-taints=...` using the taints speci
 #### Single shared node mapping
 Floci runs one k3s container per cluster. The worker node reflects the metadata of the first active nodegroup (ordered by `createdAt` ascending, then `nodegroupName`). If additional nodegroups are created on the same cluster, Floci logs a warning that only the first nodegroup provides node metadata to the shared node.
 
+#### Control plane
+
+EKS runs no pod on a cluster's control plane: a cluster with no node leaves its pods `Pending`, and EKS Auto Mode
+runs them on nodes of its own. Floci's k3s node is both the control plane and the node that stands in for nodes Floci
+doesn't run. It carries the taint `node-role.kubernetes.io/control-plane:NoSchedule`, keeping user pods off, where
+real nodes run them:
+
+| Cluster | Node's control plane taint | User pods |
+|---------|----------------------------|-----------|
+| An active managed node group | No | Run on the node, which stands for the group's nodes |
+| Auto Mode compute on, a node image whose kubelet registers its node for every architecture its NodePools launch for user pods | Yes | Get Auto Mode nodes and run there, as on EKS |
+| Auto Mode compute on, any such architecture whose node Floci registers | No | Run on the node, which stands for Auto Mode's nodes |
+| Neither (no node) | No, unless `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES=false` | Run on the node; with the setting `false`, stay `Pending`, as on EKS |
+
+- A NodePool launches for user pods unless its taints keep pods off (`NoSchedule` or `NoExecute`): the built-in
+  `system` pool's `CriticalAddonsOnly` taint keeps them off, so with the built-in pools only `general-purpose`'s
+  `amd64` counts. A pool's architectures are those its `kubernetes.io/arch` requirement allows, both without one.
+- For each of them, Auto Mode launches the recommended Amazon Linux 2023 image of the cluster's Kubernetes version
+  from the [image catalog](ec2.md); the node refuses user pods only when every one of those images has
+  `kubeletRegistersNode`, as pods on a node Floci registers itself are scheduled there but never start. With Floci's
+  own catalog, whose images are all registered by Floci, the node keeps running them.
+- Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server, and Floci's Auto
+  Mode EBS provisioner.
+- A Fargate profile doesn't count as a node: Floci keeps Fargate profiles as metadata only.
+
+Floci sets the taint when it starts the node, judging Auto Mode by the built-in pools the cluster names, as no
+NodePool can be read yet. Auto Mode's pass then sets it by the NodePools it reads, so a pool added or changed later
+moves it, writing the node only when its taint should change; a pass that can't read the NodePools leaves it as it is.
+Floci also sets it when a node group is created or deleted, when Auto Mode compute is turned off, and each time it
+finalizes the node (after a restore or a restart). Each decision and its write take a lock of the cluster's, so a node
+group deleted and another created at once (as Terraform renames one) can't leave the taint of the state before. A
+taint with that key added by hand is removed when the cluster's state says the node runs user pods.
+
 #### Timing and post-start nodegroups
 Kubelet flags are fixed when the cluster container starts. For nodegroups created while the cluster is already running, metadata is recorded in the EKS store and Floci logs an informational message that labels and taints are not applied to the running node. Surviving cluster containers are adopted as-is without rebuilding kubelet flags on restore.
 
@@ -1074,6 +1107,7 @@ does not enable it; omitted or false values keep the simulated behavior.
 | `FLOCI_SERVICES_EKS_DATA_PATH` | `./data/eks` | Host bind-mount root for cluster data |
 | `FLOCI_SERVICES_EKS_DOCKER_NETWORK` | *(unset)* | Docker network for k3s containers (falls back to the global `FLOCI_SERVICES_DOCKER_NETWORK`, then Floci's own network) |
 | `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave k3s containers running after Floci stops |
+| `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` | `true` | Run user pods on the k3s node of a cluster with no managed node group and no Auto Mode compute; `false` leaves them `Pending`, as EKS does (see [Control plane](#control-plane)) |
 | `FLOCI_SERVICES_EKS_ENDPOINT_MODE` | `host` | `describe-cluster` endpoint: `host` (`localhost:<hostPort>`) or `network` (container DNS) |
 | `FLOCI_SERVICES_EKS_ENDPOINT_HOST` | _(unset)_ | Hostname or IP address `host` mode advertises instead of `localhost`, for clients on other machines. Added to the k3s certificate as a SAN when the cluster's container is created |
 | `FLOCI_SERVICES_EKS_IAM_AUTH_WEBHOOK` | `true` | Wire a token-auth webhook into k3s so `aws eks get-token` works |

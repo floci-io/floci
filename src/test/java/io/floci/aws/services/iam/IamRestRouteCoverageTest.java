@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class IamRestRouteCoverageTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern LABEL = Pattern.compile("\\{([^}+]+)(\\+?)}");
 
     /** The REST namespaces whose entries in {@code iam-authorized-actions.json} only the route table can apply. */
@@ -54,14 +55,14 @@ class IamRestRouteCoverageTest {
     Stream<DynamicTest> servedAccessAnalyzerOperationsUseTheirModeledRoutes() throws IOException {
         JsonNode model = load("/aws/rest-routes.json").path("models").path("accessanalyzer");
         assertFalse(model.isMissingNode(), "Access Analyzer's routes must be vendored from the AWS model");
-        String scope = model.path("credentialScope").asText();
+        String scope = model.path("credentialScope").asString();
         List<DynamicTest> tests = new ArrayList<>();
         for (String operation : Set.of("ValidatePolicy", "ListAnalyzers", "CreateAnalyzer", "GetAnalyzer",
                 "DeleteAnalyzer")) {
             JsonNode http = model.path("operations").path(operation);
             assertFalse(http.isMissingNode(), "no model route for " + operation);
             Route route = new Route(scope, "accessanalyzer", operation,
-                    http.path("method").asText(), http.path("requestUri").asText());
+                    http.path("method").asString(), http.path("requestUri").asString());
             tests.add(DynamicTest.dynamicTest("accessanalyzer " + operation,
                     () -> assertEquals("access-analyzer:" + operation, resolve(route), route.toString())));
         }
@@ -74,11 +75,11 @@ class IamRestRouteCoverageTest {
         JsonNode authorized = load("/aws/iam-authorized-actions.json").path("authorizedActions");
         List<DynamicTest> tests = new ArrayList<>();
         for (String namespace : ROUTED_NAMESPACES) {
-            Iterator<Map.Entry<String, JsonNode>> entries = authorized.path(namespace).fields();
+            Iterator<Map.Entry<String, JsonNode>> entries = authorized.path(namespace).properties().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
                 List<Route> routes = routesOf(models, namespace, entry.getKey());
-                String expected = entry.getValue().asText();
+                String expected = entry.getValue().asString();
                 tests.add(DynamicTest.dynamicTest(namespace + " " + entry.getKey(), () -> {
                     assertFalse(routes.isEmpty(), "no model route for " + entry.getKey());
                     for (Route route : routes) {
@@ -101,15 +102,15 @@ class IamRestRouteCoverageTest {
         JsonNode byModel = load("/aws/iam-authorized-actions.json").path("authorizedByModel");
         List<DynamicTest> tests = new ArrayList<>();
         for (String namespace : ROUTED_NAMESPACES) {
-            Iterator<Map.Entry<String, JsonNode>> clients = byModel.path(namespace).fields();
+            Iterator<Map.Entry<String, JsonNode>> clients = byModel.path(namespace).properties().iterator();
             while (clients.hasNext()) {
                 Map.Entry<String, JsonNode> client = clients.next();
-                Iterator<Map.Entry<String, JsonNode>> entries = client.getValue().fields();
+                Iterator<Map.Entry<String, JsonNode>> entries = client.getValue().properties().iterator();
                 while (entries.hasNext()) {
                     Map.Entry<String, JsonNode> entry = entries.next();
                     List<Route> routes = routesOf(models, namespace, entry.getKey()).stream()
                             .filter(route -> route.model().equals(client.getKey())).toList();
-                    String expected = entry.getValue().asText();
+                    String expected = entry.getValue().asString();
                     tests.add(DynamicTest.dynamicTest(client.getKey() + " " + entry.getKey(), () -> {
                         assertFalse(routes.isEmpty(), "no " + client.getKey() + " route for " + entry.getKey());
                         for (Route route : routes) {
@@ -136,16 +137,16 @@ class IamRestRouteCoverageTest {
         JsonNode models = document.path("models");
         List<DynamicTest> tests = new ArrayList<>();
         for (String model : routedModels(document)) {
-            String scope = models.path(model).path("credentialScope").asText();
-            Iterator<Map.Entry<String, JsonNode>> operations = models.path(model).path("operations").fields();
+            String scope = models.path(model).path("credentialScope").asString();
+            Iterator<Map.Entry<String, JsonNode>> operations = models.path(model).path("operations").properties().iterator();
             while (operations.hasNext()) {
                 Map.Entry<String, JsonNode> operation = operations.next();
-                String method = operation.getValue().path("method").asText();
+                String method = operation.getValue().path("method").asString();
                 List<Route> routes = new ArrayList<>(List.of(new Route(scope, model, operation.getKey(), method,
-                        operation.getValue().path("requestUri").asText(), operation.getValue().path("requires"))));
+                        operation.getValue().path("requestUri").asString(), operation.getValue().path("requires"))));
                 operation.getValue().path("alternatives").forEach(alternative -> routes.add(new Route(scope, model,
-                        operation.getKey(), alternative.path("method").asText(method),
-                        alternative.path("requestUri").asText())));
+                        operation.getKey(), alternative.path("method").asString(method),
+                        alternative.path("requestUri").asString())));
                 // An unread operation names what it acts on in a body the reader does not read, so it is left to its
                 // service, as one whose resources nothing reads is.
                 boolean read = RequestResources.reads(scope + ":" + operation.getKey());
@@ -174,12 +175,12 @@ class IamRestRouteCoverageTest {
         JsonNode models = document.path("models");
         List<DynamicTest> tests = new ArrayList<>();
         for (String model : routedModels(document)) {
-            String scope = models.path(model).path("credentialScope").asText();
-            Iterator<Map.Entry<String, JsonNode>> operations = models.path(model).path("operations").fields();
+            String scope = models.path(model).path("credentialScope").asString();
+            Iterator<Map.Entry<String, JsonNode>> operations = models.path(model).path("operations").properties().iterator();
             while (operations.hasNext()) {
                 Map.Entry<String, JsonNode> operation = operations.next();
-                Route route = new Route(scope, model, operation.getKey(), operation.getValue().path("method").asText(),
-                        operation.getValue().path("requestUri").asText(), operation.getValue().path("requires"));
+                Route route = new Route(scope, model, operation.getKey(), operation.getValue().path("method").asString(),
+                        operation.getValue().path("requestUri").asString(), operation.getValue().path("requires"));
                 tests.add(DynamicTest.dynamicTest(model + " " + operation.getKey(), () -> {
                     ContainerRequestContext request = route.request();
                     MultivaluedMap<String, String> query = request.getUriInfo().getQueryParameters();
@@ -207,13 +208,13 @@ class IamRestRouteCoverageTest {
     /** Every model route of {@code operation} among the models Floci authorizes under {@code scope}. */
     private static List<Route> routesOf(JsonNode models, String scope, String operation) {
         List<Route> routes = new ArrayList<>();
-        Iterator<Map.Entry<String, JsonNode>> all = models.fields();
+        Iterator<Map.Entry<String, JsonNode>> all = models.properties().iterator();
         while (all.hasNext()) {
             Map.Entry<String, JsonNode> model = all.next();
             JsonNode route = model.getValue().path("operations").path(operation);
-            if (scope.equals(model.getValue().path("credentialScope").asText()) && !route.isMissingNode()) {
-                routes.add(new Route(scope, model.getKey(), operation, route.path("method").asText(),
-                        route.path("requestUri").asText(), route.path("requires")));
+            if (scope.equals(model.getValue().path("credentialScope").asString()) && !route.isMissingNode()) {
+                routes.add(new Route(scope, model.getKey(), operation, route.path("method").asString(),
+                        route.path("requestUri").asString(), route.path("requires")));
             }
         }
         return routes;
@@ -251,12 +252,12 @@ class IamRestRouteCoverageTest {
                             equals < 0 ? "" : parameter.substring(equals + 1));
                 }
             }
-            requires.path("query").forEach(parameter -> query.add(parameter.asText(), "required-value"));
+            requires.path("query").forEach(parameter -> query.add(parameter.asString(), "required-value"));
             ContainerRequestContext ctx = mock(ContainerRequestContext.class);
             MultivaluedMap<String, String> headers = new MultivaluedHashMap<>();
             requires.path("headers").forEach(header -> {
-                headers.add(header.asText(), "required-value");
-                when(ctx.getHeaderString(header.asText())).thenReturn("required-value");
+                headers.add(header.asString(), "required-value");
+                when(ctx.getHeaderString(header.asString())).thenReturn("required-value");
             });
             when(ctx.getHeaders()).thenReturn(headers);
             UriInfo uriInfo = mock(UriInfo.class);

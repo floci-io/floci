@@ -646,14 +646,14 @@ public class RuntimeApiServer {
                 // protocol.
                 .setHttp2ClearTextEnabled(false));
         httpServer.connectionHandler(RequestTrailers::install);
-        httpServer.requestHandler(router).listen(port, "0.0.0.0", result -> {
+        httpServer.requestHandler(router).listen(port, "0.0.0.0").onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
                 started.complete(null);
             } else {
                 if (System.currentTimeMillis() < deadline) {
                     LOG.debugv("RuntimeApiServer failed to bind on port {0}, retrying in 100ms...", String.valueOf(port));
-                    httpServer.close(ar -> vertx.setTimer(100, id -> tryListen(started, router, deadline)));
+                    httpServer.close().onComplete(ar -> vertx.setTimer(100, id -> tryListen(started, router, deadline)));
                 } else {
                     LOG.errorv(result.cause(), "RuntimeApiServer failed to bind on port {0}", String.valueOf(port));
                     started.completeExceptionally(result.cause());
@@ -782,7 +782,7 @@ public class RuntimeApiServer {
 
         Runnable closeServer = () -> {
             if (httpServer != null) {
-                httpServer.close(ar -> {
+                httpServer.close().onComplete(ar -> {
                     if (ar.succeeded()) {
                         LOG.debugv("RuntimeApiServer on port {0} closed", String.valueOf(port));
                         closed.complete(null);

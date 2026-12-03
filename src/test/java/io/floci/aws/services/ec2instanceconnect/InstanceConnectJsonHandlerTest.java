@@ -1,8 +1,7 @@
 package io.floci.aws.services.ec2instanceconnect;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -12,6 +11,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -42,7 +43,7 @@ class InstanceConnectJsonHandlerTest {
     private static final String ED25519 =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@host";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private Ec2Service ec2;
     private InstanceConnectKeys keys;
     private InstanceConnectJsonHandler handler;
@@ -69,7 +70,7 @@ class InstanceConnectJsonHandlerTest {
         verify(keys).add(stored.capture());
         assertEquals("admin", stored.getValue().osUser());
         assertEquals(NOW.plusSeconds(60), stored.getValue().expiresAt());
-        assertEquals(((ObjectNode) response.getEntity()).get("RequestId").asText(), stored.getValue().requestId());
+        assertEquals(((ObjectNode) response.getEntity()).get("RequestId").asString(), stored.getValue().requestId());
         assertEquals(CALLER, stored.getValue().caller());
     }
 

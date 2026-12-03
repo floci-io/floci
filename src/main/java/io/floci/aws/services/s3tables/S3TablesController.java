@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -28,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 @Path(S3TablesRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class S3TablesController {
     private final S3TablesService service;

@@ -1,14 +1,15 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StreamingResponses;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
@@ -179,8 +180,8 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
         }
         JsonNode time = document.get().path("time");
         List<PackageVersionTimestamp> result = new ArrayList<>();
-        document.get().path("versions").fieldNames().forEachRemaining(version -> {
-            String publishedText = time.path(version).asText(null);
+        document.get().path("versions").propertyNames().iterator().forEachRemaining(version -> {
+            String publishedText = JsonNodes.asText(time.path(version), null);
             Instant published = null;
             if (publishedText != null) {
                 try {
@@ -233,7 +234,7 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
             throw new IllegalStateException("Could not parse Verdaccio's package listing", e);
         }
         List<PackageIdentifier> result = new ArrayList<>();
-        all.fieldNames().forEachRemaining(key -> {
+        all.propertyNames().iterator().forEachRemaining(key -> {
             if ("_updated".equals(key)) {
                 return;
             }
@@ -261,7 +262,7 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
             String namespace, String packageName) {
         String baseUrl = ensureReady(repositoryContainerId, publicUrl(domain, repository));
         return fetchPackageDocument(baseUrl, namespace, packageName)
-                .map(document -> document.path("dist-tags").path("latest").asText(null));
+                .map(document -> JsonNodes.asText(document.path("dist-tags").path("latest"), null));
     }
 
     /**
@@ -275,10 +276,10 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
     public void deletePackage(String repositoryContainerId, String domain, String repository, String namespace,
             String packageName) {
         String baseUrl = ensureReady(repositoryContainerId, publicUrl(domain, repository));
-        String revision = fetchPackageDocument(baseUrl, namespace, packageName)
+        String revision = JsonNodes.asText(fetchPackageDocument(baseUrl, namespace, packageName)
                 .orElseThrow(() -> new IllegalStateException(packageName + " no longer exists on the Verdaccio "
                         + "sidecar"))
-                .path("_rev").asText("");
+                .path("_rev"), "");
         URI uri = SidecarUriUtils.combine(URI.create(baseUrl), "/" + packagePath(namespace, packageName)
                 + "/-rev/" + SidecarUriUtils.encodeSegment(revision));
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).DELETE().build();
@@ -431,7 +432,7 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
         if (versionNode.isMissingNode()) {
             return null;
         }
-        String tarballUrl = versionNode.path("dist").path("tarball").asText("");
+        String tarballUrl = JsonNodes.asText(versionNode.path("dist").path("tarball"), "");
         String tarballFilename = tarballUrl.substring(tarballUrl.lastIndexOf('/') + 1);
         return tarballFilename.isEmpty() ? null : tarballFilename;
     }
@@ -453,7 +454,7 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
         if (document == null) {
             return Optional.empty();
         }
-        Iterator<String> versions = document.path("versions").fieldNames();
+        Iterator<String> versions = document.path("versions").propertyNames().iterator();
         while (versions.hasNext()) {
             String version = versions.next();
             if (filename.equals(tarballFilenameFor(document, version))) {
@@ -510,10 +511,10 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
 
     private static void addNpmDependencies(List<CodeArtifactService.PackageDependency> dependencies,
             JsonNode dependencyMap, String dependencyType) {
-        Iterator<String> names = dependencyMap.fieldNames();
+        Iterator<String> names = dependencyMap.propertyNames().iterator();
         while (names.hasNext()) {
             String name = names.next();
-            String versionRequirement = dependencyMap.path(name).asText(null);
+            String versionRequirement = JsonNodes.asText(dependencyMap.path(name), null);
             String dependencyNamespace = null;
             String dependencyPackageName = name;
             if (name.startsWith("@")) {
@@ -765,7 +766,7 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
     /** {@code versionDoc}'s own {@code dist} fields, shared by both {@code storeVersion} overloads. */
     private ObjectNode versionDocument(JsonNode sourceVersionDoc, String npmName, String version, String baseUrl,
             String path, String assetName, String shasum, String integritySha512Base64) {
-        ObjectNode versionDoc = sourceVersionDoc != null ? sourceVersionDoc.deepCopy() : mapper.createObjectNode();
+        ObjectNode versionDoc = sourceVersionDoc != null ? (ObjectNode) sourceVersionDoc.deepCopy() : mapper.createObjectNode();
         versionDoc.put("name", npmName);
         versionDoc.put("version", version);
         if (!versionDoc.has("description")) {
@@ -790,7 +791,7 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
     }
 
     private String writeValueAsString(String value) {
-        return new String(writeValue(new TextNode(value)), StandardCharsets.UTF_8);
+        return new String(writeValue(new StringNode(value)), StandardCharsets.UTF_8);
     }
 
     /**
@@ -937,18 +938,18 @@ public class VerdaccioSidecarClient implements RepositorySidecarManager {
         ObjectNode document = (ObjectNode) packageDocument(baseUrl, path)
                 .orElseThrow(() -> new IllegalStateException(packageName + " no longer exists on the Verdaccio "
                         + "sidecar"));
-        String revision = document.path("_rev").asText("");
+        String revision = JsonNodes.asText(document.path("_rev"), "");
         ((ObjectNode) document.path("versions")).remove(version);
         ObjectNode distTags = (ObjectNode) document.path("dist-tags");
-        if (version.equals(distTags.path("latest").asText(""))) {
+        if (version.equals(JsonNodes.asText(distTags.path("latest"), ""))) {
             distTags.remove("latest");
         }
         putPackument(baseUrl, path, revision, document, packageName, version);
 
-        String revisionAfterRemove = packageDocument(baseUrl, path)
+        String revisionAfterRemove = JsonNodes.asText(packageDocument(baseUrl, path)
                 .orElseThrow(() -> new IllegalStateException(packageName + " no longer exists on the Verdaccio "
                         + "sidecar"))
-                .path("_rev").asText("");
+                .path("_rev"), "");
         URI tarballUri = SidecarUriUtils.combine(URI.create(baseUrl), "/" + path + "/-/"
                 + SidecarUriUtils.encodeSegment(assetName) + "/-rev/" + SidecarUriUtils.encodeSegment(
                         revisionAfterRemove));

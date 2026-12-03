@@ -1,7 +1,5 @@
 package io.floci.aws.services.ssooidc;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
@@ -15,6 +13,8 @@ import io.floci.aws.services.ssooidc.model.RegisteredClient;
 import io.floci.aws.services.ssooidc.model.TokenSession;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -486,10 +486,10 @@ public class SsoOidcService implements Resettable {
             return null;
         }
         JsonNode value = request.get(field);
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new SsoOidcException("invalid_request", field + " must be a string", 400);
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static List<String> optionalStringList(JsonNode request, String field, String semanticError) {
@@ -502,11 +502,11 @@ public class SsoOidcService implements Resettable {
         }
         LinkedHashSet<String> values = new LinkedHashSet<>();
         for (JsonNode item : node) {
-            if (!item.isTextual() || item.textValue().isBlank()) {
+            if (!item.isString() || item.stringValue(null).isBlank()) {
                 String description = field + " must contain non-empty strings";
                 throw new SsoOidcException(semanticError, description, 400);
             }
-            values.add(item.textValue());
+            values.add(item.stringValue(null));
         }
         return new ArrayList<>(values);
     }

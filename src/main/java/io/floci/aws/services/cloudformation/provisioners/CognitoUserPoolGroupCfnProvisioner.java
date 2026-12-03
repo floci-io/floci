@@ -1,15 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -30,7 +32,7 @@ import java.util.Set;
 public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CognitoUserPoolGroupCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Attribute holding the owning pool id, the half of the key the physical id cannot carry. */
     static final String USER_POOL_ID_ATTR = "UserPoolId";
@@ -95,7 +97,7 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
             cognitoService.createGroup(userPoolId, groupName, description, precedence, roleArn);
         } else {
             cognitoService.updateGroup(userPoolId, groupName, description, precedence, roleArn);
-            if (description == null && ctx.droppedProperties(props).contains("Description")) {
+            if (description == null && ctx.changes(r.getResourceType(), props).dropped().contains("Description")) {
                 cognitoService.replaceGroupDescription(userPoolId, groupName, null);
             }
         }
@@ -173,7 +175,7 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
     /** Deletes a displaced group from the pool the map recorded for its name. */
     private ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
         return (resourceType, groupName, region) -> deleteGroup(
-                groupPools(resource).path(groupName).asText(resource.getAttributes().get(USER_POOL_ID_ATTR)),
+                JsonNodes.asText(groupPools(resource).path(groupName), resource.getAttributes().get(USER_POOL_ID_ATTR)),
                 groupName);
     }
 
@@ -184,7 +186,7 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
                 if (MAPPER.readTree(raw) instanceof ObjectNode pools) {
                     return pools;
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Unreadable group pool record on {0}, ignoring it: {1}", r.getLogicalId(), e.getMessage());
             }
         }

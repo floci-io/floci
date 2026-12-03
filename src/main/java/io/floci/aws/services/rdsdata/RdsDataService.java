@@ -1,12 +1,9 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -20,6 +17,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Array;
@@ -195,7 +196,7 @@ public class RdsDataService implements Resettable {
 
         String sql = requiredText(request, "sql");
         Map<String, JsonNode> parameters = parseParameters(request);
-        boolean includeMetadata = request.path("includeResultMetadata").asBoolean(false);
+        boolean includeMetadata = JsonNodes.asBoolean(request.path("includeResultMetadata"), false);
 
         try {
             return onTargetConnection(request, region, (connection, engine) ->
@@ -916,7 +917,7 @@ public class RdsDataService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     private static AwsException databaseError(SQLException e) {

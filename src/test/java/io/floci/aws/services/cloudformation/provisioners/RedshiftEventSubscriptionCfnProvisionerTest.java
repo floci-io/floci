@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,7 +27,7 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
 
     private static final String TYPE = "AWS::Redshift::EventSubscription";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:events";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RedshiftService redshift = mock(RedshiftService.class);
     private final RedshiftEventSubscriptionCfnProvisioner provisioner =
             new RedshiftEventSubscriptionCfnProvisioner(redshift);
@@ -171,12 +172,12 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
 
     private ProvisionContext context(String prior) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.getArgument(0, JsonNode.class).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.getArgument(0, JsonNode.class).asString());
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {
             List<String> values = new ArrayList<>();
             JsonNode array = invocation.getArgument(0);
-            array.forEach(value -> values.add(value.asText()));
+            array.forEach(value -> values.add(value.asString()));
             return values;
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "event-stack", prior);

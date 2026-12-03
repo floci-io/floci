@@ -1,9 +1,10 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -67,15 +68,15 @@ public class RestLambdaAuthorizer {
 
     Result parse(byte[] payload) throws IOException {
         JsonNode output = objectMapper.readTree(payload);
-        if (output == null || !output.isObject() || !output.path("principalId").isTextual()
-                || output.path("principalId").asText().isEmpty()) {
+        if (output == null || !output.isObject() || !output.path("principalId").isString()
+                || JsonNodes.asText(output.path("principalId")).isEmpty()) {
             throw new IllegalArgumentException("Authorizer must return a nonempty principalId");
         }
         JsonNode policy = output.path("policyDocument");
         AuthorizerPolicyEvaluator.validate(policy);
         JsonNode usageIdentifierKey = output.path("usageIdentifierKey");
-        return new Result(output.path("principalId").asText(), policy.toString(), parseContext(output.get("context")),
-                usageIdentifierKey.isTextual() ? usageIdentifierKey.asText() : null);
+        return new Result(JsonNodes.asText(output.path("principalId")), policy.toString(), parseContext(output.get("context")),
+                usageIdentifierKey.isString() ? JsonNodes.asText(usageIdentifierKey) : null);
     }
 
     private Map<String, Object> parseContext(JsonNode context) {
@@ -88,7 +89,7 @@ public class RestLambdaAuthorizer {
         Map<String, Object> values = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> property : context.properties()) {
             JsonNode value = property.getValue();
-            if (!value.isTextual() && !value.isNumber() && !value.isBoolean()) {
+            if (!value.isString() && !value.isNumber() && !value.isBoolean()) {
                 throw new IllegalArgumentException("Authorizer context must contain scalar values");
             }
             values.put(property.getKey(), objectMapper.convertValue(value, Object.class));

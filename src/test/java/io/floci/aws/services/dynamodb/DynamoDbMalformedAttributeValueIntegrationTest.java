@@ -1,13 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
 
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class DynamoDbMalformedAttributeValueIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureJson() {
@@ -129,8 +130,8 @@ class DynamoDbMalformedAttributeValueIntegrationTest {
             original.set("m", replacement);
             assertEquals(original, get(table, "existing").path("Item"));
 
-            update.with("AttributeUpdates").remove("m");
-            update.with("AttributeUpdates").putObject("remove").put("Action", "DELETE");
+            update.withObject("AttributeUpdates").remove("m");
+            update.withObject("AttributeUpdates").putObject("remove").put("Action", "DELETE");
             call("UpdateItem", update, 200);
             original.remove("remove");
             assertEquals(original, get(table, "existing").path("Item"));
@@ -222,7 +223,7 @@ class DynamoDbMalformedAttributeValueIntegrationTest {
     }
 
     private static void assertValidation(JsonNode response) {
-        assertTrue(response.path("__type").asText().endsWith("ValidationException"), response.toString());
+        assertTrue(response.path("__type").asString().endsWith("ValidationException"), response.toString());
     }
 
     private static JsonNode call(String action, JsonNode request, int status) throws Exception {

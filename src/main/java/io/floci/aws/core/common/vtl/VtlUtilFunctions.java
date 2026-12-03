@@ -1,7 +1,7 @@
 package io.floci.aws.core.common.vtl;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -98,7 +98,7 @@ public final class VtlUtilFunctions {
         if (s == null || s.isEmpty()) return Map.of();
         try {
             return objectMapper.readValue(s, Object.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Map.of();
         }
     }

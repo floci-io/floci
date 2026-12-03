@@ -3,6 +3,13 @@ quarkus:
     # Quarkus 3.37 stopped tolerating empty response beans; AWS StartApplication/
     # StopApplication legitimately return {}, so keep the pre-3.37 behaviour.
     fail-on-empty-beans: false
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
   log:
     console:
       format: "%d{yyyy-MM-dd HH:mm:ss,SSS} %-5p [%c{3.}] %s%e%n"
@@ -16,6 +23,9 @@ quarkus:
 
   http:
     port: ${floci.port}
+    # Quarkus 3 (Vert.x 4) split query strings on ';' as well as '&'; Quarkus 4 splits on '&' only.
+    # Keep the Quarkus 3 split so a query a client sends with a raw ';' reads as it did before.
+    use-semicolon-as-query-param-delimiter: true
     # Loopback by default. Any other address (0.0.0.0, a LAN IP) also needs
     # floci.security.allow-unsafe-network-exposure, or Floci refuses to start.
     # Env var: QUARKUS_HTTP_HOST=0.0.0.0
@@ -615,6 +625,9 @@ floci:
       # returns both listeners, <container-name>:9092,<hostname>:<port>, so clients on the
       # Docker host and in sibling containers can each discover the broker.
       # Env var: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME=localhost
+      # AWS tags no MSK configuration and refuses its ARN on the tag operations ("Invalid input resource arn"), as
+      # Floci does by default. true keeps Floci's earlier tagging of configurations, for state or scripts relying on it.
+      configuration-tags: false
     amazonmq:
       enabled: true
       mock: false
@@ -1003,6 +1016,7 @@ floci:
       api-server-max-port: 6599
       data-path: ./data/eks
       keep-running-on-shutdown: false
+      control-plane-runs-pods-without-nodes: true # false leaves a cluster's pods Pending while it has no node group and no Auto Mode, as EKS does
       endpoint-mode: host          # host = https://localhost:<hostPort> (host-reachable); network = container DNS name
       # endpoint-host: aws.example.test  # host mode advertises this instead of localhost; added to the k3s cert
       iam-auth-webhook: true       # validate `aws eks get-token` SigV4 tokens through a k3s webhook
@@ -1035,6 +1049,7 @@ floci:
       enabled: true
       mock: false
     elbv2:
+      max-health-check-interval-millis: 0
       enabled: true
       mock: false
       backend-keep-alive: true

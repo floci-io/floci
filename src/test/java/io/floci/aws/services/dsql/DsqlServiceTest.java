@@ -1,7 +1,7 @@
 package io.floci.aws.services.dsql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -44,7 +45,7 @@ class DsqlServiceTest {
 
     private final DsqlPrincipals principals = mock(DsqlPrincipals.class);
     private final DsqlDataPlane dataPlane = mock(DsqlDataPlane.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final DsqlService service = new DsqlService(
             new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT),
             new RegionResolver(REGION, ACCOUNT), "localhost.floci.io", dataPlane, principals,
@@ -358,7 +359,9 @@ class DsqlServiceTest {
     }
 
     private DsqlCluster copy(DsqlCluster cluster) {
-        return new ObjectMapper().findAndRegisterModules().convertValue(cluster, DsqlCluster.class);
+        return JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build().convertValue(cluster, DsqlCluster.class);
     }
 
     /** Makes {@code plane} start every cluster's database at once. */

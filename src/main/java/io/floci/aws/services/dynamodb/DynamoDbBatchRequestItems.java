@@ -1,15 +1,16 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.json.JsonWriteFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectWriter;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.json.JsonWriteFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
@@ -29,7 +30,7 @@ final class DynamoDbBatchRequestItems {
     private static final List<String> KEYS_AND_ATTRIBUTES_MEMBERS = List.of("AttributesToGet", "ConsistentRead",
             "ExpressionAttributeNames", "Keys", "ProjectionExpression");
     private static final ObjectWriter ECHO_WRITER =
-            new ObjectMapper().writer().without(JsonWriteFeature.WRITE_HEX_UPPER_CASE);
+            JacksonConfig.jsonMapper().writer().without(JsonWriteFeature.WRITE_HEX_UPPER_CASE);
 
     private DynamoDbBatchRequestItems() {}
 
@@ -79,8 +80,8 @@ final class DynamoDbBatchRequestItems {
         }
         try {
             return ECHO_WRITER.writeValueAsString(echo);
-        } catch (JsonProcessingException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 

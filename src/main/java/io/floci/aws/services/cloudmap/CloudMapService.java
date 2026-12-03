@@ -1,16 +1,10 @@
 package io.floci.aws.services.cloudmap;
 
-import com.fasterxml.jackson.core.JacksonException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -32,6 +26,13 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -246,7 +247,7 @@ public class CloudMapService implements StoredResourceArns {
         String resolvedNamespaceId = namespaceId;
         if (dnsConfigNode != null && resolvedNamespaceId == null) {
             // DnsConfig may carry the namespace id when the top-level field is absent.
-            resolvedNamespaceId = dnsConfigNode.path("NamespaceId").textValue();
+            resolvedNamespaceId = dnsConfigNode.path("NamespaceId").stringValue(null);
         }
         if (resolvedNamespaceId != null) {
             requireNamespace(resolvedNamespaceId, region);
@@ -630,7 +631,7 @@ public class CloudMapService implements StoredResourceArns {
                 }
             }
             if (!records.isEmpty()) {
-                if (recordType == 5 || "WEIGHTED".equals(dnsConfigNode(service).path("RoutingPolicy").asText())) {
+                if (recordType == 5 || "WEIGHTED".equals(JsonNodes.asText(dnsConfigNode(service).path("RoutingPolicy")))) {
                     return Optional.of(DnsAnswer.typedRecords(
                             List.of(records.get(ThreadLocalRandom.current().nextInt(records.size()))), ttl));
                 }
@@ -724,7 +725,7 @@ public class CloudMapService implements StoredResourceArns {
         if (copy instanceof ObjectNode object) {
             List<String> types = new ArrayList<>();
             for (JsonNode record : object.path("DnsRecords")) {
-                types.add(record.path("Type").asText());
+                types.add(JsonNodes.asText(record.path("Type")));
             }
             types.sort(Comparator.naturalOrder());
             ArrayNode records = object.putArray("DnsRecords");
@@ -740,7 +741,7 @@ public class CloudMapService implements StoredResourceArns {
             return "A".equals(type) ? DnsAnswer.DEFAULT_TTL_SECONDS : -1;
         }
         for (JsonNode record : records) {
-            if (type.equalsIgnoreCase(record.path("Type").asText())) {
+            if (type.equalsIgnoreCase(JsonNodes.asText(record.path("Type")))) {
                 int ttl = ttlSeconds(record.path("TTL"));
                 return ttl >= 0 ? ttl : DnsAnswer.DEFAULT_TTL_SECONDS;
             }
@@ -749,10 +750,10 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     private static int ttlSeconds(JsonNode ttl) {
-        if (!ttl.isIntegralNumber() || !ttl.canConvertToInt()) {
+        if (!ttl.isIntegralNumber() || !JsonNodes.canConvertToInt(ttl)) {
             return -1;
         }
-        int value = ttl.intValue();
+        int value = JsonNodes.intValue(ttl);
         return value >= 0 ? value : -1;
     }
 

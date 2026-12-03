@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
@@ -30,7 +30,7 @@ class CloudFrontOriginAccessControlAuthorizationTest {
             "aws-us-gov,us-gov-west-1"
     })
     void resourceUsesDecodedMatchedIdAndAccountWithoutARegion(String partition, String region) {
-        ResourceArnBuilder resources = new ResourceArnBuilder(new ObjectMapper());
+        ResourceArnBuilder resources = new ResourceArnBuilder(JacksonConfig.jsonMapper());
         assertEquals(List.of("arn:" + partition + ":cloudfront::123456789012:origin-access-control/EOWNED"),
                 resources.buildResources("cloudfront", "cloudfront:UpdateOriginAccessControl",
                         updateRequest(), region, "123456789012", partition));

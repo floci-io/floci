@@ -1,9 +1,8 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -27,6 +26,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -50,7 +51,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class ApiGatewayHttpContextMappingIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FUNCTION = "http-context-authorizer";
     private static final String AUTHORIZER_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
             + "arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION + "/invocations";
@@ -133,18 +134,18 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                     .get(endpoint + "orders/42?client=acme")
                     .then().statusCode(200).extract().asByteArray());
             assertMappedContext(response);
-            assertEquals("/test/orders/42", response.path("headers").path("x-context-path").get(0).asText());
-            assertEquals("GET", response.path("headers").path("x-context-method").get(0).asText());
-            assertEquals(apiId, response.path("headers").path("x-context-api").get(0).asText());
-            assertEquals(resourceId, response.path("headers").path("x-context-resource").get(0).asText());
-            assertEquals("/users/verified-user/orders/42", response.path("path").asText());
-            assertTrue(response.path("query").asText().contains("claims=verified-claims"));
-            assertTrue(response.path("query").asText().contains("client=acme"));
-            assertEquals("client-value", response.path("headers").path("x-from-client").get(0).asText());
-            assertEquals("static-value", response.path("headers").path("x-static").get(0).asText());
+            assertEquals("/test/orders/42", response.path("headers").path("x-context-path").get(0).asString());
+            assertEquals("GET", response.path("headers").path("x-context-method").get(0).asString());
+            assertEquals(apiId, response.path("headers").path("x-context-api").get(0).asString());
+            assertEquals(resourceId, response.path("headers").path("x-context-resource").get(0).asString());
+            assertEquals("/users/verified-user/orders/42", response.path("path").asString());
+            assertTrue(response.path("query").asString().contains("claims=verified-claims"));
+            assertTrue(response.path("query").asString().contains("client=acme"));
+            assertEquals("client-value", response.path("headers").path("x-from-client").get(0).asString());
+            assertEquals("static-value", response.path("headers").path("x-static").get(0).asString());
             if ("HTTP".equals(type)) {
-                assertEquals(response.path("headers").path("x-request-id").get(0).asText(),
-                        MAPPER.readTree(response.path("body").asText()).path("requestId").asText());
+                assertEquals(response.path("headers").path("x-request-id").get(0).asString(),
+                        MAPPER.readTree(response.path("body").asString()).path("requestId").asString());
             }
         }
     }
@@ -190,8 +191,8 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 .then().statusCode(200).extract().asByteArray());
         JsonNode groups = response.path("headers").path("x-auth-groups");
         assertEquals(1, groups.size());
-        assertEquals("admins,auditors", groups.get(0).asText());
-        assertFalse(groups.get(0).asText().contains("forged"));
+        assertEquals("admins,auditors", groups.get(0).asString());
+        assertFalse(groups.get(0).asString().contains("forged"));
         assertTrue(response.path("headers").has("x-auth-sub"));
     }
 
@@ -267,11 +268,11 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                     .get(endpoint + "orders/42?claims=client-query")
                     .then().statusCode(200).extract().asByteArray());
             JsonNode headers = response.path("headers");
-            assertEquals("client-claims", headers.path("x-original-claims").path(0).asText());
-            assertEquals("client-query", headers.path("x-original-query").path(0).asText());
-            assertEquals("orders/42", headers.path("x-original-path").path(0).asText());
-            assertEquals("/users/verified-user/mapped-path", response.path("path").asText());
-            assertEquals("claims=mapped-query", response.path("query").asText());
+            assertEquals("client-claims", headers.path("x-original-claims").path(0).asString());
+            assertEquals("client-query", headers.path("x-original-query").path(0).asString());
+            assertEquals("orders/42", headers.path("x-original-path").path(0).asString());
+            assertEquals("/users/verified-user/mapped-path", response.path("path").asString());
+            assertEquals("claims=mapped-query", response.path("query").asString());
             if (hasClaim) {
                 assertEquals(MAPPER.valueToTree(List.of("verified-claims")), headers.path("x-user-claims"));
             } else {
@@ -293,7 +294,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                     .get("/execute-api/" + apiId + "/test/orders/42")
                     .then().statusCode(200).extract().asByteArray());
             assertMappedContext(response);
-            String requestId = response.path("headers").path("x-request-id").get(0).asText();
+            String requestId = response.path("headers").path("x-request-id").get(0).asString();
             assertNotEquals(previousRequestId, requestId);
             previousRequestId = requestId;
         }
@@ -330,8 +331,8 @@ class ApiGatewayHttpContextMappingIntegrationTest {
         assertFalse(response.path("headers").has("x-principal"));
         assertFalse(response.path("headers").has("x-missing"));
         assertFalse(response.path("headers").has("x-object"));
-        assertEquals("OPTIONS", response.path("headers").path("x-context-method").path(0).asText());
-        assertDoesNotThrow(() -> UUID.fromString(response.path("headers").path("x-request-id").path(0).asText()));
+        assertEquals("OPTIONS", response.path("headers").path("x-context-method").path(0).asString());
+        assertDoesNotThrow(() -> UUID.fromString(response.path("headers").path("x-request-id").path(0).asString()));
     }
 
     @ParameterizedTest
@@ -354,18 +355,18 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 .get("/execute-api/" + apiId + "/test/orders/42")
                 .then().statusCode(200).header("x-amzn-RequestId", equalTo(requestId)).extract().asByteArray());
         JsonNode headers = response.path("headers");
-        assertEquals(requestId, headers.path("x-requestid").path(0).asText());
-        String extendedId = headers.path("x-extendedrequestid").path(0).asText();
+        assertEquals(requestId, headers.path("x-requestid").path(0).asString());
+        String extendedId = headers.path("x-extendedrequestid").path(0).asString();
         assertFalse(extendedId.isEmpty());
         assertNotEquals(requestId, extendedId);
-        assertEquals("localhost", headers.path("x-domainname").path(0).asText());
-        assertEquals("localhost", headers.path("x-domainprefix").path(0).asText());
-        long requestTime = Long.parseLong(headers.path("x-requesttimeepoch").path(0).asText());
+        assertEquals("localhost", headers.path("x-domainname").path(0).asString());
+        assertEquals("localhost", headers.path("x-domainprefix").path(0).asString());
+        long requestTime = Long.parseLong(headers.path("x-requesttimeepoch").path(0).asString());
         assertTrue(requestTime >= before && requestTime <= System.currentTimeMillis());
-        assertFalse(headers.path("x-requesttime").path(0).asText().isEmpty());
-        assertEquals("127.0.0.1", headers.path("x-identity-sourceip").path(0).asText());
+        assertFalse(headers.path("x-requesttime").path(0).asString().isEmpty());
+        assertEquals("127.0.0.1", headers.path("x-identity-sourceip").path(0).asString());
         if ("HTTP".equals(type)) {
-            assertEquals(requestId, MAPPER.readTree(response.path("body").asText()).path("requestId").asText());
+            assertEquals(requestId, MAPPER.readTree(response.path("body").asString()).path("requestId").asString());
         }
     }
 
@@ -385,16 +386,16 @@ class ApiGatewayHttpContextMappingIntegrationTest {
         Response response = given().header("Authorization", "Bearer allowed")
                 .get("/execute-api/" + apiId + "/test/orders/42").then().statusCode(200).extract().response();
         JsonNode echoed = MAPPER.readTree(response.asByteArray());
-        JsonNode rendered = MAPPER.readTree(echoed.path("body").asText());
-        assertEquals("000000000000", rendered.path("accountId").asText());
-        assertEquals("localhost", rendered.path("domainName").asText());
-        assertEquals("localhost", rendered.path("domainPrefix").asText());
-        assertEquals(response.header("x-amz-apigw-id"), rendered.path("extendedRequestId").asText());
-        assertEquals(echoed.path("headers").path("x-extended").path(0).asText(),
-                rendered.path("extendedRequestId").asText());
-        assertEquals(echoed.path("headers").path("x-epoch").path(0).asText(),
-                rendered.path("requestTimeEpoch").asText());
-        assertFalse(rendered.path("requestTime").asText().isEmpty());
+        JsonNode rendered = MAPPER.readTree(echoed.path("body").asString());
+        assertEquals("000000000000", rendered.path("accountId").asString());
+        assertEquals("localhost", rendered.path("domainName").asString());
+        assertEquals("localhost", rendered.path("domainPrefix").asString());
+        assertEquals(response.header("x-amz-apigw-id"), rendered.path("extendedRequestId").asString());
+        assertEquals(echoed.path("headers").path("x-extended").path(0).asString(),
+                rendered.path("extendedRequestId").asString());
+        assertEquals(echoed.path("headers").path("x-epoch").path(0).asString(),
+                rendered.path("requestTimeEpoch").asString());
+        assertFalse(rendered.path("requestTime").asString().isEmpty());
     }
 
     @ParameterizedTest
@@ -458,17 +459,17 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 .then().statusCode(200).extract().asByteArray());
         assertEquals(MAPPER.valueToTree(List.of("first", "second")), response.path("headers").path("x-header-copy"));
         assertEquals(MAPPER.valueToTree(List.of("first")), response.path("headers").path("x-scalar-header"));
-        assertEquals(body, response.path("headers").path("x-raw-body").path(0).asText());
-        assertEquals("42", response.path("headers").path("x-body-number").path(0).asText());
-        assertEquals("[{\"number\":42},{\"number\":7}]", response.path("headers").path("x-body-items").path(0).asText());
-        assertEquals("[42,7]", response.path("headers").path("x-body-numbers").path(0).asText());
+        assertEquals(body, response.path("headers").path("x-raw-body").path(0).asString());
+        assertEquals("42", response.path("headers").path("x-body-number").path(0).asString());
+        assertEquals("[{\"number\":42},{\"number\":7}]", response.path("headers").path("x-body-items").path(0).asString());
+        assertEquals("[42,7]", response.path("headers").path("x-body-numbers").path(0).asString());
         assertFalse(response.path("headers").has("x-body-missing"));
         assertFalse(response.path("headers").has("x-body-invalid"));
-        assertEquals("true", response.path("headers").path("x-body-boolean").path(0).asText());
-        assertTrue(response.path("query").asText().contains("copied=one&copied=two"));
-        assertTrue(List.of(response.path("query").asText().split("&")).contains("scalar=one"));
-        assertTrue(response.path("query").asText().contains("owner=stage-owner"));
-        assertEquals("/users/stage-owner/orders/42", response.path("path").asText());
+        assertEquals("true", response.path("headers").path("x-body-boolean").path(0).asString());
+        assertTrue(response.path("query").asString().contains("copied=one&copied=two"));
+        assertTrue(List.of(response.path("query").asString().split("&")).contains("scalar=one"));
+        assertTrue(response.path("query").asString().contains("owner=stage-owner"));
+        assertEquals("/users/stage-owner/orders/42", response.path("path").asString());
     }
 
     @ParameterizedTest
@@ -486,8 +487,8 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 .body("[{\"price\":42},{\"price\":7}]")
                 .post("/execute-api/" + apiId + "/test/orders/42")
                 .then().statusCode(200).extract().asByteArray());
-        assertEquals("42", response.path("headers").path("x-first-price").path(0).asText());
-        assertEquals("[42,7]", response.path("headers").path("x-prices").path(0).asText());
+        assertEquals("42", response.path("headers").path("x-first-price").path(0).asString());
+        assertEquals("[42,7]", response.path("headers").path("x-prices").path(0).asString());
     }
 
     @ParameterizedTest
@@ -508,8 +509,8 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                     .post("/domainnames/" + domain + "/basepathmappings").then().statusCode(201);
             JsonNode response = MAPPER.readTree(given().header("Host", domain).header("Authorization", "Bearer allowed")
                     .get("/v1/orders/42").then().statusCode(200).extract().asByteArray());
-            assertEquals(domain, response.path("headers").path("x-domain").path(0).asText());
-            assertEquals(apiId, response.path("headers").path("x-prefix").path(0).asText());
+            assertEquals(domain, response.path("headers").path("x-domain").path(0).asString());
+            assertEquals(apiId, response.path("headers").path("x-prefix").path(0).asString());
         } finally {
             given().delete("/domainnames/" + domain).then().statusCode(202);
         }
@@ -534,7 +535,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
         verify(lambdaService).invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION), invocation.capture(), eq(InvocationType.RequestResponse));
         JsonNode authorizerContext = MAPPER.readTree(invocation.getValue()).path("requestContext");
         for (String field : List.of("requestId", "extendedRequestId", "requestTimeEpoch")) {
-            assertEquals(authorizerContext.path(field).asText(), response.path("headers").path("x-" + field.toLowerCase(Locale.ROOT)).path(0).asText());
+            assertEquals(authorizerContext.path(field).asString(), response.path("headers").path("x-" + field.toLowerCase(Locale.ROOT)).path(0).asString());
         }
     }
 
@@ -556,9 +557,9 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 "localhost:" + RestAssured.port, null, "test", "test", "us-east-1", Instant.now());
         JsonNode response = MAPPER.readTree(given().headers(signed).get(path)
                 .then().statusCode(200).extract().asByteArray());
-        assertEquals("test", response.path("headers").path("x-accesskey").path(0).asText());
-        assertEquals("000000000000", response.path("headers").path("x-accountid").path(0).asText());
-        assertFalse(response.path("headers").path("x-userarn").path(0).asText().isEmpty());
+        assertEquals("test", response.path("headers").path("x-accesskey").path(0).asString());
+        assertEquals("000000000000", response.path("headers").path("x-accountid").path(0).asString());
+        assertFalse(response.path("headers").path("x-userarn").path(0).asString().isEmpty());
         assertEquals(response.path("headers").path("x-caller"), response.path("headers").path("x-user"));
     }
 
@@ -577,16 +578,16 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                         List.of(Map.of("apiId", apiId, "stage", "test"))))
                 .post("/usageplans").then().statusCode(201).extract().path("id");
         try {
-            given().contentType(ContentType.JSON).body(Map.of("keyId", key.path("id").asText(), "keyType", "API_KEY"))
+            given().contentType(ContentType.JSON).body(Map.of("keyId", key.path("id").asString(), "keyType", "API_KEY"))
                     .post("/usageplans/" + plan + "/keys").then().statusCode(201);
-            JsonNode response = MAPPER.readTree(given().header("X-Api-Key", key.path("value").asText())
+            JsonNode response = MAPPER.readTree(given().header("X-Api-Key", key.path("value").asString())
                     .get("/execute-api/" + apiId + "/test/orders/42")
                     .then().statusCode(200).extract().asByteArray());
-            assertEquals(key.path("value").asText(), response.path("headers").path("x-key").path(0).asText());
-            assertEquals(key.path("id").asText(), response.path("headers").path("x-key-id").path(0).asText());
+            assertEquals(key.path("value").asString(), response.path("headers").path("x-key").path(0).asString());
+            assertEquals(key.path("id").asString(), response.path("headers").path("x-key-id").path(0).asString());
         } finally {
             given().delete("/usageplans/" + plan).then().statusCode(202);
-            given().delete("/apikeys/" + key.path("id").asText()).then().statusCode(202);
+            given().delete("/apikeys/" + key.path("id").asString()).then().statusCode(202);
         }
     }
 
@@ -600,7 +601,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
         assertFalse(headers.has("x-missing"));
         assertFalse(headers.has("x-object"));
         assertEquals(1, headers.path("x-request-id").size());
-        assertDoesNotThrow(() -> UUID.fromString(headers.path("x-request-id").get(0).asText()));
+        assertDoesNotThrow(() -> UUID.fromString(headers.path("x-request-id").get(0).asString()));
     }
 
     private void configureAuthorizer(int ttl) throws Exception {
@@ -624,7 +625,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
         when(lambdaService.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    String effect = "REQUEST".equals(type) || "Bearer allowed".equals(event.path("authorizationToken").asText()) ? "Allow" : "Deny";
+                    String effect = "REQUEST".equals(type) || "Bearer allowed".equals(event.path("authorizationToken").asString()) ? "Allow" : "Deny";
                     byte[] payload = MAPPER.writeValueAsBytes(Map.of("principalId", "verified-user",
                             "policyDocument", Map.of("Version", "2012-10-17", "Statement", List.of(Map.of(
                                     "Action", "execute-api:Invoke", "Effect", effect, "Resource", "*"))),

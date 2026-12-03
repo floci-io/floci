@@ -1,8 +1,9 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.ThingIndexing;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -12,9 +13,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The part of the AWS IoT fleet indexing query language Floci evaluates, parsed into a predicate
- * over a thing's index document. Precedence is the one measured on AWS: NOT binds tightest, then
- * AND, then OR, and whitespace is an AND looser than OR, so {@code a OR b c} is
+ * The part of the AWS IoT fleet indexing query language Floci evaluates, parsed into a predicate over
+ * an index document. A query over AWS_Things is checked against that index's fields, one over
+ * AWS_ThingGroups against the fields of a group document. Precedence is the one measured on AWS: NOT
+ * binds tightest, then AND, then OR, and whitespace is an AND looser than OR, so {@code a OR b c} is
  * {@code (a OR b) AND c}. Values match case-insensitively, field names exactly. Syntax AWS accepts
  * but Floci does not evaluate is refused rather than matching nothing. A query is checked in the
  * order measured on AWS: syntax, then the 12-term limit, then fields and values, the first such
@@ -24,6 +26,9 @@ final class IotFleetIndexQuery {
 
     private static final Set<String> FIELDS = Set.of("thingName", "thingId", "thingTypeName", "thingGroupNames",
             "connectivity.connected", "connectivity.clientId", "connectivity.disconnectReason");
+    /** The searchable fields of a thing group document, as AWS returns them in a SearchIndex response. */
+    private static final Set<String> THING_GROUP_FIELDS = Set.of("thingGroupName", "thingGroupId",
+            "thingGroupDescription", "parentGroupNames");
     private static final String ATTRIBUTES = "attributes.";
     private static final Set<String> OPERATORS = Set.of("AND", "OR", "NOT", "-", ")");
     private static final Pattern COMPARISON = Pattern.compile("[<>]");
@@ -35,19 +40,29 @@ final class IotFleetIndexQuery {
 
     private final String queryString;
     private final ThingIndexing indexing;
+    private final boolean thingGroups;
     private final List<String> tokens;
     private int position;
     private int terms;
     private AwsException deferred;
 
-    private IotFleetIndexQuery(String queryString, ThingIndexing indexing) {
+    private IotFleetIndexQuery(String queryString, ThingIndexing indexing, boolean thingGroups) {
         this.queryString = queryString;
         this.indexing = indexing;
+        this.thingGroups = thingGroups;
         this.tokens = tokenize();
     }
 
     static Predicate<JsonNode> parse(String queryString, ThingIndexing indexing) {
-        IotFleetIndexQuery parser = new IotFleetIndexQuery(queryString, indexing);
+        return parse(new IotFleetIndexQuery(queryString, indexing, false));
+    }
+
+    /** A query over AWS_ThingGroups, whose documents hold only the fields of the group itself. */
+    static Predicate<JsonNode> parseThingGroups(String queryString) {
+        return parse(new IotFleetIndexQuery(queryString, null, true));
+    }
+
+    private static Predicate<JsonNode> parse(IotFleetIndexQuery parser) {
         Predicate<JsonNode> query = parser.clauses();
         if (parser.position < parser.tokens.size()) {
             throw parser.syntaxError();
@@ -226,7 +241,7 @@ final class IotFleetIndexQuery {
                     : document.path(field.substring(0, dot)).path(field.substring(dot + 1));
             Iterable<JsonNode> values = node.isArray() ? node : node.isMissingNode() ? List.of() : List.of(node);
             for (JsonNode candidate : values) {
-                if (pattern.matcher(candidate.asText()).matches()) {
+                if (pattern.matcher(JsonNodes.asText(candidate)).matches()) {
                     return true;
                 }
             }
@@ -235,14 +250,20 @@ final class IotFleetIndexQuery {
     }
 
     /**
-     * A field Floci indexes passes. One under connectivity, shadow or Device Defender first needs
-     * that indexing on, with AWS's error: a classic shadow field needs REGISTRY_AND_SHADOW, a named
-     * shadow field needs named shadow indexing and a shadow in its filter (otherwise an invalid field
-     * name, as on AWS). Floci then refuses those it does not index. Anything else is the invalid
-     * field name AWS reports.
+     * A field the searched index has passes. In AWS_Things, one under connectivity, shadow or Device
+     * Defender first needs that indexing on, with AWS's error: a classic shadow field needs
+     * REGISTRY_AND_SHADOW, a named shadow field needs named shadow indexing and a shadow in its filter
+     * (otherwise an invalid field name, as on AWS). Floci then refuses those it does not index. Anything
+     * else is the invalid field name AWS reports, in either index.
      */
     private void checkField(String field) {
         if (field.startsWith(ATTRIBUTES) && field.length() > ATTRIBUTES.length()) {
+            return;
+        }
+        if (thingGroups) {
+            if (!THING_GROUP_FIELDS.contains(field)) {
+                throw parseError("invalid field name, field name: " + field);
+            }
             return;
         }
         String attribute;

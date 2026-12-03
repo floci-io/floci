@@ -1,8 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -21,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -521,7 +522,7 @@ class PaymentCryptographyKeyExchangeTest {
         Map<String, Object> material = new LinkedHashMap<>(exchange.material());
         material.put("PrivateKeyIdentifier", exchange.agreement().getArn());
         material.put("CertificateAuthorityPublicKeyIdentifier", exchange.authority().getArn());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         return mapper.valueToTree(translateRequest(material, block, wrappingKey.getArn()));
     }
 
@@ -756,7 +757,7 @@ class PaymentCryptographyKeyExchangeTest {
         // a secret on disk.
         PaymentCryptographyKey pair = createKeyPair("RSA_2048");
 
-        String written = new ObjectMapper().writeValueAsString(pair);
+        String written = JacksonConfig.jsonMapper().writeValueAsString(pair);
 
         assertFalse(written.contains(pair.getKeyPrivateKeyBase64()),
                 "the private key was written to the store");

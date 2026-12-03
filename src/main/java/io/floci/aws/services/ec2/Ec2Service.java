@@ -1,9 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -14,6 +10,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -122,6 +119,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -131,6 +132,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -393,6 +395,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * delegating.
      */
     private VpcNetworkManager vpcNetworkManager;
+    /**
+     * The one source of every date this service stamps or decides from: creation and launch times,
+     * the hour after which a terminated instance is pruned, capacity reservation schedules and the
+     * spot price history window. Not final for the reason given on {@link #vpcNetworkManager}: the
+     * entry points that receive a clock assign it after delegating, and the others keep the system
+     * clock.
+     */
+    private Clock clock = Clock.systemUTC();
     private jakarta.enterprise.inject.Instance<ClusterNodeInstanceProvider> clusterNodeInstanceProviders;
     private ClusterNodeInstanceProvider testClusterNodeInstanceProvider;
     private final Ec2VolumeBlockDeviceManager volumeBlockDeviceManager;
@@ -712,6 +722,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 instanceTypeCatalog, storageFactory, (jakarta.enterprise.inject.Instance<RequestContext>) null);
     }
 
+    /** As the constructor above, with every date read from {@code clock}, for tests that own the timeline. */
+    public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
+                      Ec2PortForwardManager portForwardManager,
+                      AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
+                      Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
+                      Clock clock) {
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
+                instanceTypeCatalog, storageFactory, (jakarta.enterprise.inject.Instance<RequestContext>) null);
+        this.clock = clock;
+    }
+
     // Package-private for tests that need the Docker-backed VPC networking but not a request context.
     Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
                Ec2PortForwardManager portForwardManager,
@@ -752,7 +773,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders,
                       jakarta.enterprise.inject.Instance<ResourceGroupsService> resourceGroupsServices,
                       jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections,
-                      RegionResolver regionResolver, RamService ramService) {
+                      RegionResolver regionResolver, RamService ramService, Clock clock) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
                 ramService);
@@ -765,6 +786,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.resourceGroupsServices = resourceGroupsServices;
         this.launchTemplateSelections = launchTemplateSelections;
         this.regionResolver = regionResolver;
+        this.clock = clock;
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -1352,7 +1374,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * which {@link #pruneTerminatedInstances(Instant)} reads as "not yet expired" for ever.
      */
     private void stampUntimedTerminatedRecords() {
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         int stamped = 0;
         for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
             Instance instance = entry.value();
@@ -1383,6 +1405,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *       settles as stopped. The container is never discarded, because the record may be a
      *       stopped instance that was being started.</li>
      *   <li>{@code stopping}: the container is stopped and the record settles as stopped.</li>
+     *   <li>{@code running} with a container Docker reports stopped, which no running Floci saw stop: started
+     *       again, as EC2 recovers an instance whose host failed, with its volumes and published ports. Whatever its
+     *       exit code: a systemd guest stopped by a Docker daemon or host restart exits 0, as after a guest
+     *       {@code poweroff}, so the code doesn't tell the two apart, and stopping a rebooted instance would be
+     *       worse than starting a powered-off one.</li>
      * </ul>
      *
      * <p>A record settles as stopped only when Docker confirms its container stopped or gone. When
@@ -1441,6 +1468,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             putForOwner(instances, entry, instance);
             LOG.infov("EC2 instance {0} left pending by a previous run is now {1}", instance.getInstanceId(),
                     instance.getState().getName());
+        } else if ("running".equals(state) && hasContainer && !containerRegistered) {
+            if (!containerManager.containerStopped(instance)) {
+                return true;
+            }
+            LOG.infov("Starting again EC2 instance {0}, whose container stopped while Floci was down",
+                    instance.getInstanceId());
+            // Its forwards point at the address the guest had, and their sidecars stopped with it: they are
+            // unpublished as a stop unpublishes them, and published again once it runs, as the restore loop does.
+            // The restore loop has restored its firewall, starting its helper again if it was protected.
+            String region = instance.getRegion();
+            if (portForwardManager != null) {
+                portForwardManager.unpublishAll(instance);
+            }
+            containerManager.start(instance, () -> {
+                restoreAttachedVolumesForInstance(region, instance);
+                if (portForwardManager != null) {
+                    portForwardManager.reconcile(instance, desiredPublishedPorts(region, instance));
+                }
+            });
+            putForOwner(instances, entry, instance);
         } else if ("stopping".equals(state)) {
             if (hasContainer && !containerManager.stopAndConfirm(instance)) {
                 LOG.warnv("The container of EC2 instance {0}, left stopping by a previous run, could not be "
@@ -1475,6 +1522,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean restoreInstance(AccountAwareStorageBackend.AccountEntry<Instance> entry) {
         Instance instance = entry.value();
         try {
+            // A Docker or host restart stops a protected instance's firewall helper with it; without it neither the
+            // policy nor the workload has a namespace to go back to.
+            containerManager.restartStoppedFirewallHelper(instance);
             restoreInstanceFirewall(instance);
         } catch (Exception e) {
             LOG.warnv("Could not restore EC2 firewall for {0}: {1}", instance.getInstanceId(), e.getMessage());
@@ -2367,7 +2417,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Map.of();
         }
         try (InputStream input = Files.newInputStream(Path.of(path.get()))) {
-            Map<String, List<PrefixList>> catalog = new ObjectMapper().readValue(input, new TypeReference<>() {});
+            Map<String, List<PrefixList>> catalog = JacksonConfig.jsonMapper().readValue(input, new TypeReference<>() {});
             if (catalog == null) {
                 throw new IllegalArgumentException("Expected a region-to-prefix-lists object");
             }
@@ -2416,7 +2466,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 loaded.put(region.getKey(), List.copyOf(retained));
             }
             return Map.copyOf(loaded);
-        } catch (IOException | IllegalArgumentException error) {
+        } catch (JacksonException | IOException | IllegalArgumentException error) {
             throw new IllegalStateException("Invalid EC2 managed prefix list catalog: " + path.get(), error);
         }
     }
@@ -2861,7 +2911,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         gateway.setState("available");
         gateway.setOwnerId(ownerAccountId);
         gateway.setDescription(description);
-        gateway.setCreationTime(ISO_FMT.format(Instant.now()));
+        gateway.setCreationTime(ISO_FMT.format(clock.instant()));
         gateway.setRegion(region);
         gateway.setOptions(resolveTransitGatewayOptions(requested));
 
@@ -2937,7 +2987,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         routeTable.setState("available");
         routeTable.setDefaultAssociationRouteTable("enable".equals(gateway.getOptions().getDefaultRouteTableAssociation()));
         routeTable.setDefaultPropagationRouteTable("enable".equals(gateway.getOptions().getDefaultRouteTablePropagation()));
-        routeTable.setCreationTime(ISO_FMT.format(Instant.now()));
+        routeTable.setCreationTime(ISO_FMT.format(clock.instant()));
         routeTable.setRegion(region);
         transitGatewayRouteTables.put(key(region, routeTableId), routeTable);
         return routeTable;
@@ -3386,7 +3436,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // compression createTransitGateway applies.
         attachment.setState("available");
         attachment.setSubnetIds(new ArrayList<>(subnetIds));
-        attachment.setCreationTime(ISO_FMT.format(Instant.now()));
+        attachment.setCreationTime(ISO_FMT.format(clock.instant()));
         attachment.setRegion(region);
         attachment.setOptions(resolveAttachmentOptions(requested));
         // Both halves together: an association state without a table would be a shape AWS never
@@ -3676,7 +3726,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     peerTransitGatewayId, peerAccountId, peerRegion));
             attachment.setDynamicRouting(isSet(dynamicRouting) ? dynamicRouting : "disable");
             attachment.setState("pendingAcceptance");
-            attachment.setCreationTime(ISO_FMT.format(Instant.now()));
+            attachment.setCreationTime(ISO_FMT.format(clock.instant()));
             transitGatewayPeeringAttachments.put(attachmentId, attachment);
             if (attachmentTags != null && !attachmentTags.isEmpty()) {
                 putTags(region, attachmentId, new ArrayList<>(attachmentTags));
@@ -3898,7 +3948,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A table asked for by name is never either default; only the one the gateway mints is.
             routeTable.setDefaultAssociationRouteTable(false);
             routeTable.setDefaultPropagationRouteTable(false);
-            routeTable.setCreationTime(ISO_FMT.format(Instant.now()));
+            routeTable.setCreationTime(ISO_FMT.format(clock.instant()));
             routeTable.setRegion(region);
             if (routeTableTags != null && !routeTableTags.isEmpty()) {
                 routeTable.setTags(new ArrayList<>(routeTableTags));
@@ -4956,7 +5006,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setKeyName(keyName);
                             inst.setSecurityGroups(new ArrayList<>(sgIdentifiers));
                             inst.setArchitecture(architecture);
-                            inst.setLaunchTime(Instant.now());
+                            inst.setLaunchTime(clock.instant());
                             inst.setAmiLaunchIndex(i);
                             inst.setClientToken(clientToken);
                             inst.setRegion(region);
@@ -6034,7 +6084,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (config.services().ec2().mock()) {
                 // Under the instance's lock, so a concurrent Elastic IP write sees the new state.
                 synchronized (inst) {
-                    inst.markTerminated(System.currentTimeMillis());
+                    inst.markTerminated(clock.millis());
                     // Termination also disassociates an Elastic IP, so nothing public is left.
                     clearPublicAddress(inst);
                 }
@@ -6399,7 +6449,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void pruneTerminatedInstances() {
-        pruneTerminatedInstances(Instant.now());
+        pruneTerminatedInstances(clock.instant());
     }
 
     /**
@@ -6673,7 +6723,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceProfile profile = resolveIamInstanceProfile(null, profileArn);
         inst.setIamInstanceProfileArn(profileArn);
         inst.setIamInstanceProfileId(profile.getInstanceProfileId());
-        inst.setIamInstanceProfileAssociationTime(Instant.now());
+        inst.setIamInstanceProfileAssociationTime(clock.instant());
         storeInstance(region, inst);
         return association(inst, profileArn, "associating");
     }
@@ -6686,7 +6736,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceProfile profile = resolveIamInstanceProfile(null, profileArn);
         inst.setIamInstanceProfileArn(profileArn);
         inst.setIamInstanceProfileId(profile.getInstanceProfileId());
-        inst.setIamInstanceProfileAssociationTime(Instant.now());
+        inst.setIamInstanceProfileAssociationTime(clock.instant());
         storeInstance(region, inst);
         return association(inst, profileArn, "associating");
     }
@@ -8170,7 +8220,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
         boolean isInterface = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType());
         endpoint.setPrivateDnsEnabled(privateDnsEnabled != null ? privateDnsEnabled : isInterface);
-        endpoint.setCreationTimestamp(Instant.now());
+        endpoint.setCreationTimestamp(clock.instant());
         endpoint.setRegion(region);
         endpoint.setRouteTableIds(new ArrayList<>(routeTableIds));
         endpoint.setSubnetIds(effectiveSubnetIds);
@@ -9945,7 +9995,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Without storing it, a key pair created here could never authenticate anything.
         kp.setPublicKey(generated.openSshPublicKey());
         kp.setKeyType(type);
-        kp.setCreateTime(Instant.now());
+        kp.setCreateTime(clock.instant());
         kp.setRegion(region);
         storeNewKeyPair(region, kp);
         return kp;
@@ -10067,7 +10117,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // The key as one OpenSSH line, whatever format it came in: RunInstances writes it to the
         // guest's authorized_keys, which reads neither RFC 4716 nor DER.
         kp.setPublicKey(imported.openSshPublicKey());
-        kp.setCreateTime(Instant.now());
+        kp.setCreateTime(clock.instant());
         kp.setRegion(region);
         storeNewKeyPair(region, kp);
         return kp;
@@ -10767,7 +10817,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         image.setRootDeviceType("ebs");
         image.setVirtualizationType("hvm");
         image.setHypervisor("xen");
-        image.setCreationDate(ISO_FMT.format(Instant.now()));
+        image.setCreationDate(ISO_FMT.format(clock.instant()));
         image.setRegion(region);
         image.setBlockDeviceMappings(blockDeviceMappings != null ? new ArrayList<>(blockDeviceMappings) : List.of());
         registeredImages.put(key(region, image.getImageId()), image);
@@ -11208,7 +11258,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         snapshot.setOwnerId(callerAccountId());
         snapshot.setState("completed");
         snapshot.setDescription(description != null ? description : "");
-        snapshot.setStartTime(Instant.now());
+        snapshot.setStartTime(clock.instant());
         snapshot.setEncrypted(encrypted);
         snapshot.setRegion(region);
         return snapshot;
@@ -11246,7 +11296,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         LaunchTemplate launchTemplate = new LaunchTemplate();
         launchTemplate.setLaunchTemplateId("lt-" + randomHex(17));
         launchTemplate.setLaunchTemplateName(name);
-        launchTemplate.setCreateTime(Instant.now());
+        launchTemplate.setCreateTime(clock.instant());
         launchTemplate.setCreatedBy(
                 AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", callerAccountId(), "root").toString());
         launchTemplate.setRegion(region);
@@ -12850,7 +12900,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     Instant capacityReservationNow() {
-        return Instant.now();
+        return clock.instant();
     }
 
     private void validateCapacityReservationSchedule(Instant start, Long duration, String delivery,
@@ -13454,7 +13504,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             host.setOutpostArn(outpostArn);
             host.setAssetId(assetId);
-            host.setAllocationTime(Instant.now());
+            host.setAllocationTime(clock.instant());
             hosts.put(key(region, host.getHostId()), host);
             allocated.add(host);
         }
@@ -13559,7 +13609,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "Dedicated host '" + hostId + "' cannot be released as it is occupied.", 400);
             }
             host.setState("released");
-            host.setReleaseTime(Instant.now());
+            host.setReleaseTime(clock.instant());
             hosts.put(key(region, hostId), host);
         }
     }
@@ -13710,6 +13760,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      boolean dryRun) {
         ensureDefaultResources(region);
         RouteTable rt = getRequiredRouteTable(region, routeTableId);
+        subnets.get(key(region, subnetId)).ifPresent(subnet -> {
+            if (!Objects.equals(subnet.getVpcId(), rt.getVpcId())) {
+                throw new AwsException("InvalidParameterValue",
+                        "route table " + routeTableId + " and subnet " + subnetId
+                                + " belong to different networks", 400);
+            }
+        });
         if (dryRun) {
             throw dryRunOperation();
         }
@@ -13733,6 +13790,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void disassociateRouteTable(String region, String associationId) {
+        disassociateRouteTable(region, associationId, false);
+    }
+
+    /** As above; with {@code dryRun} the main-association refusal still applies, then DryRunOperation, nothing removed. */
+    public void disassociateRouteTable(String region, String associationId, boolean dryRun) {
         ensureDefaultResources(region);
         for (RouteTable rt : routeTables.scan(k -> true)) {
             if (rt.getRegion().equals(region)
@@ -13740,6 +13802,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             .anyMatch(a -> a.getRouteTableAssociationId().equals(associationId))) {
                 synchronized (lockFor(key(region, rt.getRouteTableId()))) {
                     RouteTable current = getRequiredRouteTable(region, rt.getRouteTableId());
+                    if (current.getAssociations().stream().anyMatch(
+                            a -> a.getRouteTableAssociationId().equals(associationId) && a.isMain())) {
+                        throw new AwsException("InvalidParameterValue",
+                                "cannot disassociate the main route table association " + associationId, 400);
+                    }
+                    if (dryRun) {
+                        throw dryRunOperation();
+                    }
                     List<RouteTableAssociation> next = new ArrayList<>(current.getAssociations());
                     next.removeIf(a -> a.getRouteTableAssociationId().equals(associationId));
                     current.setAssociations(next);
@@ -13747,6 +13817,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     notifyRouteTableUpdated(region, current);
                 }
             }
+        }
+        if (dryRun) {
+            throw dryRunOperation();
         }
     }
 
@@ -14583,7 +14656,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         natGateway.setVpcId(subnet.getVpcId());
         natGateway.setAllocationId(allocationId);
         natGateway.setConnectivityType(connectivityType != null && !connectivityType.isBlank() ? connectivityType : "public");
-        natGateway.setCreateTime(Instant.now());
+        natGateway.setCreateTime(clock.instant());
         natGateway.setRegion(region);
         synchronized (privateIpAllocationLock) {
             // Checked under the same lock that writes the association below, so two gateways
@@ -14952,7 +15025,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setSubnetId(subnetId);
         endpoint.setAvailabilityZone(subnet.getAvailabilityZone());
         endpoint.setAvailabilityZoneId(subnet.getAvailabilityZoneId());
-        endpoint.setCreatedAt(Instant.now());
+        endpoint.setCreatedAt(clock.instant());
         endpoint.setPreserveClientIp(Boolean.TRUE.equals(preserveClientIp));
         endpoint.setSecurityGroupIds(groups);
         endpoint.setIpAddressType(type);
@@ -16691,7 +16764,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vol.setThroughput(throughput);
         }
         vol.setSnapshotId(snapshotId);
-        vol.setCreateTime(Instant.now());
+        vol.setCreateTime(clock.instant());
         vol.setState("available");
         vol.setRegion(region);
         return vol;
@@ -16930,7 +17003,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 resizeSuccess = volumeBlockDeviceManager.resizeVolume(volumeId, targetSize);
             }
 
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             VolumeModification mod = new VolumeModification();
             mod.setVolumeId(volumeId);
             mod.setTargetSize(targetSize);
@@ -17122,7 +17195,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attachment.setInstanceId(instanceId);
         attachment.setDevice(device);
         attachment.setState("attached");
-        attachment.setAttachTime(Instant.now());
+        attachment.setAttachTime(clock.instant());
         attachment.setDeleteOnTermination(false); // Default for attached volumes
 
         volume.getAttachments().add(attachment);
@@ -18408,7 +18481,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attachment.setStatus("attached");
         attachment.setInstanceId(instanceId);
         attachment.setInstanceOwnerId(callerAccountId());
-        attachment.setAttachTime(ISO_FMT.format(Instant.now()));
+        attachment.setAttachTime(ISO_FMT.format(clock.instant()));
         attachment.setDeleteOnTermination(false);
 
         ni.setAttachment(attachment);
@@ -18990,9 +19063,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             sir.setState("active");
             sir.setStatusCode("fulfilled");
             sir.setStatusMessage("Your Spot Instance request is fulfilled.");
-            sir.setStatusUpdateTime(Instant.now());
+            sir.setStatusUpdateTime(clock.instant());
             sir.setInstanceId(launchedInstance.getInstanceId());
-            sir.setCreateTime(Instant.now());
+            sir.setCreateTime(clock.instant());
             sir.setLaunchSpecification(spec);
             sir.setRegion(region);
             if (productDescription != null && !productDescription.isBlank()) {
@@ -19075,7 +19148,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             sir.setState("cancelled");
             sir.setStatusCode("request-canceled-and-instance-running");
             sir.setStatusMessage("Spot Instance request canceled. Associated Spot Instance is still running.");
-            sir.setStatusUpdateTime(Instant.now());
+            sir.setStatusUpdateTime(clock.instant());
             spotInstanceRequests.put(key(region, id), sir);
             result.add(sir);
         }
@@ -19152,7 +19225,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         validateSpotPriceHistory(productDescriptions, availabilityZone, availabilityZoneId, startTime, endTime, filters);
 
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         if (startTime != null && startTime.isAfter(now)) {
             return new SpotPriceHistoryResult(List.of(), null);
         }
@@ -19324,7 +19397,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             out.add(new ExplorerResource(
                     AwsArnUtils.Arn.of("ec2", resourceRegion, ownerAccountId, resourceType + "/" + resourceId).toString(),
                     "ec2:" + resourceType, "ec2", resourceRegion, ownerAccountId,
-                    created != null ? created : Instant.now(),
+                    created != null ? created : clock.instant(),
                     explorerTags(tags.apply(resource))));
         }
     }

@@ -1,15 +1,16 @@
 package io.floci.aws.services.redshiftdata;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -47,10 +48,10 @@ class RedshiftDataIdempotencyStore {
         if (token == null) {
             return null;
         }
-        if (!token.isTextual() || token.textValue().isEmpty() || token.textValue().length() > 64) {
+        if (!token.isString() || token.stringValue(null).isEmpty() || token.stringValue(null).length() > 64) {
             throw new AwsException("ValidationException", "ClientToken must be a string between 1 and 64 characters", 400);
         }
-        return token.textValue();
+        return token.stringValue(null);
     }
 
     Receipt find(Scope scope) {
@@ -83,7 +84,7 @@ class RedshiftDataIdempotencyStore {
         mutations.writeLock().lock();
         try {
             Receipt receipt = receipts.getForAccount(scope.accountId(), scope.key()).orElse(null);
-            if (receipt != null && statementId.equals(receipt.response.path("Id").asText())) {
+            if (receipt != null && statementId.equals(JsonNodes.asText(receipt.response.path("Id")))) {
                 receipts.deleteAllAtomicallyForAccounts(Map.of(scope.accountId(), Set.of(scope.key())));
             }
         } finally {

@@ -1,6 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -17,6 +17,6 @@ final class EventBridgeTargetLookupFixtures {
                                       StorageBackend<String, List<Target>> targets, RegionResolver resolver) {
         return new EventBridgeService(buses, rules, targets, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), resolver,
-                new ObjectMapper(), null, null, null, null, null, null);
+                JacksonConfig.jsonMapper(), null, null, null, null, null, null);
     }
 }

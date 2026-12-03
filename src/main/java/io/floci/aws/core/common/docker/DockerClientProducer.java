@@ -1,7 +1,5 @@
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
@@ -11,6 +9,8 @@ import com.github.dockerjava.core.util.CertificateUtils;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,6 +20,9 @@ import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -57,7 +60,7 @@ public class DockerClientProducer {
      */
     private static final String DEFAULT_CONTEXT_NAME = "default";
 
-    private static final ObjectMapper DOCKER_CONTEXT_JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper DOCKER_CONTEXT_JSON_MAPPER = JacksonConfig.jsonMapper();
 
     /** Bounds the connect and the answer of the Docker circuit breaker's confirming ping. */
     static final Duration PING_TIMEOUT = Duration.ofSeconds(5);
@@ -334,8 +337,8 @@ public class DockerClientProducer {
                 return null;
             }
             JsonNode contextNode = root.get("currentContext");
-            return contextNode == null || contextNode.isNull() ? null : contextNode.asText();
-        } catch (IOException e) {
+            return contextNode == null || contextNode.isNull() ? null : JsonNodes.asText(contextNode);
+        } catch (JacksonException e) {
             LOG.warnv("Could not read Docker config file ''{0}'' to resolve the active context: {1}",
                     configJsonPath, e.getMessage());
             return null;
@@ -354,8 +357,8 @@ public class DockerClientProducer {
                 return null;
             }
             JsonNode hostNode = root.path("Endpoints").path("docker").get("Host");
-            return hostNode == null || hostNode.isNull() ? null : hostNode.asText();
-        } catch (IOException e) {
+            return hostNode == null || hostNode.isNull() ? null : JsonNodes.asText(hostNode);
+        } catch (JacksonException e) {
             LOG.warnv("Could not read Docker context metadata file ''{0}'' for context ''{1}'': {2}",
                     metaFile, contextName, e.getMessage());
             return null;
@@ -378,8 +381,8 @@ public class DockerClientProducer {
             if (root == null || root.isMissingNode()) {
                 return false;
             }
-            return root.path("Endpoints").path("docker").path("SkipTLSVerify").asBoolean(false);
-        } catch (IOException e) {
+            return JsonNodes.asBoolean(root.path("Endpoints").path("docker").path("SkipTLSVerify"), false);
+        } catch (JacksonException e) {
             return false;
         }
     }

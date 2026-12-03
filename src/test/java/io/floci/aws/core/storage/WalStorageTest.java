@@ -1,13 +1,13 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.FileSystemAssumptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -146,7 +146,7 @@ class WalStorageTest {
         store.delete("d");
 
         // Read raw binary WAL and verify structure (CBOR-encoded payloads)
-        ObjectMapper cborMapper = new ObjectMapper(new CBORFactory());
+        ObjectMapper cborMapper = JacksonConfig.cborMapper();
         try (DataInputStream in = new DataInputStream(Files.newInputStream(walPath))) {
             // First entry: PUT
             assertEquals(WalStorage.OP_PUT, in.readByte());
@@ -425,7 +425,7 @@ class WalStorageTest {
 
     /** Writes one PUT record in the documented WAL layout, independent of the store's writer. */
     private static void writePutRecord(DataOutputStream out, String key, String value) throws IOException {
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         byte[] keyBytes = cbor.writeValueAsBytes(key);
         byte[] valueBytes = cbor.writeValueAsBytes(value);
         out.writeByte(WalStorage.OP_PUT);

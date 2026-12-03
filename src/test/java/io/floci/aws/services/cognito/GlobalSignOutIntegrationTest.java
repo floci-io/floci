@@ -1,8 +1,7 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -28,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class GlobalSignOutIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String poolId;
     private static String clientId;
@@ -54,7 +55,7 @@ class GlobalSignOutIntegrationTest {
         JsonNode pool = cognitoJson("CreateUserPool", """
                 {"PoolName":"GlobalSignOutTestPool"}
                 """);
-        poolId = pool.path("UserPool").path("Id").asText();
+        poolId = pool.path("UserPool").path("Id").asString();
         assertFalse(poolId.isBlank(), "Pool ID must not be blank");
 
         JsonNode client = cognitoJson("CreateUserPoolClient", """
@@ -64,7 +65,7 @@ class GlobalSignOutIntegrationTest {
                   "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
                 }
                 """.formatted(poolId));
-        clientId = client.path("UserPoolClient").path("ClientId").asText();
+        clientId = client.path("UserPoolClient").path("ClientId").asString();
         assertFalse(clientId.isBlank(), "Client ID must not be blank");
 
         cognitoAction("AdminCreateUser", """
@@ -87,8 +88,8 @@ class GlobalSignOutIntegrationTest {
                 }
                 """.formatted(clientId, USERNAME, PASSWORD));
 
-        accessToken  = auth.path("AuthenticationResult").path("AccessToken").asText();
-        refreshToken = auth.path("AuthenticationResult").path("RefreshToken").asText();
+        accessToken  = auth.path("AuthenticationResult").path("AccessToken").asString();
+        refreshToken = auth.path("AuthenticationResult").path("RefreshToken").asString();
 
         assertFalse(accessToken.isBlank(),  "AccessToken must be present after sign-in");
         assertFalse(refreshToken.isBlank(), "RefreshToken must be present after sign-in");
@@ -124,7 +125,7 @@ class GlobalSignOutIntegrationTest {
                 {"AccessToken":"%s"}
                 """.formatted(accessToken));
 
-        assertEquals("NotAuthorizedException", body.path("__type").asText(),
+        assertEquals("NotAuthorizedException", body.path("__type").asString(),
                 "Expected NotAuthorizedException for the access token after GlobalSignOut, body was: " + body);
     }
 
@@ -140,7 +141,7 @@ class GlobalSignOutIntegrationTest {
                 }
                 """.formatted(clientId, refreshToken));
 
-        assertEquals("NotAuthorizedException", body.path("__type").asText(),
+        assertEquals("NotAuthorizedException", body.path("__type").asString(),
                 "Expected NotAuthorizedException for the refresh token after GlobalSignOut");
     }
 
@@ -152,7 +153,7 @@ class GlobalSignOutIntegrationTest {
                 {"AccessToken":"not-a-real-token"}
                 """);
 
-        assertEquals("NotAuthorizedException", body.path("__type").asText(),
+        assertEquals("NotAuthorizedException", body.path("__type").asString(),
                 "GlobalSignOut with an invalid access token must fail with NotAuthorizedException");
     }
 
@@ -168,8 +169,8 @@ class GlobalSignOutIntegrationTest {
                 }
                 """.formatted(clientId, USERNAME, PASSWORD));
 
-        String newAccess  = auth.path("AuthenticationResult").path("AccessToken").asText();
-        String newRefresh = auth.path("AuthenticationResult").path("RefreshToken").asText();
+        String newAccess  = auth.path("AuthenticationResult").path("AccessToken").asString();
+        String newRefresh = auth.path("AuthenticationResult").path("RefreshToken").asString();
         assertFalse(newAccess.isBlank(),  "Fresh login must succeed after GlobalSignOut");
         assertNotEquals(accessToken, newAccess, "New session must issue a new AccessToken");
         assertNotEquals(refreshToken, newRefresh, "New session must issue a new RefreshToken");
@@ -185,7 +186,7 @@ class GlobalSignOutIntegrationTest {
                 }
                 """.formatted(clientId, newRefresh));
 
-        assertFalse(refreshed.path("AuthenticationResult").path("AccessToken").asText().isBlank(),
+        assertFalse(refreshed.path("AuthenticationResult").path("AccessToken").asString().isBlank(),
                 "Refresh should succeed for tokens issued after GlobalSignOut");
     }
 
@@ -201,7 +202,7 @@ class GlobalSignOutIntegrationTest {
                 }
                 """.formatted(clientId, refreshToken));
 
-        assertEquals("NotAuthorizedException", body.path("__type").asText(),
+        assertEquals("NotAuthorizedException", body.path("__type").asString(),
                 "Old revoked refresh token must still be rejected after a new login");
     }
 
@@ -217,7 +218,7 @@ class GlobalSignOutIntegrationTest {
                 {"AccessToken":"%s"}
                 """.formatted(forged));
 
-        assertEquals("NotAuthorizedException", body.path("__type").asText(),
+        assertEquals("NotAuthorizedException", body.path("__type").asString(),
                 "GlobalSignOut for a nonexistent user must fail with NotAuthorizedException, body was: " + body);
     }
 
@@ -230,7 +231,7 @@ class GlobalSignOutIntegrationTest {
                 {"AccessToken":"%s"}
                 """.formatted(forged));
 
-        assertEquals("NotAuthorizedException", body.path("__type").asText(),
+        assertEquals("NotAuthorizedException", body.path("__type").asString(),
                 "GlobalSignOut for a nonexistent pool must fail with NotAuthorizedException, body was: " + body);
     }
 
@@ -239,7 +240,7 @@ class GlobalSignOutIntegrationTest {
     void globalSignOutRejectsMissingAccessToken() throws Exception {
         JsonNode body = cognitoJsonAny("GlobalSignOut", "{}");
 
-        assertEquals("InvalidParameterException", body.path("__type").asText(),
+        assertEquals("InvalidParameterException", body.path("__type").asString(),
                 "GlobalSignOut with no AccessToken must fail with InvalidParameterException, body was: " + body);
     }
 
@@ -250,7 +251,7 @@ class GlobalSignOutIntegrationTest {
                 {"AccessToken":null}
                 """);
 
-        assertEquals("InvalidParameterException", body.path("__type").asText(),
+        assertEquals("InvalidParameterException", body.path("__type").asString(),
                 "GlobalSignOut with a null AccessToken must fail with InvalidParameterException, body was: " + body);
     }
 

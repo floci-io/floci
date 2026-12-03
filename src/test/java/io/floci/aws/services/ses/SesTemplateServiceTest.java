@@ -1,9 +1,7 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.EmailTemplate;
@@ -16,6 +14,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -44,7 +45,7 @@ class SesTemplateServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SesTemplateService(new InMemoryStorage<>(), new ObjectMapper(), new SecureRandom(),
+        service = new SesTemplateService(new InMemoryStorage<>(), JacksonConfig.jsonMapper(), new SecureRandom(),
                 Clock.systemUTC());
     }
 
@@ -322,7 +323,7 @@ class SesTemplateServiceTest {
 
     @Test
     void create_andUpdate_stampTheInjectedClock() {
-        SesTemplateService ticking = new SesTemplateService(new InMemoryStorage<>(), new ObjectMapper(),
+        SesTemplateService ticking = new SesTemplateService(new InMemoryStorage<>(), JacksonConfig.jsonMapper(),
                 new SecureRandom(), new MutableClock());
 
         Instant created = ticking.createTemplate(template("welcome"), REGION, ACCOUNT).getCreatedTimestamp();
@@ -335,7 +336,7 @@ class SesTemplateServiceTest {
 
     @Test
     void list_isPerRegion_newestFirst() {
-        SesTemplateService ticking = new SesTemplateService(new InMemoryStorage<>(), new ObjectMapper(),
+        SesTemplateService ticking = new SesTemplateService(new InMemoryStorage<>(), JacksonConfig.jsonMapper(),
                 new SecureRandom(), new MutableClock());
         for (String name : List.of("a", "b", "c", "d", "e")) {
             ticking.createTemplate(template(name), REGION, ACCOUNT);
@@ -382,7 +383,7 @@ class SesTemplateServiceTest {
 
     // ──────────────────────── Rendering (moved from SesServiceTemplateTest) ────────────────────────
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
 
     @Test

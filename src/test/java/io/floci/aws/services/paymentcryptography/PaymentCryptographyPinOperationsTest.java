@@ -1,9 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
@@ -12,6 +10,9 @@ import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -48,7 +49,7 @@ class PaymentCryptographyPinOperationsTest {
 
     private PaymentCryptographyPinOperations pin;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -83,7 +84,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode request(Map<String, Object> members) {
-        ObjectNode node = new ObjectMapper().createObjectNode();
+        ObjectNode node = JacksonConfig.jsonMapper().createObjectNode();
         members.forEach((name, value) -> {
             if (value instanceof JsonNode json) {
                 node.set(name, json);
@@ -97,7 +98,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode nested(String member, String... pairs) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode node = mapper.createObjectNode();
         for (int i = 0; i < pairs.length; i += 2) {
             node.put(pairs[i], pairs[i + 1]);
@@ -108,7 +109,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode visaPin(int pvki) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode visa = mapper.createObjectNode();
         visa.put("PinVerificationKeyIndex", pvki);
         ObjectNode outer = mapper.createObjectNode();
@@ -117,7 +118,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode visaPin(int pvki, String value) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode visa = mapper.createObjectNode();
         visa.put("PinVerificationKeyIndex", pvki);
         visa.put("VerificationValue", value);
@@ -157,7 +158,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode visaPinVerificationValue(String block) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode value = mapper.createObjectNode();
         value.put("EncryptedPinBlock", block);
         value.put("PinVerificationKeyIndex", 1);

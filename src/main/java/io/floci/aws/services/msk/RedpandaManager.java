@@ -1,8 +1,5 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -20,6 +17,9 @@ import io.floci.aws.services.msk.model.MskCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -394,7 +394,7 @@ public class RedpandaManager {
             // Amazon MSK supports only SCRAM-SHA-512 for SCRAM authentication
             payload = objectMapper.writeValueAsBytes(Map.of(
                 "username", username, "password", password, "algorithm", "SCRAM-SHA-512"));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalServerErrorException", "Failed to serialize SCRAM credentials.", 500);
         }
         String encodedUsername = URLEncoder.encode(username, StandardCharsets.UTF_8).replace("+", "%20");
@@ -427,7 +427,7 @@ public class RedpandaManager {
         JsonNode users;
         try {
             users = objectMapper.readTree(response.body());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalServerErrorException", "Invalid Kafka user list response.", 500);
         }
         if (users == null || !users.isArray()) {
@@ -435,8 +435,8 @@ public class RedpandaManager {
         }
         Set<String> result = new LinkedHashSet<>();
         for (JsonNode user : users) {
-            if (user.isTextual()) {
-                result.add(user.textValue());
+            if (user.isString()) {
+                result.add(user.stringValue(null));
             }
         }
         return result;

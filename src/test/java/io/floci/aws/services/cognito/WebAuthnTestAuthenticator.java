@@ -1,10 +1,11 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
@@ -25,7 +26,7 @@ import java.util.UUID;
  * {@code packed} self attestation) and request options with an {@code AuthenticationResponseJSON}.
  */
 final class WebAuthnTestAuthenticator {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final byte FLAG_UP = 0x01;
     private static final byte FLAG_UV = 0x04;
     private static final byte FLAG_AT = 0x40;
@@ -88,8 +89,8 @@ final class WebAuthnTestAuthenticator {
 
     ObjectNode register(JsonNode creationOptions, String format) throws Exception {
         String relyingPartyId = relyingPartyIdOverride != null
-                ? relyingPartyIdOverride : creationOptions.path("rp").path("id").asText();
-        byte[] clientData = clientData("webauthn.create", creationOptions.path("challenge").asText());
+                ? relyingPartyIdOverride : creationOptions.path("rp").path("id").asString();
+        byte[] clientData = clientData("webauthn.create", creationOptions.path("challenge").asString());
         ByteArrayOutputStream authData = new ByteArrayOutputStream();
         authData.write(Digests.sha256(relyingPartyId.getBytes(StandardCharsets.UTF_8)));
         authData.write(FLAG_UP | FLAG_AT | (userVerified ? FLAG_UV : 0));
@@ -131,8 +132,8 @@ final class WebAuthnTestAuthenticator {
 
     String authenticate(String requestOptionsJson) throws Exception {
         JsonNode options = JSON.readTree(requestOptionsJson);
-        String relyingPartyId = relyingPartyIdOverride != null ? relyingPartyIdOverride : options.path("rpId").asText();
-        byte[] clientData = clientData("webauthn.get", options.path("challenge").asText());
+        String relyingPartyId = relyingPartyIdOverride != null ? relyingPartyIdOverride : options.path("rpId").asString();
+        byte[] clientData = clientData("webauthn.get", options.path("challenge").asString());
         signCount++;
         byte[] authenticatorData = concat(Digests.sha256(relyingPartyId.getBytes(StandardCharsets.UTF_8)),
                 new byte[] {(byte) (FLAG_UP | (userVerified ? FLAG_UV : 0))},

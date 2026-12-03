@@ -16,8 +16,13 @@ import java.util.regex.Pattern;
  * answers differently: {@code json_extract_scalar} (NULL for an object or array, where DuckDB's
  * {@code json_extract_string} returns its text), {@code json_parse}, {@code json_format},
  * {@code json_size} and {@code is_json_scalar}. {@code json_extract} and {@code json_array_length}
- * are DuckDB's own and already answer as Trino does. DuckDB keeps macros and views apart, so a Glue
- * table named like one of them still gets its view.
+ * are DuckDB's own and already answer as Trino does. It also defines {@code from_iso8601_timestamp},
+ * which DuckDB lacks: a cast to {@code TIMESTAMP WITH TIME ZONE}, which reads an ISO 8601 calendar
+ * date with an optional time and offset, after giving a time written to the minute its seconds, and
+ * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
+ * the session's time zone, which the macros pin to UTC, Athena's: floci-duck's sessions default to
+ * UTC only because its container does. DuckDB keeps
+ * macros and views apart, so a Glue table named like one of them still gets its view.
  *
  * <p>{@link #translate} rewrites, outside string literals, quoted identifiers and comments:
  * <ul>
@@ -43,6 +48,7 @@ final class TrinoSqlCompatibility {
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
 
     static final String FUNCTION_MACROS = String.join("\n",
+            "SET TimeZone = 'UTC';",
             "CREATE OR REPLACE MACRO json_extract_scalar(j, p) AS CASE WHEN json_type(json_extract(j, "
                     + JSON_PATH + ")) IN ('OBJECT', 'ARRAY') THEN NULL ELSE json_extract_string(j, " + JSON_PATH
                     + ") END;",
@@ -54,6 +60,9 @@ final class TrinoSqlCompatibility {
                     + " WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'OBJECT'"
                     + " THEN len(json_keys(j, " + JSON_PATH + ")) ELSE 0 END AS BIGINT);",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
+            "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
+                    + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
+                    + " AS TIMESTAMP WITH TIME ZONE));",
             "");
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");

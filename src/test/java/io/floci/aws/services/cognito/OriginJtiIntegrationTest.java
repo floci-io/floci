@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,6 +8,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Base64;
 
@@ -35,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OriginJtiIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String poolId;
     private static String clientId;
@@ -98,7 +99,7 @@ class OriginJtiIntegrationTest {
         JsonNode pool = cognitoJson("CreateUserPool", """
                 {"PoolName":"OriginJtiTestPool"}
                 """);
-        poolId = pool.path("UserPool").path("Id").asText();
+        poolId = pool.path("UserPool").path("Id").asString();
         assertFalse(poolId.isBlank(), "Pool ID must not be blank");
 
         JsonNode client = cognitoJson("CreateUserPoolClient", """
@@ -108,7 +109,7 @@ class OriginJtiIntegrationTest {
                   "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
                 }
                 """.formatted(poolId));
-        clientId = client.path("UserPoolClient").path("ClientId").asText();
+        clientId = client.path("UserPoolClient").path("ClientId").asString();
         assertFalse(clientId.isBlank(), "Client ID must not be blank");
 
         cognitoAction("AdminCreateUser", """
@@ -127,24 +128,24 @@ class OriginJtiIntegrationTest {
         JsonNode auth = passwordLogin();
         JsonNode result = auth.path("AuthenticationResult");
 
-        refreshToken = result.path("RefreshToken").asText();
+        refreshToken = result.path("RefreshToken").asString();
         assertFalse(refreshToken.isBlank(), "RefreshToken must be present after sign-in");
 
-        JsonNode access = decodeJwtPayload(result.path("AccessToken").asText());
-        JsonNode id = decodeJwtPayload(result.path("IdToken").asText());
+        JsonNode access = decodeJwtPayload(result.path("AccessToken").asString());
+        JsonNode id = decodeJwtPayload(result.path("IdToken").asString());
 
-        assertFalse(access.path("jti").asText().isBlank(), "Access token must contain jti");
-        assertFalse(access.path("origin_jti").asText().isBlank(), "Access token must contain origin_jti");
-        assertFalse(id.path("jti").asText().isBlank(), "ID token must contain jti");
-        assertFalse(id.path("origin_jti").asText().isBlank(), "ID token must contain origin_jti");
+        assertFalse(access.path("jti").asString().isBlank(), "Access token must contain jti");
+        assertFalse(access.path("origin_jti").asString().isBlank(), "Access token must contain origin_jti");
+        assertFalse(id.path("jti").asString().isBlank(), "ID token must contain jti");
+        assertFalse(id.path("origin_jti").asString().isBlank(), "ID token must contain origin_jti");
 
-        assertEquals(access.path("origin_jti").asText(), id.path("origin_jti").asText(),
+        assertEquals(access.path("origin_jti").asString(), id.path("origin_jti").asString(),
                 "Access and ID tokens from the same authentication must share origin_jti");
-        assertNotEquals(access.path("jti").asText(), id.path("jti").asText(),
+        assertNotEquals(access.path("jti").asString(), id.path("jti").asString(),
                 "Access and ID tokens must each carry their own unique jti");
 
-        originJti1 = access.path("origin_jti").asText();
-        accessJti1 = access.path("jti").asText();
+        originJti1 = access.path("origin_jti").asString();
+        accessJti1 = access.path("jti").asString();
     }
 
     @Test
@@ -172,11 +173,11 @@ class OriginJtiIntegrationTest {
                 }
                 """.formatted(clientId, refreshToken));
 
-        JsonNode access = decodeJwtPayload(refreshed.path("AuthenticationResult").path("AccessToken").asText());
+        JsonNode access = decodeJwtPayload(refreshed.path("AuthenticationResult").path("AccessToken").asString());
 
-        assertEquals(originJti1, access.path("origin_jti").asText(),
+        assertEquals(originJti1, access.path("origin_jti").asString(),
                 "origin_jti must stay identical across a refresh of the same session");
-        assertNotEquals(accessJti1, access.path("jti").asText(),
+        assertNotEquals(accessJti1, access.path("jti").asString(),
                 "jti must be freshly generated on every token issuance");
     }
 
@@ -189,8 +190,8 @@ class OriginJtiIntegrationTest {
                 {"ClientId":"%s","RefreshToken":"%s"}
                 """.formatted(clientId, refreshToken));
 
-        JsonNode access = decodeJwtPayload(refreshed.path("AuthenticationResult").path("AccessToken").asText());
-        assertEquals(originJti1, access.path("origin_jti").asText(),
+        JsonNode access = decodeJwtPayload(refreshed.path("AuthenticationResult").path("AccessToken").asString());
+        assertEquals(originJti1, access.path("origin_jti").asString(),
                 "origin_jti must also stay stable through the GetTokensFromRefreshToken path");
     }
 
@@ -200,10 +201,10 @@ class OriginJtiIntegrationTest {
         requireSetup();
         requireInitialAuthState();
         JsonNode auth = passwordLogin();
-        JsonNode access = decodeJwtPayload(auth.path("AuthenticationResult").path("AccessToken").asText());
+        JsonNode access = decodeJwtPayload(auth.path("AuthenticationResult").path("AccessToken").asString());
 
-        assertFalse(access.path("origin_jti").asText().isBlank(), "Second login must also carry origin_jti");
-        assertNotEquals(originJti1, access.path("origin_jti").asText(),
+        assertFalse(access.path("origin_jti").asString().isBlank(), "Second login must also carry origin_jti");
+        assertNotEquals(originJti1, access.path("origin_jti").asString(),
                 "Each independent login must start a new revocation family with a distinct origin_jti");
     }
 
@@ -219,7 +220,7 @@ class OriginJtiIntegrationTest {
                   "EnableTokenRevocation": false
                 }
                 """.formatted(poolId));
-        String disabledClientId = client.path("UserPoolClient").path("ClientId").asText();
+        String disabledClientId = client.path("UserPoolClient").path("ClientId").asString();
 
         assertFalse(client.path("UserPoolClient").path("EnableTokenRevocation").asBoolean(),
                 "EnableTokenRevocation=false must round-trip through CreateUserPoolClient");
@@ -232,8 +233,8 @@ class OriginJtiIntegrationTest {
                 }
                 """.formatted(disabledClientId, USERNAME, PASSWORD));
 
-        JsonNode access = decodeJwtPayload(auth.path("AuthenticationResult").path("AccessToken").asText());
-        assertFalse(access.path("jti").asText().isBlank(), "jti is always emitted");
+        JsonNode access = decodeJwtPayload(auth.path("AuthenticationResult").path("AccessToken").asString());
+        assertFalse(access.path("jti").asString().isBlank(), "jti is always emitted");
         assertTrue(access.path("origin_jti").isMissingNode(),
                 "origin_jti must be omitted when token revocation is disabled on the client");
     }
@@ -243,13 +244,13 @@ class OriginJtiIntegrationTest {
     void revokeTokenInvalidatesRefreshFamily() throws Exception {
         requireSetup();
         JsonNode auth = passwordLogin();
-        String freshRefresh = auth.path("AuthenticationResult").path("RefreshToken").asText();
+        String freshRefresh = auth.path("AuthenticationResult").path("RefreshToken").asString();
 
         // Sanity: the fresh refresh token works before revocation.
         JsonNode ok = cognitoJson("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"REFRESH_TOKEN_AUTH","AuthParameters":{"REFRESH_TOKEN":"%s"}}
                 """.formatted(clientId, freshRefresh));
-        assertFalse(ok.path("AuthenticationResult").path("AccessToken").asText().isBlank(),
+        assertFalse(ok.path("AuthenticationResult").path("AccessToken").asString().isBlank(),
                 "Refresh must work before RevokeToken");
 
         cognitoAction("RevokeToken", """
@@ -259,13 +260,13 @@ class OriginJtiIntegrationTest {
         JsonNode rejected = cognitoJsonAny("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"REFRESH_TOKEN_AUTH","AuthParameters":{"REFRESH_TOKEN":"%s"}}
                 """.formatted(clientId, freshRefresh));
-        assertEquals("NotAuthorizedException", rejected.path("__type").asText(),
+        assertEquals("NotAuthorizedException", rejected.path("__type").asString(),
                 "REFRESH_TOKEN_AUTH must fail after RevokeToken, body was: " + rejected);
 
         JsonNode rejected2 = cognitoJsonAny("GetTokensFromRefreshToken", """
                 {"ClientId":"%s","RefreshToken":"%s"}
                 """.formatted(clientId, freshRefresh));
-        assertEquals("NotAuthorizedException", rejected2.path("__type").asText(),
+        assertEquals("NotAuthorizedException", rejected2.path("__type").asString(),
                 "GetTokensFromRefreshToken must also fail after RevokeToken");
     }
 
@@ -276,7 +277,7 @@ class OriginJtiIntegrationTest {
         JsonNode body = cognitoJsonAny("RevokeToken", """
                 {"ClientId":"%s","Token":"not-a-refresh-token"}
                 """.formatted(clientId));
-        assertEquals("UnsupportedTokenTypeException", body.path("__type").asText(),
+        assertEquals("UnsupportedTokenTypeException", body.path("__type").asString(),
                 "Only refresh tokens may be revoked, body was: " + body);
     }
 
@@ -292,7 +293,7 @@ class OriginJtiIntegrationTest {
                   "EnableTokenRevocation": false
                 }
                 """.formatted(poolId));
-        String disabledClientId = client.path("UserPoolClient").path("ClientId").asText();
+        String disabledClientId = client.path("UserPoolClient").path("ClientId").asString();
 
         JsonNode auth = cognitoJson("InitiateAuth", """
                 {
@@ -301,12 +302,12 @@ class OriginJtiIntegrationTest {
                   "AuthParameters": {"USERNAME": "%s", "PASSWORD": "%s"}
                 }
                 """.formatted(disabledClientId, USERNAME, PASSWORD));
-        String disabledRefresh = auth.path("AuthenticationResult").path("RefreshToken").asText();
+        String disabledRefresh = auth.path("AuthenticationResult").path("RefreshToken").asString();
 
         JsonNode body = cognitoJsonAny("RevokeToken", """
                 {"ClientId":"%s","Token":"%s"}
                 """.formatted(disabledClientId, disabledRefresh));
-        assertEquals("UnsupportedOperationException", body.path("__type").asText(),
+        assertEquals("UnsupportedOperationException", body.path("__type").asString(),
                 "RevokeToken must be rejected when the client disables token revocation, body was: " + body);
     }
 
@@ -326,14 +327,14 @@ class OriginJtiIntegrationTest {
                   "EnableTokenRevocation": false
                 }
                 """.formatted(poolId));
-        String confidentialClientId = client.path("UserPoolClient").path("ClientId").asText();
-        assertFalse(client.path("UserPoolClient").path("ClientSecret").asText().isBlank(),
+        String confidentialClientId = client.path("UserPoolClient").path("ClientId").asString();
+        assertFalse(client.path("UserPoolClient").path("ClientSecret").asString().isBlank(),
                 "Confidential client must be issued a secret");
 
         JsonNode body = cognitoJsonAny("RevokeToken", """
                 {"ClientId":"%s","Token":"any-token","ClientSecret":"wrong-secret"}
                 """.formatted(confidentialClientId));
-        assertEquals("UnauthorizedException", body.path("__type").asText(),
+        assertEquals("UnauthorizedException", body.path("__type").asString(),
                 "Caller identity must be validated before the revocation-enabled check, body was: " + body);
     }
 
@@ -342,8 +343,8 @@ class OriginJtiIntegrationTest {
     void revokeTokenInvalidatesAccessTokens() throws Exception {
         requireSetup();
         JsonNode auth = passwordLogin();
-        String freshAccess = auth.path("AuthenticationResult").path("AccessToken").asText();
-        String freshRefresh = auth.path("AuthenticationResult").path("RefreshToken").asText();
+        String freshAccess = auth.path("AuthenticationResult").path("AccessToken").asString();
+        String freshRefresh = auth.path("AuthenticationResult").path("RefreshToken").asString();
 
         // GetUser must succeed before revocation.
         JsonNode ok = cognitoJsonAny("GetUser", """
@@ -359,7 +360,7 @@ class OriginJtiIntegrationTest {
         JsonNode rejected = cognitoJsonAny("GetUser", """
                 {"AccessToken":"%s"}
                 """.formatted(freshAccess));
-        assertEquals("NotAuthorizedException", rejected.path("__type").asText(),
+        assertEquals("NotAuthorizedException", rejected.path("__type").asString(),
                 "GetUser must fail after RevokeToken invalidates the origin_jti family, body was: " + rejected);
     }
 }

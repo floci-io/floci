@@ -81,6 +81,9 @@ match every filter. A subscriber without a `FilterConfiguration` receives every 
 | `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none |
 | `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
 
+For `PutEvents`, `EventGroupId` and `DeduplicationId` come from the entry's `SystemMetadata`. A missing
+`DeduplicationId` is a random UUID, and a missing `EventGroupId` takes the `DeduplicationId`.
+
 Patterns support exact values, `prefix`, `suffix`, `equals-ignore-case`, `anything-but`, `numeric`,
 `exists` and `$or`. As on AWS, a wildcard is rejected, as are two filters of one scope and patterns
 over 4,096 bytes in all, a field given a single value rather than a list, and a `numeric` matcher

@@ -1,7 +1,7 @@
 package io.floci.aws.compat;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -14,14 +14,14 @@ class FixtureLoaderTest {
     void load_signUpHappy_returnsCanonicalShape() throws Exception {
         JsonNode fixture = FixtureLoader.load("sign-up.happy");
 
-        assertEquals("sign-up.happy", fixture.path("name").asText());
+        assertEquals("sign-up.happy", fixture.path("name").asString());
         JsonNode response = fixture.path("response");
         assertFalse(response.isMissingNode(), "response present");
         assertFalse(response.path("UserConfirmed").asBoolean(true), "UserConfirmed=false on real AWS");
         JsonNode cdd = response.path("CodeDeliveryDetails");
-        assertEquals("EMAIL", cdd.path("DeliveryMedium").asText());
-        assertEquals("email", cdd.path("AttributeName").asText());
-        assertTrue(cdd.path("Destination").asText().contains("@"), "destination is masked email");
+        assertEquals("EMAIL", cdd.path("DeliveryMedium").asString());
+        assertEquals("email", cdd.path("AttributeName").asString());
+        assertTrue(cdd.path("Destination").asString().contains("@"), "destination is masked email");
     }
 
     @Test
@@ -30,7 +30,7 @@ class FixtureLoaderTest {
 
         JsonNode error = fixture.path("error");
         assertFalse(error.isMissingNode());
-        assertEquals("CodeMismatchException", error.path("name").asText());
+        assertEquals("CodeMismatchException", error.path("name").asString());
         assertEquals(400, error.path("$metadata").path("httpStatusCode").asInt());
     }
 

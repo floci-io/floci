@@ -1,9 +1,6 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extension;
@@ -14,6 +11,10 @@ import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -28,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class EksAutoModeServingCertificatesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> SERVING = List.of("digital signature", "server auth");
     private static final Map<String, EksAutoModeServingCertificates.Node> NODES = Map.of("i-1",
             new EksAutoModeServingCertificates.Node("i-1", Set.of("i-1", "ip-10-0-1-21.ec2.internal"),
@@ -75,7 +76,7 @@ class EksAutoModeServingCertificatesTest {
     void aRequestWithTwoExtensionRequestsIsLeftPending() {
         ObjectNode request = request("csr-two", "system:node:i-1", EksAutoModeServingCertificates.SIGNER, SERVING,
                 "CN=system:node:i-1, O=system:nodes", dns("i-1"));
-        request.with("spec").put("request", pkcs10("CN=system:node:i-1, O=system:nodes",
+        request.withObject("spec").put("request", pkcs10("CN=system:node:i-1, O=system:nodes",
                 new GeneralName[]{dns("kubernetes.default"), ip("10.0.1.99")}, new GeneralName[]{dns("i-1")}));
 
         assertEquals(List.of(), EksAutoModeServingCertificates.approvable(list(request), NODES));

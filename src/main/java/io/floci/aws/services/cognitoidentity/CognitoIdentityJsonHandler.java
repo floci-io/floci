@@ -1,10 +1,7 @@
 package io.floci.aws.services.cognitoidentity;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
@@ -12,6 +9,10 @@ import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -135,7 +136,7 @@ public class CognitoIdentityJsonHandler {
         pool.setIdentityPoolId(text(request, "IdentityPoolId"));
         pool.setIdentityPoolName(text(request, "IdentityPoolName"));
         pool.setAllowUnauthenticatedIdentities(requiredBool(request, "AllowUnauthenticatedIdentities"));
-        pool.setAllowClassicFlow(request.path("AllowClassicFlow").asBoolean(false));
+        pool.setAllowClassicFlow(JsonNodes.asBoolean(request.path("AllowClassicFlow"), false));
         pool.setSupportedLoginProviders(stringMap(request.get("SupportedLoginProviders")));
         pool.setDeveloperProviderName(text(request, "DeveloperProviderName"));
         pool.setOpenIdConnectProviderArns(stringList(request.get("OpenIdConnectProviderARNs")));
@@ -149,7 +150,7 @@ public class CognitoIdentityJsonHandler {
                 CognitoIdentityProvider provider = new CognitoIdentityProvider();
                 provider.setProviderName(text(node, "ProviderName"));
                 provider.setClientId(text(node, "ClientId"));
-                provider.setServerSideTokenCheck(node.path("ServerSideTokenCheck").asBoolean(false));
+                provider.setServerSideTokenCheck(JsonNodes.asBoolean(node.path("ServerSideTokenCheck"), false));
                 providers.add(provider);
             }
         }
@@ -195,7 +196,7 @@ public class CognitoIdentityJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private Integer integer(JsonNode node, String field) {
@@ -203,7 +204,7 @@ public class CognitoIdentityJsonHandler {
         if (value == null || !value.isNumber()) {
             return null;
         }
-        return value.asInt();
+        return JsonNodes.asInt(value, 0);
     }
 
     private Boolean bool(JsonNode node, String field) {
@@ -214,7 +215,7 @@ public class CognitoIdentityJsonHandler {
         if (!value.isBoolean()) {
             throw new AwsException("SerializationException", field + " must be a boolean.", 400);
         }
-        return value.asBoolean();
+        return JsonNodes.asBoolean(value, false);
     }
 
     private boolean requiredBool(JsonNode node, String field) {
@@ -229,7 +230,7 @@ public class CognitoIdentityJsonHandler {
     private Map<String, String> stringMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asText()));
+            node.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return values;
     }
@@ -237,7 +238,7 @@ public class CognitoIdentityJsonHandler {
     private List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(element -> values.add(element.asText()));
+            node.forEach(element -> values.add(JsonNodes.asText(element)));
         }
         return values;
     }

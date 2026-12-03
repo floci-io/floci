@@ -1,9 +1,5 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ClosedAccountLookup;
@@ -28,6 +24,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -2143,7 +2143,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     /** Child values win, matching how AWS resolves a conflicting key further down the tree. */
     private ObjectNode deepMerge(ObjectNode parent, ObjectNode child) {
         ObjectNode merged = parent.deepCopy();
-        child.fields().forEachRemaining(entry -> {
+        child.properties().iterator().forEachRemaining(entry -> {
             JsonNode existing = merged.get(entry.getKey());
             if (existing instanceof ObjectNode existingObject && entry.getValue() instanceof ObjectNode childObject) {
                 merged.set(entry.getKey(), deepMerge(existingObject, childObject));

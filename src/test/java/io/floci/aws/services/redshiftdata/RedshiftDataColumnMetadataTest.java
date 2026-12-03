@@ -1,13 +1,14 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.UUID;
@@ -21,19 +22,19 @@ class RedshiftDataColumnMetadataTest {
         Driver.load();
     }
 
-    private final ObjectMapper om = new ObjectMapper();
+    private final ObjectMapper om = JacksonConfig.jsonMapper();
 
     @Test
     void emitsEveryColumnMetadataFieldForEachColumn() throws Exception {
         String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
-        try (Connection c = DriverManager.getConnection(url, "sa", "");
+        try (Connection c = JdbcConnections.open(url, "sa", "");
              Statement st = c.createStatement()) {
             st.execute("create table t (id int not null, name varchar(50))");
             try (ResultSet rs = st.executeQuery("select id as id, name as name from t")) {
                 ArrayNode columns = RedshiftDataColumnMetadata.toColumnMetadata(om, rs.getMetaData());
                 assertEquals(2, columns.size());
                 JsonNode id = columns.get(0);
-                assertEquals("ID", id.get("name").asText().toUpperCase());
+                assertEquals("ID", id.get("name").asString().toUpperCase());
                 assertTrue(id.has("label"));
                 assertTrue(id.has("typeName"));
                 assertTrue(id.has("nullable"));

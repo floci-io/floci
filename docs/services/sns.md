@@ -160,6 +160,38 @@ retries. If all attempts fail and the subscription has a `RedrivePolicy` contain
 `Publish` still returns its message ID after downstream delivery fails. This is a bounded local
 policy; it does not reproduce AWS delivery retry timing or scale.
 
+## HTTP and HTTPS delivery retries
+
+Floci retries an `http`/`https` notification the way AWS does: a `5xx` or `429` answer, or an
+endpoint that cannot be reached (connection refused, timeout), is retried by the subscription's
+effective delivery policy, and any other answer, such as `400` or `404`, is a permanent failure
+that is not retried. Retries are scheduled, so a slow or failing endpoint never holds up `Publish`
+or other subscribers.
+
+The policy is the subscription's `DeliveryPolicy` `healthyRetryPolicy`, unless the topic's
+`DeliveryPolicy` sets `http.disableSubscriptionOverrides`, then the topic's
+`http.defaultHealthyRetryPolicy`, then the AWS default advertised in `EffectiveDeliveryPolicy`:
+3 retries, 20 seconds apart. Floci honors `numRetries`, the no-delay (`numNoDelayRetries`),
+pre-backoff (`numMinDelayRetries`), backoff and post-backoff (`numMaxDelayRetries`) phases,
+`minDelayTarget`, `maxDelayTarget` and `backoffFunction`. AWS publishes the shape of each backoff
+function but not its formula, so the backoff delays between the two targets are close to AWS's,
+not identical, and Floci adds no jitter. Throttle and request policies are not applied.
+
+When a notification fails permanently or runs out of retries and the subscription has a
+`RedrivePolicy` naming an SQS queue, Floci sends the notification body to that queue, as AWS does.
+Otherwise it is dropped with a warning in the log. The `SubscriptionConfirmation` is posted once.
+
+Pending retries are held in memory and, as on AWS, bounded only per message by the delivery policy.
+Deleting the subscription or its topic cancels its pending retries, and a state reset
+(`POST /_floci/state/reset`) or shutdown cancels them all.
+
+```bash
+aws sns set-subscription-attributes --subscription-arn "$SUB_ARN" \
+  --attribute-name DeliveryPolicy \
+  --attribute-value '{"healthyRetryPolicy":{"numRetries":5,"numNoDelayRetries":1,"minDelayTarget":1,"maxDelayTarget":10,"backoffFunction":"exponential"}}' \
+  --endpoint-url http://localhost:4566
+```
+
 ## HTTP and HTTPS endpoint addresses
 
 Floci posts the `SubscriptionConfirmation` and every notification to a subscribed `http`/`https`

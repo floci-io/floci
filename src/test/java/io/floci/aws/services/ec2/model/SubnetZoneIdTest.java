@@ -1,7 +1,8 @@
 package io.floci.aws.services.ec2.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -11,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class SubnetZoneIdTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void theStoredLegacyIdReadsBackAsTheCurrentId() throws Exception {
@@ -40,7 +41,7 @@ class SubnetZoneIdTest {
         String written = mapper.writeValueAsString(legacy);
         Subnet reread = mapper.readValue(written, Subnet.class);
 
-        assertEquals("apse1-az3", mapper.readTree(written).get("availabilityZoneId").asText());
+        assertEquals("apse1-az3", mapper.readTree(written).get("availabilityZoneId").asString());
         assertEquals("apse1-az3", reread.getAvailabilityZoneId());
         assertEquals("ap-southeast-1c", reread.getAvailabilityZone());
     }

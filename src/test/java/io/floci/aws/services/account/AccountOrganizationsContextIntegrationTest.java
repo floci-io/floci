@@ -1,7 +1,7 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,6 +9,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 
@@ -26,7 +28,7 @@ import static org.hamcrest.Matchers.not;
 class AccountOrganizationsContextIntegrationTest {
     /** The management account of an organization of this class's own, which no other test uses. */
     private static final String MANAGEMENT = "731000826800";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String delegatedAdministrator;
     private static String member;
@@ -88,7 +90,7 @@ class AccountOrganizationsContextIntegrationTest {
                 .body("AccountId", equalTo(member))
                 .body("AccountName", equalTo("account-member"))
                 .body("AccountCreatedDate",
-                        equalTo(Instant.ofEpochSecond(described.path("JoinedTimestamp").longValue()).toString()))
+                        equalTo(Instant.ofEpochSecond(JsonNodes.longValue(described.path("JoinedTimestamp"))).toString()))
                 .body("AccountState", equalTo("ACTIVE"));
     }
 
@@ -96,7 +98,7 @@ class AccountOrganizationsContextIntegrationTest {
     void managementAccountHasNoCreationDate() throws Exception {
         account(MANAGEMENT, "/getAccountInformation", "{}").statusCode(200)
                 .body("AccountId", equalTo(MANAGEMENT))
-                .body("AccountName", equalTo(describeAccount(MANAGEMENT).path("Name").textValue()))
+                .body("AccountName", equalTo(describeAccount(MANAGEMENT).path("Name").stringValue()))
                 .body("AccountState", equalTo("ACTIVE"))
                 .body("$", not(hasKey("AccountCreatedDate")));
     }

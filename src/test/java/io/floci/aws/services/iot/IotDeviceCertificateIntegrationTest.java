@@ -1,8 +1,7 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,9 +15,9 @@ import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import javax.security.auth.x500.X500Principal;
-
 import java.io.ByteArrayInputStream;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -293,7 +292,7 @@ class IotDeviceCertificateIntegrationTest {
             .extract().asString();
 
         // Read with Jackson: RestAssured's JsonPath narrows large epoch doubles to float precision.
-        JsonNode described = new ObjectMapper().readTree(body)
+        JsonNode described = JacksonConfig.jsonMapper().readTree(body)
                 .path("certificateDescription");
         X509Certificate ca = parse(given().when().get("/_floci/ca.pem").then().statusCode(200).extract().asString());
         assertEquals(expectedNotAfter(ca).getEpochSecond(), described.path("validity").path("notAfter").asLong(),

@@ -1,7 +1,6 @@
 package io.floci.aws.services.quicksight;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.CookieParam;
 import jakarta.ws.rs.GET;
@@ -12,6 +11,8 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,14 +34,14 @@ public class QuickSightEmbedController {
                               @CookieParam("floci-quicksight") String cookie) {
         String origin = QuickSightOrigins.fromUrl(referer);
         ObjectNode dashboard = service.redeem(session, code, id, origin, cookie);
-        String name = escape(dashboard.path("Name").asText());
+        String name = escape(JsonNodes.asText(dashboard.path("Name")));
         String html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + name
                 + "</title></head><body><main><h1>" + name + "</h1><p>Local QuickSight metadata preview. BI visualizations are not rendered.</p></main></body></html>";
         Response.ResponseBuilder response = Response.ok(html).header("Cache-Control", "no-store")
-                .header("Set-Cookie", "floci-quicksight=" + dashboard.path("_SessionCookie").asText() + "; Path=/embed/" + session + "; HttpOnly; Secure; SameSite=None");
+                .header("Set-Cookie", "floci-quicksight=" + JsonNodes.asText(dashboard.path("_SessionCookie")) + "; Path=/embed/" + session + "; HttpOnly; Secure; SameSite=None");
         List<String> ancestors = new ArrayList<>();
         for (JsonNode allowedOrigin : dashboard.path("_AllowedOrigins")) {
-            ancestors.add(allowedOrigin.asText());
+            ancestors.add(JsonNodes.asText(allowedOrigin));
         }
         if (ancestors.isEmpty() && !origin.isEmpty()) {
             ancestors.add(origin);

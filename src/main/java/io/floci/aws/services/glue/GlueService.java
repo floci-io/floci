@@ -1,15 +1,12 @@
 package io.floci.aws.services.glue;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -57,6 +54,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -163,7 +164,7 @@ public class GlueService {
     // The catalog holds one resource policy and one security configuration; both stores are
     // account-scoped by StorageFactory, so a fixed key is the whole address.
     private static final String CATALOG_KEY = "catalog";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> POLICY_EXISTS_CONDITIONS = Set.of("MUST_EXIST", "NOT_EXIST", "NONE");
     private static final Set<String> ENABLE_HYBRID_VALUES = Set.of("TRUE", "FALSE");
     private static final Set<String> CATALOG_ENCRYPTION_MODES = Set.of(
@@ -2966,11 +2967,7 @@ public class GlueService {
 
     /** Deletes what it can; the names that could not be deleted come back keyed in the errors map. */
     public BatchDeleteConnectionResult batchDeleteConnections(List<String> names, String region) {
-        validateRequired(names, "ConnectionNameList");
-        if (names.size() > MAX_BATCH_DELETE_CONNECTIONS) {
-            throw new AwsException("InvalidInputException",
-                    "ConnectionNameList must have at most " + MAX_BATCH_DELETE_CONNECTIONS + " items.", 400);
-        }
+        validateBatchDeleteConnectionNames(names);
         List<String> succeeded = new ArrayList<>();
         Map<String, ErrorDetail> errors = new LinkedHashMap<>();
         for (String name : names) {
@@ -2982,6 +2979,14 @@ public class GlueService {
             }
         }
         return new BatchDeleteConnectionResult(succeeded, errors);
+    }
+
+    void validateBatchDeleteConnectionNames(List<String> names) {
+        validateRequired(names, "ConnectionNameList");
+        if (names.size() > MAX_BATCH_DELETE_CONNECTIONS) {
+            throw new AwsException("InvalidInputException",
+                    "ConnectionNameList must have at most " + MAX_BATCH_DELETE_CONNECTIONS + " items.", 400);
+        }
     }
 
     /**
@@ -3212,7 +3217,7 @@ public class GlueService {
             if (document == null || !document.isObject()) {
                 throw new AwsException("InvalidInputException", "PolicyInJson must be a JSON policy document.", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidInputException", "PolicyInJson is not valid JSON: " + e.getOriginalMessage(), 400);
         }
     }

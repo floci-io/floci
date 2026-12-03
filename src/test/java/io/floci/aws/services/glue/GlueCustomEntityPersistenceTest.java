@@ -1,8 +1,8 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -172,7 +172,7 @@ class GlueCustomEntityPersistenceTest {
         StorageFactory storage = new StorageFactory(config, services);
         ResourceGroupsTaggingService tagging = usingStorage(storage);
         GlueCustomEntityService entities = new GlueCustomEntityService(storage, new RegionResolver(REGION, ACCOUNT),
-                new ObjectMapper(), tagging);
+                JacksonConfig.jsonMapper(), tagging);
         return new Stores(storage, entities, tagging);
     }
 

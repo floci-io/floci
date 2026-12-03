@@ -1,9 +1,9 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -38,7 +38,7 @@ class ImageDefaultsPinnedTest {
     void applicationYmlImageDefaultsNameAnExactVersion() throws IOException {
         List<String> moving = new ArrayList<>();
         for (Path config : CONFIGS) {
-            collectMovingYamlImages(new YAMLMapper().readTree(config.toFile()), config.toString(), moving);
+            collectMovingYamlImages(JacksonConfig.yamlMapper().readTree(config.toFile()), config.toString(), moving);
         }
 
         assertTrue(moving.isEmpty(),
@@ -82,13 +82,13 @@ class ImageDefaultsPinnedTest {
 
     private static void collectMovingYamlImages(JsonNode node, String path, List<String> moving) {
         if (node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String fieldPath = path + " -> " + field.getKey();
                 JsonNode value = field.getValue();
-                if (value.isTextual() && isImageKey(field.getKey()) && isUnpinned(value.asText())) {
-                    moving.add(fieldPath + " = " + value.asText());
+                if (value.isString() && isImageKey(field.getKey()) && isUnpinned(value.asString())) {
+                    moving.add(fieldPath + " = " + value.asString());
                 }
                 collectMovingYamlImages(value, fieldPath, moving);
             }

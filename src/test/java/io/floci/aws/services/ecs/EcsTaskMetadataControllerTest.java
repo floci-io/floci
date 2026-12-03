@@ -1,12 +1,8 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -24,6 +20,8 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -59,7 +57,7 @@ class EcsTaskMetadataControllerTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         service = mock(EcsService.class);
         containerManager = mock(EcsContainerManager.class);
         ec2Service = mock(Ec2Service.class);
@@ -161,30 +159,30 @@ class EcsTaskMetadataControllerTest {
         assertEquals(200, response.getStatus());
 
         JsonNode container = body(response);
-        assertEquals("docker-id-1", container.path("DockerId").asText());
-        assertEquals("app", container.path("Name").asText());
-        assertEquals("nginx:latest", container.path("Image").asText());
-        assertEquals("RUNNING", container.path("KnownStatus").asText());
-        assertEquals("NORMAL", container.path("Type").asText());
+        assertEquals("docker-id-1", container.path("DockerId").asString());
+        assertEquals("app", container.path("Name").asString());
+        assertEquals("nginx:latest", container.path("Image").asString());
+        assertEquals("RUNNING", container.path("KnownStatus").asString());
+        assertEquals("NORMAL", container.path("Type").asString());
         assertEquals(128, container.path("Limits").path("CPU").asInt());
         assertEquals(256, container.path("Limits").path("Memory").asInt());
         // SubnetId is not a member of the v4 network object; only the documented ones are written.
         assertTrue(container.path("Networks").get(0).path("SubnetId").isMissingNode(),
                 "the network object must carry only the members AWS documents");
-        assertEquals("awslogs", container.path("LogDriver").asText());
-        assertEquals("/ecs/web", container.path("LogOptions").path("awslogs-group").asText());
-        assertEquals("web", container.path("Labels").path("com.amazonaws.ecs.task-definition-family").asText());
-        assertEquals("3", container.path("Labels").path("com.amazonaws.ecs.task-definition-version").asText());
-        assertEquals(TASK_ARN, container.path("Labels").path("com.amazonaws.ecs.task-arn").asText());
-        assertEquals("awsvpc", container.path("Networks").get(0).path("NetworkMode").asText());
-        assertEquals("172.31.0.42", container.path("Networks").get(0).path("IPv4Addresses").get(0).asText());
+        assertEquals("awslogs", container.path("LogDriver").asString());
+        assertEquals("/ecs/web", container.path("LogOptions").path("awslogs-group").asString());
+        assertEquals("web", container.path("Labels").path("com.amazonaws.ecs.task-definition-family").asString());
+        assertEquals("3", container.path("Labels").path("com.amazonaws.ecs.task-definition-version").asString());
+        assertEquals(TASK_ARN, container.path("Labels").path("com.amazonaws.ecs.task-arn").asString());
+        assertEquals("awsvpc", container.path("Networks").get(0).path("NetworkMode").asString());
+        assertEquals("172.31.0.42", container.path("Networks").get(0).path("IPv4Addresses").get(0).asString());
         assertEquals(0, container.path("Networks").get(0).path("AttachmentIndex").asInt());
-        assertEquals("0e:98:9f:33:76:d3", container.path("Networks").get(0).path("MACAddress").asText());
+        assertEquals("0e:98:9f:33:76:d3", container.path("Networks").get(0).path("MACAddress").asString());
         assertEquals("ip-172-31-0-42.ec2.internal",
-                container.path("Networks").get(0).path("PrivateDNSName").asText());
+                container.path("Networks").get(0).path("PrivateDNSName").asString());
         // A container's own clock, not the task's: they start one at a time behind dependsOn.
-        assertEquals("2026-01-01T10:00:03Z", container.path("CreatedAt").asText());
-        assertEquals("2026-01-01T10:00:07Z", container.path("StartedAt").asText());
+        assertEquals("2026-01-01T10:00:03Z", container.path("CreatedAt").asString());
+        assertEquals("2026-01-01T10:00:07Z", container.path("StartedAt").asString());
     }
 
     @Test
@@ -195,8 +193,8 @@ class EcsTaskMetadataControllerTest {
 
         JsonNode node = body(controller.container(METADATA_ID));
 
-        assertEquals("2026-01-01T10:00:00Z", node.path("CreatedAt").asText());
-        assertEquals("2026-01-01T10:00:05Z", node.path("StartedAt").asText());
+        assertEquals("2026-01-01T10:00:00Z", node.path("CreatedAt").asString());
+        assertEquals("2026-01-01T10:00:05Z", node.path("StartedAt").asString());
     }
 
     @Test
@@ -204,7 +202,7 @@ class EcsTaskMetadataControllerTest {
         task.getContainers().getFirst().setFinishedAt(Instant.parse("2026-01-01T10:30:00Z"));
 
         assertEquals("2026-01-01T10:30:00Z",
-                body(controller.container(METADATA_ID)).path("FinishedAt").asText());
+                body(controller.container(METADATA_ID)).path("FinishedAt").asString());
     }
 
     /**
@@ -215,10 +213,10 @@ class EcsTaskMetadataControllerTest {
     void theNetworkObjectDescribesTheSubnetTheTaskSitsIn() {
         JsonNode network = body(controller.container(METADATA_ID)).path("Networks").get(0);
 
-        assertEquals("172.31.32.0/20", network.path("IPv4SubnetCIDRBlock").asText());
-        assertEquals("172.31.32.1/20", network.path("SubnetGatewayIpv4Address").asText());
-        assertEquals("172.31.0.2", network.path("DomainNameServers").get(0).asText());
-        assertEquals("ec2.internal", network.path("DomainNameSearchList").get(0).asText());
+        assertEquals("172.31.32.0/20", network.path("IPv4SubnetCIDRBlock").asString());
+        assertEquals("172.31.32.1/20", network.path("SubnetGatewayIpv4Address").asString());
+        assertEquals("172.31.0.2", network.path("DomainNameServers").get(0).asString());
+        assertEquals("ec2.internal", network.path("DomainNameSearchList").get(0).asString());
     }
 
     @Test
@@ -238,19 +236,19 @@ class EcsTaskMetadataControllerTest {
         assertEquals(200, response.getStatus());
 
         JsonNode task = body(response);
-        assertEquals(TASK_ARN, task.path("TaskARN").asText());
-        assertEquals("web", task.path("Family").asText());
-        assertEquals("3", task.path("Revision").asText());
-        assertEquals("FARGATE", task.path("LaunchType").asText());
-        assertEquals("us-east-1a", task.path("AvailabilityZone").asText());
+        assertEquals(TASK_ARN, task.path("TaskARN").asString());
+        assertEquals("web", task.path("Family").asString());
+        assertEquals("3", task.path("Revision").asString());
+        assertEquals("FARGATE", task.path("LaunchType").asString());
+        assertEquals("us-east-1a", task.path("AvailabilityZone").asString());
         // The task's CPU limit is a vCPU count, not the CPU units the API takes.
         assertEquals(0.25, task.path("Limits").path("CPU").asDouble(), 0.0001);
         assertEquals(512, task.path("Limits").path("Memory").asInt());
-        assertEquals("2026-01-01T10:00:01Z", task.path("PullStartedAt").asText());
+        assertEquals("2026-01-01T10:00:01Z", task.path("PullStartedAt").asString());
         assertEquals(1, task.path("Containers").size());
-        assertEquals("app", task.path("Containers").get(0).path("Name").asText());
+        assertEquals("app", task.path("Containers").get(0).path("Name").asString());
         // Fargate reports the clock's accuracy and the task's ephemeral storage alongside it.
-        assertEquals("SYNCHRONIZED", task.path("ClockDrift").path("ClockSynchronizationStatus").asText());
+        assertEquals("SYNCHRONIZED", task.path("ClockDrift").path("ClockSynchronizationStatus").asString());
         assertTrue(task.path("ClockDrift").has("ReferenceTimestamp"));
         assertEquals(20 * 1024, task.path("EphemeralStorageMetrics").path("Reserved").asInt());
         // VPCID is the container instance's, which a Fargate task does not have.
@@ -261,7 +259,7 @@ class EcsTaskMetadataControllerTest {
     void anEc2TaskReportsTheVpcItsSubnetBelongsTo() {
         task.setLaunchType(LaunchType.EC2);
 
-        assertEquals("vpc-0a1b2c3d", body(controller.task(METADATA_ID)).path("VPCID").asText());
+        assertEquals("vpc-0a1b2c3d", body(controller.task(METADATA_ID)).path("VPCID").asString());
     }
 
     @Test
@@ -272,11 +270,11 @@ class EcsTaskMetadataControllerTest {
         Response response = controller.task(METADATA_ID);
         assertEquals(200, response.getStatus());
         JsonNode metadata = body(response);
-        assertEquals("vpc-0a1b2c3d", metadata.path("VPCID").asText());
+        assertEquals("vpc-0a1b2c3d", metadata.path("VPCID").asString());
         JsonNode network = metadata.path("Containers").get(0).path("Networks").get(0);
         assertFalse(network.has("DomainNameServers"));
-        assertEquals("172.31.32.0/20", network.path("IPv4SubnetCIDRBlock").asText());
-        assertEquals("172.31.32.1/20", network.path("SubnetGatewayIpv4Address").asText());
+        assertEquals("172.31.32.0/20", network.path("IPv4SubnetCIDRBlock").asString());
+        assertEquals("172.31.32.1/20", network.path("SubnetGatewayIpv4Address").asString());
     }
 
     @Test
@@ -290,9 +288,9 @@ class EcsTaskMetadataControllerTest {
 
         JsonNode withTags = body(controller.taskWithTags(METADATA_ID));
 
-        assertEquals(TASK_ARN, withTags.path("TaskARN").asText(), "the task document is carried whole");
-        assertEquals("platform", withTags.path("TaskTags").path("owner").asText());
-        assertEquals("spot", withTags.path("ContainerInstanceTags").path("fleet").asText());
+        assertEquals(TASK_ARN, withTags.path("TaskARN").asString(), "the task document is carried whole");
+        assertEquals("platform", withTags.path("TaskTags").path("owner").asString());
+        assertEquals("spot", withTags.path("ContainerInstanceTags").path("fleet").asString());
         assertTrue(withTags.path("Errors").isMissingNode());
     }
 
@@ -311,9 +309,9 @@ class EcsTaskMetadataControllerTest {
         JsonNode withTags = body(controller.taskWithTags(METADATA_ID));
 
         assertTrue(withTags.path("TaskTags").isMissingNode());
-        assertEquals("TaskTags", withTags.path("Errors").get(0).path("ErrorField").asText());
+        assertEquals("TaskTags", withTags.path("Errors").get(0).path("ErrorField").asString());
         assertEquals("InvalidParameterException",
-                withTags.path("Errors").get(0).path("ErrorCode").asText());
+                withTags.path("Errors").get(0).path("ErrorCode").asString());
         assertEquals(400, withTags.path("Errors").get(0).path("StatusCode").asInt());
     }
 
@@ -337,7 +335,7 @@ class EcsTaskMetadataControllerTest {
     }
 
     @Test
-    void statsReportTheSampleDockerGaveUnderItsOwnMemberNames() throws JsonProcessingException {
+    void statsReportTheSampleDockerGaveUnderItsOwnMemberNames() {
         EcsContainerManager.ContainerStats stats1 =
                 new EcsContainerManager.ContainerStats(sample(), 43.5, 215.25);
         when(containerManager.sampleContainerStats("docker-id-1")).thenReturn(Optional.of(stats1));
@@ -345,7 +343,7 @@ class EcsTaskMetadataControllerTest {
                 .thenReturn(Map.of("docker-id-1", stats1));
 
         JsonNode stats = body(controller.containerStats(METADATA_ID));
-        assertEquals("2026-01-01T10:05:00.000000000Z", stats.path("read").asText());
+        assertEquals("2026-01-01T10:05:00.000000000Z", stats.path("read").asString());
         assertEquals(42000000, stats.path("cpu_stats").path("cpu_usage").path("total_usage").asLong());
         assertEquals(1048576, stats.path("memory_stats").path("usage").asLong());
         assertEquals(84, stats.path("networks").path("eth0").path("rx_bytes").asLong());
@@ -362,7 +360,7 @@ class EcsTaskMetadataControllerTest {
     }
 
     @Test
-    void statsOmitTheRatesWhenOnlyOneSampleArrived() throws JsonProcessingException {
+    void statsOmitTheRatesWhenOnlyOneSampleArrived() {
         when(containerManager.sampleContainerStats("docker-id-1")).thenReturn(Optional.of(
                 new EcsContainerManager.ContainerStats(sample(), null, null)));
 
@@ -384,7 +382,7 @@ class EcsTaskMetadataControllerTest {
     }
 
     /** A trimmed Docker stats response, read through docker-java's model the way the daemon's is. */
-    private static Statistics sample() throws JsonProcessingException {
+    private static Statistics sample() {
         String json = """
                 {
                   "read": "2026-01-01T10:05:00.000000000Z",
@@ -397,8 +395,7 @@ class EcsTaskMetadataControllerTest {
                   "networks": {"eth0": {"rx_bytes": 84, "tx_bytes": 120}}
                 }
                 """;
-        return JsonMapper.builder()
-                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+        return JacksonConfig.jsonMapperBuilder()
                 .build()
                 .readValue(json, Statistics.class);
     }
@@ -407,6 +404,6 @@ class EcsTaskMetadataControllerTest {
     void anUnknownIdIsNotFound() {
         Response response = controller.container("not-a-metadata-id");
         assertEquals(404, response.getStatus());
-        assertTrue(body(response).path("error").asText().contains("Unable to get metadata"));
+        assertTrue(body(response).path("error").asString().contains("Unable to get metadata"));
     }
 }

@@ -1,15 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.UUID;
@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class DynamoDbBatchWriteLimitIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @BeforeAll
     static void configureJson() {
@@ -47,7 +47,7 @@ class DynamoDbBatchWriteLimitIntegrationTest {
                 tables.set(first, writes(protocol, 13));
                 tables.set(second, writes(protocol, 13));
                 JsonNode error = call(protocol, "BatchWriteItem", request, 400);
-                assertTrue(error.path("__type").asText().endsWith("ValidationException"));
+                assertTrue(error.path("__type").asString().endsWith("ValidationException"));
                 for (String table : List.of(first, second)) {
                     JsonNode scan = call("20120810", "Scan", JSON.createObjectNode().put("TableName", table), 200);
                     assertEquals(1, scan.path("Count").asInt());

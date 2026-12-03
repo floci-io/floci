@@ -1,14 +1,10 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -66,6 +62,11 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -102,7 +103,7 @@ import java.util.stream.Stream;
 public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
 
     private static final Logger LOG = Logger.getLogger(EksService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private record UserDataClaim(String userData, CompletableFuture<UserDataPipeline.ExecutionResult> future) {}
     private record ClusterCreateClaim(JsonNode request, CompletableFuture<Cluster> result) {}
@@ -890,7 +891,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (!(bound instanceof ObjectNode object) || !raw.isObject()) {
             return;
         }
-        raw.fields().forEachRemaining(field -> {
+        raw.properties().iterator().forEachRemaining(field -> {
             JsonNode value = object.get(field.getKey());
             if (value == null || (value.isNull() && !field.getValue().isNull())) {
                 object.set(field.getKey(), field.getValue().deepCopy());
@@ -1438,6 +1439,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             Cluster updated = requireClusterInRequestRegion(name);
             if (updated.getContainerId() != null) {
                 clusterManager.applyCompute(updated.getContainerId(), updated);
+                // Auto Mode's nodes may now run the pods the node ran, or no longer.
+                clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {
@@ -1633,7 +1636,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private static String json(Object value) {
         try {
             return MAPPER.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure", "Could not serialize the update parameter", 500);
         }
     }
@@ -2213,7 +2216,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
         }
+        if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
+            applyControlPlaneTaint(clusterName);
+        }
         return nodeGroup;
+    }
+
+    /**
+     * Keeps the running node's control plane taint in step with the cluster's node groups: the node runs user pods
+     * only while it stands for a node group's nodes. A cluster not running yet gets it when it is finalized.
+     */
+    private void applyControlPlaneTaint(String clusterName) {
+        if (config.services().eks().mock() || clusterManager == null) {
+            return;
+        }
+        Cluster cluster = describeCluster(clusterName);
+        if (cluster.getStatus() == ClusterStatus.ACTIVE && cluster.getContainerId() != null) {
+            clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId());
+        }
     }
 
     /**
@@ -2350,14 +2370,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public Nodegroup deleteNodeGroup(String clusterName, String nodegroupName) {
         String clusterKey = requestClusterKey(clusterName);
         Object capacityLock = capacityLock(regionResolver.getAccountId(), clusterKey);
+        Nodegroup nodeGroup;
         synchronized (capacityLock) {
-            Nodegroup nodeGroup = describeNodeGroup(clusterName, nodegroupName);
+            nodeGroup = describeNodeGroup(clusterName, nodegroupName);
             deleteNodeGroupAutoScalingGroup(regionResolver.getAccountId(), regionOfKey(clusterKey), nodeGroup);
             nodeGroup.setStatus(NodegroupStatus.DELETING);
             nodeGroup.setModifiedAt(Instant.now());
             nodeGroupStorage.delete(nodeGroupKey(clusterKey, nodegroupName));
-            return nodeGroup;
         }
+        applyControlPlaneTaint(clusterName);
+        return nodeGroup;
     }
 
     public synchronized FargateProfile createFargateProfile(String clusterName, CreateFargateProfileRequest request) {

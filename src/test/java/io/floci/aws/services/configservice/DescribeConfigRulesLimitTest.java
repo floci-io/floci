@@ -1,11 +1,12 @@
 package io.floci.aws.services.configservice;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -21,7 +22,7 @@ class DescribeConfigRulesLimitTest {
 
     @Test
     void rejectsMoreThanTwentyFiveRuleNames() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ConfigServiceJsonHandler handler = new ConfigServiceJsonHandler(
                 new AwsConfigService(new RegionResolver(REGION, "000000000000"), null), mapper);
         ObjectNode request = mapper.createObjectNode();

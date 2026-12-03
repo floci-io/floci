@@ -1,11 +1,8 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
 import io.floci.aws.services.lambda.durable.model.DurableExecution;
@@ -15,6 +12,10 @@ import io.floci.aws.services.lambda.durable.model.DurableOperationAction;
 import io.floci.aws.services.lambda.durable.model.DurableOperationStatus;
 import io.floci.aws.services.lambda.durable.model.DurableOperationType;
 import io.floci.aws.services.lambda.durable.model.DurableOperationUpdate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -243,7 +244,7 @@ public final class DurableWire {
 
     /** Null when the body is not the {@code {Status, Result, Error}} object the protocol requires. */
     public static HandlerResponse parseHandlerResponse(JsonNode body) {
-        if (body == null || !body.isObject() || !body.path("Status").isTextual()) {
+        if (body == null || !body.isObject() || !body.path("Status").isString()) {
             return null;
         }
         JsonNode result = body.get("Result");
@@ -257,12 +258,12 @@ public final class DurableWire {
             JsonNode stackTrace = errorNode.get("StackTrace");
             if (stackTrace != null && stackTrace.isArray()) {
                 List<String> lines = new ArrayList<>();
-                stackTrace.forEach(line -> lines.add(line.asText()));
+                stackTrace.forEach(line -> lines.add(JsonNodes.asText(line)));
                 error.setStackTrace(lines);
             }
         }
-        return new HandlerResponse(body.get("Status").asText(),
-                result != null && result.isTextual() ? result.asText() : null, error);
+        return new HandlerResponse(JsonNodes.asText(body.get("Status")),
+                result != null && result.isString() ? JsonNodes.asText(result) : null, error);
     }
 
     /** {@code path} prefixes the member in a ValidationException, as in "updates.1.member.waitOptions.waitSeconds". */
@@ -361,7 +362,7 @@ public final class DurableWire {
 
     private static String text(JsonNode node, String member) {
         JsonNode value = node.get(member);
-        return value != null && value.isTextual() ? value.asText() : null;
+        return value != null && value.isString() ? JsonNodes.asText(value) : null;
     }
 
     private static void putResultAndError(ObjectNode details, DurableOperation operation) {

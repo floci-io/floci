@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -14,6 +13,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -89,13 +89,13 @@ class KinesisEsmOnFailureDockerNightlyIntegrationTest {
 
             JsonNode record = queue.awaitJson(DEADLINE);
 
-            assertEquals("RetryAttemptsExhausted", record.at("/requestContext/condition").asText(), record.toString());
+            assertEquals("RetryAttemptsExhausted", record.at("/requestContext/condition").asString(), record.toString());
             assertEquals(2, record.at("/requestContext/approximateInvokeCount").asInt());
-            assertEquals("Unhandled", record.at("/responseContext/functionError").asText());
-            assertEquals(poisonSequence, record.at("/KinesisBatchInfo/startSequenceNumber").asText());
-            assertEquals(poisonSequence, record.at("/KinesisBatchInfo/endSequenceNumber").asText());
+            assertEquals("Unhandled", record.at("/responseContext/functionError").asString());
+            assertEquals(poisonSequence, record.at("/KinesisBatchInfo/startSequenceNumber").asString());
+            assertEquals(poisonSequence, record.at("/KinesisBatchInfo/endSequenceNumber").asString());
             assertEquals(1, record.at("/KinesisBatchInfo/batchSize").asInt());
-            assertEquals(streamArn, record.at("/KinesisBatchInfo/streamArn").asText());
+            assertEquals(streamArn, record.at("/KinesisBatchInfo/streamArn").asString());
 
             String goodSequence = putRecord(streamName, "good");
             awaitCheckpoint(uuid, goodSequence);

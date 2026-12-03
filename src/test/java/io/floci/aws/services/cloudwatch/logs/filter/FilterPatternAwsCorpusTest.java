@@ -1,10 +1,11 @@
 package io.floci.aws.services.cloudwatch.logs.filter;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class FilterPatternAwsCorpusTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestFactory
     List<DynamicTest> observedAwsPatterns() throws Exception {
@@ -34,8 +35,8 @@ class FilterPatternAwsCorpusTest {
     }
 
     private static void addCase(List<DynamicTest> tests, JsonNode example) {
-        String id = example.path("id").textValue();
-        String pattern = example.path("request").path("filterPattern").textValue();
+        String id = example.path("id").stringValue();
+        String pattern = example.path("request").path("filterPattern").stringValue();
         if (example.has("error")) {
             tests.add(DynamicTest.dynamicTest(id, () ->
                     assertThrows(FilterPatternException.class, () -> FilterPattern.parse(pattern), pattern)));
@@ -43,7 +44,7 @@ class FilterPatternAwsCorpusTest {
         }
         JsonNode messages = example.path("request").path("logEventMessages");
         for (int index = 0; index < messages.size(); index++) {
-            String message = messages.get(index).textValue();
+            String message = messages.get(index).stringValue();
             int eventNumber = index + 1;
             JsonNode expected = null;
             for (JsonNode match : example.path("response").path("matches")) {

@@ -1,6 +1,6 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
@@ -55,7 +55,7 @@ class FirehoseParquetSchemaRegionTest {
             return FirehoseParquetConverterTest.table(new Column("ticker", "string"));
         });
         FirehoseParquetConverter converter = new FirehoseParquetConverter(glueService, mock(FlociDuckClient.class),
-                mock(S3Service.class), new ObjectMapper(), regionResolver, FirehoseParquetConverterTest.STAGING);
+                mock(S3Service.class), JacksonConfig.jsonMapper(), regionResolver, FirehoseParquetConverterTest.STAGING);
         DeliveryStreamDescription stream = FirehoseParquetConverterTest.stream();
         stream.s3Destination().getDataFormatConversionConfiguration().getSchemaConfiguration().setRegion(schemaRegion);
 

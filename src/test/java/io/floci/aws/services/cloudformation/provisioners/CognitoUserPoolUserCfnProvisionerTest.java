@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,7 +53,7 @@ class CognitoUserPoolUserCfnProvisionerTest {
 
     private final CognitoService cognito = mock(CognitoService.class);
     private final CognitoUserPoolUserCfnProvisioner provisioner = new CognitoUserPoolUserCfnProvisioner(cognito);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void servesTheUserPoolUserType() {
@@ -320,10 +322,10 @@ class CognitoUserPoolUserCfnProvisionerTest {
 
         JsonNode pools = mapper.readTree(r.getAttributes().get(POOLS_ATTR));
         Set<String> recorded = new HashSet<>();
-        pools.fieldNames().forEachRemaining(recorded::add);
+        pools.propertyNames().iterator().forEachRemaining(recorded::add);
         assertEquals(Set.of("bob", "carol"), recorded, "a user deleted by a committed cleanup must leave the record");
-        assertEquals("pool-b", pools.path("bob").asText());
-        assertEquals("pool-c", pools.path("carol").asText());
+        assertEquals("pool-b", pools.path("bob").asString());
+        assertEquals("pool-c", pools.path("carol").asString());
 
         provisioner.completeUpdate(r);
 
@@ -426,7 +428,7 @@ class CognitoUserPoolUserCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);

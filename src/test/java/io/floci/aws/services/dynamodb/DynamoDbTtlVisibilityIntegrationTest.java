@@ -140,7 +140,7 @@ class DynamoDbTtlVisibilityIntegrationTest {
     @Test
     void wholeTableReadsIncludePendingTtlItems() {
         Set<String> keys = service.liveItems(service.settledTable(tableName, REGION), REGION).stream()
-                .map(item -> item.path("pk").path("S").asText())
+                .map(item -> item.path("pk").path("S").asString())
                 .collect(Collectors.toSet());
         assertEquals(Set.of("expired", "future"), keys);
     }

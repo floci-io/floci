@@ -1,15 +1,16 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.eks.model.Cluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Clock;
@@ -64,7 +65,7 @@ import java.util.function.Supplier;
 public class EksPodIdentityWebhook {
 
     private static final Logger LOG = Logger.getLogger(EksPodIdentityWebhook.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     /** Real EKS only injects when the pod identity agent is installed on the cluster. */
@@ -345,7 +346,7 @@ public class EksPodIdentityWebhook {
     private static Map<String, String> annotationsOf(String serviceAccountJson) {
         try {
             return annotationsOf(MAPPER.readValue(serviceAccountJson, MAP_TYPE));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv(e, "EKS pod-identity-webhook: could not parse a service account, so its pods get no IAM role "
                     + "injected");
             return Map.of();
@@ -635,7 +636,7 @@ public class EksPodIdentityWebhook {
     private static String encodePatch(List<Map<String, Object>> patch) {
         try {
             return Base64.getEncoder().encodeToString(MAPPER.writeValueAsBytes(patch));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize the pod identity JSONPatch", e);
         }
     }

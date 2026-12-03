@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -15,6 +13,9 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class DynamoDbPartiQLSortKeyReadsIntegrationTest {
 
     private static final String TABLE = "PartiQLSortKeyReads";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static int testPort;
 
     @BeforeAll
@@ -120,7 +121,7 @@ class DynamoDbPartiQLSortKeyReadsIntegrationTest {
     void refusesATokenThatNamesNoRead(String read) throws Exception {
         String statement = "SELECT * FROM \"" + TABLE + "\" WHERE pk='p' AND (sk='row-1' OR sk='row-2')";
         String first = MAPPER.createObjectNode().put("Statement", statement).put("Limit", 1).toString();
-        String token = call("ExecuteStatement", first).path("NextToken").asText();
+        String token = call("ExecuteStatement", first).path("NextToken").asString();
         ObjectNode payload = (ObjectNode) MAPPER.readTree(Base64.getDecoder().decode(token));
         ((ObjectNode) payload.get("k")).set("r", MAPPER.readTree(read));
         String next = MAPPER.createObjectNode()
@@ -145,8 +146,8 @@ class DynamoDbPartiQLSortKeyReadsIntegrationTest {
             }
             JsonNode page = call("ExecuteStatement", request.toString());
             List<String> keys = new ArrayList<>();
-            page.path("Items").forEach(item -> keys.add(item.path("sk").path("S").asText()));
-            token = page.hasNonNull("NextToken") ? page.get("NextToken").asText() : null;
+            page.path("Items").forEach(item -> keys.add(item.path("sk").path("S").asString()));
+            token = page.hasNonNull("NextToken") ? page.get("NextToken").asString() : null;
             pages.add("[" + String.join(",", keys) + "]" + (token == null ? "" : " +") + " "
                     + page.path("ConsumedCapacity").path("CapacityUnits").asDouble());
         } while (token != null && pages.size() < 8);

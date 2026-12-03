@@ -1,10 +1,11 @@
 package io.floci.aws.services.sagemaker;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,7 +31,7 @@ import java.util.Set;
 public class SageMakerInstanceTypeCatalog {
 
     private static final String CATALOG_RESOURCE_NAME = "sagemaker/instance-type-catalog.yaml";
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
 
     /**
      * Families whose members carry accelerators. Used only to decide whether an unknown
@@ -105,7 +106,7 @@ public class SageMakerInstanceTypeCatalog {
                 throw new IllegalStateException("Missing catalog resource " + CATALOG_RESOURCE_NAME);
             }
             return YAML_MAPPER.readValue(in, Catalog.class);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not read " + CATALOG_RESOURCE_NAME, e);
         }
     }
