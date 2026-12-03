@@ -614,21 +614,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new AwsException("BadRequestException",
                     "Invalid resource identifier specified: the root resource cannot be deleted", 400);
         }
-        Set<String> subtree = new HashSet<>();
-        subtree.add(resourceId);
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (ApiGatewayResource candidate : getResources(region, apiId)) {
-                if (candidate.getParentId() != null && subtree.contains(candidate.getParentId())
-                        && subtree.add(candidate.getId())) {
-                    grew = true;
-                }
+        Map<String, List<String>> childrenByParent = new HashMap<>();
+        for (ApiGatewayResource candidate : getResources(region, apiId)) {
+            if (candidate.getParentId() != null) {
+                childrenByParent.computeIfAbsent(candidate.getParentId(), parent -> new ArrayList<>())
+                        .add(candidate.getId());
             }
         }
-        for (String id : subtree) {
-            resourceStore.delete(resourceKey(region, apiId, id));
+        List<String> pending = new ArrayList<>(List.of(resourceId));
+        for (int i = 0; i < pending.size(); i++) {
+            pending.addAll(childrenByParent.getOrDefault(pending.get(i), List.of()));
         }
+        pending.forEach(id -> resourceStore.delete(resourceKey(region, apiId, id)));
     }
 
     // ──────────────────────────── Method CRUD ────────────────────────────
@@ -4742,7 +4739,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         List<ApiGatewayResource> existing = getResources(region, apiId);
         for (ApiGatewayResource r : existing) {
             if (!"/".equals(r.getPath())) {
-                deleteResource(region, apiId, r.getId());
+                resourceStore.delete(resourceKey(region, apiId, r.getId()));
             }
         }
         // Clear methods on root resource
