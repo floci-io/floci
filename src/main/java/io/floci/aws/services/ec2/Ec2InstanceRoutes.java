@@ -299,7 +299,8 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
      * endpoint), as the instance does: the runner shares its namespace, hosts file and resolver. Those addresses and
      * the namespace's default gateway are where the instance's metadata and AWS requests, role credentials among
      * them, go, which on AWS no route table can redirect: a route covering one of them is left out and reported. A
-     * name that doesn't resolve fails the script closed: Floci's routes are deleted and none is set.
+     * name that doesn't resolve fails the script closed: Floci's routes through a gateway are deleted and none is set;
+     * its blackholes, which only drop traffic, are kept and those due are set.
      *
      * <p>Then Floci's routes that aren't among the ones left are deleted, and each of those is added or replaced (a
      * blackhole, an entry without a gateway, as {@code ip route replace blackhole}),
@@ -309,22 +310,31 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
      */
     static String script(List<VpcRoutes.Entry> routes, Collection<String> flociHosts) {
         StringBuilder script = new StringBuilder();
-        String deleteAll = "ip -4 route show proto " + ROUTE_PROTOCOL + " | while read -r type destination rest; do"
-                + " [ \"$type\" = blackhole ] || { destination=$type; type=; };"
-                + " ip route del $type \"$destination\" proto " + ROUTE_PROTOCOL + "; done\n";
+        // Failing closed removes what could redirect traffic, Floci's routes through a gateway, and keeps and sets the
+        // blackholes: they only drop traffic, which is what they are there for.
+        StringBuilder failClosed = new StringBuilder("ip -4 route show proto " + ROUTE_PROTOCOL
+                + " | while read -r type destination rest; do [ \"$type\" = blackhole ]"
+                + " || ip route del \"$type\" proto " + ROUTE_PROTOCOL + "; done\n");
+        for (VpcRoutes.Entry route : routes) {
+            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
+            if (route.gatewayIp() == null && destination.isPresent()) {
+                failClosed.append("ip route replace blackhole ").append(destination.get()).append(" proto ")
+                        .append(ROUTE_PROTOCOL).append('\n');
+            }
+        }
+        failClosed.append("exit 3\n");
         script.append("status=0\nfloci=''\n");
         for (String host : flociHosts) {
             if (!HOST.matcher(host).matches()) {
                 // Not a name this script can quote: as unresolvable.
-                return script.append("echo 'Floci''s address is not a host name: no route programmed' >&2\n")
-                        .append(deleteAll).append("exit 3\n").toString();
+                return script.append("echo 'an address of Floci is not a host name: only blackholes programmed' >&2\n")
+                        .append(failClosed).toString();
             }
             script.append("addresses=$(getent ahostsv4 '").append(host).append("' | awk '{print $1}' | sort -u)\n")
                     .append("if [ -z \"$addresses\" ]; then\n")
                     .append("  echo 'could not resolve ").append(host)
-                    .append(", where the instance reaches Floci: no route programmed' >&2\n")
-                    .append("  ").append(deleteAll)
-                    .append("  exit 3\n")
+                    .append(", where the instance reaches Floci: only blackholes programmed' >&2\n")
+                    .append(failClosed.toString().replaceAll("(?m)^(?=.)", "  "))
                     .append("fi\n")
                     .append("floci=\"$floci $addresses\"\n");
         }

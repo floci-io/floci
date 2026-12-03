@@ -257,17 +257,20 @@ class Ec2InstanceRoutesTest {
         assertEquals(throughRouter, routes.routesOf(app));
     }
 
-    /** A host name the script can't quote is as unresolvable: the script fails closed. */
+    /** A host name the script can't quote is as unresolvable: the script fails closed, keeping blackholes. */
     @Test
     void aFlociHostThatIsNotAHostNameFailsTheScriptClosed() {
         assertEquals("""
                 status=0
                 floci=''
-                echo 'Floci''s address is not a host name: no route programmed' >&2
-                ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || { \
-                destination=$type; type=; }; ip route del $type "$destination" proto 252; done
+                echo 'an address of Floci is not a host name: only blackholes programmed' >&2
+                ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || ip \
+                route del "$type" proto 252; done
+                ip route replace blackhole 10.95.0.0/16 proto 252
                 exit 3
-                """, Ec2InstanceRoutes.script(throughRouter, List.of("floci.test; reboot")));
+                """, Ec2InstanceRoutes.script(List.of(
+                new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
+                new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), List.of("floci.test; reboot")));
     }
 
     /** A firewall helper's namespace outlives the workload: a route deleted meanwhile must still go. */
@@ -323,17 +326,21 @@ class Ec2InstanceRoutesTest {
                 floci=''
                 addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve floci.test, where the instance reaches Floci: no route programmed' >&2
-                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || { \
-                destination=$type; type=; }; ip route del $type "$destination" proto 252; done
+                  echo 'could not resolve floci.test, where the instance reaches Floci: only blackholes programmed' \
+                >&2
+                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
+                ip route del "$type" proto 252; done
+                  ip route replace blackhole 192.0.2.7/32 proto 252
                   exit 3
                 fi
                 floci="$floci $addresses"
                 addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve 10.0.9.9, where the instance reaches Floci: no route programmed' >&2
-                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || { \
-                destination=$type; type=; }; ip route del $type "$destination" proto 252; done
+                  echo 'could not resolve 10.0.9.9, where the instance reaches Floci: only blackholes programmed' \
+                >&2
+                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
+                ip route del "$type" proto 252; done
+                  ip route replace blackhole 192.0.2.7/32 proto 252
                   exit 3
                 fi
                 floci="$floci $addresses"
