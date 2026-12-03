@@ -25,22 +25,13 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
     void sixtyFirstIpv4IngressRuleFailsWithoutChangingTheGroup() {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             String vpcId = ec2.createVpc(r -> r.cidrBlock("10.85.0.0/16")).vpc().vpcId();
-            String groupId = ec2.createSecurityGroup(r -> r.groupName("quota-" + UUID.randomUUID())
-                    .description("rule quota regression").vpcId(vpcId)).groupId();
+            String groupId = createGroup(ec2, vpcId);
             try {
-                List<IpRange> ranges = IntStream.range(0, 60)
-                        .mapToObj(i -> IpRange.builder().cidrIp("10.0." + i + ".0/24").build()).toList();
-                ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId).ipPermissions(
-                        IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
-                                .ipRanges(ranges).build()));
+                authorizeCidrs(ec2, groupId, false, 0, 60);
 
                 assertAwsError("RulesPerSecurityGroupLimitExceeded", 400,
-                        () -> ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId)
-                                .ipPermissions(IpPermission.builder().ipProtocol("tcp").fromPort(443)
-                                        .toPort(443).ipRanges(IpRange.builder()
-                                                .cidrIp("192.0.2.0/24").build()).build())));
-                assertEquals(60, ec2.describeSecurityGroupRules(r -> r.filters(f -> f.name("group-id")
-                                .values(groupId))).securityGroupRules().stream().filter(rule -> !rule.isEgress()).count());
+                        () -> authorizeCidrs(ec2, groupId, false, 60, 1));
+                assertEquals(60, countRules(ec2, groupId, false));
             } finally {
                 ec2.deleteSecurityGroup(r -> r.groupId(groupId));
                 ec2.deleteVpc(r -> r.vpcId(vpcId));
@@ -114,10 +105,7 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             String vpcId = ec2.createVpc(r -> r.cidrBlock("10.89.0.0/16")).vpc().vpcId();
             String groupId = createGroup(ec2, vpcId);
-            String listId = ec2.createManagedPrefixList(r -> r.prefixListName("quota-" + UUID.randomUUID())
-                    .addressFamily("IPv4").maxEntries(20)
-                    .entries(AddPrefixListEntry.builder().cidr("192.0.2.0/24").build()))
-                    .prefixList().prefixListId();
+            String listId = createTwentyEntryPrefixList(ec2);
             try {
                 authorizeCidrs(ec2, groupId, false, 0, 40);
                 authorizePrefixList(ec2, groupId, listId);
@@ -137,10 +125,7 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             String vpcId = ec2.createVpc(r -> r.cidrBlock("10.92.0.0/16")).vpc().vpcId();
             String groupId = createGroup(ec2, vpcId);
-            String listId = ec2.createManagedPrefixList(r -> r.prefixListName("quota-" + UUID.randomUUID())
-                    .addressFamily("IPv4").maxEntries(20)
-                    .entries(AddPrefixListEntry.builder().cidr("192.0.2.0/24").build()))
-                    .prefixList().prefixListId();
+            String listId = createTwentyEntryPrefixList(ec2);
             try {
                 authorizeCidrs(ec2, groupId, false, 0, 40);
                 authorizePrefixList(ec2, groupId, listId);
@@ -163,12 +148,7 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
             String vpcId = ec2.createVpc(r -> r.cidrBlock("10.91.0.0/16")).vpc().vpcId();
             String groupId = createGroup(ec2, vpcId);
             try {
-                List<Ipv6Range> ipv6 = IntStream.range(0, 60)
-                        .mapToObj(i -> Ipv6Range.builder()
-                                .cidrIpv6("2001:db8:" + Integer.toHexString(i) + "::/48").build()).toList();
-                ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId).ipPermissions(
-                        IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
-                                .ipv6Ranges(ipv6).build()));
+                fillIpv6IngressQuota(ec2, groupId);
                 assertAwsError("RulesPerSecurityGroupLimitExceeded", 400,
                         () -> authorizePrefixList(ec2, groupId, "pl-63a5400a"));
                 assertEquals(60, countRules(ec2, groupId, false));
@@ -186,12 +166,7 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
             String groupId = createGroup(ec2, vpcId);
             try {
                 authorizeCidrs(ec2, groupId, false, 0, 60);
-                List<Ipv6Range> ipv6 = IntStream.range(0, 60)
-                        .mapToObj(i -> Ipv6Range.builder()
-                                .cidrIpv6("2001:db8:" + Integer.toHexString(i) + "::/48").build()).toList();
-                ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId).ipPermissions(
-                        IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
-                                .ipv6Ranges(ipv6).build()));
+                fillIpv6IngressQuota(ec2, groupId);
                 assertEquals(120, countRules(ec2, groupId, false));
                 assertAwsError("RulesPerSecurityGroupLimitExceeded", 400,
                         () -> ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId).ipPermissions(
@@ -210,6 +185,13 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
                 .description("rule quota regression").vpcId(vpcId)).groupId();
     }
 
+    private static String createTwentyEntryPrefixList(Ec2Client ec2) {
+        return ec2.createManagedPrefixList(r -> r.prefixListName("quota-" + UUID.randomUUID())
+                .addressFamily("IPv4").maxEntries(20)
+                .entries(AddPrefixListEntry.builder().cidr("192.0.2.0/24").build()))
+                .prefixList().prefixListId();
+    }
+
     private static void authorizeCidrs(Ec2Client ec2, String groupId, boolean egress, int start, int count) {
         List<IpRange> ranges = IntStream.range(start, start + count)
                 .mapToObj(i -> IpRange.builder().cidrIp("10.1." + i + ".0/24").build()).toList();
@@ -220,6 +202,15 @@ class Ec2SecurityGroupRuleQuotaIntegrationTest {
         } else {
             ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId).ipPermissions(permission));
         }
+    }
+
+    private static void fillIpv6IngressQuota(Ec2Client ec2, String groupId) {
+        List<Ipv6Range> ipv6 = IntStream.range(0, 60)
+                .mapToObj(i -> Ipv6Range.builder()
+                        .cidrIpv6("2001:db8:" + Integer.toHexString(i) + "::/48").build()).toList();
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(groupId).ipPermissions(
+                IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
+                        .ipv6Ranges(ipv6).build()));
     }
 
     private static void authorizePrefixList(Ec2Client ec2, String groupId, String prefixListId) {
