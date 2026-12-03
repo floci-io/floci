@@ -95,6 +95,24 @@ class AccountAwareStorageBackendTest {
     }
 
     @Test
+    void scanInAccountScansOnlyTheNamedAccount() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        raw.put("000000000000/rule:a", "default");
+        raw.put("111111111111/rule:a", "owned");
+        raw.put("111111111111/archive:a", "other-kind");
+
+        assertEquals(List.of("owned"),
+                AccountAwareStorageBackend.scanInAccount(storage, "111111111111", k -> k.startsWith("rule:")));
+        assertEquals(List.of(),
+                AccountAwareStorageBackend.scanInAccount(storage, "222222222222", k -> k.startsWith("rule:")));
+        InMemoryStorage<String, String> plain = new InMemoryStorage<>();
+        plain.put("rule:a", "value");
+        assertEquals(List.of("value"),
+                AccountAwareStorageBackend.scanInAccount(plain, "111111111111", k -> k.startsWith("rule:")));
+    }
+
+    @Test
     void inAccountHelpersUseTheAmbientAccountWithoutAnAccountId() {
         InMemoryStorage<String, String> raw = new InMemoryStorage<>();
         AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
