@@ -122,6 +122,14 @@ round-trip through `CreateWorkGroup`, `UpdateWorkGroup`
 and `GetWorkGroup`; Floci records the setting and keeps no separate managed
 results storage.
 
+`StartQueryExecution` runs a query in the workgroup it names, `primary` when it
+names none, and refuses one that does not exist (`WorkGroup is not found.`) or
+is disabled (`WorkGroup <name> is disabled.`), as AWS does. The result is written
+to the query's `OutputLocation`, else to the workgroup's; a workgroup with
+`EnforceWorkGroupConfiguration` uses its own location even when the query names
+one. A query with a location in neither place, which AWS refuses, is written to
+Floci's own bucket (above).
+
 ## How it works
 
 1. **Lazy sidecar start**: On the first `StartQueryExecution` call, Floci checks for a local `floci/floci-duck:0.4.3` image and starts the container. Subsequent queries reuse the running container.
