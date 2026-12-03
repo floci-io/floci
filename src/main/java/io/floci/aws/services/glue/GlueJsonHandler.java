@@ -56,10 +56,11 @@ public class GlueJsonHandler {
             "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions",
             "CreateConnection", "GetConnection", "GetConnections", "UpdateConnection",
             "DeleteConnection", "TestConnection", "GetDataCatalogEncryptionSettings",
-            "PutDataCatalogEncryptionSettings");
+            "PutDataCatalogEncryptionSettings", "CreateCrawler", "UpdateCrawler");
     private static final Set<String> INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS = Set.of(
             "CreateDatabase", "CreateConnection",
-            "GetDataCatalogEncryptionSettings", "PutDataCatalogEncryptionSettings");
+            "GetDataCatalogEncryptionSettings", "PutDataCatalogEncryptionSettings",
+            "CreateCrawler", "UpdateCrawler");
 
     private final GlueService glueService;
     private final GlueJobRunService jobRunService;
