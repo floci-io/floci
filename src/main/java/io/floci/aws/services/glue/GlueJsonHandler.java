@@ -506,30 +506,21 @@ public class GlueJsonHandler {
                         : null;
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 glueService.validateBatchDeleteConnectionNames(names);
-                boolean defaultCatalog;
+                AwsException refusal = null;
                 try {
-                    defaultCatalog = catalogService.isDefaultCatalog(catalogId);
+                    if (!isDefaultOrExistingCatalog("BatchDeleteConnection", catalogId, region)) {
+                        refusal = catalogRefusal("BatchDeleteConnection", catalogId, false);
+                    }
                 } catch (AwsException e) {
                     if (!"EntityNotFoundException".equals(e.getErrorCode())) {
                         throw e;
                     }
-                    defaultCatalog = false;
+                    refusal = e;
                 }
-                if (!defaultCatalog) {
-                    String errorCode = "InvalidInputException";
-                    String errorMessage = "Glue BatchDeleteConnection does not support catalog " + catalogId;
-                    try {
-                        catalogService.getCatalog(catalogId, region);
-                    } catch (AwsException e) {
-                        if (!"EntityNotFoundException".equals(e.getErrorCode())) {
-                            throw e;
-                        }
-                        errorCode = e.getErrorCode();
-                        errorMessage = e.getMessage();
-                    }
+                if (refusal != null) {
                     Map<String, GlueService.ErrorDetail> errors = new LinkedHashMap<>();
                     for (String name : names) {
-                        errors.put(name, new GlueService.ErrorDetail(errorCode, errorMessage));
+                        errors.put(name, new GlueService.ErrorDetail(refusal.getErrorCode(), refusal.getMessage()));
                     }
                     yield Response.ok(new GlueService.BatchDeleteConnectionResult(List.of(), errors)).build();
                 }
@@ -762,19 +753,34 @@ public class GlueJsonHandler {
             return;
         }
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+        if (isDefaultOrExistingCatalog(action, catalogId, region)) {
+            return;
+        }
+        throw catalogRefusal(action, catalogId, false);
+    }
+
+    private boolean isDefaultOrExistingCatalog(String action, String catalogId, String region) {
         try {
             if (catalogService.isDefaultCatalog(catalogId)) {
-                return;
+                return true;
             }
             catalogService.getCatalog(catalogId, region);
+            return false;
         } catch (AwsException e) {
-            if (INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS.contains(action)
-                    && "EntityNotFoundException".equals(e.getErrorCode())) {
-                throw new AwsException("InvalidInputException", "Catalog not found: " + catalogId, 400);
+            if ("EntityNotFoundException".equals(e.getErrorCode())) {
+                throw catalogRefusal(action, catalogId, true);
             }
             throw e;
         }
-        throw new AwsException("DeleteConnection".equals(action) ? "EntityNotFoundException" : "InvalidInputException",
+    }
+
+    private static AwsException catalogRefusal(String action, String catalogId, boolean missing) {
+        if (missing) {
+            String code = "SearchTables".equals(action) || INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS.contains(action)
+                    ? "InvalidInputException" : "EntityNotFoundException";
+            return new AwsException(code, "Catalog not found: " + catalogId, 400);
+        }
+        return new AwsException("DeleteConnection".equals(action) ? "EntityNotFoundException" : "InvalidInputException",
                 "Glue " + action + " does not support catalog " + catalogId, 400);
     }
 
@@ -913,15 +919,7 @@ public class GlueJsonHandler {
                 ? mapper.convertValue(request.get("SortCriteria"), new TypeReference<List<GlueService.SearchSort>>() {})
                 : null;
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
-        boolean defaultCatalog;
-        try {
-            defaultCatalog = catalogService.isDefaultCatalog(catalogId);
-        } catch (AwsException e) {
-            if (!"EntityNotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            throw new AwsException("InvalidInputException", "Catalog not found: " + catalogId, 400);
-        }
+        boolean defaultCatalog = isDefaultOrExistingCatalog("SearchTables", catalogId, region);
         String searchText = JsonNodes.asText(request.path("SearchText"), null);
         Integer maxResults = readMaxResults(request);
         String nextToken = readNextToken(request);
