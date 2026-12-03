@@ -1463,6 +1463,10 @@
       "TestDNSAnswer",
       "UpdateIpGuardrailPolicy"
     ],
+    "rum": [
+      "ListAppMonitors",
+      "ListTagsForResource"
+    ],
     "s3": [
       "CreateJob",
       "CreateStorageLensGroup",
