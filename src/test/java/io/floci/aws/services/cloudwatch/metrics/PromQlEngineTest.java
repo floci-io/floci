@@ -802,6 +802,87 @@ class PromQlEngineTest {
     }
 
     @Test
+    void histogramQuantileInterpolatesANativeHistogramsBucketExponentially() {
+        metrics.ingest(REGION, request(exponential("lat", T0, new long[] {40, 60})).toByteArray());
+        // (1,2]:40 and (2,4]:60: the median is a sixth of the way into (2,4] from its top, 2^(1 + 1/6).
+        assertEquals(2.244924096618746, single("histogram_quantile(0.5, {\"lat\"})"), 1e-12);
+        assertEquals(1.5422108254079407, single("histogram_quantile(0.25, {\"lat\"})"), 1e-12);
+        assertEquals(Map.of("{__temporality__=cumulative}", 4.0), vector("histogram_quantile(1, {\"lat\"})", T0));
+        assertEquals(Map.of("{__temporality__=cumulative}", 1.0), vector("histogram_quantile(0, {\"lat\"})", T0));
+        PromQlQueries.Result above = queries.instant("histogram_quantile(1.5, {\"lat\"})", T0, null);
+        assertEquals(Double.POSITIVE_INFINITY, ((PromQlValue.Vector) above.value()).samples().getFirst().value());
+        assertEquals(List.of("PromQL warning: quantile value should be between 0 and 1, got 1.5 (1:20)"),
+                above.warnings());
+        // Below 2 is the first bucket; between 1.5 and 3 each bound is interpolated exponentially in its bucket.
+        assertEquals(Map.of("{__temporality__=cumulative}", 0.4), vector("histogram_fraction(0, 2, {\"lat\"})",
+                T0));
+        assertEquals(0.5169925001442313, single("histogram_fraction(1.5, 3, {\"lat\"})"), 1e-12);
+        // Each bucket's observations at the geometric mean of its bounds, about the mean, 6 / 100.
+        assertEquals(5.332070996024367, single("histogram_stdvar({\"lat\"})"), 1e-12);
+        assertEquals(2.3091277565401978, single("histogram_stddev({\"lat\"})"), 1e-12);
+    }
+
+    @Test
+    void histogramQuantileReadsAClassicHistogramFromItsLeBuckets() {
+        metrics.ingest(REGION, request(gauge("x", List.of(point(T0, 10, "le", "1"), point(T0, 30, "le", "2"),
+                point(T0, 40, "le", "+Inf"))), gauge("odd", List.of(point(T0, 1, "le", "abc"))),
+                gauge("not_a_bound", List.of(point(T0, 1, "le", "NaN")))).toByteArray());
+        assertEquals(Map.of("{}", 1.5), vector("histogram_quantile(0.5, x)", T0));
+        assertEquals(Map.of("{}", 2.0), vector("histogram_quantile(0.9, x)", T0));
+        assertEquals(Map.of("{}", 0.4), vector("histogram_quantile(0.1, x)", T0));
+        assertEquals(Map.of("{}", 0.25), vector("histogram_fraction(0, 1, x)", T0));
+        for (String bad : List.of("odd", "not_a_bound")) {
+            PromQlQueries.Result result = queries.instant("histogram_quantile(0.5, " + bad + ")", T0, null);
+            assertEquals(List.of(), ((PromQlValue.Vector) result.value()).samples());
+            String le = "odd".equals(bad) ? "abc" : "NaN";
+            assertEquals(List.of("PromQL warning: bucket label \"le\" is missing or has a malformed value of \"" + le
+                    + "\" (1:25)"), result.warnings());
+        }
+    }
+
+    @Test
+    void bucketCountsRaisedToNeverFallAreNotedOnceForEverySample() {
+        metrics.ingest(REGION, request(gauge("fixed", List.of(point(T0 - 60_000, 10, "le", "1"),
+                point(T0 - 60_000, 8, "le", "2"), point(T0 - 60_000, 40, "le", "+Inf"), point(T0, 10, "le", "1"),
+                point(T0, 7, "le", "2"), point(T0, 40, "le", "+Inf")))).toByteArray());
+        String info = "PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see "
+                + "https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile), from buckets "
+                + "2 to 2, with a max diff of ";
+        PromQlQueries.Result once = queries.instant("histogram_quantile(0.5, fixed)", T0, null);
+        assertEquals(Map.of("{}", 2.0), vector("histogram_quantile(0.5, fixed)", T0));
+        assertEquals(List.of(info + "3, over 1 samples from 2026-06-05T00:00:00Z to 2026-06-05T00:00:00Z (1:25)"),
+                once.infos());
+        String steps = "max_over_time(histogram_quantile(0.5, fixed)[2m:1m])";
+        assertEquals(List.of(info + "3, over 2 samples from 2026-06-04T23:59:00Z to 2026-06-05T00:00:00Z (1:"
+                + (steps.indexOf("fixed") + 1) + ")"), queries.instant(steps, T0, null).infos());
+    }
+
+    @Test
+    void aNativeAndAClassicHistogramOfTheSameLabelsHaveNoQuantile() {
+        metrics.ingest(REGION, request(exponential("lat", T0, new long[] {1, 1}), gauge("lat",
+                List.of(point(T0, 1, "le", "1"), point(T0, 2, "le", "+Inf")))).toByteArray());
+        // Apart, each has its quantile: the histogram's labels keep __temporality__.
+        assertEquals(Map.of("{__temporality__=cumulative}", 2.0, "{}", 1.0),
+                vector("histogram_quantile(0.5, {\"lat\"})", T0));
+        String same = "histogram_quantile(0.5, label_replace(label_replace({\"lat\"}, \"__type__\", \"\", \"\", "
+                + "\"\"), \"__temporality__\", \"\", \"\", \"\"))";
+        PromQlQueries.Result mixed = queries.instant(same, T0, null);
+        assertEquals(List.of(), ((PromQlValue.Vector) mixed.value()).samples());
+        assertEquals(List.of("PromQL warning: vector contains a mix of classic and native histograms (1:25)"),
+                mixed.warnings());
+    }
+
+    @Test
+    void aQuantileOutsideZeroToOneIsWarnedOfByEveryQuantileFunction() {
+        long t = T0 + 60_000;
+        assertEquals(List.of("PromQL warning: quantile value should be between 0 and 1, got 2 (1:10)"),
+                queries.instant("quantile(2, temp)", t, null).warnings());
+        assertEquals(List.of("PromQL warning: quantile value should be between 0 and 1, got -1 (1:20)"),
+                queries.instant("quantile_over_time(-1, temp[5m])", t, null).warnings());
+        assertEquals(List.of(), queries.instant("quantile(0.5, temp)", t, null).warnings());
+    }
+
+    @Test
     void aRangeQueryKeepsHistogramSamplesApartFromFloats() {
         long t = T0 + 60_000;
         metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
@@ -868,6 +949,13 @@ class PromQlEngineTest {
             values.put(text(sample.labels()), sample.value());
         }
         return values;
+    }
+
+    /** The value of the one sample a query gives at {@code T0}. */
+    private double single(String query) {
+        Map<String, Double> values = vector(query, T0);
+        assertEquals(1, values.size(), values.toString());
+        return values.values().iterator().next();
     }
 
     private double scalar(String query, long t) {

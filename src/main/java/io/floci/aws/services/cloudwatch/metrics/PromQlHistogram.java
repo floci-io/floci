@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.Arrays;
 
 /**
@@ -368,6 +370,16 @@ final class PromQlHistogram {
      * when the exponent is below -4 or reaches the digits' precision, 6 or fewer.
      */
     static String goG(double value) {
+        return goG(value, 0);
+    }
+
+    /**
+     * A double as Go's {@code %.<precision>g} writes it, rounded half to even to that many significant digits, or at
+     * its shortest for a precision of 0: plain digits, or with an exponent of at least two digits when the exponent is
+     * below -4 or reaches the precision (6 at the shortest), which is the count of digits instead when there are fewer
+     * and they reach the point.
+     */
+    static String goG(double value, int precision) {
         if (Double.isNaN(value)) {
             return "NaN";
         }
@@ -377,13 +389,18 @@ final class PromQlHistogram {
         if (value == 0) {
             return 1 / value < 0 ? "-0" : "0";
         }
-        BigDecimal decimal = new BigDecimal(Double.toString(Math.abs(value))).stripTrailingZeros();
+        BigDecimal decimal = (precision == 0 ? PromQlCalls.shortest(Math.abs(value))
+                : new BigDecimal(Math.abs(value)).round(new MathContext(precision, RoundingMode.HALF_EVEN)))
+                .stripTrailingZeros();
         String digits = decimal.unscaledValue().toString();
         int pointAt = digits.length() - decimal.scale();
         int exponent = pointAt - 1;
-        int precision = 6 > digits.length() && digits.length() >= pointAt ? digits.length() : 6;
-        if (exponent < -4 || exponent >= precision) {
-            return PromQlCalls.exponential(value);
+        int limit = precision == 0 ? 6 : precision;
+        if (limit > digits.length() && digits.length() >= pointAt) {
+            limit = digits.length();
+        }
+        if (exponent < -4 || exponent >= limit) {
+            return PromQlCalls.exponential(value < 0, digits, exponent);
         }
         return (value < 0 ? "-" : "") + decimal.toPlainString();
     }
@@ -410,31 +427,53 @@ final class PromQlHistogram {
     }
 
     private void forEachBucket(BucketVisitor visitor, boolean withZeroBucket) {
-        for (int i = negative.length - 1; i >= 0; i--) {
-            if (negative[i] != 0) {
-                int index = negativeOffset + i;
-                double lower = -bound(index, schema);
-                double upper = -bound(index - 1, schema);
-                if (upper < 0 && upper > -zeroThreshold) {
-                    upper = -zeroThreshold;
-                }
-                visitor.bucket(rule(lower, upper), lower, upper, negative[i]);
+        for (int place = 0; place < places(); place++) {
+            Bucket bucket = bucketAt(place);
+            if (place == zeroPlace() ? withZeroBucket : bucket.count() != 0) {
+                visitor.bucket(place == zeroPlace() ? 3 : rule(bucket.lower(), bucket.upper()), bucket.lower(),
+                        bucket.upper(), bucket.count());
             }
         }
-        if (withZeroBucket) {
-            visitor.bucket(3, -zeroThreshold, zeroThreshold, zeroCount);
-        }
-        for (int i = 0; i < positive.length; i++) {
-            if (positive[i] != 0) {
-                int index = positiveOffset + i;
-                double lower = bound(index - 1, schema);
-                double upper = bound(index, schema);
-                if (lower > 0 && lower < zeroThreshold) {
-                    lower = zeroThreshold;
-                }
-                visitor.bucket(rule(lower, upper), lower, upper, positive[i]);
+    }
+
+    /** A bucket as Prometheus's bucket iterators give it: its bounds and its count. */
+    record Bucket(double lower, double upper, double count) {
+    }
+
+    /** How many places {@link #bucketAt} has: one for each negative bucket, the zero bucket, and each positive one. */
+    int places() {
+        return negative.length + 1 + positive.length;
+    }
+
+    /** The place of the zero bucket, which Prometheus's iterators list only when its count is above zero. */
+    int zeroPlace() {
+        return negative.length;
+    }
+
+    /**
+     * The bucket at {@code place}, lowest bounds first, as Prometheus's {@code AllBucketIterator} lists them: the
+     * negative buckets, the zero bucket, then the positive buckets, a bound within the zero threshold moved to it.
+     */
+    Bucket bucketAt(int place) {
+        if (place < negative.length) {
+            int i = negative.length - 1 - place;
+            int index = negativeOffset + i;
+            double upper = -bound(index - 1, schema);
+            if (upper < 0 && upper > -zeroThreshold) {
+                upper = -zeroThreshold;
             }
+            return new Bucket(-bound(index, schema), upper, negative[i]);
         }
+        if (place == negative.length) {
+            return new Bucket(-zeroThreshold, zeroThreshold, zeroCount);
+        }
+        int i = place - negative.length - 1;
+        int index = positiveOffset + i;
+        double lower = bound(index - 1, schema);
+        if (lower > 0 && lower < zeroThreshold) {
+            lower = zeroThreshold;
+        }
+        return new Bucket(lower, bound(index, schema), positive[i]);
     }
 
     /** The boundary rule of a bucket: inclusive below when below zero, above when above it. */
