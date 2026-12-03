@@ -20,11 +20,13 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -334,10 +336,9 @@ class TlsCertificateHostnameTest {
         new TlsConfigSource();
 
         Path certFile = tempDir.resolve("tls/floci-server.crt");
+        Files.setLastModifiedTime(certFile, FileTime.from(Instant.EPOCH));
         long initialModifiedTime = Files.getLastModifiedTime(certFile).toMillis();
         String initialMetadata = Files.readString(tempDir.resolve("tls/floci-server.metadata.json"));
-
-        Thread.sleep(100);
 
         // Act: Restart with same configuration
         new TlsConfigSource();
