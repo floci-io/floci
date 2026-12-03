@@ -330,7 +330,7 @@ class RedshiftAutomatedSnapshotServiceTest {
 
     @Test
     void sweepCannotReadNewRulesWithTheOldActivationTime() throws Exception {
-        Fixture fixture = fixture();
+        Fixture fixture = fixture("memory");
         Instant activation = Instant.now().minusSeconds(7200);
         Cluster cluster = seed(fixture, ACCOUNT, "warehouse", "us-east-1", "rate(24 hours)");
         cluster.setAutomatedSnapshotAnchor(activation);
@@ -417,11 +417,15 @@ class RedshiftAutomatedSnapshotServiceTest {
     }
 
     private Fixture fixture() {
+        return fixture("persistent");
+    }
+
+    private Fixture fixture(String storageMode) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
-        when(access.storageMode("redshift")).thenReturn("persistent");
+        when(access.storageMode("redshift")).thenReturn(storageMode);
         StorageFactory factory = spy(new StorageFactory(config, access));
         AccountAwareStorageBackend<AutomatedSnapshotState> states = spy(factory.create("redshift",
                 "redshift-automated-snapshot-state.json", new TypeReference<Map<String, AutomatedSnapshotState>>() { }));

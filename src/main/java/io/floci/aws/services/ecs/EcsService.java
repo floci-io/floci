@@ -5963,7 +5963,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         // Close log streams and remove the stopped Docker containers without re-inspecting.
-        containerManager.cleanupStoppedTask(claimed);
+        RuntimeException cleanupFailure = null;
+        try {
+            containerManager.cleanupStoppedTask(claimed);
+        } catch (RuntimeException e) {
+            cleanupFailure = e;
+        }
         retainPendingCleanupHandle(taskArn, claimed);
 
         task.setLastStatus(TaskStatus.STOPPED.name());
@@ -5982,11 +5987,36 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         LOG.infov("ECS task {0} reconciled to STOPPED (all containers exited)", taskArn);
         String region = taskRegion(task);
-        containerManager.releaseTaskNetwork(task, region);
-        lbRegistrar.releaseInstancePorts(taskArn);
-        if (eventPublisher != null) {
-            eventPublisher.emitTaskLadder(task, TaskStatus.RUNNING, TaskStatus.STOPPED, region);
+        try {
+            containerManager.releaseTaskNetwork(task, region);
+        } catch (RuntimeException e) {
+            cleanupFailure = appendCleanupFailure(cleanupFailure, e);
         }
+        try {
+            lbRegistrar.releaseInstancePorts(taskArn);
+        } catch (RuntimeException e) {
+            cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+        }
+        if (eventPublisher != null) {
+            try {
+                eventPublisher.emitTaskLadder(task, TaskStatus.RUNNING, TaskStatus.STOPPED, region);
+            } catch (RuntimeException e) {
+                cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+            }
+        }
+        if (cleanupFailure != null) {
+            throw cleanupFailure;
+        }
+    }
+
+    private static RuntimeException appendCleanupFailure(RuntimeException first, RuntimeException next) {
+        if (first == null) {
+            return next;
+        }
+        if (first != next) {
+            first.addSuppressed(next);
+        }
+        return first;
     }
 
     /** Updates observed container exits even when another container keeps the task running. */

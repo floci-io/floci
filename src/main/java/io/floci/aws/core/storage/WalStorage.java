@@ -193,6 +193,32 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
     }
 
     @Override
+    public void deleteForRevocation(K key) {
+        Objects.requireNonNull(key);
+        compactionLock.writeLock().lock();
+        try {
+            if (!store.containsKey(key)) {
+                return;
+            }
+            try {
+                commitBufferedRecord(encodeDelete(key));
+                store.remove(key);
+                dirty = true;
+            } catch (RuntimeException exception) {
+                // Revocation is immediate in this process, even if the WAL cannot record it.
+                // Report the durability failure so the caller does not mistake it for a durable delete.
+                store.remove(key);
+                dirty = true;
+                LOG.warnv(exception,
+                        "Revoked credential in memory but failed to append deletion to WAL {0}", walPath);
+                throw exception;
+            }
+        } finally {
+            compactionLock.writeLock().unlock();
+        }
+    }
+
+    @Override
     public List<V> scan(Predicate<K> keyFilter) {
         return store.entrySet().stream()
                 .filter(e -> keyFilter.test(e.getKey()))

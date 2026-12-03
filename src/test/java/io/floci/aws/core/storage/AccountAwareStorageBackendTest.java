@@ -4,6 +4,8 @@ import io.floci.aws.core.common.RequestContext;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -33,6 +36,32 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class AccountAwareStorageBackendTest {
+
+    @Test
+    void failedLegacyMigrationKeepsValueReadableOnlyByDefaultAccount() {
+        InMemoryStorage<String, String> raw = spy(new InMemoryStorage<>());
+        raw.put("resource", "legacy");
+        doThrow(new UncheckedIOException("disk is full", new IOException("disk is full")))
+                .when(raw).put("000000000000/resource", "legacy");
+
+        RequestContext requestContext = new RequestContext();
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> requestContextInstance = mock(Instance.class);
+        when(requestContextInstance.get()).thenReturn(requestContext);
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(
+                raw, requestContextInstance, "000000000000");
+
+        requestContext.setAccountId("111111111111");
+        assertTrue(storage.get("resource").isEmpty(), "another account cannot read an unscoped legacy key");
+
+        requestContext.setAccountId("000000000000");
+        assertEquals("legacy", storage.get("resource").orElseThrow(),
+                "the owning default account can still read the value when migration fails");
+
+        requestContext.setAccountId("111111111111");
+        assertTrue(storage.get("resource").isEmpty(), "a failed migration cannot expose the value cross-account");
+        assertEquals("legacy", raw.get("resource").orElseThrow(), "the failed move leaves the legacy key intact");
+    }
 
     @Test
     void keysIncludingLegacyFiltersOwnershipWithoutReadingOrMigratingValues() {
@@ -642,6 +671,27 @@ class AccountAwareStorageBackendTest {
         assertEquals("222222222222", storage.findAnyAccountEntry("ASIAKEY").orElseThrow().account());
 
         verify(raw, times(1)).keys();
+    }
+
+    @Test
+    void findAnyAccountEntryKeepsLegacyResourceOwnedByDefaultAccount() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        raw.put("bucket-name", "legacy-bucket");
+        RequestContext requestContext = new RequestContext();
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> requestContextInstance = mock(Instance.class);
+        when(requestContextInstance.get()).thenReturn(requestContext);
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(
+                raw, requestContextInstance, "000000000000");
+
+        requestContext.setAccountId("111111111111");
+        AccountAwareStorageBackend.OwnedEntry<String> found =
+                storage.findAnyAccountEntry("bucket-name").orElseThrow();
+
+        assertEquals("000000000000", found.account());
+        assertEquals("legacy-bucket", found.value());
+        assertTrue(raw.get("bucket-name").isPresent(), "the cross-account lookup leaves the legacy key in place");
+        assertTrue(raw.get("111111111111/bucket-name").isEmpty(), "the caller cannot claim the legacy resource");
     }
 
     @Test

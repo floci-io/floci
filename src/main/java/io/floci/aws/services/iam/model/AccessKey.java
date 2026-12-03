@@ -12,7 +12,7 @@ public class AccessKey {
     private String accessKeyId;
     private String secretAccessKey;
     private String userName;
-    private String status; // Active | Inactive
+    private volatile String status; // Active | Inactive
     private Instant createDate;
 
     public AccessKey() {}

@@ -252,12 +252,20 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll();
+            try {
+                storageFactory.clearAll();
+            } catch (RuntimeException e) {
+                failure = e;
+            }
             for (Resettable service : services) {
-                service.clear();
+                try {
+                    service.clear();
+                } catch (RuntimeException e) {
+                    failure = appendFailure(failure, e);
+                }
             }
         } catch (RuntimeException e) {
-            failure = e;
+            failure = appendFailure(failure, e);
         } finally {
             // Every service, not only those whose beforeReset() ran: the teardowns above already
             // shut down the pools that afterReset() restores, and a beforeReset() that throws
@@ -266,16 +274,22 @@ public class EmulatorInfoController {
                 try {
                     service.afterReset();
                 } catch (RuntimeException e) {
-                    if (failure == null) {
-                        failure = e;
-                    } else {
-                        failure.addSuppressed(e);
-                    }
+                    failure = appendFailure(failure, e);
                 }
             }
         }
         if (failure != null) {
             throw failure;
         }
+    }
+
+    private static RuntimeException appendFailure(RuntimeException failure, RuntimeException next) {
+        if (failure == null) {
+            return next;
+        }
+        if (failure != next) {
+            failure.addSuppressed(next);
+        }
+        return failure;
     }
 }
