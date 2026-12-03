@@ -17,6 +17,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
@@ -58,7 +59,8 @@ class RdsProxyManagerTest {
         AtomicReference<RuntimeException> failure = new AtomicReference<>();
         AtomicBoolean interrupted = new AtomicBoolean();
         ConcurrentHashMap<String, RdsAuthProxy> owned = registry(manager, "proxies");
-        try (ServerSocket listener = reusableSocket(0)) {
+        try (ServerSocket listener = new ServerSocket()) {
+            bindLoopback(listener, 0);
             int port = listener.getLocalPort();
             setServerSocket(proxy, listener);
             setAcceptThread(proxy, accepting);
@@ -98,7 +100,8 @@ class RdsProxyManagerTest {
         CountDownLatch release = new CountDownLatch(1);
         Thread accepting = blockedRetirement(release);
         ConcurrentHashMap<String, RdsAuthProxy> owned = registry(manager, "proxies");
-        try (ServerSocket listener = reusableSocket(0)) {
+        try (ServerSocket listener = new ServerSocket()) {
+            bindLoopback(listener, 0);
             int port = listener.getLocalPort();
             setServerSocket(proxy, listener);
             setAcceptThread(proxy, accepting);
@@ -418,7 +421,8 @@ class RdsProxyManagerTest {
         RdsBackendGate backendGate = mock(RdsBackendGate.class);
         String runtimeId = "arn:aws:rds:us-east-1:123456789012:db:db-a";
         when(backendGate.enterRuntime(runtimeId)).thenReturn(RdsBackendGate.Lease.NONE);
-        try (ServerSocket backend = reusableSocket(0)) {
+        try (ServerSocket backend = new ServerSocket()) {
+            bindLoopback(backend, 0);
             when(containerManager.resolveBackendEndpoint(runtimeId, DatabaseEngine.SQLSERVER))
                     .thenReturn(new EndpointInfo("127.0.0.1", backend.getLocalPort()));
             RdsProxyManager manager = new RdsProxyManager(
@@ -547,35 +551,24 @@ class RdsProxyManagerTest {
     }
 
     private static void assertPortAvailable(int port) {
-        IOException lastFailure = null;
-        for (int attempt = 0; attempt < 50; attempt++) {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                return;
-            } catch (IOException e) {
-                lastFailure = e;
-            }
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted while waiting for proxy port " + port + " to be released", e);
-            }
-        }
-        fail("Proxy port " + port + " was not released", lastFailure);
+        await("release of RDS proxy port " + port)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
+                .ignoreException(BindException.class)
+                .untilAsserted(() -> probePort(port));
     }
 
     private static void assertPortUnavailable(int port) {
-        assertThrows(IOException.class, () -> {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                // The active proxy owns this listener.
-            }
-        });
+        assertThrows(BindException.class, () -> probePort(port));
     }
 
-    private static ServerSocket reusableSocket(int port) throws IOException {
-        ServerSocket socket = new ServerSocket();
+    private static void probePort(int port) throws IOException {
+        try (ServerSocket probe = new ServerSocket()) {
+            bindLoopback(probe, port);
+        }
+    }
+
+    private static void bindLoopback(ServerSocket socket, int port) throws IOException {
         socket.setReuseAddress(true);
-        socket.bind(new InetSocketAddress(port));
-        return socket;
+        socket.bind(new InetSocketAddress("127.0.0.1", port));
     }
 }
