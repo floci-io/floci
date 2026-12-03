@@ -35,6 +35,7 @@ import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.services.redshift.proxy.ClientResponseAssertions.assertNoMoreClientBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -429,12 +430,6 @@ class S3CopySimulatorTest {
                 backendFailure.compareAndSet(null, t);
             }
         });
-    }
-
-    private void assertNoMoreClientBytes() throws IOException {
-        // The simulator has returned. Half-closing its output puts EOF after any buffered response bytes.
-        simClient.shutdownOutput();
-        assertEquals(-1, testClient.getInputStream().read(), "unexpected data after ReadyForQuery");
     }
 
     private void joinBackend(Thread t) throws InterruptedException {
@@ -1018,7 +1013,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -1135,7 +1130,7 @@ class S3CopySimulatorTest {
             PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
             assertEquals('E', in.nextMessage().type());
             assertEquals('Z', in.nextMessage().type());
-            assertNoMoreClientBytes();
+            assertNoMoreClientBytes(simClient, testClient);
         } finally {
             S3CopySimulator.UNLOAD_TARGET_FILE_BYTES = saved;
         }
@@ -1735,7 +1730,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test

@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.redshift.proxy.ClientResponseAssertions.assertNoMoreClientBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -106,7 +107,7 @@ class ExtendedS3ExchangeTest {
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @ParameterizedTest
@@ -188,7 +189,7 @@ class ExtendedS3ExchangeTest {
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -261,15 +262,10 @@ class ExtendedS3ExchangeTest {
         assertEquals('E', error.type());
         assertTrue(new String(error.body(), StandardCharsets.US_ASCII).contains("XX000"));
         assertTrue(new String(error.body(), StandardCharsets.US_ASCII).contains("s3://b/missing"));
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
         coordinator.register(BackendResponseCoordinator.Operation.SYNC, null);
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
-    }
-
-    private void assertNoMoreClientBytes() throws IOException {
-        simClient.shutdownOutput();
-        assertEquals(-1, testClient.getInputStream().read(), "unexpected data after the extended query response");
     }
 
     private static PostgresWireDecoder.FrontendMessage executeFrame() {
