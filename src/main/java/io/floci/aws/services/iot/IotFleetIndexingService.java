@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -49,6 +50,7 @@ public class IotFleetIndexingService {
 
     static final String THINGS_INDEX = "AWS_Things";
     static final String THING_GROUPS_INDEX = "AWS_ThingGroups";
+    static final String QUERY_VERSION = "2017-09-30";
 
     private static final int MAX_QUERY_STRING_LENGTH = 1000;
     private static final Pattern PAGE_TOKEN = Pattern.compile("([0-9a-f-]{36})([0-9a-f-]{36})(.+)", Pattern.DOTALL);
@@ -144,6 +146,9 @@ public class IotFleetIndexingService {
         }
         // Checked in either mode and never stored: AWS derives the group's managed fields from its mode.
         requireKnownManagedFields(groupManagedFields, THING_GROUP_MANAGED_FIELDS, groupPrefix);
+        if (thing != null && "OFF".equals(thing.thingIndexingMode()) && iotService.hasDynamicThingGroups(region)) {
+            throw invalid("Thing indexing cannot be disabled while dynamic thing groups exist");
+        }
         synchronized (lock) {
             IotIndexingConfiguration current = getIndexingConfiguration(region);
             store.put(key(region), new IotIndexingConfiguration(thing == null ? current.thing() : thing,
@@ -228,13 +233,12 @@ public class IotFleetIndexingService {
         if (indexName.isEmpty()) {
             throw invalid("indexName cannot be empty.");
         }
-        if (queryVersion != null && !"2017-09-30".equals(queryVersion)) {
-            throw invalid("Invalid queryVersion. Expected one of: [2017-09-30]");
+        if (queryVersion != null) {
+            requireQueryVersion(queryVersion);
         }
         IotIndexingConfiguration configuration = getIndexingConfiguration(region);
         if (schema(indexName, configuration) == null) {
-            throw new AwsException("ResourceNotFoundException", "Index " + indexName
-                    + " does not exist. Please enable index by calling UpdateIndexingConfiguration", 404);
+            throw indexNotEnabled(indexName);
         }
         boolean thingGroups = THING_GROUPS_INDEX.equals(indexName);
         Predicate<JsonNode> query = thingGroups ? IotFleetIndexQuery.parseThingGroups(queryString)
@@ -279,8 +283,8 @@ public class IotFleetIndexingService {
     }
 
     /**
-     * The AWS_ThingGroups of the page cursor onwards, in name order. Floci models static groups only,
-     * so no group has a parent and no document carries {@code parentGroupNames}.
+     * The AWS_ThingGroups of the page cursor onwards, in name order, static and dynamic. Floci models
+     * no group hierarchy, so no document carries {@code parentGroupNames}.
      */
     private Stream<ObjectNode> thingGroupDocuments(String region, String after) {
         return iotService.listThingGroups(region, null, null).items().stream()
@@ -306,6 +310,56 @@ public class IotFleetIndexingService {
             group.getAttributes().forEach(attributes::put);
         }
         return document;
+    }
+
+    /** Refuses a dynamic thing group query that cannot be evaluated under the current indexing configuration. */
+    void validateGroupQuery(String queryString, String indexName, String queryVersion, String region) {
+        if (queryString == null || queryString.isEmpty()
+                || queryString.codePointCount(0, queryString.length()) > MAX_QUERY_STRING_LENGTH) {
+            throw invalid("queryString must be 1 to " + MAX_QUERY_STRING_LENGTH + " characters");
+        }
+        if (!THINGS_INDEX.equals(indexName)) {
+            throw invalid("A dynamic thing group can only query the " + THINGS_INDEX + " index");
+        }
+        requireQueryVersion(queryVersion);
+        IotIndexingConfiguration configuration = getIndexingConfiguration(region);
+        if (schema(indexName, configuration) == null) {
+            throw indexNotEnabled(indexName);
+        }
+        IotFleetIndexQuery.parse(queryString, configuration.thing());
+    }
+
+    /**
+     * The names of the things a dynamic thing group query matches. Their {@code thingGroupNames} are
+     * the static groups only. A query the indexing configuration no longer supports matches nothing.
+     */
+    Set<String> thingsMatching(String queryString, String accountId, String region) {
+        ThingIndexing indexing = getIndexingConfiguration(region).thing();
+        if (thingsSchema(indexing) == null) {
+            return Set.of();
+        }
+        Predicate<JsonNode> query;
+        try {
+            query = IotFleetIndexQuery.parse(queryString, indexing);
+        } catch (AwsException expected) {
+            // The query was valid when the group was saved: indexing it needs has since been turned off.
+            return Set.of();
+        }
+        return thingDocuments(accountId, region, indexing, null)
+                .filter(query)
+                .map(document -> JsonNodes.asText(document.path("thingName")))
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private static void requireQueryVersion(String queryVersion) {
+        if (!QUERY_VERSION.equals(queryVersion)) {
+            throw invalid("Invalid queryVersion. Expected one of: [" + QUERY_VERSION + "]");
+        }
+    }
+
+    private static AwsException indexNotEnabled(String indexName) {
+        return new AwsException("ResourceNotFoundException", "Index " + indexName
+                + " does not exist. Please enable index by calling UpdateIndexingConfiguration", 404);
     }
 
     /**
@@ -347,10 +401,13 @@ public class IotFleetIndexingService {
         return UUID.nameUUIDFromBytes((parameters + cursor).getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    /** The thing groups each thing of the region is a direct member of, in group name order. */
+    /** The static thing groups each thing of the region is a direct member of, in group name order. */
     private Map<String, List<String>> thingGroupNames(String region) {
         Map<String, List<String>> groups = new HashMap<>();
-        for (IotThingGroup group : iotService.listThingGroups(region, null, null).items()) {
+        List<IotThingGroup> staticGroups = iotService.listThingGroups(region, null, null).items().stream()
+                .filter(group -> !group.dynamic())
+                .toList();
+        for (IotThingGroup group : staticGroups) {
             for (String thingName : iotService.listThingsInThingGroup(group.getThingGroupName(), region)) {
                 groups.computeIfAbsent(thingName, ignored -> new ArrayList<>()).add(group.getThingGroupName());
             }

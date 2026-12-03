@@ -159,7 +159,7 @@ class IotServiceTest {
                 firehose,
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
-                new IamPolicyEvaluator(mapper));
+                new IamPolicyEvaluator(mapper), null);
     }
 
     /**
