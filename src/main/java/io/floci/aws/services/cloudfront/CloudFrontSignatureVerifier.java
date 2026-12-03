@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -36,7 +38,7 @@ import java.util.function.Function;
  */
 public final class CloudFrontSignatureVerifier {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> SIGNED_URL_PARAMETERS =
             Set.of("Expires", "Policy", "Signature", "Key-Pair-Id", "Hash-Algorithm");
 
@@ -164,11 +166,11 @@ public final class CloudFrontSignatureVerifier {
         JsonNode statement = statements.get(0);
         JsonNode resourceNode = statement.get("Resource");
         if (resourceNode != null
-                && (!resourceNode.isTextual()
-                    || (!signedUrl && !hasExplicitHttpProtocol(resourceNode.asText()))
+                && (!resourceNode.isString()
+                    || (!signedUrl && !hasExplicitHttpProtocol(JsonNodes.asText(resourceNode)))
                     || !(customPolicy
-                        ? wildcardMatches(resourceNode.asText(), resourceUrl)
-                        : exactResourceMatches(resourceNode.asText(), resourceUrl)))) {
+                        ? wildcardMatches(JsonNodes.asText(resourceNode), resourceUrl)
+                        : exactResourceMatches(JsonNodes.asText(resourceNode), resourceUrl)))) {
             return Result.deny("The policy resource does not match the requested resource");
         }
         JsonNode condition = statement.path("Condition");
@@ -176,7 +178,7 @@ public final class CloudFrontSignatureVerifier {
         if (!isEpochTime(lessThan)) {
             return Result.deny("Policy is missing a DateLessThan condition");
         }
-        if (epochNow >= lessThan.asLong()) {
+        if (epochNow >= JsonNodes.asLong(lessThan, 0L)) {
             return Result.deny("The signed request has expired");
         }
         JsonNode greaterThanCondition = condition.get("DateGreaterThan");
@@ -185,17 +187,17 @@ public final class CloudFrontSignatureVerifier {
             if (!isEpochTime(greaterThan)) {
                 return Result.deny("Policy has an invalid DateGreaterThan condition");
             }
-            if (epochNow <= greaterThan.asLong()) {
+            if (epochNow <= JsonNodes.asLong(greaterThan, 0L)) {
                 return Result.deny("The signed request is not yet valid");
             }
         }
         JsonNode ipCondition = condition.get("IpAddress");
         if (ipCondition != null) {
             JsonNode ip = ipCondition.path("AWS:SourceIp");
-            if (!ip.isTextual()) {
+            if (!ip.isString()) {
                 return Result.deny("Policy has an invalid IpAddress condition");
             }
-            if (sourceIp == null || !ipInCidr(sourceIp, ip.asText())) {
+            if (sourceIp == null || !ipInCidr(sourceIp, JsonNodes.asText(ip))) {
                 return Result.deny("Source IP is not permitted by the policy");
             }
         }
@@ -203,7 +205,7 @@ public final class CloudFrontSignatureVerifier {
     }
 
     private static boolean isEpochTime(JsonNode value) {
-        return value.isIntegralNumber() && value.canConvertToLong();
+        return value.isIntegralNumber() && JsonNodes.canConvertToLong(value);
     }
 
     static PublicKey parseSupportedPublicKey(String pem) throws GeneralSecurityException {

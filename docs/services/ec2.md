@@ -195,6 +195,8 @@ metadata.
 | `ami-ubuntu2204` | | `public.ecr.aws/docker/library/ubuntu:22.04` |
 | `ami-ubuntu2404-arm64` | `ami-ubuntu2404` | `public.ecr.aws/docker/library/ubuntu:24.04` |
 | `ami-ubuntu2404-amd64` | | `public.ecr.aws/docker/library/ubuntu:24.04` |
+| `ami-ubuntu2604-arm64` | | `public.ecr.aws/docker/library/ubuntu:26.04` |
+| `ami-ubuntu2604-amd64` | | `public.ecr.aws/docker/library/ubuntu:26.04` |
 | `ami-ubuntu2404-cloud-arm64` | `ami-ubuntu2404-cloud` | `floci/ami-ubuntu:24.04-arm64` |
 | `ami-debian12` | | `public.ecr.aws/docker/library/debian:12` |
 | `ami-alpine` | | `public.ecr.aws/docker/library/alpine:latest` |
@@ -732,13 +734,17 @@ file inside the Floci container, for example:
   "eu-west-1": [{
     "prefixListId": "pl-0123456789abcdef0",
     "prefixListName": "example-managed-service",
+    "weight": 6,
     "cidrs": ["192.0.2.0/24"]
   }]
 }
 ```
 
 The file is read once when EC2 starts. Each entry needs a unique ID and name
-within its region and at least one IPv4 CIDR. CIDRs are normalized to network
+within its region and at least one IPv4 CIDR. An optional positive `weight` sets
+its published rule quota weight; catalogs without it use 1 for compatibility.
+The weight is not the CIDR count and is not returned by `DescribeManagedPrefixLists`.
+CIDRs are normalized to network
 blocks; repeated or equivalent blocks within one list are rejected. Entries
 cannot replace the built-in lists. Invalid or unreadable files prevent startup
 when EC2 is enabled; disabled EC2 does not read the catalog. Configured lists
@@ -769,6 +775,29 @@ per source, so a permission naming both CIDRs and prefix lists expands to a rule
 resulting rule carries `prefixListId` in place of `cidrIpv4`, and `DescribeSecurityGroups` nests
 the reference under the permission as `prefixListIds`. Authorizing against a list that does not
 exist returns `InvalidPrefixListID.NotFound`, so a typo cannot leave a rule pointing at nothing.
+
+### Security group rule quota
+
+`AuthorizeSecurityGroupIngress` and `AuthorizeSecurityGroupEgress` enforce the VPC
+`L-0EA8095F` quota, default 60. Inbound and outbound rules, and IPv4 and IPv6
+sources, have separate counts. A CIDR uses one slot; a security group reference
+uses one slot in each address family. A customer-managed prefix list uses its
+`MaxEntries`, and an AWS-managed list uses its published weight: S3 and DynamoDB
+use 1, and CloudFront origin-facing uses 55. A prefix list reference consumes its
+weight in both address family pools. Floci checks the entire request
+before storing any of its rules and returns `RulesPerSecurityGroupLimitExceeded`
+if either address family would exceed its limit. The default outbound allow-all
+rule uses one IPv4 slot.
+
+Increasing a customer-managed list's `MaxEntries` also checks every security group
+that references it. The resize leaves the list unchanged if a group would exceed
+its rule quota. Remove security group references before deleting a customer-managed
+list; otherwise deletion fails with `DependencyViolation`.
+
+Set `FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP` to a positive integer
+to change the applied limit for both directions. Set
+`FLOCI_SERVICES_EC2_ENFORCE_SECURITY_GROUP_RULE_QUOTA=false` to disable admission
+checks for local setups that intentionally exceed that limit.
 
 ### Transit Gateways
 
@@ -1351,7 +1380,7 @@ profile.
 | Action | Description |
 |--------|-------------|
 | CreateNetworkInterface | Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
-| DescribeNetworkInterfaces | Lists network interfaces known to the local EC2 service: an instance's implicit primary interface, an EKS cluster node's primary interface, and standalone ENIs created via `CreateNetworkInterface`. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeNetworkInterfaces | Lists network interfaces, including primary interfaces for EC2 instances and EKS nodes, standalone ENIs created with `CreateNetworkInterface`, and ENIs for interface VPC endpoints. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
 | DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown attachment still gets it; a missing `AttachmentId` is refused first. |
 | AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`); one of the two is required. `assignedIpv6Addresses` lists only the addresses the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. Prefix delegation (`Ipv6Prefix`, `Ipv6PrefixCount`) answers `UnsupportedOperation`. |
@@ -1360,6 +1389,14 @@ profile.
 | DeleteNetworkInterface | Deletes a standalone ENI. Fails while the ENI is still attached, matching AWS. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown or attached interface still gets it, and the interface stays; a missing `NetworkInterfaceId` is refused first. |
 | CreateNetworkInterfacePermission | The interface's owner grants another account `INSTANCE-ATTACH` over it. `EIP-ASSOCIATE` and `AwsService` are `UnsupportedOperation`. |
 | DescribeNetworkInterfacePermissions | The permissions granted over the caller's interfaces, by `NetworkInterfacePermissionId.N` and the five `network-interface-permission.*` filters; `MaxResults` 5-255, default 50. |
+
+An interface VPC endpoint has one ENI per selected subnet. `DescribeVpcEndpoints` returns those ENI IDs, and `DescribeNetworkInterfaces` reports `requesterManaged=true` for each one. This command lists interface VPC endpoint ENIs in the current region.
+
+```bash
+aws --endpoint-url http://localhost:4566 ec2 describe-network-interfaces \
+  --filters Name=requester-managed,Values=true Name=interface-type,Values=vpc_endpoint \
+  --query 'NetworkInterfaces[].NetworkInterfaceId'
+```
 
 A standalone ENI created via `CreateNetworkInterface` can also be handed to `RunInstances` as an instance's primary interface (`NetworkInterface.1.NetworkInterfaceId` / `NetworkInterface.1.DeviceIndex`) instead of letting the instance create its own implicit one, the pattern Terraform's `aws_instance` resource uses for `network_interface { network_interface_id = ... }`. AWS only allows this for a single instance per launch call; `RunInstances` rejects it otherwise with `InvalidParameterCombination`.
 
@@ -1624,7 +1661,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_START` | `30000` | Start of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_END` | `30999` | End of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_MAX_PUBLISHED_PORTS_PER_INSTANCE` | `20` | Max published ports per instance; also the widest single-rule span published |
-| `FLOCI_SERVICES_EC2_SOCAT_IMAGE` | `alpine/socat` | Image used for the port-forwarding sidecar |
+| `FLOCI_SERVICES_EC2_SOCAT_IMAGE` | `alpine/socat:1.8.1.3` | Image used for the port-forwarding sidecar |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
@@ -1826,6 +1863,18 @@ The file uses the same schema as `src/main/resources/ec2/image-catalog.yaml` and
 include every image that process should expose. Missing or invalid files fail on first
 catalog use; leaving the setting unset preserves the bundled catalog. Containerized
 Floci needs the file mounted at the configured container path.
+
+To change or add a few entries without re-copying the whole catalog, set
+`FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH`
+(`floci.services.ec2.image-catalog-overlay-path`) to a YAML file in the same schema.
+Each of its entries replaces the entry of the catalog beneath it that has the same
+`imageId`, whole, aliases included; an entry whose `imageId` that catalog does not have
+is added, and its `defaultDockerImage` becomes the default only when the overlay states
+one. The merged catalog is then validated as one, so an overlay entry whose id or alias
+another entry already carries fails on first catalog use instead of shadowing it, and an id
+repeated within a single file fails the same way rather than letting the merge choose an
+entry. The overlay applies whether the catalog beneath it is the bundled one or a file named
+by `image-catalog-path`.
 
 For an image whose guest kubelet registers its own EKS Node, set
 `kubeletRegistersNode: true` on that image entry. This is explicit image capability

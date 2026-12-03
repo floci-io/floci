@@ -1,13 +1,13 @@
 package io.floci.aws.services.rdsdata;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.Properties;
 
@@ -30,7 +30,7 @@ class RdsDataConnectionFactory {
         props.setProperty("user", username);
         props.setProperty("password", password);
         props.setProperty("connectTimeout", connectTimeout(target.engine()));
-        return DriverManager.getConnection(url, props);
+        return JdbcConnections.open(url, props);
     }
 
     /** The longest database name the RDS Data API accepts ({@code DbName}, at most 64 characters). */

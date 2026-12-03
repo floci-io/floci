@@ -1,8 +1,13 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -15,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -24,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
@@ -37,6 +45,7 @@ import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -44,6 +53,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -243,6 +253,111 @@ class Ec2LifecycleRecoveryTest {
         verify(node.docker).removeContainerCmd("container-throws");
     }
 
+    /**
+     * A running instance whose container stopped while Floci was down, as a Docker daemon or host restart stops it, is
+     * started again, as EC2 recovers an instance whose host failed: Docker is asked to start the container, and the
+     * record ends running once it does. Whatever its exit code: a systemd guest a restart stops exits 0, as after a
+     * guest {@code poweroff}, and is started again all the same.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = {0, 137})
+    void aRunningInstanceWhoseContainerStoppedIsStartedAgainWhateverItsExitCode(long exitCode) throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-killed", InstanceState.running(), "container-killed"));
+
+        Node node = startNode(new Options().stoppedWith(exitCode));
+
+        verify(node.docker, timeout(WAIT_SECONDS * 1000)).startContainerCmd("container-killed");
+        awaitPersisted("i-killed", "running");
+        assertEquals("running", describedState(node, "i-killed"));
+        verify(node.docker, never()).removeContainerCmd(anyString());
+    }
+
+    /**
+     * Its forwards, whose sidecars stopped with it and point at the address it had, are unpublished before it starts,
+     * as a stop unpublishes them, and reconciled once it runs, as the restore loop reconciles a running instance's.
+     */
+    @Test
+    void anInstanceStartedAgainHasItsPortForwardsUnpublishedThenReconciledOnceItRuns() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-ports", InstanceState.running(), "container-ports"));
+
+        Node node = startNode(new Options().stoppedWith(137));
+
+        verify(node.portForwards, timeout(WAIT_SECONDS * 1000))
+                .reconcile(argThat(instance -> "i-ports".equals(instance.getInstanceId())), any());
+        InOrder order = inOrder(node.portForwards, node.docker);
+        order.verify(node.portForwards).unpublishAll(argThat(instance -> "i-ports".equals(instance.getInstanceId())));
+        order.verify(node.docker).startContainerCmd("container-ports");
+        order.verify(node.portForwards)
+                .reconcile(argThat(instance -> "i-ports".equals(instance.getInstanceId())), any());
+    }
+
+    /**
+     * A protected instance's firewall helper, stopped by the same restart, is started again before its firewall is
+     * restored, which needs the helper's address; the instance is then started again rather than recorded stopped.
+     */
+    @Test
+    void aKilledProtectedInstanceGetsItsFirewallHelperBackAndIsStartedAgain() throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-guarded", InstanceState.running(), "container-guarded"));
+        AtomicBoolean helperStarted = new AtomicBoolean();
+
+        Node node = startNode(new Options().stoppedWith(137).securityGroupEnforcement().beforeStartup(manager -> {
+            doAnswer(invocation -> {
+                helperStarted.set(true);
+                return null;
+            }).when(manager).restartStoppedFirewallHelper(any());
+            doAnswer(invocation -> {
+                if (!helperStarted.get()) {
+                    throw new IllegalStateException("EC2 firewall helper has no Docker IP");
+                }
+                return null;
+            }).when(manager).restoreSecurityGroups(any(), anyString(), any(), any());
+        }));
+
+        verify(node.docker, timeout(WAIT_SECONDS * 1000)).startContainerCmd("container-guarded");
+        awaitPersisted("i-guarded", "running");
+        verify(node.docker, never()).stopContainerCmd("container-guarded");
+    }
+
+    /**
+     * Left running, not started: an instance whose container runs, one whose container is gone, and one whose state
+     * Docker can't report.
+     */
+    @ParameterizedTest
+    @EnumSource(ContainerReport.class)
+    void aRunningInstanceWhoseContainerIsNotKnownStoppedIsLeftAlone(ContainerReport report) throws Exception {
+        seed(config(dir, false, true), ACCOUNT, instance("i-unknown", InstanceState.running(), "container-unknown"));
+
+        Node node = startNode(report.options());
+
+        assertEquals("running", describedState(node, "i-unknown"));
+        assertEquals("running", persistedState(dir, "i-unknown"));
+        verify(node.docker, never()).startContainerCmd(anyString());
+    }
+
+    /** What Docker says of a running record's container that the restore loop didn't register. */
+    enum ContainerReport {
+        RUNNING {
+            @Override
+            Options options() {
+                return new Options().running();
+            }
+        },
+        GONE {
+            @Override
+            Options options() {
+                return new Options().inspectFailing(new NotFoundException("No such container"));
+            }
+        },
+        INSPECT_FAILS {
+            @Override
+            Options options() {
+                return new Options().inspectFailing(new IllegalStateException("docker is unreachable"));
+            }
+        };
+
+        abstract Options options();
+    }
+
     @Test
     void activeInstancesAreLeftAloneByAStart() throws Exception {
         seed(config(dir, false, true),
@@ -275,6 +390,10 @@ class Ec2LifecycleRecoveryTest {
         private ContainerLiveness liveness = ContainerLiveness.NOT_RUNNING;
         private boolean stopFails;
         private Consumer<Ec2ContainerManager> beforeStartup;
+        private Long exitCode;
+        private boolean containerRunning;
+        private RuntimeException inspectFailure;
+        private boolean securityGroupEnforcement;
 
         Options removing(Consumer<RemoveContainerCmd> behaviour) {
             this.removeBehaviour = behaviour;
@@ -301,6 +420,30 @@ class Ec2LifecycleRecoveryTest {
             this.beforeStartup = setup;
             return this;
         }
+
+        /** The container is stopped with {@code exitCode}, and Docker starts it when asked. */
+        Options stoppedWith(long exitCode) {
+            this.exitCode = exitCode;
+            return this;
+        }
+
+        /** Docker reports the container running, to an inspect as to a liveness probe. */
+        Options running() {
+            this.containerRunning = true;
+            this.liveness = ContainerLiveness.RUNNING;
+            return this;
+        }
+
+        /** Inspecting the container fails with {@code failure}, as for a container that is gone. */
+        Options inspectFailing(RuntimeException failure) {
+            this.inspectFailure = failure;
+            return this;
+        }
+
+        Options securityGroupEnforcement() {
+            this.securityGroupEnforcement = true;
+            return this;
+        }
     }
 
     /** One Floci process over the shared directory: loads the stored records and runs its startup. */
@@ -323,7 +466,25 @@ class Ec2LifecycleRecoveryTest {
             when(docker.stopContainerCmd(anyString())).thenReturn(stop);
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             when(lifecycle.probeContainer(anyString())).thenReturn(options.liveness);
+            if (options.inspectFailure != null) {
+                InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+                when(docker.inspectContainerCmd(anyString())).thenReturn(inspect);
+                when(inspect.exec()).thenThrow(options.inspectFailure);
+            } else if (options.containerRunning) {
+                InspectContainerResponse running = inspected(true, 0);
+                InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+                when(docker.inspectContainerCmd(anyString())).thenReturn(inspect);
+                when(inspect.exec()).thenReturn(running);
+            } else if (options.exitCode != null) {
+                InspectContainerResponse stopped = inspected(false, options.exitCode);
+                InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+                when(docker.inspectContainerCmd(anyString())).thenReturn(inspect);
+                when(inspect.exec()).thenReturn(stopped);
+                when(docker.startContainerCmd(anyString())).thenReturn(mock(StartContainerCmd.class, RETURNS_SELF));
+                when(lifecycle.isContainerRunning(anyString())).thenReturn(true);
+            }
             EmulatorConfig config = config(dir, false, true);
+            when(config.network().securityGroupEnforcement().enabled()).thenReturn(options.securityGroupEnforcement);
             manager = spy(manager(config, docker, lifecycle, portForwards));
             doReturn(options.registered).when(manager).restoreMetadataRegistration(any());
             if (options.beforeStartup != null) {
@@ -334,6 +495,17 @@ class Ec2LifecycleRecoveryTest {
                     StorageFactories.open(config, "persistent"));
             service.restoreMetadataRegistrations();
         }
+    }
+
+    /** A container on the default bridge, running or stopped with {@code exitCode}, with an address once started. */
+    private static InspectContainerResponse inspected(boolean running, long exitCode) {
+        InspectContainerResponse response = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(response.getState().getRunning()).thenReturn(running);
+        when(response.getState().getExitCodeLong()).thenReturn(exitCode);
+        when(response.getHostConfig().getNetworkMode()).thenReturn("bridge");
+        when(response.getNetworkSettings().getNetworks())
+                .thenReturn(Map.of("bridge", new ContainerNetwork().withIpv4Address("172.17.0.9")));
+        return response;
     }
 
     private static String describedState(Node node, String id) {

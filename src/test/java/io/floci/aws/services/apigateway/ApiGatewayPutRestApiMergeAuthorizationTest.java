@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -11,6 +10,8 @@ import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -31,7 +32,7 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class ApiGatewayPutRestApiMergeAuthorizationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String AUTHORIZER_FUNCTION = "deniedAuth";
     private static final String AUTHORIZER_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
             + "arn:aws:lambda:us-east-1:000000000000:function:" + AUTHORIZER_FUNCTION + "/invocations";
@@ -261,7 +262,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         try {
             denyAuthorizerRequests();
             String methodPath = methodPath(apiId);
-            String authorizerId = getJson(methodPath).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(403, invoke(apiId, "before"));
             verifyDenyInvocations(1);
@@ -273,9 +274,9 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode authorizer = getJson("/restapis/" + apiId + "/authorizers/" + authorizerId);
             assertAll(
                     () -> assertEquals(403, afterStatus),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
-                    () -> assertEquals(AUTHORIZER_URI, authorizer.path("authorizerUri").asText(null)),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
+                    () -> assertEquals(AUTHORIZER_URI, authorizer.path("authorizerUri").asString(null)),
                     () -> verifyDenyInvocations(2));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -288,10 +289,10 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         try {
             JsonNode method = getJson(methodPath(apiId));
             JsonNode authorizer = getJson("/restapis/" + apiId + "/authorizers/"
-                    + method.path("authorizerId").asText());
+                    + method.path("authorizerId").asString());
             assertAll(
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertTrue(!method.path("authorizerId").asText().isBlank()),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertTrue(!method.path("authorizerId").asString().isBlank()),
                     () -> assertTrue(authorizer.path("authorizerUri").isMissingNode()
                             || authorizer.path("authorizerUri").isNull()));
             deploy(apiId, "missing-uri");
@@ -307,7 +308,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         String apiId = importApi(COGNITO_SPEC);
         try {
             String methodPath = methodPath(apiId);
-            String authorizerId = getJson(methodPath).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath).path("authorizerId").asString();
             given().contentType(ContentType.JSON)
                     .body(Map.of("patchOperations", List.of(Map.of(
                             "op", "replace", "path", "/authorizerUri", "value", AUTHORIZER_URI))))
@@ -320,10 +321,10 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode method = getJson(methodPath);
             JsonNode authorizer = getJson("/restapis/" + apiId + "/authorizers/" + authorizerId);
             assertAll(
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
-                    () -> assertEquals("COGNITO_USER_POOLS", authorizer.path("type").asText()),
-                    () -> assertEquals(AUTHORIZER_URI, authorizer.path("authorizerUri").asText()));
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
+                    () -> assertEquals("COGNITO_USER_POOLS", authorizer.path("type").asString()),
+                    () -> assertEquals(AUTHORIZER_URI, authorizer.path("authorizerUri").asString()));
 
             when(lambdaService.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + AUTHORIZER_FUNCTION), any(byte[].class),
                     eq(InvocationType.RequestResponse)))
@@ -343,7 +344,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         String apiId = importApi();
         try {
             denyAuthorizerRequests();
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(403, invoke(apiId, "before"));
             verifyDenyInvocations(1);
@@ -354,8 +355,8 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode method = getJson(methodPath(apiId));
             assertAll(
                     () -> assertEquals(403, afterStatus),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
                     () -> verifyDenyInvocations(2));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -367,15 +368,15 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         String apiId = importApi();
         try {
             denyAuthorizerRequests();
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             putSpec(apiId, null, ROOT_SECURITY_SPEC);
             deploy(apiId, "after");
             int afterStatus = invoke(apiId, "after");
             JsonNode method = getJson(methodPath(apiId));
             assertAll(
                     () -> assertEquals(403, afterStatus),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
                     () -> verifyDenyInvocations(1));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -388,7 +389,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         try {
             denyAuthorizerRequests();
             denyAuthorizerRequests(REPLACEMENT_FUNCTION);
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(403, invoke(apiId, "before"));
             verifyDenyInvocations(1);
@@ -399,7 +400,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode authorizer = getJson("/restapis/" + apiId + "/authorizers/" + authorizerId);
             assertAll(
                     () -> assertEquals(403, afterStatus),
-                    () -> assertEquals(REPLACEMENT_URI, authorizer.path("authorizerUri").asText(null)),
+                    () -> assertEquals(REPLACEMENT_URI, authorizer.path("authorizerUri").asString(null)),
                     () -> verifyDenyInvocations(1),
                     () -> verifyDenyInvocations(REPLACEMENT_FUNCTION, 1));
         } finally {
@@ -416,7 +417,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode noSecurityMethod = getJson(methodPath(apiId));
             deploy(apiId, "no-security");
             assertAll(
-                    () -> assertEquals("NONE", noSecurityMethod.path("authorizationType").asText()),
+                    () -> assertEquals("NONE", noSecurityMethod.path("authorizationType").asString()),
                     () -> assertEquals(200, invoke(apiId, "no-security")),
                     () -> verifyDenyInvocations(0));
 
@@ -424,7 +425,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode emptySecurityMethod = getJson(methodPath(apiId));
             deploy(apiId, "empty-security");
             assertAll(
-                    () -> assertEquals("NONE", emptySecurityMethod.path("authorizationType").asText()),
+                    () -> assertEquals("NONE", emptySecurityMethod.path("authorizationType").asString()),
                     () -> assertEquals(200, invoke(apiId, "empty-security")),
                     () -> verifyDenyInvocations(0));
         } finally {
@@ -439,7 +440,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             try {
                 JsonNode method = getJson(methodPath(apiId));
                 assertAll(
-                        () -> assertEquals("NONE", method.path("authorizationType").asText()),
+                        () -> assertEquals("NONE", method.path("authorizationType").asString()),
                         () -> assertTrue(method.path("apiKeyRequired").asBoolean()));
             } finally {
                 given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -484,7 +485,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode method = getJson(methodPath(authorizerApiId));
             assertAll(
                     () -> assertFalse(method.path("apiKeyRequired").asBoolean()),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()));
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()));
         } finally {
             given().delete("/restapis/" + authorizerApiId).then().statusCode(202);
         }
@@ -553,7 +554,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
                 deploy(apiId, "optional-security");
                 assertAll(
                         () -> assertTrue(method.path("apiKeyRequired").asBoolean()),
-                        () -> assertEquals("NONE", method.path("authorizationType").asText()),
+                        () -> assertEquals("NONE", method.path("authorizationType").asString()),
                         () -> assertEquals(403, invokeWithoutApiKey(apiId, "optional-security")));
             } finally {
                 given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -568,7 +569,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             JsonNode method = getJson(methodPath(apiId));
             assertAll(
                     () -> assertFalse(method.path("apiKeyRequired").asBoolean()),
-                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asText()),
+                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asString()),
                     () -> assertTrue(method.hasNonNull("authorizerId")));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -603,7 +604,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             deploy(apiId, "mixed-security");
             assertAll(
                     () -> assertTrue(method.path("apiKeyRequired").asBoolean()),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
                     () -> assertTrue(method.hasNonNull("authorizerId")),
                     () -> assertEquals(403, invoke(apiId, "mixed-security")),
                     () -> verifyDenyInvocations(1));
@@ -621,7 +622,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
                     putSpec(apiId, mode, spec);
                     JsonNode method = getJson(methodPath(apiId));
                     assertAll(
-                            () -> assertEquals("NONE", method.path("authorizationType").asText()),
+                            () -> assertEquals("NONE", method.path("authorizationType").asString()),
                             () -> assertTrue(method.path("apiKeyRequired").asBoolean()));
                 } finally {
                     given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -634,12 +635,12 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
     void retainedCognitoSchemeKeepsItsAuthorizationType() throws Exception {
         String apiId = importApi(COGNITO_SPEC);
         try {
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             merge(apiId, RETAINED_SCHEME_SPEC);
             JsonNode method = getJson(methodPath(apiId));
             assertAll(
-                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()));
+                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
         }
@@ -650,7 +651,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         String apiId = importApi();
         try {
             denyAuthorizerRequests();
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(403, invoke(apiId, "before"));
 
@@ -661,9 +662,9 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             int afterStatus = invokeWithoutToken(apiId, "after");
             assertAll(
                     () -> assertEquals(401, afterStatus),
-                    () -> assertEquals("COGNITO_USER_POOLS", authorizer.path("type").asText()),
-                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
+                    () -> assertEquals("COGNITO_USER_POOLS", authorizer.path("type").asString()),
+                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
                     () -> verifyDenyInvocations(1));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -674,7 +675,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
     void retainedCognitoMethodUsesLambdaAuthorizationAfterSameNameTypeReplacement() throws Exception {
         String apiId = importApi(COGNITO_SPEC);
         try {
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(401, invokeWithoutToken(apiId, "before"));
 
@@ -686,9 +687,9 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             int afterStatus = invoke(apiId, "after");
             assertAll(
                     () -> assertEquals(403, afterStatus),
-                    () -> assertEquals("TOKEN", authorizer.path("type").asText()),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
+                    () -> assertEquals("TOKEN", authorizer.path("type").asString()),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
                     () -> verifyDenyInvocations(1));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -700,7 +701,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
     void cognitoToLambdaTypeChangeRequiresNewUri(String uriFragment) throws Exception {
         String apiId = importApi(COGNITO_SPEC);
         try {
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(401, invokeWithoutToken(apiId, "before"));
 
@@ -714,9 +715,9 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             assertAll(
                     () -> assertEquals(400, putStatus),
                     () -> assertEquals(401, afterStatus),
-                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
-                    () -> assertEquals("COGNITO_USER_POOLS", authorizer.path("type").asText()));
+                    () -> assertEquals("COGNITO_USER_POOLS", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
+                    () -> assertEquals("COGNITO_USER_POOLS", authorizer.path("type").asString()));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
         }
@@ -727,7 +728,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
         String apiId = importApi();
         try {
             denyAuthorizerRequests();
-            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asText();
+            String authorizerId = getJson(methodPath(apiId)).path("authorizerId").asString();
             deploy(apiId, "before");
             assertEquals(403, invoke(apiId, "before"));
 
@@ -759,7 +760,7 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             String errorBody = given().contentType(ContentType.JSON).queryParam("mode", "merge")
                     .body(spec).put("/restapis/" + apiId).then().statusCode(400)
                     .extract().asString();
-            assertTrue(MAPPER.readTree(errorBody).path("message").asText()
+            assertTrue(MAPPER.readTree(errorBody).path("message").asString()
                     .contains("Unable to put method 'GET' on resource at path '/broken'"));
 
             JsonNode method = getJson(methodPath(apiId));
@@ -768,10 +769,10 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             int afterStatus = invoke(apiId, "after-failed");
             assertAll(
                     () -> assertEquals(403, afterStatus),
-                    () -> assertEquals("CUSTOM", method.path("authorizationType").asText()),
-                    () -> assertEquals(authorizerId, method.path("authorizerId").asText()),
-                    () -> assertEquals("TOKEN", authorizer.path("type").asText()),
-                    () -> assertEquals(AUTHORIZER_URI, authorizer.path("authorizerUri").asText(null)),
+                    () -> assertEquals("CUSTOM", method.path("authorizationType").asString()),
+                    () -> assertEquals(authorizerId, method.path("authorizerId").asString()),
+                    () -> assertEquals("TOKEN", authorizer.path("type").asString()),
+                    () -> assertEquals(AUTHORIZER_URI, authorizer.path("authorizerUri").asString(null)),
                     () -> verifyDenyInvocations(2));
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
@@ -785,8 +786,8 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             putSpec(apiId, "overwrite", RETAINED_SCHEME_SPEC);
             JsonNode method = getJson(methodPath(apiId));
             assertAll(
-                    () -> assertEquals("NONE", method.path("authorizationType").asText()),
-                    () -> assertEquals("", method.path("authorizerId").asText()),
+                    () -> assertEquals("NONE", method.path("authorizationType").asString()),
+                    () -> assertEquals("", method.path("authorizerId").asString()),
                     () -> assertEquals(0, getJson("/restapis/" + apiId + "/authorizers")
                             .path("item").size()));
         } finally {
@@ -804,8 +805,8 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
                 merge(apiId, EXPLICIT_SCHEME_SPEC.formatted(extension));
                 JsonNode method = getJson(methodPath(apiId));
                 assertAll(
-                        () -> assertEquals(expectedType, method.path("authorizationType").asText()),
-                        () -> assertEquals("", method.path("authorizerId").asText()));
+                        () -> assertEquals(expectedType, method.path("authorizationType").asString()),
+                        () -> assertEquals("", method.path("authorizerId").asString()));
             } finally {
                 given().delete("/restapis/" + apiId).then().statusCode(202);
             }
@@ -865,8 +866,8 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
 
     private static String methodPath(String apiId) throws Exception {
         for (JsonNode resource : getJson("/restapis/" + apiId + "/resources").path("item")) {
-            if ("/protected".equals(resource.path("path").asText())) {
-                return "/restapis/" + apiId + "/resources/" + resource.path("id").asText()
+            if ("/protected".equals(resource.path("path").asString())) {
+                return "/restapis/" + apiId + "/resources/" + resource.path("id").asString()
                         + "/methods/GET";
             }
         }

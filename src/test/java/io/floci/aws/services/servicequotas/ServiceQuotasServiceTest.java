@@ -1,15 +1,15 @@
 package io.floci.aws.services.servicequotas;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -30,11 +30,12 @@ class ServiceQuotasServiceTest {
     private static final String ACCOUNT_ID = "000000000000";
 
     private final ServiceQuotasService service =
-            new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT_ID), new ObjectMapper(), defaultConfig());
+            new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT_ID), JacksonConfig.jsonMapper(), defaultConfig());
 
     private static EmulatorConfig defaultConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(5);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(60);
         return config;
     }
 
@@ -45,7 +46,7 @@ class ServiceQuotasServiceTest {
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(value);
         StorageFactory storageFactory = mock(StorageFactory.class);
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new ServiceQuotasService(storageFactory, new ObjectMapper(), config));
+                () -> new ServiceQuotasService(storageFactory, JacksonConfig.jsonMapper(), config));
         assertTrue(error.getMessage().contains("floci.services.servicequotas.standard-on-demand-vcpus"));
         verifyNoInteractions(storageFactory);
     }
@@ -56,7 +57,7 @@ class ServiceQuotasServiceTest {
         EmulatorConfig config = defaultConfig();
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(value);
         ServiceQuotasService configured = new ServiceQuotasService(
-                new InMemoryStorageFactory(ACCOUNT_ID), new ObjectMapper(), config);
+                new InMemoryStorageFactory(ACCOUNT_ID), JacksonConfig.jsonMapper(), config);
         String code = "L-1216C47A";
         assertEquals((double) value, configured.getServiceQuota("ec2", code, "us-east-1", ACCOUNT_ID)
                 .path("Quota").path("Value").asDouble());
@@ -81,7 +82,7 @@ class ServiceQuotasServiceTest {
             for (ServiceQuotasService.QuotaDefinition quota : service.quotasFor(serviceCode)) {
                 ObjectNode response = service.getServiceQuota(
                         serviceCode, quota.quotaCode(), "us-east-1", "000000000000");
-                assertEquals(quota.quotaCode(), response.path("Quota").path("QuotaCode").asText());
+                assertEquals(quota.quotaCode(), response.path("Quota").path("QuotaCode").asString());
                 assertTrue(response.path("Quota").path("Value").asDouble() >= 60.0);
             }
         }
@@ -93,20 +94,20 @@ class ServiceQuotasServiceTest {
         String name = "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances";
         JsonNode quota = assertDoesNotThrow(() ->
                 service.getServiceQuota("ec2", code, "us-east-1", ACCOUNT_ID)).path("Quota");
-        assertEquals(code, quota.path("QuotaCode").asText());
-        assertEquals(name, quota.path("QuotaName").asText());
+        assertEquals(code, quota.path("QuotaCode").asString());
+        assertEquals(name, quota.path("QuotaName").asString());
         assertEquals(5.0, quota.path("Value").asDouble());
         assertTrue(quota.path("Adjustable").asBoolean());
         assertTrue(quota.path("GlobalQuota").isBoolean());
         assertFalse(quota.path("GlobalQuota").asBoolean());
-        assertEquals("ACCOUNT", quota.path("QuotaAppliedAtLevel").asText());
+        assertEquals("ACCOUNT", quota.path("QuotaAppliedAtLevel").asString());
         assertEquals("arn:aws:servicequotas:us-east-1:" + ACCOUNT_ID + ":ec2/" + code,
-                quota.path("QuotaArn").asText());
+                quota.path("QuotaArn").asString());
         JsonNode listed = service.listServiceQuotas("ec2", null, null, null, 100, "us-east-1", ACCOUNT_ID).path("Quotas");
         assertEquals(4, listed.size());
         int matching = 0;
         for (JsonNode entry : listed) {
-            if (code.equals(entry.path("QuotaCode").asText())) {
+            if (code.equals(entry.path("QuotaCode").asString())) {
                 assertEquals(quota, entry);
                 matching++;
             }
@@ -126,20 +127,37 @@ class ServiceQuotasServiceTest {
     void vpcResolvesRealQuotaCodesWithNamesThroughGetAndList() {
         Map<String, String> want = Map.of(
                 "L-FE5A380F", "NAT gateways per Availability Zone",
-                "L-2AEEBF1A", "Rules per network ACL");
-        Map<String, Double> defaults = Map.of("L-FE5A380F", 5.0, "L-2AEEBF1A", 20.0);
+                "L-2AEEBF1A", "Rules per network ACL",
+                "L-0EA8095F", "Inbound or outbound rules per security group");
+        Map<String, Double> defaults = Map.of("L-FE5A380F", 5.0, "L-2AEEBF1A", 20.0,
+                "L-0EA8095F", 60.0);
         for (Map.Entry<String, String> e : want.entrySet()) {
             JsonNode quota = service.getServiceQuota("vpc", e.getKey(), "us-east-1", "000000000000").path("Quota");
-            assertEquals(e.getKey(), quota.path("QuotaCode").asText());
-            assertEquals(e.getValue(), quota.path("QuotaName").asText());
+            assertEquals(e.getKey(), quota.path("QuotaCode").asString());
+            assertEquals(e.getValue(), quota.path("QuotaName").asString());
             assertEquals(defaults.get(e.getKey()), quota.path("Value").asDouble());
-            assertEquals("Amazon Virtual Private Cloud (Amazon VPC)", quota.path("ServiceName").asText());
+            assertEquals("Amazon Virtual Private Cloud (Amazon VPC)", quota.path("ServiceName").asString());
         }
         Map<String, String> listed = new HashMap<>();
         service.listServiceQuotas("vpc", null, null, null, 100, "us-east-1", "000000000000").withArray("Quotas")
-                .forEach(q -> listed.put(q.path("QuotaCode").asText(), q.path("QuotaName").asText()));
+                .forEach(q -> listed.put(q.path("QuotaCode").asString(), q.path("QuotaName").asString()));
         want.forEach((code, name) -> assertEquals(name, listed.get(code), listed.toString()));
         assertEquals(want.size() + 3, listed.size(), "synthetic quotas still appended: " + listed);
+    }
+
+    @Test
+    void configuredSecurityGroupRuleQuotaChangesAppliedValueButNotAwsDefault() {
+        EmulatorConfig config = defaultConfig();
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(80);
+        ServiceQuotasService configured = new ServiceQuotasService(
+                new InMemoryStorageFactory(ACCOUNT_ID), JacksonConfig.jsonMapper(), config);
+        String code = "L-0EA8095F";
+        assertEquals(80.0, configured.getServiceQuota("vpc", code, "us-east-1", ACCOUNT_ID)
+                .path("Quota").path("Value").asDouble());
+        assertEquals(80.0, configured.listServiceQuotas("vpc", code, null, null, null, "us-east-1", ACCOUNT_ID)
+                .path("Quotas").get(0).path("Value").asDouble());
+        assertEquals(60.0, configured.getAwsDefaultServiceQuota("vpc", code, "us-east-1", ACCOUNT_ID)
+                .path("Quota").path("Value").asDouble());
     }
 
     @Test
@@ -192,15 +210,15 @@ class ServiceQuotasServiceTest {
         ObjectNode created = service.requestServiceQuotaIncrease(
                 "codebuild", "L-2DC20C30", 9000.0, null, "us-east-1", ACCOUNT_ID)
                 .withObject("RequestedQuota");
-        String id = created.path("Id").asText();
+        String id = created.path("Id").asString();
 
         ObjectNode read = service.getRequestedServiceQuotaChange(id, "us-east-1").withObject("RequestedQuota");
-        assertEquals(id, read.path("Id").asText());
-        assertEquals("codebuild", read.path("ServiceCode").asText());
-        assertEquals("L-2DC20C30", read.path("QuotaCode").asText());
-        assertEquals("Concurrently running builds", read.path("QuotaName").asText());
+        assertEquals(id, read.path("Id").asString());
+        assertEquals("codebuild", read.path("ServiceCode").asString());
+        assertEquals("L-2DC20C30", read.path("QuotaCode").asString());
+        assertEquals("Concurrently running builds", read.path("QuotaName").asString());
         assertEquals(9000.0, read.path("DesiredValue").asDouble());
-        assertEquals("PENDING", read.path("Status").asText());
+        assertEquals("PENDING", read.path("Status").asString());
     }
 
     @Test
@@ -217,7 +235,7 @@ class ServiceQuotasServiceTest {
     void requestStoredInOneRegionIsNotVisibleInAnother() {
         String id = service.requestServiceQuotaIncrease(
                 "codebuild", "L-2DC20C30", 9000.0, null, "us-east-1", ACCOUNT_ID)
-                .path("RequestedQuota").path("Id").asText();
+                .path("RequestedQuota").path("Id").asString();
 
         AwsException e = assertThrows(AwsException.class,
                 () -> service.getRequestedServiceQuotaChange(id, "eu-west-1"));
@@ -234,12 +252,12 @@ class ServiceQuotasServiceTest {
         JsonNode codebuild = service.listRequestedServiceQuotaChangeHistoryByQuota(
                 "codebuild", "L-2DC20C30", null, null, "us-east-1");
         assertEquals(1, codebuild.path("RequestedQuotas").size());
-        assertEquals("codebuild", codebuild.path("RequestedQuotas").get(0).path("ServiceCode").asText());
+        assertEquals("codebuild", codebuild.path("RequestedQuotas").get(0).path("ServiceCode").asString());
 
         JsonNode lambda = service.listRequestedServiceQuotaChangeHistoryByQuota(
                 "lambda", "L-B99A9384", null, null, "us-east-1");
         assertEquals(1, lambda.path("RequestedQuotas").size());
-        assertEquals("lambda", lambda.path("RequestedQuotas").get(0).path("ServiceCode").asText());
+        assertEquals("lambda", lambda.path("RequestedQuotas").get(0).path("ServiceCode").asString());
     }
 
     @Test

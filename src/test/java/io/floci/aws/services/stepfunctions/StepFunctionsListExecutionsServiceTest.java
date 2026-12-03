@@ -1,11 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -17,6 +15,8 @@ import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -60,7 +60,7 @@ class StepFunctionsListExecutionsServiceTest {
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
         service = new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                new ObjectMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), clock);
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), clock);
 
         put("new", 3.0, "SUCCEEDED");
         put("running", 2.0, "RUNNING");
@@ -222,15 +222,15 @@ class StepFunctionsListExecutionsServiceTest {
         when(changing.getStartDate()).thenReturn(4.0);
         executionStore.put(ARN + ":changing", changing);
 
-        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, new ObjectMapper(), Clock.systemUTC());
-        ObjectNode request = new ObjectMapper().createObjectNode()
+        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, JacksonConfig.jsonMapper(), Clock.systemUTC());
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
                 .put("stateMachineArn", ARN)
                 .put("statusFilter", "RUNNING");
         JsonNode response = (JsonNode) handler.handle("ListExecutions", request, "us-east-1").getEntity();
 
         JsonNode changingResponse = response.path("executions").get(0);
-        assertEquals("changing", changingResponse.path("name").asText());
-        assertEquals("RUNNING", changingResponse.path("status").asText());
+        assertEquals("changing", changingResponse.path("name").asString());
+        assertEquals("RUNNING", changingResponse.path("status").asString());
     }
 
     @Test

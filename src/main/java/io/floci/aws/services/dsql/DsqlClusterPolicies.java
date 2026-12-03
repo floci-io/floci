@@ -1,16 +1,17 @@
 package io.floci.aws.services.dsql;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.util.DefaultIndenter;
-import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.util.DefaultIndenter;
+import tools.jackson.core.util.DefaultPrettyPrinter;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -82,7 +83,7 @@ final class DsqlClusterPolicies {
         JsonNode document;
         try {
             document = mapper.readTree(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw refused(UNREADABLE);
         }
         if (document == null || !document.isObject() || !DOCUMENT_KEYS.containsAll(fieldNames(document))) {
@@ -90,10 +91,10 @@ final class DsqlClusterPolicies {
         }
         ObjectNode kept = mapper.createObjectNode();
         JsonNode version = document.get("Version");
-        if (version != null && !(version.isTextual() && VERSIONS.contains(version.textValue()))) {
+        if (version != null && !(version.isString() && VERSIONS.contains(version.stringValue(null)))) {
             throw refused(INVALID);
         }
-        kept.put("Version", version == null ? DEFAULT_VERSION : version.textValue());
+        kept.put("Version", version == null ? DEFAULT_VERSION : version.stringValue(null));
         if (document.has("Id")) {
             kept.set("Id", text(document.get("Id")));
         }
@@ -112,8 +113,8 @@ final class DsqlClusterPolicies {
             keptStatements.add(statement(mapper, statement, partition, principalExists));
         }
         try {
-            return mapper.writer(PRETTY).writeValueAsString(kept);
-        } catch (JsonProcessingException e) {
+            return mapper.writer().with(PRETTY).writeValueAsString(kept);
+        } catch (JacksonException e) {
             throw new IllegalStateException("A kept policy is written as JSON", e);
         }
     }
@@ -122,14 +123,14 @@ final class DsqlClusterPolicies {
     static boolean grantsPublicAccess(ObjectMapper mapper, String keptPolicy) {
         try {
             for (JsonNode statement : mapper.readTree(keptPolicy).path("Statement")) {
-                if ("Allow".equals(statement.path("Effect").asText())
+                if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))
                         && grantsToEveryone(statement.path("Principal"))
                         && !restricts(statement.path("Condition"))) {
                     return true;
                 }
             }
             return false;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("A kept policy is JSON", e);
         }
     }
@@ -139,7 +140,7 @@ final class DsqlClusterPolicies {
         if (!statement.isObject() || !STATEMENT_KEYS.containsAll(fieldNames(statement))) {
             throw refused(INVALID);
         }
-        String effect = statement.path("Effect").asText("");
+        String effect = JsonNodes.asText(statement.path("Effect"), "");
         if (!effect.equalsIgnoreCase("Allow") && !effect.equalsIgnoreCase("Deny")) {
             throw refused(INVALID);
         }
@@ -166,8 +167,8 @@ final class DsqlClusterPolicies {
 
     private static JsonNode principal(ObjectMapper mapper, JsonNode principal, String partition,
                                       Predicate<String> principalExists) {
-        if (principal.isTextual()) {
-            if (!"*".equals(principal.textValue())) {
+        if (principal.isString()) {
+            if (!"*".equals(principal.stringValue(null))) {
                 throw refused(INVALID);
             }
             return principal;
@@ -180,7 +181,7 @@ final class DsqlClusterPolicies {
             throw refused(texts(service).contains("*") ? INVALID : SERVICE_PRINCIPAL);
         }
         Map<String, JsonNode> kept = new HashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> types = principal.fields();
+        Iterator<Map.Entry<String, JsonNode>> types = principal.properties().iterator();
         while (types.hasNext()) {
             Map.Entry<String, JsonNode> type = types.next();
             switch (type.getKey()) {
@@ -212,7 +213,7 @@ final class DsqlClusterPolicies {
             throw refused(INVALID);
         }
         Map<String, Map<String, JsonNode>> operators = new HashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> each = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> each = condition.properties().iterator();
         while (each.hasNext()) {
             Map.Entry<String, JsonNode> operator = each.next();
             // Measured: operators are matched as written, so "stringequals" is refused.
@@ -220,7 +221,7 @@ final class DsqlClusterPolicies {
                 throw refused(INVALID);
             }
             Map<String, JsonNode> keys = new HashMap<>();
-            operator.getValue().fields().forEachRemaining(key -> keys.put(key.getKey(), values(mapper, key.getValue())));
+            operator.getValue().properties().iterator().forEachRemaining(key -> keys.put(key.getKey(), values(mapper, key.getValue())));
             operators.put(operator.getKey(), keys);
         }
         ObjectNode node = mapper.createObjectNode();
@@ -244,14 +245,14 @@ final class DsqlClusterPolicies {
      * restrict.
      */
     static boolean restricts(JsonNode condition) {
-        Iterator<Map.Entry<String, JsonNode>> operators = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> operators = condition.properties().iterator();
         while (operators.hasNext()) {
             Map.Entry<String, JsonNode> operator = operators.next();
             String name = operator.getKey();
             if (name.startsWith("ForAnyValue:")) {
                 name = name.substring("ForAnyValue:".length());
             }
-            Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().fields();
+            Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
                 String lowered = key.getKey().toLowerCase(Locale.ROOT);
@@ -280,7 +281,7 @@ final class DsqlClusterPolicies {
     }
 
     private static boolean grantsToEveryone(JsonNode principal) {
-        return principal.isTextual() ? "*".equals(principal.textValue()) : texts(principal.path("AWS")).contains("*");
+        return principal.isString() ? "*".equals(principal.stringValue(null)) : texts(principal.path("AWS")).contains("*");
     }
 
     /** A value or a list of values, kept as text, the list of one written as its value. */
@@ -303,7 +304,7 @@ final class DsqlClusterPolicies {
             return values;
         }
         if (node.isValueNode()) {
-            values.add(node.asText());
+            values.add(JsonNodes.asText(node));
             return values;
         }
         if (!node.isArray() || node.isEmpty()) {
@@ -313,13 +314,13 @@ final class DsqlClusterPolicies {
             if (!item.isValueNode() || item.isNull()) {
                 throw refused(INVALID);
             }
-            values.add(item.asText());
+            values.add(JsonNodes.asText(item));
         }
         return values;
     }
 
     private static JsonNode text(JsonNode node) {
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw refused(INVALID);
         }
         return node;
@@ -327,7 +328,7 @@ final class DsqlClusterPolicies {
 
     private static Set<String> fieldNames(JsonNode node) {
         Set<String> names = new HashSet<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

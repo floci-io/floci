@@ -1,12 +1,13 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -25,7 +26,7 @@ import static io.restassured.RestAssured.given;
 final class IotDeviceIdentity {
 
     private static final char[] PASSWORD = "device".toCharArray();
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String DEFAULT_ACCESS_KEY = "test";
 
     final String certificateId;

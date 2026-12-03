@@ -1,7 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -74,7 +74,7 @@ class SageMakerTrainingRunnerTest {
     private static SageMakerTrainingRunner runner() {
         return new SageMakerTrainingRunner(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
                 mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                mock(ContainerDetector.class), mock(S3Service.class), new ObjectMapper(),
+                mock(ContainerDetector.class), mock(S3Service.class), JacksonConfig.jsonMapper(),
                 mock(SageMakerGpuResolver.class));
     }
 }

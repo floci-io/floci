@@ -1,12 +1,12 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -239,16 +239,16 @@ class ApiGatewayConfigReadBackTest {
     /** Decodes the escaped policy the way the Terraform provider does: wrap in quotes, parse as a JSON string. */
     private static String unquote(String escaped) {
         try {
-            return new ObjectMapper().readValue("\"" + escaped + "\"", String.class);
-        } catch (JsonProcessingException e) {
+            return JacksonConfig.jsonMapper().readValue("\"" + escaped + "\"", String.class);
+        } catch (JacksonException e) {
             throw new AssertionError("escaped policy is not a valid JSON string body: " + escaped, e);
         }
     }
 
     private static String quote(String s) {
         try {
-            return new ObjectMapper().writeValueAsString(s);
-        } catch (JsonProcessingException e) {
+            return JacksonConfig.jsonMapper().writeValueAsString(s);
+        } catch (JacksonException e) {
             throw new AssertionError(e);
         }
     }

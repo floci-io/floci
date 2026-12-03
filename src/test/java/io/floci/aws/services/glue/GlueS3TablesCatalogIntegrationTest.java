@@ -8,6 +8,7 @@ import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +27,11 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Amazon S3 Tables federated into the Glue Data Catalog: once the account creates the {@code s3tablescatalog}
@@ -51,7 +57,7 @@ class GlueS3TablesCatalogIntegrationTest {
     @Inject
     S3TablesService s3Tables;
 
-    @Inject
+    @InjectSpy
     S3Service s3;
 
     @Inject
@@ -158,6 +164,181 @@ class GlueS3TablesCatalogIntegrationTest {
         glue("GetDatabases", "{}").statusCode(200).body("DatabaseList.Name", not(hasItem("sales")));
         glue("GetDatabases", "{\"CatalogId\":\"" + ACCOUNT + "\"}").statusCode(200)
                 .body("DatabaseList.Name", not(hasItem("sales")));
+    }
+
+    @Test
+    void deletingAFederatedTableDoesNotDeleteTheDefaultCatalogTable() {
+        integrate();
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            String catalogId = "s3tablescatalog/" + bucket.getName();
+            glue("DeleteTable", "{\"CatalogId\":\"" + catalogId
+                    + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("GetTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}").statusCode(200)
+                    .body("Table.Name", equalTo("orders"));
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
+    void unsupportedFederatedReadDoesNotReadTheDefaultCatalog() {
+        integrate();
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            String catalogId = ACCOUNT + ":s3tablescatalog/" + bucket.getName();
+            glue("GetPartitionIndexes", "{\"CatalogId\":\"" + catalogId
+                    + "\",\"DatabaseName\":\"sales\",\"TableName\":\"orders\"}").statusCode(400)
+                    .body("__type", equalTo("InvalidInputException"));
+            glue("GetPartitionIndexes", "{\"DatabaseName\":\"sales\",\"TableName\":\"orders\"}")
+                    .statusCode(200);
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
+    void searchTablesUsesTheNamedFederatedCatalog() {
+        integrate();
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"local_orders\"}}")
+                .statusCode(200);
+        try {
+            String catalogId = "s3tablescatalog/" + bucket.getName();
+            glue("SearchTables", "{\"CatalogId\":\"" + catalogId + "\",\"SearchText\":\"orders\"}")
+                    .statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("orders")))
+                    .body("TableList[0].CatalogId", equalTo(ACCOUNT + ":" + catalogId));
+            glue("SearchTables", "{\"SearchText\":\"orders\"}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("local_orders")));
+            glue("SearchTables", "{\"CatalogId\":\"" + ACCOUNT + "\",\"SearchText\":\"orders\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("local_orders")));
+            glue("SearchTables", "{\"CatalogId\":\"missing-catalog\"}").statusCode(400)
+                    .body("TableList", nullValue());
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"local_orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
+    @Test
+    void federatedSearchFiltersSortsAndPagesAcrossNamespaces() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3Tables.createNamespace(bucket.getArn(), List.of("warehouse"), REGION);
+            s3Tables.createTable(bucket.getArn(), "warehouse", "stock_orders", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+        });
+        try {
+            String catalogId = "s3tablescatalog/" + bucket.getName();
+            glue("SearchTables", "{\"CatalogId\":\"" + catalogId
+                    + "\",\"Filters\":[{\"Key\":\"DatabaseName\",\"Value\":\"warehouse\"}]}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("stock_orders")));
+            String firstPage = "{\"CatalogId\":\"" + catalogId
+                    + "\",\"SortCriteria\":[{\"FieldName\":\"DatabaseName\",\"Sort\":\"DESC\"}],"
+                    + "\"MaxResults\":1}";
+            String nextToken = glue("SearchTables", firstPage).statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("stock_orders")))
+                    .extract().path("NextToken");
+            assertTrue(nextToken != null && !nextToken.isBlank());
+            glue("SearchTables", firstPage.substring(0, firstPage.length() - 1)
+                    + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("orders")))
+                    .body("NextToken", nullValue());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> {
+                s3Tables.deleteTable(bucket.getArn(), "warehouse", "stock_orders", REGION);
+                s3Tables.deleteNamespace(bucket.getArn(), "warehouse", REGION);
+            });
+        }
+    }
+
+    @Test
+    void unfilteredFederatedSearchOnlyReadsMetadataForTheReturnedPage() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            S3Table stock = s3Tables.createTable(bucket.getArn(), "sales", "stock", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+            s3Tables.updateTableMetadataLocation(bucket.getArn(), "sales", "stock", metadataLocation,
+                    stock.getVersionToken(), REGION);
+        });
+        try {
+            String request = "{\"CatalogId\":\"s3tablescatalog/" + bucket.getName() + "\",\"MaxResults\":1";
+            clearInvocations(s3);
+            String nextToken = glue("SearchTables", request + "}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("orders")))
+                    .extract().path("NextToken");
+            assertEquals("1", nextToken);
+            verify(s3, times(1)).openObjectStream(anyString(), anyString(), isNull());
+
+            glue("SearchTables", request + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("stock")))
+                    .body("NextToken", nullValue());
+            verify(s3, times(2)).openObjectStream(anyString(), anyString(), isNull());
+
+            clearInvocations(s3);
+            glue("SearchTables", request + ",\"SearchText\":\"id\"}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("orders")));
+            verify(s3, times(2)).openObjectStream(anyString(), anyString(), isNull());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.deleteTable(bucket.getArn(), "sales", "stock", REGION));
+        }
+    }
+
+    @Test
+    void unfilteredFederatedSearchPagesInDatabaseThenNameOrder() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3Tables.createNamespace(bucket.getArn(), List.of("alpha"), REGION);
+            s3Tables.createTable(bucket.getArn(), "alpha", "zebra", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+        });
+        try {
+            String request = "{\"CatalogId\":\"s3tablescatalog/" + bucket.getName() + "\",\"MaxResults\":1";
+            String nextToken = glue("SearchTables", request + "}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("zebra")))
+                    .body("TableList[0].DatabaseName", equalTo("alpha"))
+                    .extract().path("NextToken");
+            assertEquals("1", nextToken);
+            glue("SearchTables", request + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("orders")))
+                    .body("TableList[0].DatabaseName", equalTo("sales"))
+                    .body("NextToken", nullValue());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> {
+                s3Tables.deleteTable(bucket.getArn(), "alpha", "zebra", REGION);
+                s3Tables.deleteNamespace(bucket.getArn(), "alpha", REGION);
+            });
+        }
+    }
+
+    @Test
+    void unknownCatalogCannotDeleteTheDefaultTable() {
+        glue("CreateDatabase", "{\"CatalogId\":\"" + ACCOUNT
+                + "\",\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            glue("DeleteTable", "{\"CatalogId\":\"missing-catalog\",\"DatabaseName\":\"sales\","
+                    + "\"Name\":\"orders\"}").statusCode(400)
+                    .body("__type", equalTo("EntityNotFoundException"));
+            glue("GetTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}").statusCode(200);
+            glue("CreateDatabase", "{\"CatalogId\":\"missing-catalog\","
+                    + "\"DatabaseInput\":{\"Name\":\"other\"}}").statusCode(400)
+                    .body("__type", equalTo("InvalidInputException"));
+            glue("GetDatabase", "{\"Name\":\"other\"}").statusCode(400)
+                    .body("__type", equalTo("EntityNotFoundException"));
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+            glue("DeleteDatabase", "{\"Name\":\"other\"}");
+        }
     }
 
     @Test

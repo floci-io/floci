@@ -1,15 +1,11 @@
 package io.floci.aws.services.ssm;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -28,6 +24,11 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -130,17 +131,18 @@ public class SsmJsonHandler {
     }
 
     private Response handlePutParameter(JsonNode request, String region) {
-        String name = request.path("Name").asText();
-        String value = request.path("Value").asText();
-        String type = request.path("Type").asText("String");
-        String description = request.has("Description") ? request.path("Description").asText() : null;
-        boolean overwrite = request.path("Overwrite").asBoolean(false);
+        String name = JsonNodes.asText(request.path("Name"));
+        String value = JsonNodes.asText(request.path("Value"));
+        // Null when the request has no Type, so an overwrite keeps the stored one.
+        String type = optionalText(request, "Type");
+        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        boolean overwrite = JsonNodes.asBoolean(request.path("Overwrite"), false);
 
         Map<String, String> tags = null;
         if (request.has("Tags") && request.path("Tags").isArray()) {
             tags = new LinkedHashMap<>();
             for (JsonNode t : request.path("Tags")) {
-                tags.put(t.path("Key").asText(), t.path("Value").asText());
+                tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value")));
             }
         }
 
@@ -151,7 +153,7 @@ public class SsmJsonHandler {
             JsonNode parsed;
             try {
                 parsed = objectMapper.readTree(policiesText);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new AwsException("ValidationException", "Invalid policies input: " + e.getOriginalMessage(), 400);
             }
             if (!parsed.isArray()) {
@@ -169,8 +171,8 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetParameter(JsonNode request, String region, String authorization) {
-        String name = normalizeParameterName(request.path("Name").asText(), region);
-        boolean withDecryption = request.path("WithDecryption").asBoolean(false);
+        String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
+        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         authorizeSecretReads(List.of(name), withDecryption, region, authorization);
         Parameter param = ssmService.getParameter(name, withDecryption, region);
         authorizeSecretValues(List.of(param), authorization);
@@ -203,8 +205,8 @@ public class SsmJsonHandler {
 
     private Response handleGetParameters(JsonNode request, String region, String authorization) {
         List<String> names = new ArrayList<>();
-        request.path("Names").forEach(n -> names.add(normalizeParameterName(n.asText(), region)));
-        boolean withDecryption = request.path("WithDecryption").asBoolean(false);
+        request.path("Names").forEach(n -> names.add(normalizeParameterName(JsonNodes.asText(n), region)));
+        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         authorizeSecretReads(names, withDecryption, region, authorization);
 
         List<Parameter> params = ssmService.getParameters(names, withDecryption, region);
@@ -264,13 +266,13 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetParametersByPath(JsonNode request, String region) {
-        if (!request.path("Path").isTextual()) {
+        if (!request.path("Path").isString()) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("path"));
         }
         PageRequest pageRequest = pageRequest(request, GET_PARAMETERS_BY_PATH_MAX_RESULTS);
-        String path = normalizeParameterPath(request.path("Path").asText(), region);
-        boolean recursive = request.path("Recursive").asBoolean(false);
-        boolean withDecryption = request.path("WithDecryption").asBoolean(false);
+        String path = normalizeParameterPath(JsonNodes.asText(request.path("Path")), region);
+        boolean recursive = JsonNodes.asBoolean(request.path("Recursive"), false);
+        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
 
         List<ParameterStringFilter> filters = parameterFilters(request);
         List<Parameter> params = ssmService.getParametersByPath(path, recursive, filters, region);
@@ -294,14 +296,14 @@ public class SsmJsonHandler {
     }
 
     private Response handleDeleteParameter(JsonNode request, String region) {
-        String name = request.path("Name").asText();
+        String name = JsonNodes.asText(request.path("Name"));
         ssmService.deleteParameter(name, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteParameters(JsonNode request, String region) {
         List<String> names = new ArrayList<>();
-        request.path("Names").forEach(n -> names.add(n.asText()));
+        request.path("Names").forEach(n -> names.add(JsonNodes.asText(n)));
 
         List<String> deleted = ssmService.deleteParameters(names, region);
 
@@ -329,8 +331,8 @@ public class SsmJsonHandler {
 
     private Response handleGetParameterHistory(JsonNode request, String region) {
         PageRequest pageRequest = pageRequest(request, GET_PARAMETER_HISTORY_MAX_RESULTS);
-        String name = normalizeParameterName(request.path("Name").asText(), region);
-        boolean withDecryption = request.path("WithDecryption").asBoolean(false);
+        String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
+        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         List<ParameterHistory> history = ssmService.getParameterHistory(name, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -416,7 +418,7 @@ public class SsmJsonHandler {
         List<ParameterStringFilter> filters = parameterFilters(request);
         // The deprecated Filters shape has no option; each of its keys matches exactly.
         for (JsonNode f : request.path("Filters")) {
-            String key = f.path("Key").asText(null);
+            String key = JsonNodes.asText(f.path("Key"), null);
             if (!"Name".equals(key) && !"Type".equals(key) && !"KeyId".equals(key)) {
                 throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
             }
@@ -454,7 +456,7 @@ public class SsmJsonHandler {
                 for (JsonNode policy : p.getPolicies()) {
                     policies.addObject()
                             .put("PolicyText", policy.toString())
-                            .put("PolicyType", policy.path("Type").asText(null))
+                            .put("PolicyType", JsonNodes.asText(policy.path("Type"), null))
                             .put("PolicyStatus", "Pending");
                 }
             }
@@ -467,22 +469,22 @@ public class SsmJsonHandler {
 
     /** Terraform sends every optional field, unset ones as "", which AWS reads as absent. */
     private static String optionalText(JsonNode request, String field) {
-        String text = request.path(field).asText("");
+        String text = JsonNodes.asText(request.path(field), "");
         return text.isEmpty() ? null : text;
     }
 
     private static List<ParameterStringFilter> parameterFilters(JsonNode request) {
         List<ParameterStringFilter> filters = new ArrayList<>();
         for (JsonNode filter : request.path("ParameterFilters")) {
-            filters.add(new ParameterStringFilter(filter.path("Key").asText(null),
-                    filter.path("Option").asText(null), textValues(filter.path("Values"))));
+            filters.add(new ParameterStringFilter(JsonNodes.asText(filter.path("Key"), null),
+                    JsonNodes.asText(filter.path("Option"), null), textValues(filter.path("Values"))));
         }
         return filters;
     }
 
     private static List<String> textValues(JsonNode values) {
         List<String> result = new ArrayList<>();
-        values.forEach(v -> result.add(v.asText()));
+        values.forEach(v -> result.add(JsonNodes.asText(v)));
         return result;
     }
 
@@ -491,9 +493,9 @@ public class SsmJsonHandler {
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
             for (JsonNode f : filtersNode) {
-                String key = f.path("Key").asText("");
+                String key = JsonNodes.asText(f.path("Key"), "");
                 List<String> values = new ArrayList<>();
-                f.path("Values").forEach(v -> values.add(v.asText()));
+                f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 if (!key.isEmpty()) {
                     filters.put(key, values);
                 }
@@ -518,7 +520,7 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetDefaultPatchBaseline(JsonNode request, String region) {
-        String operatingSystem = request.has("OperatingSystem") ? request.path("OperatingSystem").asText() : null;
+        String operatingSystem = request.has("OperatingSystem") ? JsonNodes.asText(request.path("OperatingSystem")) : null;
         String baselineId = ssmService.getDefaultPatchBaseline(operatingSystem);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -558,8 +560,8 @@ public class SsmJsonHandler {
 
     private String requireDocumentName(JsonNode request, Pattern pattern) {
         JsonNode nameNode = request.path("Name");
-        String name = nameNode.asText();
-        if (!nameNode.isTextual() || !pattern.matcher(name).matches()) {
+        String name = JsonNodes.asText(nameNode);
+        if (!nameNode.isString() || !pattern.matcher(name).matches()) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + name + "' at 'name' failed to satisfy constraint: "
                             + "Member must satisfy regular expression pattern: " + pattern.pattern());
@@ -575,7 +577,7 @@ public class SsmJsonHandler {
      * {@code ValidationException} — the same treatment as an absent {@code Name}.
      */
     private void requireSharePermissionType(JsonNode request) {
-        String permissionType = request.path("PermissionType").asText();
+        String permissionType = JsonNodes.asText(request.path("PermissionType"));
         if (permissionType == null || permissionType.isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("permissionType"));
@@ -611,7 +613,7 @@ public class SsmJsonHandler {
      * in the emulator — or in AWS — will ever recognise.
      */
     private String requireDocumentType(JsonNode request) {
-        String documentType = request.path("DocumentType").asText("Command");
+        String documentType = JsonNodes.asText(request.path("DocumentType"), "Command");
         if (!DOCUMENT_TYPES.contains(documentType)) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + documentType + "' at 'documentType' failed to "
@@ -633,7 +635,7 @@ public class SsmJsonHandler {
                             + "constraint: Member must be a list");
         }
         List<String> accountIds = new ArrayList<>();
-        fieldNode.forEach(node -> accountIds.add(node.asText()));
+        fieldNode.forEach(node -> accountIds.add(JsonNodes.asText(node)));
         if (accountIds.size() > MAX_ACCOUNT_IDS) {
             throw SmithyValidationErrors.validationException(
                     "Value at '" + decapitalize(field) + "' failed to satisfy "
@@ -658,7 +660,7 @@ public class SsmJsonHandler {
         String name = requireDocumentNameOrArn(request);
         SsmDocument document = ssmService.getDocument(name, region);
 
-        String requestedVersion = request.hasNonNull("DocumentVersion") ? request.path("DocumentVersion").asText() : null;
+        String requestedVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
         String effectiveVersion = String.valueOf(document.getDocumentVersion());
         String effectiveContent = document.getContent();
 
@@ -700,11 +702,11 @@ public class SsmJsonHandler {
      */
     private String requireDocumentContent(JsonNode request) {
         JsonNode contentNode = request.path("Content");
-        if (!contentNode.isTextual() || contentNode.asText().isBlank()) {
+        if (!contentNode.isString() || JsonNodes.asText(contentNode).isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("content"));
         }
-        return contentNode.asText();
+        return JsonNodes.asText(contentNode);
     }
 
     private Response handleUpdateDocument(JsonNode request, String region) {
@@ -769,12 +771,12 @@ public class SsmJsonHandler {
         Map<String, List<String>> filters = new HashMap<>();
         if (request.has("Filters") && request.path("Filters").isArray()) {
             for (JsonNode f : request.path("Filters")) {
-                String key = f.path("Key").asText("");
+                String key = JsonNodes.asText(f.path("Key"), "");
                 List<String> values = new ArrayList<>();
                 if (f.has("Values") && f.path("Values").isArray()) {
-                    f.path("Values").forEach(v -> values.add(v.asText()));
+                    f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 } else if (f.has("Value")) {
-                    values.add(f.path("Value").asText());
+                    values.add(JsonNodes.asText(f.path("Value")));
                 }
                 if (!key.isEmpty() && !values.isEmpty()) {
                     filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(values);
@@ -783,14 +785,14 @@ public class SsmJsonHandler {
         }
         if (request.has("DocumentFilterList") && request.path("DocumentFilterList").isArray()) {
             for (JsonNode f : request.path("DocumentFilterList")) {
-                String key = f.has("key") ? f.path("key").asText("") : f.path("Key").asText("");
+                String key = f.has("key") ? JsonNodes.asText(f.path("key"), "") : JsonNodes.asText(f.path("Key"), "");
                 List<String> values = new ArrayList<>();
                 if (f.has("Values") && f.path("Values").isArray()) {
-                    f.path("Values").forEach(v -> values.add(v.asText()));
+                    f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 } else if (f.has("value")) {
-                    values.add(f.path("value").asText());
+                    values.add(JsonNodes.asText(f.path("value")));
                 } else if (f.has("Value")) {
-                    values.add(f.path("Value").asText());
+                    values.add(JsonNodes.asText(f.path("Value")));
                 }
                 if (!key.isEmpty() && !values.isEmpty()) {
                     filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(values);
@@ -837,10 +839,10 @@ public class SsmJsonHandler {
         }
         List<SsmAssociation.Target> targets = new ArrayList<>();
         for (JsonNode t : request.path("Targets")) {
-            String key = t.path("Key").asText();
+            String key = JsonNodes.asText(t.path("Key"));
             List<String> values = new ArrayList<>();
             if (t.has("Values") && t.path("Values").isArray()) {
-                t.path("Values").forEach(v -> values.add(v.asText()));
+                t.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
             }
             targets.add(new SsmAssociation.Target(key, values));
         }
@@ -852,14 +854,14 @@ public class SsmJsonHandler {
             return null;
         }
         Map<String, List<String>> parameters = new HashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = request.path("Parameters").fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = request.path("Parameters").properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             List<String> values = new ArrayList<>();
             if (entry.getValue().isArray()) {
-                entry.getValue().forEach(v -> values.add(v.asText()));
-            } else if (entry.getValue().isTextual()) {
-                values.add(entry.getValue().asText());
+                entry.getValue().forEach(v -> values.add(JsonNodes.asText(v)));
+            } else if (entry.getValue().isString()) {
+                values.add(JsonNodes.asText(entry.getValue()));
             }
             parameters.put(entry.getKey(), values);
         }
@@ -868,19 +870,19 @@ public class SsmJsonHandler {
 
     private Response handleCreateAssociation(JsonNode request, String region) {
         JsonNode nameNode = request.path("Name");
-        if (!nameNode.isTextual() || nameNode.asText().isBlank()) {
+        if (!nameNode.isString() || JsonNodes.asText(nameNode).isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("name"));
         }
-        String name = nameNode.asText();
+        String name = JsonNodes.asText(nameNode);
 
-        String associationName = request.hasNonNull("AssociationName") ? request.path("AssociationName").asText() : null;
-        String documentVersion = request.hasNonNull("DocumentVersion") ? request.path("DocumentVersion").asText() : null;
-        String instanceId = request.hasNonNull("InstanceId") ? request.path("InstanceId").asText() : null;
-        String scheduleExpression = request.hasNonNull("ScheduleExpression") ? request.path("ScheduleExpression").asText() : null;
-        String maxErrors = request.hasNonNull("MaxErrors") ? request.path("MaxErrors").asText() : null;
-        String maxConcurrency = request.hasNonNull("MaxConcurrency") ? request.path("MaxConcurrency").asText() : null;
-        String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? request.path("ComplianceSeverity").asText() : null;
+        String associationName = request.hasNonNull("AssociationName") ? JsonNodes.asText(request.path("AssociationName")) : null;
+        String documentVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
+        String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
+        String scheduleExpression = request.hasNonNull("ScheduleExpression") ? JsonNodes.asText(request.path("ScheduleExpression")) : null;
+        String maxErrors = request.hasNonNull("MaxErrors") ? JsonNodes.asText(request.path("MaxErrors")) : null;
+        String maxConcurrency = request.hasNonNull("MaxConcurrency") ? JsonNodes.asText(request.path("MaxConcurrency")) : null;
+        String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? JsonNodes.asText(request.path("ComplianceSeverity")) : null;
 
         List<SsmAssociation.Target> targets = parseTargets(request);
         Map<String, List<String>> parameters = parseParameters(request);
@@ -900,18 +902,18 @@ public class SsmJsonHandler {
     }
 
     private Response handleUpdateAssociation(JsonNode request, String region) {
-        String associationId = request.hasNonNull("AssociationId") ? request.path("AssociationId").asText() : null;
+        String associationId = request.hasNonNull("AssociationId") ? JsonNodes.asText(request.path("AssociationId")) : null;
         if (associationId == null || associationId.isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("associationId"));
         }
 
-        String associationName = request.hasNonNull("AssociationName") ? request.path("AssociationName").asText() : null;
-        String documentVersion = request.hasNonNull("DocumentVersion") ? request.path("DocumentVersion").asText() : null;
-        String scheduleExpression = request.hasNonNull("ScheduleExpression") ? request.path("ScheduleExpression").asText() : null;
-        String maxErrors = request.hasNonNull("MaxErrors") ? request.path("MaxErrors").asText() : null;
-        String maxConcurrency = request.hasNonNull("MaxConcurrency") ? request.path("MaxConcurrency").asText() : null;
-        String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? request.path("ComplianceSeverity").asText() : null;
+        String associationName = request.hasNonNull("AssociationName") ? JsonNodes.asText(request.path("AssociationName")) : null;
+        String documentVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
+        String scheduleExpression = request.hasNonNull("ScheduleExpression") ? JsonNodes.asText(request.path("ScheduleExpression")) : null;
+        String maxErrors = request.hasNonNull("MaxErrors") ? JsonNodes.asText(request.path("MaxErrors")) : null;
+        String maxConcurrency = request.hasNonNull("MaxConcurrency") ? JsonNodes.asText(request.path("MaxConcurrency")) : null;
+        String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? JsonNodes.asText(request.path("ComplianceSeverity")) : null;
         List<SsmAssociation.Target> targets = parseTargets(request);
         Map<String, List<String>> parameters = parseParameters(request);
 
@@ -926,14 +928,14 @@ public class SsmJsonHandler {
         Map<String, List<String>> filters = new HashMap<>();
         if (request.has("AssociationFilterList") && request.path("AssociationFilterList").isArray()) {
             for (JsonNode f : request.path("AssociationFilterList")) {
-                String key = f.has("key") ? f.path("key").asText("") : f.path("Key").asText("");
+                String key = f.has("key") ? JsonNodes.asText(f.path("key"), "") : JsonNodes.asText(f.path("Key"), "");
                 List<String> values = new ArrayList<>();
                 if (f.has("value")) {
-                    values.add(f.path("value").asText());
+                    values.add(JsonNodes.asText(f.path("value")));
                 } else if (f.has("Value")) {
-                    values.add(f.path("Value").asText());
+                    values.add(JsonNodes.asText(f.path("Value")));
                 } else if (f.has("Values") && f.path("Values").isArray()) {
-                    f.path("Values").forEach(v -> values.add(v.asText()));
+                    f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 }
                 if (!key.isEmpty() && !values.isEmpty()) {
                     filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(values);
@@ -953,9 +955,9 @@ public class SsmJsonHandler {
     }
 
     private Response handleDescribeAssociation(JsonNode request, String region) {
-        String associationId = request.hasNonNull("AssociationId") ? request.path("AssociationId").asText() : null;
-        String name = request.hasNonNull("Name") ? request.path("Name").asText() : null;
-        String instanceId = request.hasNonNull("InstanceId") ? request.path("InstanceId").asText() : null;
+        String associationId = request.hasNonNull("AssociationId") ? JsonNodes.asText(request.path("AssociationId")) : null;
+        String name = request.hasNonNull("Name") ? JsonNodes.asText(request.path("Name")) : null;
+        String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
 
         boolean hasAssocId = associationId != null && !associationId.isBlank();
         boolean hasNameAndInstance = (name != null && !name.isBlank()) && (instanceId != null && !instanceId.isBlank());
@@ -969,9 +971,9 @@ public class SsmJsonHandler {
     }
 
     private Response handleDeleteAssociation(JsonNode request, String region) {
-        String associationId = request.hasNonNull("AssociationId") ? request.path("AssociationId").asText() : null;
-        String name = request.hasNonNull("Name") ? request.path("Name").asText() : null;
-        String instanceId = request.hasNonNull("InstanceId") ? request.path("InstanceId").asText() : null;
+        String associationId = request.hasNonNull("AssociationId") ? JsonNodes.asText(request.path("AssociationId")) : null;
+        String name = request.hasNonNull("Name") ? JsonNodes.asText(request.path("Name")) : null;
+        String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
 
         boolean hasAssocId = associationId != null && !associationId.isBlank();
         boolean hasNameAndInstance = (name != null && !name.isBlank()) && (instanceId != null && !instanceId.isBlank());
@@ -1145,8 +1147,8 @@ public class SsmJsonHandler {
         for (JsonNode l : labelsNode) {
             if (l.isNull()) {
                 labels.add(null);
-            } else if (l.isTextual()) {
-                labels.add(l.textValue());
+            } else if (l.isString()) {
+                labels.add(l.stringValue(null));
             } else {
                 throw serializationException(l, "a String");
             }
@@ -1159,10 +1161,10 @@ public class SsmJsonHandler {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw serializationException(node, "a String");
         }
-        return node.textValue();
+        return node.stringValue(null);
     }
 
     /** AWS truncates a fractional number and clamps one outside the range of a long. */
@@ -1174,13 +1176,13 @@ public class SsmJsonHandler {
         if (!node.isNumber()) {
             throw serializationException(node, "a Long");
         }
-        return node.decimalValue().max(LONG_MIN).min(LONG_MAX).longValue();
+        return JsonNodes.decimalValue(node).max(LONG_MIN).min(LONG_MAX).longValue();
     }
 
     private Response handleLabelParameterVersion(JsonNode request, String region) {
-        String name = normalizeParameterName(request.path("Name").asText(), region);
+        String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
         Long parameterVersion = request.hasNonNull("ParameterVersion")
-                ? request.path("ParameterVersion").asLong()
+                ? JsonNodes.asLong(request.path("ParameterVersion"), 0L)
                 : null;
         List<String> labels = requireLabels(request);
 
@@ -1232,15 +1234,15 @@ public class SsmJsonHandler {
 
     private Response handleAddTagsToResource(JsonNode request, String region) {
         requireTaggedResourceType(request);
-        ssmService.addTagsToResource(request.path("ResourceType").asText(), request.path("ResourceId").asText(),
+        ssmService.addTagsToResource(JsonNodes.asText(request.path("ResourceType")), JsonNodes.asText(request.path("ResourceId")),
                 requestTags(request), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
         requireTaggedResourceType(request);
-        Map<String, String> tags = ssmService.listTagsForResource(request.path("ResourceType").asText(),
-                request.path("ResourceId").asText(), region);
+        Map<String, String> tags = ssmService.listTagsForResource(JsonNodes.asText(request.path("ResourceType")),
+                JsonNodes.asText(request.path("ResourceId")), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TagList", tagList(tags));
         return Response.ok(response).build();
@@ -1249,8 +1251,8 @@ public class SsmJsonHandler {
     private Response handleRemoveTagsFromResource(JsonNode request, String region) {
         requireTaggedResourceType(request);
         List<String> tagKeys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> tagKeys.add(k.asText()));
-        ssmService.removeTagsFromResource(request.path("ResourceType").asText(), request.path("ResourceId").asText(),
+        request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
+        ssmService.removeTagsFromResource(JsonNodes.asText(request.path("ResourceType")), JsonNodes.asText(request.path("ResourceId")),
                 tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -1258,7 +1260,7 @@ public class SsmJsonHandler {
     /** A request's {@code Tags} list as a map; empty when it has none. */
     private static Map<String, String> requestTags(JsonNode request) {
         Map<String, String> tags = new LinkedHashMap<>();
-        request.path("Tags").forEach(t -> tags.put(t.path("Key").asText(), t.path("Value").asText()));
+        request.path("Tags").forEach(t -> tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"))));
         return tags;
     }
 
@@ -1274,14 +1276,14 @@ public class SsmJsonHandler {
      */
     private static void requireTaggedResourceType(JsonNode request) {
         JsonNode resourceType = request.path("ResourceType");
-        if (!resourceType.isTextual()) {
+        if (!resourceType.isString()) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("resourceType"));
         }
-        if (!RESOURCE_TYPES_FOR_TAGGING.contains(resourceType.asText())) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(resourceType.asText(),
+        if (!RESOURCE_TYPES_FOR_TAGGING.contains(JsonNodes.asText(resourceType))) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(JsonNodes.asText(resourceType),
                     "resourceType", RESOURCE_TYPES_FOR_TAGGING));
         }
-        if (!TAGGED_RESOURCE_TYPES.contains(resourceType.asText())) {
+        if (!TAGGED_RESOURCE_TYPES.contains(JsonNodes.asText(resourceType))) {
             throw new AwsException("InvalidResourceType", "The resource type isn't valid.", 400);
         }
     }
@@ -1408,7 +1410,7 @@ public class SsmJsonHandler {
      * that does not resolve.
      */
     private String requireSettingId(JsonNode request) {
-        String settingId = request.path("SettingId").asText();
+        String settingId = JsonNodes.asText(request.path("SettingId"));
         if (settingId == null || settingId.isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("settingId"));
@@ -1426,8 +1428,8 @@ public class SsmJsonHandler {
 
     private String requireSettingValue(JsonNode request) {
         JsonNode valueNode = request.path("SettingValue");
-        String settingValue = valueNode.asText();
-        if (!valueNode.isTextual() || settingValue.isEmpty()) {
+        String settingValue = JsonNodes.asText(valueNode);
+        if (!valueNode.isString() || settingValue.isEmpty()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("settingValue"));
         }
@@ -1493,15 +1495,15 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetCommandInvocation(JsonNode request, String region) {
-        String commandId = request.path("CommandId").asText();
-        String instanceId = request.path("InstanceId").asText();
+        String commandId = JsonNodes.asText(request.path("CommandId"));
+        String instanceId = JsonNodes.asText(request.path("InstanceId"));
         CommandInvocation inv = commandService.getCommandInvocation(commandId, instanceId, region);
         return Response.ok(invocationToDetailNode(inv)).build();
     }
 
     private Response handleListCommands(JsonNode request, String region) {
-        String commandId = request.has("CommandId") ? request.path("CommandId").asText() : null;
-        String instanceId = request.has("InstanceId") ? request.path("InstanceId").asText() : null;
+        String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
+        String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
         List<Command> commands = commandService.listCommands(commandId, instanceId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -1514,8 +1516,8 @@ public class SsmJsonHandler {
     }
 
     private Response handleListCommandInvocations(JsonNode request, String region) {
-        String commandId = request.has("CommandId") ? request.path("CommandId").asText() : null;
-        String instanceId = request.has("InstanceId") ? request.path("InstanceId").asText() : null;
+        String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
+        String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
         List<CommandInvocation> invocations = commandService.listCommandInvocations(commandId, instanceId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -1528,9 +1530,9 @@ public class SsmJsonHandler {
     }
 
     private Response handleCancelCommand(JsonNode request, String region) {
-        String commandId = request.path("CommandId").asText();
+        String commandId = JsonNodes.asText(request.path("CommandId"));
         List<String> instanceIds = new ArrayList<>();
-        request.path("InstanceIds").forEach(n -> instanceIds.add(n.asText()));
+        request.path("InstanceIds").forEach(n -> instanceIds.add(JsonNodes.asText(n)));
         commandService.cancelCommand(commandId, instanceIds, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -1637,7 +1639,7 @@ public class SsmJsonHandler {
         String name = requireDocumentNameOrArn(request);
         SsmDocument document = ssmService.getDocument(name, region);
 
-        String requestedVersion = request.hasNonNull("DocumentVersion") ? request.path("DocumentVersion").asText() : null;
+        String requestedVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
         String effectiveVersion = String.valueOf(document.getDocumentVersion());
         String effectiveContent = document.getContent();
 

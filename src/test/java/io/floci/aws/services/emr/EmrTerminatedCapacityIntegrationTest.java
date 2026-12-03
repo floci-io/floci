@@ -1,6 +1,6 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
@@ -165,7 +165,7 @@ class EmrTerminatedCapacityIntegrationTest {
 
     @Test
     void legacyTerminatedGroupRetainsItsPreviouslyRunningInstances() throws Exception {
-        EmrInstanceGroup legacy = new ObjectMapper().readValue(
+        EmrInstanceGroup legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"state\":\"RUNNING\",\"runningInstanceCount\":2}", EmrInstanceGroup.class);
         assertEquals(0, legacy.getTerminatedInstanceCount());
         assertEquals(2, EmrHandler.listedInstanceCount(legacy, true));
@@ -177,7 +177,7 @@ class EmrTerminatedCapacityIntegrationTest {
     @Test
     void aFleetStoredBeforeItsInstanceTypesWereKeptListsItsInstancesWithoutOne() throws Exception {
         EmrCluster cluster = new EmrCluster();
-        cluster.getInstanceFleets().add(new ObjectMapper().readValue(
+        cluster.getInstanceFleets().add(JacksonConfig.jsonMapper().readValue(
                 "{\"instanceFleetType\":\"CORE\",\"targetSpotCapacity\":2,\"provisionedSpotCapacity\":2}",
                 EmrInstanceFleet.class));
 

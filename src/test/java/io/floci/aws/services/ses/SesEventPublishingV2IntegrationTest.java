@@ -1,7 +1,6 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricIdentity;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -17,6 +16,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -84,7 +85,7 @@ class SesEventPublishingV2IntegrationTest {
     private static String ebQueueUrl;
     private static String ebQueueArn;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     S3Service s3Service;
@@ -191,24 +192,24 @@ class SesEventPublishingV2IntegrationTest {
         sendEmail("success@simulator.amazonses.com");
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size(), "expected Send and Delivery events");
-        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())));
-        assertTrue(events.stream().anyMatch(e -> "Delivery".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())));
+        assertTrue(events.stream().anyMatch(e -> "Delivery".equals(e.path("eventType").asString())));
         JsonNode delivery = events.stream()
-                .filter(e -> "Delivery".equals(e.path("eventType").asText()))
+                .filter(e -> "Delivery".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
-        assertEquals(SENDER, delivery.path("mail").path("source").asText());
+        assertEquals(SENDER, delivery.path("mail").path("source").asString());
         // The event reports the sending account (resolved per request; the default account here) in
         // both sendingAccountId and the source ARN.
-        assertEquals("000000000000", delivery.path("mail").path("sendingAccountId").asText());
+        assertEquals("000000000000", delivery.path("mail").path("sendingAccountId").asString());
         assertEquals("arn:aws:ses:us-east-1:000000000000:identity/" + SENDER,
-                delivery.path("mail").path("sourceArn").asText());
+                delivery.path("mail").path("sourceArn").asString());
         assertEquals("success@simulator.amazonses.com",
-                delivery.path("delivery").path("recipients").get(0).asText());
-        assertEquals(CS, delivery.path("mail").path("tags").path("ses:configuration-set").get(0).asText());
-        assertEquals("evt", delivery.path("mail").path("commonHeaders").path("subject").asText());
+                delivery.path("delivery").path("recipients").get(0).asString());
+        assertEquals(CS, delivery.path("mail").path("tags").path("ses:configuration-set").get(0).asString());
+        assertEquals("evt", delivery.path("mail").path("commonHeaders").path("subject").asString());
         assertEquals("success@simulator.amazonses.com",
-                delivery.path("mail").path("commonHeaders").path("to").get(0).asText());
-        assertTrue(delivery.path("mail").path("commonHeaders").path("date").asText().length() > 0);
+                delivery.path("mail").path("commonHeaders").path("to").get(0).asString());
+        assertTrue(delivery.path("mail").path("commonHeaders").path("date").asString().length() > 0);
     }
 
     @Test
@@ -218,14 +219,14 @@ class SesEventPublishingV2IntegrationTest {
         sendEmail("bounce@simulator.amazonses.com");
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size());
-        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())));
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
-        assertEquals("Permanent", bounce.path("bounce").path("bounceType").asText());
+        assertEquals("Permanent", bounce.path("bounce").path("bounceType").asString());
         assertEquals("bounce@simulator.amazonses.com",
-                bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asText());
-        assertEquals("evt", bounce.path("mail").path("commonHeaders").path("subject").asText());
+                bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asString());
+        assertEquals("evt", bounce.path("mail").path("commonHeaders").path("subject").asString());
     }
 
     @Test
@@ -235,7 +236,7 @@ class SesEventPublishingV2IntegrationTest {
         sendEmail("recipient@example.com");
         List<JsonNode> events = receiveSesEvents(1);
         assertEquals(1, events.size());
-        assertEquals("Send", events.get(0).path("eventType").asText());
+        assertEquals("Send", events.get(0).path("eventType").asString());
     }
 
     @Test
@@ -262,15 +263,15 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size(), "expected Send and Bounce events from MIME-only recipient");
-        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())));
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         assertEquals("bounce@simulator.amazonses.com",
-                bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asText());
-        assertEquals("mime-only", bounce.path("mail").path("commonHeaders").path("subject").asText());
+                bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asString());
+        assertEquals("mime-only", bounce.path("mail").path("commonHeaders").path("subject").asString());
         assertEquals("bounce@simulator.amazonses.com",
-                bounce.path("mail").path("commonHeaders").path("to").get(0).asText());
+                bounce.path("mail").path("commonHeaders").path("to").get(0).asString());
     }
 
     @Test
@@ -350,15 +351,15 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size(), "expected Send and Bounce events");
-        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())));
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         JsonNode bouncedRecipients = bounce.path("bounce").path("bouncedRecipients");
         assertEquals(1, bouncedRecipients.size(),
                 "bouncedRecipients should contain only the simulator address, not normal recipients");
         assertEquals("bounce@simulator.amazonses.com",
-                bouncedRecipients.get(0).path("emailAddress").asText());
+                bouncedRecipients.get(0).path("emailAddress").asString());
         // mail.destination keeps the full envelope recipient list
         assertEquals(2, bounce.path("mail").path("destination").size());
     }
@@ -393,12 +394,12 @@ class SesEventPublishingV2IntegrationTest {
         List<JsonNode> events = receiveSesEvents(2);
         assertTrue(events.size() >= 1, "expected at least Send event");
         JsonNode send = events.stream()
-                .filter(e -> "Send".equals(e.path("eventType").asText()))
+                .filter(e -> "Send".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         JsonNode tags = send.path("mail").path("tags");
-        assertEquals(CS, tags.path("ses:configuration-set").get(0).asText());
-        assertEquals("launch", tags.path("campaign").get(0).asText());
-        assertEquals("prod", tags.path("env").get(0).asText());
+        assertEquals(CS, tags.path("ses:configuration-set").get(0).asString());
+        assertEquals("launch", tags.path("campaign").get(0).asString());
+        assertEquals("prod", tags.path("env").get(0).asString());
     }
 
     @Test
@@ -426,11 +427,11 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         JsonNode send = events.stream()
-                .filter(e -> "Send".equals(e.path("eventType").asText()))
+                .filter(e -> "Send".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         JsonNode tags = send.path("mail").path("tags");
-        assertEquals("v1launch", tags.path("campaign").get(0).asText());
-        assertEquals("staging", tags.path("env").get(0).asText());
+        assertEquals("v1launch", tags.path("campaign").get(0).asString());
+        assertEquals("staging", tags.path("env").get(0).asString());
     }
 
     @Test
@@ -462,17 +463,17 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         JsonNode send = events.stream()
-                .filter(e -> "Send".equals(e.path("eventType").asText()))
+                .filter(e -> "Send".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         JsonNode headers = send.path("mail").path("headers");
         boolean hasXMailer = false;
         boolean hasUnsubscribe = false;
         for (JsonNode h : headers) {
-            if ("X-Mailer".equals(h.path("name").asText())
-                    && "floci".equals(h.path("value").asText())) {
+            if ("X-Mailer".equals(h.path("name").asString())
+                    && "floci".equals(h.path("value").asString())) {
                 hasXMailer = true;
             }
-            if ("List-Unsubscribe".equals(h.path("name").asText())) {
+            if ("List-Unsubscribe".equals(h.path("name").asString())) {
                 hasUnsubscribe = true;
             }
         }
@@ -515,16 +516,16 @@ class SesEventPublishingV2IntegrationTest {
 
             List<JsonNode> events = receiveSesEvents(2);
             assertEquals(2, events.size(), "expected Send and synthetic Bounce events");
-            assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())));
+            assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())));
             JsonNode bounce = events.stream()
-                    .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                    .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                     .findFirst().orElseThrow();
             assertEquals(suppressed,
-                    bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asText());
+                    bounce.path("bounce").path("bouncedRecipients").get(0).path("emailAddress").asString());
             // Probed 2026-09-21: an account-suppressed recipient carries the suppression subtype
             // and SES's own diagnostic text, not the simulator's SMTP response.
-            assertEquals("OnAccountSuppressionList", bounce.path("bounce").path("bounceSubType").asText());
-            assertTrue(bounce.path("bounce").path("bouncedRecipients").get(0).path("diagnosticCode").asText()
+            assertEquals("OnAccountSuppressionList", bounce.path("bounce").path("bounceSubType").asString());
+            assertTrue(bounce.path("bounce").path("bouncedRecipients").get(0).path("diagnosticCode").asString()
                     .startsWith("Amazon SES did not send the message to this address"));
         } finally {
             // Always run cleanup so the suppression list doesn't leak into subsequent tests.
@@ -617,11 +618,11 @@ class SesEventPublishingV2IntegrationTest {
             List<JsonNode> events = receiveSesEvents(2);
             assertEquals(2, events.size(), "expected Send and synthetic Complaint events");
             JsonNode complaint = events.stream()
-                    .filter(e -> "Complaint".equals(e.path("eventType").asText()))
+                    .filter(e -> "Complaint".equals(e.path("eventType").asString()))
                     .findFirst().orElseThrow();
             assertEquals(suppressed,
-                    complaint.path("complaint").path("complainedRecipients").get(0).path("emailAddress").asText());
-            assertEquals("OnAccountSuppressionList", complaint.path("complaint").path("complaintSubType").asText());
+                    complaint.path("complaint").path("complainedRecipients").get(0).path("emailAddress").asString());
+            assertEquals("OnAccountSuppressionList", complaint.path("complaint").path("complaintSubType").asString());
         } finally {
             given()
                     .header("Authorization", AUTH)
@@ -652,10 +653,10 @@ class SesEventPublishingV2IntegrationTest {
 
         for (String line : lines) {
             JsonNode event = MAPPER.readTree(line);
-            assertEquals("Send", event.path("eventType").asText());
-            assertEquals(SENDER, event.path("mail").path("source").asText());
+            assertEquals("Send", event.path("eventType").asString());
+            assertEquals(SENDER, event.path("mail").path("source").asString());
             assertEquals(CS_FIREHOSE,
-                    event.path("mail").path("tags").path("ses:configuration-set").get(0).asText());
+                    event.path("mail").path("tags").path("ses:configuration-set").get(0).asString());
         }
     }
 
@@ -843,8 +844,8 @@ class SesEventPublishingV2IntegrationTest {
         assertEquals(1, envelopes.size());
 
         JsonNode envelope = envelopes.get(0);
-        assertEquals("aws.ses", envelope.path("source").asText());
-        assertEquals("Email Sent", envelope.path("detail-type").asText());
+        assertEquals("aws.ses", envelope.path("source").asString());
+        assertEquals("Email Sent", envelope.path("detail-type").asString());
         assertFalse(envelope.has("event-bus-name"), "EventBridge envelopes must not include event-bus-name");
         // AWS always emits a `resources` array on the envelope, and SesEventPublisher mirrors
         // that contract. SesService derives sourceArn from FromEmailAddress, so this case
@@ -854,13 +855,13 @@ class SesEventPublishingV2IntegrationTest {
                 "envelope must always carry a resources array");
         assertEquals(1, envelope.get("resources").size());
         assertEquals("arn:aws:ses:us-east-1:000000000000:identity/" + SENDER,
-                envelope.get("resources").get(0).asText());
+                envelope.get("resources").get(0).asString());
 
         JsonNode detail = envelope.path("detail");
-        assertEquals("Send", detail.path("eventType").asText());
-        assertEquals(SENDER, detail.path("mail").path("source").asText());
+        assertEquals("Send", detail.path("eventType").asString());
+        assertEquals(SENDER, detail.path("mail").path("source").asString());
         assertEquals(CS_EB,
-                detail.path("mail").path("tags").path("ses:configuration-set").get(0).asText());
+                detail.path("mail").path("tags").path("ses:configuration-set").get(0).asString());
     }
 
     @Test
@@ -872,9 +873,9 @@ class SesEventPublishingV2IntegrationTest {
         List<JsonNode> envelopes = receiveEbEvents(2);
         assertEquals(2, envelopes.size());
         assertTrue(envelopes.stream().anyMatch(
-                e -> "Email Sent".equals(e.path("detail-type").asText())));
+                e -> "Email Sent".equals(e.path("detail-type").asString())));
         assertTrue(envelopes.stream().anyMatch(
-                e -> "Email Delivered".equals(e.path("detail-type").asText())));
+                e -> "Email Delivered".equals(e.path("detail-type").asString())));
     }
 
     @Test
@@ -1304,11 +1305,11 @@ class SesEventPublishingV2IntegrationTest {
                 + "(regression: SesEventPublisher must stamp entry.Region)");
 
         JsonNode envelope = envelopes.get(0);
-        assertEquals(region, envelope.path("region").asText(),
+        assertEquals(region, envelope.path("region").asString(),
                 "envelope.region must equal the PutEvents call region "
                 + "(regression: EventBridgeService.buildEventEnvelope per #1125)");
-        assertEquals("aws.ses", envelope.path("source").asText());
-        assertEquals("Email Sent", envelope.path("detail-type").asText());
+        assertEquals("aws.ses", envelope.path("source").asString());
+        assertEquals("Email Sent", envelope.path("detail-type").asString());
     }
 
     @Test
@@ -1419,7 +1420,7 @@ class SesEventPublishingV2IntegrationTest {
                 "rule with detail-type=[\"Email Sent\"] must match a SEND emission "
                 + "(regression: SesEventPayload.eventBridgeDetailType returning the SNS-style "
                 + "'Email Send' for EventBridge would cause this rule to silently drop the event)");
-        assertEquals("Email Sent", envelopes.get(0).path("detail-type").asText());
+        assertEquals("Email Sent", envelopes.get(0).path("detail-type").asString());
     }
 
     private static boolean cloudWatch_hasDimensions(MetricIdentity metric, String configurationSet,
@@ -1535,16 +1536,16 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size(), "expected Send and Bounce events");
-        assertTrue(events.stream().noneMatch(e -> "Reject".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().noneMatch(e -> "Reject".equals(e.path("eventType").asString())));
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         // Probed 2026-09-21: an ordinary hard bounce whose diagnostic names the suppression.
-        assertEquals("General", bounce.path("bounce").path("bounceSubType").asText());
+        assertEquals("General", bounce.path("bounce").path("bounceSubType").asString());
         JsonNode recipient = bounce.path("bounce").path("bouncedRecipients").get(0);
-        assertEquals("suppressionlist@simulator.amazonses.com", recipient.path("emailAddress").asText());
-        assertEquals("5.1.1", recipient.path("status").asText());
-        assertTrue(recipient.path("diagnosticCode").asText().contains("suppressed address: suppressionlist@"));
+        assertEquals("suppressionlist@simulator.amazonses.com", recipient.path("emailAddress").asString());
+        assertEquals("5.1.1", recipient.path("status").asString());
+        assertTrue(recipient.path("diagnosticCode").asString().contains("suppressed address: suppressionlist@"));
     }
 
     @Test
@@ -1571,13 +1572,13 @@ class SesEventPublishingV2IntegrationTest {
             List<JsonNode> events = receiveSesEvents(3);
             assertEquals(3, events.size(), "expected Send plus one Bounce per cause");
             List<JsonNode> bounces = events.stream()
-                    .filter(e -> "Bounce".equals(e.path("eventType").asText())).toList();
+                    .filter(e -> "Bounce".equals(e.path("eventType").asString())).toList();
             assertEquals(2, bounces.size());
             for (JsonNode bounce : bounces) {
                 JsonNode recipients = bounce.path("bounce").path("bouncedRecipients");
                 assertEquals(1, recipients.size(), "each Bounce lists only its own cause's recipients");
-                String subtype = bounce.path("bounce").path("bounceSubType").asText();
-                String address = recipients.get(0).path("emailAddress").asText();
+                String subtype = bounce.path("bounce").path("bounceSubType").asString();
+                String address = recipients.get(0).path("emailAddress").asString();
                 assertEquals(address.equals(suppressed) ? "OnAccountSuppressionList" : "General", subtype);
                 assertEquals(2, bounce.path("mail").path("destination").size(),
                         "mail.destination carries the full envelope on every event");
@@ -1615,17 +1616,17 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size(), "expected Send and Reject, and no Delivery");
-        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())));
         JsonNode reject = events.stream()
-                .filter(e -> "Reject".equals(e.path("eventType").asText()))
+                .filter(e -> "Reject".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
-        assertEquals("Bad content", reject.path("reject").path("reason").asText());
+        assertEquals("Bad content", reject.path("reject").path("reason").asString());
         // Nothing read off the message is published: not the subject the parser found, not the tags
         // from its X-SES-MESSAGE-TAGS header, not the recipient lists from its To and Cc headers.
         // Only the From the request supplied stays, and mail.destination carries the envelope.
         for (JsonNode event : events) {
             JsonNode mail = event.path("mail");
-            String type = event.path("eventType").asText();
+            String type = event.path("eventType").asString();
             assertTrue(mail.path("commonHeaders").path("subject").isMissingNode(),
                     type + " must not carry the subject read off the message");
             assertTrue(mail.path("tags").path("probe").isMissingNode(),
@@ -1633,10 +1634,10 @@ class SesEventPublishingV2IntegrationTest {
             assertEquals(0, mail.path("commonHeaders").path("to").size(),
                     type + " must not carry the recipients read off the message");
             for (JsonNode header : mail.path("headers")) {
-                assertEquals("From", header.path("name").asText(),
-                        type + " must not carry header " + header.path("name").asText());
+                assertEquals("From", header.path("name").asString(),
+                        type + " must not carry header " + header.path("name").asString());
             }
-            assertEquals("success@simulator.amazonses.com", mail.path("destination").path(0).asText());
+            assertEquals("success@simulator.amazonses.com", mail.path("destination").path(0).asString());
         }
 
         // The request's own tags, validated by the controller, stay on both events.
@@ -1653,8 +1654,8 @@ class SesEventPublishingV2IntegrationTest {
         List<JsonNode> tagged = receiveSesEvents(2);
         assertEquals(2, tagged.size(), "expected Send and Reject");
         for (JsonNode event : tagged) {
-            assertEquals("yes", event.path("mail").path("tags").path("kept").path(0).asText(),
-                    event.path("eventType").asText() + " must keep the request tag");
+            assertEquals("yes", event.path("mail").path("tags").path("kept").path(0).asString(),
+                    event.path("eventType").asString() + " must keep the request tag");
             assertTrue(event.path("mail").path("tags").path("probe").isMissingNode());
         }
 
@@ -1687,8 +1688,8 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         assertEquals(2, events.size(), "expected Send and Reject, and no Delivery");
-        assertTrue(events.stream().anyMatch(e -> "Reject".equals(e.path("eventType").asText())));
-        assertTrue(events.stream().noneMatch(e -> "Delivery".equals(e.path("eventType").asText())));
+        assertTrue(events.stream().anyMatch(e -> "Reject".equals(e.path("eventType").asString())));
+        assertTrue(events.stream().noneMatch(e -> "Delivery".equals(e.path("eventType").asString())));
 
         given().header("Authorization", AUTH)
         .when().get("/_aws/ses?id=" + messageId).then().statusCode(200)
@@ -1723,18 +1724,18 @@ class SesEventPublishingV2IntegrationTest {
                     .extract().jsonPath().getString("MessageId");
 
             List<JsonNode> events = receiveSesEvents(2);
-            assertTrue(events.stream().anyMatch(e -> "Reject".equals(e.path("eventType").asText())),
+            assertTrue(events.stream().anyMatch(e -> "Reject".equals(e.path("eventType").asString())),
                     "expected a Reject for: " + content.substring(0, 30));
-            assertTrue(events.stream().noneMatch(e -> "Delivery".equals(e.path("eventType").asText())));
+            assertTrue(events.stream().noneMatch(e -> "Delivery".equals(e.path("eventType").asString())));
             // Neither the Send nor the Reject event carries the scanned subject or headers.
             for (JsonNode event : events) {
                 JsonNode mail = event.path("mail");
                 assertTrue(mail.path("commonHeaders").path("subject").isMissingNode(),
-                        event.path("eventType").asText() + " must not carry the subject");
+                        event.path("eventType").asString() + " must not carry the subject");
                 for (JsonNode header : mail.path("headers")) {
-                    String name = header.path("name").asText();
+                    String name = header.path("name").asString();
                     assertTrue(name.equals("From") || name.equals("To") || name.equals("Cc"),
-                            event.path("eventType").asText() + " must not carry header " + name);
+                            event.path("eventType").asString() + " must not carry header " + name);
                 }
             }
 
@@ -1760,14 +1761,14 @@ class SesEventPublishingV2IntegrationTest {
             drainQueue();
             sendCustomVerificationEmail(recipient, "cvet-events-clean", CS);
             List<JsonNode> clean = receiveSesEvents(1);
-            assertEquals(List.of("Send"), clean.stream().map(e -> e.path("eventType").asText()).toList());
+            assertEquals(List.of("Send"), clean.stream().map(e -> e.path("eventType").asString()).toList());
 
             drainQueue();
             String messageId = sendCustomVerificationEmail(recipient, "cvet-events-scan", CS);
             List<JsonNode> rejected = receiveSesEvents(2);
             assertEquals(2, rejected.size(), "expected Send and Reject");
-            assertTrue(rejected.stream().anyMatch(e -> "Reject".equals(e.path("eventType").asText())));
-            assertTrue(rejected.stream().allMatch(e -> messageId.equals(e.path("mail").path("messageId").asText())));
+            assertTrue(rejected.stream().anyMatch(e -> "Reject".equals(e.path("eventType").asString())));
+            assertTrue(rejected.stream().allMatch(e -> messageId.equals(e.path("mail").path("messageId").asString())));
         } finally {
             given().header("Authorization", AUTH).when().delete("/v2/email/identities/" + recipient);
             given().header("Authorization", AUTH)
@@ -1813,7 +1814,7 @@ class SesEventPublishingV2IntegrationTest {
             drainQueue();
             sendCustomVerificationEmail(recipient, "cvet-preamble", null);
             assertEquals(List.of("Send"),
-                    receiveSesEvents(1).stream().map(e -> e.path("eventType").asText()).toList(),
+                    receiveSesEvents(1).stream().map(e -> e.path("eventType").asString()).toList(),
                     "the identity default configuration set publishes without an explicit name");
 
             v2()
@@ -1822,8 +1823,8 @@ class SesEventPublishingV2IntegrationTest {
             drainQueue();
             sendCustomVerificationEmail(recipient, "cvet-preamble", CS);
             JsonNode bounce = receiveSesEvents(2).stream()
-                    .filter(e -> "Bounce".equals(e.path("eventType").asText())).findFirst().orElseThrow();
-            assertEquals("OnAccountSuppressionList", bounce.path("bounce").path("bounceSubType").asText());
+                    .filter(e -> "Bounce".equals(e.path("eventType").asString())).findFirst().orElseThrow();
+            assertEquals("OnAccountSuppressionList", bounce.path("bounce").path("bounceSubType").asString());
 
             v2()
                     .body("{\"ConfigurationSetName\":\"cvet-paused\"}")
@@ -1920,7 +1921,7 @@ class SesEventPublishingV2IntegrationTest {
             }
             for (String body : bodies) {
                 JsonNode snsWrapper = MAPPER.readTree(body);
-                JsonNode sesEvent = MAPPER.readTree(snsWrapper.path("Message").asText());
+                JsonNode sesEvent = MAPPER.readTree(snsWrapper.path("Message").asString());
                 events.add(sesEvent);
             }
             deleteMessages(handles);
@@ -1976,12 +1977,12 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         JsonNode send = events.stream()
-                .filter(e -> "Send".equals(e.path("eventType").asText()))
+                .filter(e -> "Send".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         JsonNode tags = send.path("mail").path("tags");
-        assertEquals(CS, tags.path("ses:configuration-set").get(0).asText());
-        assertEquals("headercampaign", tags.path("campaign").get(0).asText());
-        assertEquals("headerenv", tags.path("env").get(0).asText());
+        assertEquals(CS, tags.path("ses:configuration-set").get(0).asString());
+        assertEquals("headercampaign", tags.path("campaign").get(0).asString());
+        assertEquals("headerenv", tags.path("env").get(0).asString());
     }
 
     @Test
@@ -2011,10 +2012,10 @@ class SesEventPublishingV2IntegrationTest {
 
         List<JsonNode> events = receiveSesEvents(2);
         JsonNode send = events.stream()
-                .filter(e -> "Send".equals(e.path("eventType").asText()))
+                .filter(e -> "Send".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
         JsonNode tags = send.path("mail").path("tags");
-        assertEquals("fromrequest", tags.path("campaign").get(0).asText());
+        assertEquals("fromrequest", tags.path("campaign").get(0).asString());
         // AWS uses only the API parameter's tags when both are given and does not join the two
         // sets, so a header-only tag is dropped rather than merged in.
         assertTrue(tags.path("only").isMissingNode() || tags.path("only").isEmpty(),

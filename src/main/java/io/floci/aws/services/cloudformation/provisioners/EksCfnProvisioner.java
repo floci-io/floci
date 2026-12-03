@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eks.EksService;
@@ -25,6 +23,11 @@ import io.floci.aws.services.eks.model.UpgradePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -56,7 +59,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> CLUSTER_ATTRIBUTES =
             List.of("Arn", "Endpoint", "CertificateAuthorityData", "OpenIdConnectIssuerUrl",
                     "ClusterSecurityGroupId");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** Every attribute {@code publishNodegroup} writes for a nodegroup. */
     private static final List<String> NODEGROUP_ATTRIBUTES = List.of("Id", "ClusterName", "NodegroupName", "Arn");
     private static final String SNAPSHOT_ATTR = CfnRollback.EKS_CLUSTER_UPDATE_SNAPSHOT_ATTR;
@@ -170,7 +173,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         try {
             return MAPPER.convertValue(CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES),
                     type);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw new AwsException("ValidationError", "AWS::EKS::Cluster " + name + " is not valid: "
                     + e.getMessage(), 400);
         }
@@ -195,7 +198,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         List<String> enabled = new ArrayList<>();
         JsonNode types = resolved.path("ClusterLogging").path("EnabledTypes");
         types.forEach(entry -> {
-            String type = entry.path("Type").asText("");
+            String type = JsonNodes.asText(entry.path("Type"), "");
             if (type.isBlank()) {
                 throw new AwsException("ValidationError",
                         "AWS::EKS::Cluster Logging.ClusterLogging.EnabledTypes entry has no Type", 400);
@@ -264,12 +267,35 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshotConfig(snapshot, current, configRequest);
                 }, () -> {
                     if (configRequest != null) {
-                        eksService.updateClusterConfig(live.getName(), configRequest);
+                        applyConfig(live.getName(), configRequest);
                     }
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
                     }
                 });
+    }
+
+    /**
+     * Sends the request, with a list change apart from an endpoint change: UpdateClusterConfig takes one type of
+     * VPC update per request.
+     */
+    private void applyConfig(String name, UpdateClusterConfigRequest request) {
+        ResourcesVpcConfig vpc = request.resourcesVpcConfig();
+        if (vpc == null || vpc.getEndpointPublicAccess() == null
+                || (vpc.getSubnetIds() == null && vpc.getSecurityGroupIds() == null)) {
+            eksService.updateClusterConfig(name, request);
+            return;
+        }
+        ResourcesVpcConfig lists = new ResourcesVpcConfig();
+        lists.setSubnetIds(vpc.getSubnetIds());
+        lists.setSecurityGroupIds(vpc.getSecurityGroupIds());
+        ResourcesVpcConfig endpoint = vpc.copy();
+        endpoint.setSubnetIds(null);
+        endpoint.setSecurityGroupIds(null);
+        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(endpoint, request.logging(),
+                request.accessConfig(), request.upgradePolicy(), request.clientRequestToken(), request.computeConfig(),
+                request.storageConfig(), request.kubernetesNetworkConfig(), request.deletionProtection()));
+        eksService.updateClusterConfig(name, new UpdateClusterConfigRequest(lists, null, null, null, null));
     }
 
     /**
@@ -330,8 +356,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> templateTags = ctx.resolveTags(props, "Tags");
         Map<String, String> desired = ReservedTags.stripReservedTags(templateTags);
         Map<String, String> liveTags = currentTags == null ? Map.of() : currentTags;
-        // The keys the last deployment wrote, as it resolved them: the previous template read with
-        // this update's parameters would name the key a parameter has since changed.
+        // The keys the last deployment wrote, as it resolved them; see Ec2Tags.ownedKeys.
         Set<String> recorded = Ec2Tags.ownedKeys(r, keysAttr, ctx);
         Set<String> owned = userKeys(recorded);
         if (warnReserved) {
@@ -370,9 +395,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * cluster, or null when none does. A member the template dropped is read as its AWS default: public access
      * on, private access off, every address allowed, no log type exported and extended support; floci applies that
      * default itself.
-     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. The subnet and security
-     * group lists go along as the template has them, a dropped list counting as an empty one, so the service
-     * refuses one that differs from the live cluster's.
+     * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back. A subnet or security
+     * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
+     * one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
     private UpdateClusterConfigRequest configRequest(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                      Cluster live) {
@@ -394,15 +419,20 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     : desired.getSecurityGroupIds() == null ? List.of() : desired.getSecurityGroupIds();
             boolean listsDiffer = desired != null && (differs(subnets, current.getSubnetIds())
                     || differs(securityGroups, current.getSecurityGroupIds()));
-            if (listsDiffer || publicAccess != Boolean.TRUE.equals(current.getEndpointPublicAccess())
+            boolean endpointDiffers = publicAccess != Boolean.TRUE.equals(current.getEndpointPublicAccess())
                     || privateAccess != Boolean.TRUE.equals(current.getEndpointPrivateAccess())
-                    || differs(cidrs, current.getPublicAccessCidrs())) {
+                    || differs(cidrs, current.getPublicAccessCidrs());
+            if (listsDiffer || endpointDiffers) {
                 vpc = new ResourcesVpcConfig();
-                vpc.setEndpointPublicAccess(publicAccess);
-                vpc.setEndpointPrivateAccess(privateAccess);
-                vpc.setPublicAccessCidrs(cidrs);
-                vpc.setSubnetIds(subnets);
-                vpc.setSecurityGroupIds(securityGroups);
+                // UpdateClusterConfig records a list it is named as its own update and refuses it beside an
+                // endpoint member, so each is named only when it changed; applyConfig sends both kinds apart.
+                if (endpointDiffers) {
+                    vpc.setEndpointPublicAccess(publicAccess);
+                    vpc.setEndpointPrivateAccess(privateAccess);
+                    vpc.setPublicAccessCidrs(cidrs);
+                }
+                vpc.setSubnetIds(differs(subnets, current.getSubnetIds()) ? subnets : null);
+                vpc.setSecurityGroupIds(differs(securityGroups, current.getSecurityGroupIds()) ? securityGroups : null);
             }
         }
         if (changed(changes, "Logging")) {
@@ -521,10 +551,19 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         }
         ResourcesVpcConfig vpc = live.getResourcesVpcConfig();
         if (request.resourcesVpcConfig() != null && vpc != null) {
-            snapshot.set("endpoint", MAPPER.valueToTree(vpc));
+            ObjectNode endpoint = MAPPER.valueToTree(vpc);
+            // The lists go back only when this update names them, as the other families do.
+            if (request.resourcesVpcConfig().getSubnetIds() == null) {
+                endpoint.remove("subnetIds");
+            }
+            if (request.resourcesVpcConfig().getSecurityGroupIds() == null) {
+                endpoint.remove("securityGroupIds");
+            }
+            snapshot.set("endpoint", endpoint);
         }
-        if (request.logging() != null && live.getLogging() != null) {
-            snapshot.set("logging", MAPPER.valueToTree(live.getLogging()));
+        // A cluster that never set logging reports the default, which is what a rollback puts back.
+        if (request.logging() != null) {
+            snapshot.set("logging", MAPPER.valueToTree(EksService.withReportedDefaults(live).getLogging()));
         }
         if (request.accessConfig() != null && live.getAccessConfig() != null
                 && live.getAccessConfig().authenticationMode() != null) {
@@ -558,7 +597,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
         List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asText()));
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
@@ -566,7 +605,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             eksService.restoreClusterConfig(name,
                     snapshot.has("endpoint") ? MAPPER.convertValue(snapshot.get("endpoint"), ResourcesVpcConfig.class) : null,
                     snapshot.has("logging") ? MAPPER.convertValue(snapshot.get("logging"), Logging.class) : null,
-                    snapshot.has("authenticationMode") ? snapshot.get("authenticationMode").asText() : null,
+                    snapshot.has("authenticationMode") ? JsonNodes.asText(snapshot.get("authenticationMode")) : null,
                     snapshot.has("upgradePolicy")
                             ? MAPPER.convertValue(snapshot.get("upgradePolicy"), UpgradePolicy.class) : null);
         }

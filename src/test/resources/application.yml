@@ -199,7 +199,7 @@ floci:
       enabled: true
       mock: true
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
     amazonmq:
       enabled: true
       mock: true
@@ -248,7 +248,7 @@ floci:
       mock: false
       proxy-base-port: 7001
       proxy-max-port: 7099
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100
@@ -358,8 +358,11 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
@@ -369,7 +372,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
       volume-helper-image: alpine:3.21
       mock: true
@@ -422,6 +425,7 @@ floci:
       enabled: true
       mock: true
     elbv2:
+      max-health-check-interval-millis: 0
       enabled: true
       mock: true
       backend-keep-alive: true
@@ -624,6 +628,7 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
     ram:

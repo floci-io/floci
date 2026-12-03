@@ -1,14 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,7 +37,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
     private static final String ADOPTED_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SnsService snsService;
 
@@ -88,10 +90,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             // A topic the update adopted is not the stack's to keep changed: put its attributes back and
             // drop the subscriptions this update made, then let the replacement cleanup point back.
             Map<String, String> prior = new HashMap<>();
-            snapshot.path("attributes").fields().forEachRemaining(e ->
+            snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
                     prior.put(e.getKey(), CfnRollback.snapshotText(snapshot.path("attributes"), e.getKey())));
             List<String> added = new ArrayList<>();
-            snapshot.path("subscriptions").forEach(arn -> added.add(arn.asText()));
+            snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
             restoreAdoptedTopic(CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, added);
             resource.getAttributes().remove(ADOPTED_ATTR);

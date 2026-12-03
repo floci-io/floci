@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +43,7 @@ class StepFunctionsEmrServerlessIntegrationTest {
             {"SparkSubmit": {"EntryPoint": "s3://bucket/jobs/app.py", "EntryPointArguments": ["1"],
                              "SparkSubmitParameters": "--conf spark.executor.cores=4"}}
             """;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -82,23 +83,23 @@ class StepFunctionsEmrServerlessIntegrationTest {
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"), execution.asString());
         JsonNode output = MAPPER.readTree(execution.jsonPath().getString("output"));
         JsonNode app = output.path("app");
-        String applicationId = app.path("ApplicationId").asText();
+        String applicationId = app.path("ApplicationId").asString();
         assertEquals(List.of("ApplicationId", "Name", "Arn"), fieldNames(app));
-        assertEquals("sfn-emr-serverless", app.path("Name").asText());
+        assertEquals("sfn-emr-serverless", app.path("Name").asString());
         assertEquals(MAPPER.createObjectNode().put("ApplicationId", applicationId), output.path("started"));
         assertEquals(MAPPER.createObjectNode().put("ApplicationId", applicationId), output.path("stopped"));
         assertEquals(MAPPER.createObjectNode().put("ApplicationId", applicationId), output.path("deleted"));
         JsonNode run = output.path("run");
-        String jobRunId = run.path("JobRunId").asText();
+        String jobRunId = run.path("JobRunId").asString();
         assertEquals(List.of("ApplicationId", "JobRunId", "Arn"), fieldNames(run));
-        assertEquals(applicationId, run.path("ApplicationId").asText());
+        assertEquals(applicationId, run.path("ApplicationId").asString());
 
         // The application and the run as the API reports them: members in camelCase, and every map
         // with the keys the state machine wrote.
         emrServerless(REGION).when().get("/applications/" + applicationId)
                 .then().statusCode(200)
                 .body("application.state", equalTo("TERMINATED"))
-                .body("application.arn", equalTo(app.path("Arn").asText()))
+                .body("application.arn", equalTo(app.path("Arn").asString()))
                 .body("application.tags.Team", equalTo("data"))
                 .body("application.initialCapacity.DRIVER.workerCount", equalTo(1))
                 .body("application.initialCapacity.DRIVER.workerConfiguration.cpu", equalTo("2vCPU"))
@@ -111,7 +112,7 @@ class StepFunctionsEmrServerlessIntegrationTest {
                 .then().statusCode(200)
                 .body("jobRun.state", equalTo("SUCCESS"))
                 .body("jobRun.name", equalTo("nightly"))
-                .body("jobRun.arn", equalTo(run.path("Arn").asText()))
+                .body("jobRun.arn", equalTo(run.path("Arn").asString()))
                 .body("jobRun.executionRole", equalTo(JOB_ROLE_ARN))
                 .body("jobRun.jobDriver.sparkSubmit.entryPoint", equalTo("s3://bucket/jobs/app.py"))
                 .body("jobRun.jobDriver.sparkSubmit.entryPointArguments[0]", equalTo("1"))
@@ -126,12 +127,12 @@ class StepFunctionsEmrServerlessIntegrationTest {
                 .then().statusCode(404);
 
         List<JsonNode> submitted = history(execution).stream()
-                .filter(event -> "TaskSubmitted".equals(event.path("type").asText())).toList();
+                .filter(event -> "TaskSubmitted".equals(event.path("type").asString())).toList();
         assertEquals(5, submitted.size());
         JsonNode runSubmitted = submitted.get(2).path("taskSubmittedEventDetails");
-        assertEquals("emr-serverless", runSubmitted.path("resourceType").asText());
-        assertEquals("startJobRun.sync", runSubmitted.path("resource").asText());
-        assertEquals(run, MAPPER.readTree(runSubmitted.path("output").asText()));
+        assertEquals("emr-serverless", runSubmitted.path("resourceType").asString());
+        assertEquals("startJobRun.sync", runSubmitted.path("resource").asString());
+        assertEquals(run, MAPPER.readTree(runSubmitted.path("output").asString()));
     }
 
     @Test
@@ -153,8 +154,8 @@ class StepFunctionsEmrServerlessIntegrationTest {
 
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"), execution.asString());
         JsonNode output = MAPPER.readTree(execution.jsonPath().getString("output"));
-        String applicationId = output.path("app").path("ApplicationId").asText();
-        String jobRunId = output.path("run").path("JobRunId").asText();
+        String applicationId = output.path("app").path("ApplicationId").asString();
+        String jobRunId = output.path("run").path("JobRunId").asString();
         assertEquals(MAPPER.createObjectNode().put("ApplicationId", applicationId).put("JobRunId", jobRunId),
                 output.path("cancelled"));
         emrServerless(REGION).when().get("/applications/" + applicationId + "/jobruns/" + jobRunId)
@@ -219,7 +220,7 @@ class StepFunctionsEmrServerlessIntegrationTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 }

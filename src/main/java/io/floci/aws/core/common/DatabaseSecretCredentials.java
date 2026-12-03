@@ -1,8 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -14,7 +14,7 @@ import java.util.Optional;
 public record DatabaseSecretCredentials(String username, String password) {
 
     private static final Logger LOG = Logger.getLogger(DatabaseSecretCredentials.class);
-    private static final ObjectMapper DEFAULT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper DEFAULT_MAPPER = JacksonConfig.jsonMapper();
 
     public DatabaseSecretCredentials {
         Objects.requireNonNull(username, "username must not be null");
@@ -65,6 +65,6 @@ public record DatabaseSecretCredentials(String username, String password) {
 
     private static String textOrNull(JsonNode node, String field) {
         JsonNode child = node.get(field);
-        return (child != null && !child.isNull()) ? child.asText() : null;
+        return (child != null && !child.isNull()) ? JsonNodes.asText(child) : null;
     }
 }

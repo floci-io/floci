@@ -1,7 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -10,6 +10,7 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -29,7 +30,9 @@ class SecretsManagerManagedSecretRestoreTest {
     private static final String NAME = "redshift-serverless/namespace-id";
 
     private final SecretsManagerService service = new SecretsManagerService(new InMemoryStorage<>(), 30);
-    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .findAndAddModules()
+            .build();
 
     @ParameterizedTest
     @CsvSource({"true,000000000000", "false,000000000000", "true,111122223333", "false,111122223333"})

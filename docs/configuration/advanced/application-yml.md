@@ -131,6 +131,7 @@ floci:
     log-max-size: "10m"                      # Max size per container log file before rotation
     log-max-file: "3"                        # Number of rotated log files to retain
     docker-host: unix:///var/run/docker.sock # Docker daemon socket (shared by Lambda, RDS, ElastiCache)
+    # host-override: floci                   # Address containers use to reach Floci instead of the detected one (legacy: floci.services.lambda.docker-host-override)
     max-connections: 1024                    # Docker client connection pool for short calls
     streaming-max-connections: 3072          # Separate pool for streams; each live Lambda container holds 2, plus 1 per extension
     pool-gauge-interval-seconds: 60          # Log Docker pool use every N seconds while a pool is busy; 0 = off
@@ -251,7 +252,7 @@ floci:
       # default-postgres-image: "registry.example.com/postgres:16-alpine"
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
 
     rds-data:
       enabled: true
@@ -422,6 +423,8 @@ Per-queue SQS redrive policy (`maxReceiveCount`) is configured at queue creation
 `FLOCI_DEFAULT_AVAILABILITY_ZONE` is declared in `EmulatorConfig` but not in the shipped `application.yml`, so it falls through to the `@WithDefault` value above when unset.
 
 The flat keys `floci.max-request-size` / `FLOCI_MAX_REQUEST_SIZE` and `floci.ecr-base-uri` / `FLOCI_ECR_BASE_URI` moved into sub-structures in 2.x (`floci.protocols.max-request-size` and `floci.services.lambda.ecr-base-uri`). The old names still resolve — a `FlociConfigRelocationsInterceptor` maps them onto the new keys — so existing configs and env vars keep working.
+
+`floci.services.lambda.docker-host-override` / `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` moved to `floci.docker.host-override` / `FLOCI_DOCKER_HOST_OVERRIDE`, since every container Floci starts uses it, not only Lambda's. The old key is still read when the new one is unset, with a deprecation warning logged once; when both are set, the new key wins.
 
 ## Disabling Services
 

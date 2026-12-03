@@ -217,7 +217,7 @@ cross-resource references.
 | S3 Vectors | `VectorBucket`, `Index` |
 | SQS | `Queue`, `QueuePolicy` (accepted; policy not enforced) |
 | SNS | `Topic`, `Subscription`, `TopicPolicy` |
-| SES | `ConfigurationSet` (only `Name` is supported; option and tag properties fail validation instead of being silently ignored; Ref returns the set name), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
+| SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
 | DynamoDB | `Table` (`TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
@@ -251,7 +251,7 @@ cross-resource references.
 | Step Functions | `StateMachine` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
 | CodeBuild | `Project` |
-| CodeDeploy | `Application` |
+| CodeDeploy | `Application`, `DeploymentConfig` |
 | Batch | `ComputeEnvironment`, `JobQueue`, `JobDefinition` |
 | Cognito | `UserPool` (`ProviderURL` is the local issuer of the tokens Floci mints, `<base-url>/<pool id>`; `EnabledMfas` is applied with `SetUserPoolMfaConfig`, as on AWS, and once `SMS_MFA` is on only `MfaConfiguration: OFF` turns it off), `UserPoolClient`, `UserPoolDomain`, `UserPoolGroup`, `UserPoolIdentityProvider` (Ref returns the ProviderName; changing only `ProviderType` is refused, as on AWS, because the name is always the template's and the replacement would need the same address), `UserPoolResourceServer`, `UserPoolUser`, `UserPoolUserToGroupAttachment` |
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy` |
@@ -500,10 +500,9 @@ reference whose value moved is. A `Ref` or `Fn::GetAtt` of a resource, `Fn::Impo
 `Fn::GetStackOutput` are compared as written. A new `Description`, template `Metadata` or `Rules`,
 an unused parameter, mapping or condition, a `DependsOn`, a `CreationPolicy`, or an output whose
 condition is false is not an update; tags that differ from the stack's are, and a template with a
-nested stack is always updated, since its child template is read again. The template is processed
-as CloudFormation processes it: `AWS::Include` fragments are read again and merged and the SAM
-transform is applied with the stack's parameter values. The same comparison decides which resources
-a change set modifies.
+nested stack is always updated, since its child template is read again. Each new stack update or
+change set reads its `AWS::Include` fragments from S3 and applies the SAM transform with the
+stack's parameter values. The same comparison decides which resources a change set modifies.
 
 What each dynamic reference resolved to is kept on the stack when an operation completes, as an
 HMAC-SHA256 under a random key of the stack's own, so no resolved value is stored. An update that
@@ -656,6 +655,17 @@ Dynamic-reference expansion is currently scoped to these RDS credential properti
 - On create, the roles are associated with the new cluster or instance. A list RDS refuses (a missing `RoleArn`, an instance role without `FeatureName`, or a cluster role named twice) fails the resource, and the new database is deleted again. As in AWS, an instance role or feature the list repeats is skipped, not refused. A renamed instance keeps its predecessor until the new one has its roles.
 - On `UpdateStack` (no interruption, as in AWS), a cluster's list is checked first, then the roles the template gained are added, and the roles the previous template declared and the new one drops are removed. A role associated outside the stack is kept while the template leaves it out; declaring it fails the update with `DBClusterRoleAlreadyExists`, as in AWS. If any step of an update is refused, the roles it already added are removed and the ones it removed are put back, so the database matches what the stack still records and a retry starts from there. A rolled-back cluster replacement restores the record of which roles the stack declared.
 - An Aurora cluster member (`AWS::RDS::DBInstance` with `DBClusterIdentifier`) cannot carry `AssociatedRoles`: the schema documents the property as not applicable there, since the cluster manages its roles. The resource fails with a `ValidationError` pointing at the cluster's `AssociatedRoles`.
+
+## RDS DB subnet groups
+
+`AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` are created in the `DBSubnetGroupName` the template
+names, a `Ref` to an `AWS::RDS::DBSubnetGroup` or a group's name, as `CreateDBCluster` and
+`CreateDBInstance` place them. `DescribeDBClusters` and `DescribeDBInstances` report that group, and
+with `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC=true` the endpoints are served in its VPC. A cluster member
+is placed with its cluster. Without `DBSubnetGroupName` the database goes in the `default` group.
+A group that does not exist fails the resource with the `DBSubnetGroupNotFoundFault` message, and
+a change of a cluster's group replaces the cluster into the new group, as the property is
+create-only.
 
 ## RDS DB instance security groups and encryption
 
@@ -1018,6 +1028,12 @@ the underlying S3 error naming it, for example `NoSuchKey` at HTTP 404, instead 
 `ValidationError`, since that error is what S3 itself already reports and floci has no more specific
 answer to give.
 
+`CreateChangeSet` stores the expanded snippet with the change set. `DescribeChangeSet` and
+`ExecuteChangeSet` use that copy even if the S3 object is overwritten or deleted. Create a new
+change set to pick up an edited snippet. With `UsePreviousTemplate`, Floci reads the snippet
+from S3 when it creates the new change set from the stack's original template. If Floci cannot
+read the snippet at creation, the change set reports `FAILED` and gives the reason in `StatusReason`.
+
 A snippet may not itself use `AWS::Include`; nesting is rejected rather than expanded or looped.
 `Location` must be a plain string; a `Ref` or another intrinsic in its place is rejected, naming
 the rejected node, rather than resolved.
@@ -1048,10 +1064,9 @@ floci expands neither `AWS::LanguageExtensions`, nor a third-party macro, nor th
 `Transform: {Name: AWS::Include, Parameters: {Location: ...}}` form. A template carrying only one of
 those three keeps `Processed` equal to `Original`, byte for byte.
 
-Two triggers break that equality, because `executeTemplate` re-serializes the persisted body when
-either one fires: an embedded `Fn::Transform` that merges, and a SAM transform. A SAM transform goes
-further, because `SamTransformProcessor` removes the whole `Transform` section unconditionally, so a
-macro co-declared beside SAM is absent from `Processed` as well.
+`Processed` differs from `Original` when an embedded `Fn::Transform` merges a snippet or a SAM
+transform expands the template. `SamTransformProcessor` removes the whole `Transform` section,
+so a macro declared alongside SAM is also absent from `Processed`.
 
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.

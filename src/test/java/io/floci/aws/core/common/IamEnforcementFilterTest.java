@@ -1,12 +1,15 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
+import io.floci.aws.services.iam.IamPolicyEvaluator.PolicyLayer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Refusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -34,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.JacksonException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -97,6 +101,13 @@ class IamEnforcementFilterTest {
         accountResolver = mock(AccountResolver.class);
         iamService = mock(IamService.class);
         evaluator = mock(IamPolicyEvaluator.class);
+        // The filter reads the decision record, which explains whatever the decision stubs of each test decide.
+        lenient().when(evaluator.explain(any(), any(), any(), any(), any(), any())).thenAnswer(call -> recordOf(
+                evaluator.evaluateResolvedResourcePolicy(call.getArgument(0), call.getArgument(1), call.getArgument(2),
+                        call.getArgument(3), call.getArgument(4), call.getArgument(5))));
+        lenient().when(evaluator.explain(any(), anyString(), any(), any())).thenAnswer(call -> recordOf(
+                evaluator.evaluate(call.<CallerContext>getArgument(0), (List<String>) null, call.getArgument(1),
+                        call.getArgument(2), call.getArgument(3))));
         actionRegistry = mock(IamActionRegistry.class);
         when(actionRegistry.operationForRoute(any(), any(), any())).thenAnswer(inv -> inv.getArgument(1));
         when(actionRegistry.routedScope(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -364,7 +375,11 @@ class IamEnforcementFilterTest {
         assertEquals(expectedStatus, denied.getValue().getStatus());
         assertEquals(MediaType.APPLICATION_JSON_TYPE, denied.getValue().getMediaType());
         assertTrue(entityString(denied.getValue()).contains("\"__type\":\"AccessDeniedException\""));
-        assertTrue(entityString(denied.getValue()).contains("User is not authorized to perform: dynamodb:PutItem"));
+        // A caller IAM resolves no ARN for is named by its key in a user's place; the reason is the record's.
+        assertTrue(entityString(denied.getValue()).contains("User: arn:aws:iam::000000000000:user/AKIAUSER is not "
+                + "authorized to perform: dynamodb:PutItem on resource: "), entityString(denied.getValue()));
+        assertTrue(entityString(denied.getValue())
+                .contains("because no identity-based policy allows the dynamodb:PutItem action"));
     }
 
     @Test
@@ -454,6 +469,61 @@ class IamEnforcementFilterTest {
         verify(arnBuilder).buildResources("apigateway", "apigateway:POST", containerRequest, "us-east-1",
                 "000000000000", "aws");
         verify(conditionContextResolver).resolve("apigateway", "apigateway:POST", containerRequest);
+    }
+
+    /**
+     * The user guide's PromQL permissions give a query {@code cloudwatch:ListMetrics} beside
+     * {@code cloudwatch:GetMetricData} on every request ("you need both"), which the generated table gives
+     * {@code cloudwatch:QueryMetrics} as a companion with {@code always}: a caller allowed the query's own action alone
+     * is refused, as the companion's action.
+     */
+    @Test
+    void aCompanionEveryRequestNeedsIsCheckedWhateverTheRequestSets() {
+        ContainerRequestContext containerRequest = promQlQuery();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("cloudwatch:GetMetricData"), any(),
+                any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("cloudwatch:ListMetrics"), any(),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(PromQlController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("cloudwatch:ListMetrics"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    @Test
+    void aCallerAllowedTheCompanionEveryRequestNeedsIsServed() {
+        ContainerRequestContext containerRequest = promQlQuery();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(PromQlController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("cloudwatch:ListMetrics"), any(),
+                any());
+    }
+
+    /** A signed REST request on a route naming {@code cloudwatch:QueryMetrics} as its generated IAM operation. */
+    private ContainerRequestContext promQlQuery() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260924/us-east-1/monitoring/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(catalog.byResourceClass(PromQlController.class)).thenReturn(Optional.of(descriptor("cloudwatch",
+                ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
+        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any())).thenReturn("cloudwatch:GetMetricData");
+        when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
     }
 
     @Test
@@ -1636,7 +1706,7 @@ class IamEnforcementFilterTest {
         Instance<ScpProvider> scpProvider = mock(Instance.class);
         when(scpProvider.isResolvable()).thenReturn(false);
         return new IamEnforcementFilter(
-                config, accountResolver, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+                config, accountResolver, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
@@ -1827,7 +1897,7 @@ class IamEnforcementFilterTest {
         when(scpProvider.isResolvable()).thenReturn(true);
         when(scpProvider.get()).thenReturn(scp);
         return new IamEnforcementFilter(
-                config, accountResolver, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+                config, accountResolver, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
@@ -2476,8 +2546,8 @@ class IamEnforcementFilterTest {
         if (entity instanceof AwsErrorResponse error) {
             // Serialized as the response writer serializes it.
             try {
-                return new ObjectMapper().writeValueAsString(error);
-            } catch (JsonProcessingException e) {
+                return JacksonConfig.jsonMapper().writeValueAsString(error);
+            } catch (JacksonException e) {
                 throw new AssertionError(e);
             }
         }
@@ -2695,5 +2765,13 @@ class IamEnforcementFilterTest {
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
                 catalog, scpProvider, sessionAccountLookup, providers);
+    }
+
+    /** The record of a stubbed decision: a refusal is the identity policies' missing allow, as most are. */
+    private static DecisionRecord recordOf(IamPolicyEvaluator.Decision decision) {
+        return decision == IamPolicyEvaluator.Decision.DENY
+                ? new DecisionRecord(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null,
+                        new Refusal(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null))
+                : new DecisionRecord(Outcome.ALLOW, PolicyLayer.IDENTITY, null);
     }
 }

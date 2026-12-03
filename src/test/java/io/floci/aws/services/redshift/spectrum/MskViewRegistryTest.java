@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -77,7 +78,7 @@ class MskViewRegistryTest {
 
     @Test
     void aBindingSurvivesAJsonRoundTripWithItsCheckpoints() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         MskViewBinding original = view("public", "mv").withCheckpoints(Map.of(0, 9_000_000_000L));
 
         MskViewBinding restored = mapper.readValue(mapper.writeValueAsString(original), MskViewBinding.class);

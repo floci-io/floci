@@ -1,8 +1,8 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.InputStream;
 import java.util.LinkedHashSet;
@@ -57,8 +57,8 @@ class PaymentCryptographyDataPlaneRouteFilterTest {
     private static Set<String> prefixesOfTheRoutes() {
         JsonNode routes = read(ROUTES).path("models").path(MODEL).path("operations");
         Set<String> prefixes = new LinkedHashSet<>();
-        routes.fields().forEachRemaining(entry -> {
-            String uri = entry.getValue().path("requestUri").asText();
+        routes.properties().iterator().forEachRemaining(entry -> {
+            String uri = entry.getValue().path("requestUri").asString();
             // The route is the model's path: IAM matches a moved request on its path without the prefix.
             assertTrue(!uri.startsWith(PaymentCryptographyDataPlaneRouteFilter.INTERNAL_PREFIX),
                     "the route " + uri + " sits under the internal prefix, not at the model's path");
@@ -76,7 +76,7 @@ class PaymentCryptographyDataPlaneRouteFilterTest {
         try (InputStream in = PaymentCryptographyDataPlaneRouteFilterTest.class
                 .getClassLoader().getResourceAsStream(resource)) {
             assertNotNull(in, "the generated table " + resource + " is not on the classpath");
-            return new ObjectMapper().readTree(in);
+            return JacksonConfig.jsonMapper().readTree(in);
         } catch (Exception e) {
             throw new IllegalStateException("the generated table " + resource + " could not be read", e);
         }

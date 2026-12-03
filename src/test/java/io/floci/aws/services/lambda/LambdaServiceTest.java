@@ -1,8 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -2519,7 +2519,7 @@ class LambdaServiceTest {
         when(s3Config.storage().persistentPath()).thenReturn(directory.toString());
         when(s3Config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));
         S3Service s3 = new S3Service(s3Storage, s3Config, null, null, null, null, null,
-                new RegionResolver(REGION, "000000000000"), new ObjectMapper(), null);
+                new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper(), null);
         s3.createBucket("customer-code", REGION);
         LambdaService backed = s3BackedService(s3, mock(WarmPool.class), new ZipExtractor());
         String zip = createZipBase64("index.js");
@@ -2565,7 +2565,7 @@ class LambdaServiceTest {
                 warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), extractor, config,
                 new RegionResolver(REGION, "000000000000"), null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), s3, null, null, null, null,
-                storageFactory, null, null, null, null, new ObjectMapper());
+                storageFactory, null, null, null, null, JacksonConfig.jsonMapper());
     }
 
     /** What S3 in memory mode returns: the body is already in the heap. */

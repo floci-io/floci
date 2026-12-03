@@ -1,8 +1,8 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.testing.ParallelLocks;
@@ -124,7 +124,7 @@ class GraphqlSidecarManagerTest {
     }
 
     private GraphqlSidecarManager manager() {
-        return new GraphqlSidecarManager(containerBuilder, lifecycleManager, config, new ObjectMapper());
+        return new GraphqlSidecarManager(containerBuilder, lifecycleManager, config, JacksonConfig.jsonMapper());
     }
 
     private static EmulatorConfig config(EmulatorConfig.AppSyncServiceConfig appsync) {

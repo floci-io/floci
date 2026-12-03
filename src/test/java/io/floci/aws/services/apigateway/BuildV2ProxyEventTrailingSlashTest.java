@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.testing.ParallelLocks;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 
@@ -49,7 +49,7 @@ class BuildV2ProxyEventTrailingSlashTest {
 
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
-                regionResolver, new ObjectMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null,
                 null, null
         , null, null, null, new HttpProxyInvoker());
@@ -60,42 +60,42 @@ class BuildV2ProxyEventTrailingSlashTest {
         String json = controller.buildV2ProxyEvent(
                 "GET", normalizedPath, routeKey,
                 "abc123", "us-east-1", "$default", headers, uriInfo, null, "req-1");
-        return new ObjectMapper().readTree(json);
+        return JacksonConfig.jsonMapper().readTree(json);
     }
 
     @Test
     void rawPathKeepsTrailingSlashFromRawRequestUri() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/stage/thing/", "$default");
-        assertEquals("/thing/", event.get("rawPath").asText(),
+        assertEquals("/thing/", event.get("rawPath").asString(),
                 "rawPath is by contract the raw path, so the trailing slash must survive");
     }
 
     @Test
     void requestContextHttpPathKeepsTrailingSlash() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/stage/thing/", "$default");
-        assertEquals("/thing/", event.get("requestContext").get("http").get("path").asText(),
+        assertEquals("/thing/", event.get("requestContext").get("http").get("path").asString(),
                 "requestContext.http.path mirrors rawPath on real AWS");
     }
 
     @Test
     void pathParametersStayNormalized() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/stage/thing/", "ANY /{proxy+}");
-        assertEquals("/thing/", event.get("rawPath").asText());
-        assertEquals("thing", event.get("pathParameters").get("proxy").asText(),
+        assertEquals("/thing/", event.get("rawPath").asString());
+        assertEquals("thing", event.get("pathParameters").get("proxy").asString(),
                 "pathParameters come from the matcher, which runs on the normalized path");
     }
 
     @Test
     void requestWithoutTrailingSlashIsUnchanged() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/stage/thing", "$default");
-        assertEquals("/thing", event.get("rawPath").asText());
-        assertEquals("/thing", event.get("requestContext").get("http").get("path").asText());
+        assertEquals("/thing", event.get("rawPath").asString());
+        assertEquals("/thing", event.get("requestContext").get("http").get("path").asString());
     }
 
     @Test
     void rootPathIsUnchanged() throws Exception {
         JsonNode event = buildEvent("/", "http://localhost:4566/api/stage/", "$default");
-        assertEquals("/", event.get("rawPath").asText());
-        assertEquals("/", event.get("requestContext").get("http").get("path").asText());
+        assertEquals("/", event.get("rawPath").asString());
+        assertEquals("/", event.get("requestContext").get("http").get("path").asString());
     }
 }

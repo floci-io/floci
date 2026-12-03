@@ -1,15 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.util.DefaultIndenter;
-import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.ObjectWriter;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -19,8 +9,17 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.util.DefaultIndenter;
+import tools.jackson.core.util.DefaultPrettyPrinter;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
@@ -53,7 +52,7 @@ public class RedshiftResourcePolicies {
         this.serverless = serverless;
         this.regionResolver = regionResolver;
         this.strictPolicyReader = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-        this.policyWriter = objectMapper.writer(
+        this.policyWriter = objectMapper.writer().with(
                 new DefaultPrettyPrinter().withObjectIndenter(new DefaultIndenter("  ", "\n")));
     }
 
@@ -153,7 +152,7 @@ public class RedshiftResourcePolicies {
         JsonNode parsed;
         try {
             parsed = strictPolicyReader.readTree(policy);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw invalidPolicy();
         }
         // AWS refuses an empty object too, before it looks the resource up.
@@ -182,7 +181,7 @@ public class RedshiftResourcePolicies {
         }
         try {
             return policyWriter.writeValueAsString(ordered);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidPolicy();
         }
     }

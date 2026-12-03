@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,7 +29,7 @@ class StepFunctionsSnsIntegrationTest {
     private static final String SNS_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String MISSING_TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:sfn-sns-does-not-exist";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static String queueUrl;
     private static String topicArn;
@@ -58,11 +59,11 @@ class StepFunctionsSnsIntegrationTest {
                 """.formatted(topicArn));
 
         JsonNode result = mapper.readTree(output);
-        assertFalse(result.path("MessageId").asText().isBlank());
+        assertFalse(result.path("MessageId").asString().isBlank());
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello optimized", message.path("Body").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        assertEquals("hello optimized", message.path("Body").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -83,13 +84,13 @@ class StepFunctionsSnsIntegrationTest {
                 """.formatted(topicArn));
 
         JsonNode result = mapper.readTree(output);
-        assertFalse(result.path("MessageId").asText().isBlank());
+        assertFalse(result.path("MessageId").asString().isBlank());
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello aws-sdk", message.path("Body").asText());
+        assertEquals("hello aws-sdk", message.path("Body").asString());
         assertEquals("value of my_attribute_no_1",
-                message.path("MessageAttributes").path("my_attribute_no_1").path("StringValue").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+                message.path("MessageAttributes").path("my_attribute_no_1").path("StringValue").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -109,16 +110,16 @@ class StepFunctionsSnsIntegrationTest {
         String execArn = startExecution(smArn, "{}");
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        JsonNode body = mapper.readTree(message.path("Body").asText());
-        assertEquals("callback requested", body.path("Input").asText());
-        String taskToken = body.path("TaskToken").asText();
+        JsonNode body = mapper.readTree(message.path("Body").asString());
+        assertEquals("callback requested", body.path("Input").asString());
+        String taskToken = body.path("TaskToken").asString();
         assertFalse(taskToken.isBlank());
 
         sendTaskSuccess(taskToken, "{\"delivered\":true}");
         String output = waitForExecution(execArn);
         assertTrue(mapper.readTree(output).path("delivered").asBoolean());
 
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test
@@ -145,11 +146,11 @@ class StepFunctionsSnsIntegrationTest {
         String smArn = createStateMachine("sns-jsonata-" + System.currentTimeMillis(), definition);
         String execArn = startExecution(smArn, "{\"message\":\"hello jsonata\"}");
         String output = waitForExecution(execArn);
-        assertFalse(mapper.readTree(output).path("MessageId").asText().isBlank());
+        assertFalse(mapper.readTree(output).path("MessageId").asString().isBlank());
 
         JsonNode message = receiveSingleMessage(queueUrl);
-        assertEquals("hello jsonata", message.path("Body").asText());
-        deleteMessage(queueUrl, message.path("ReceiptHandle").asText());
+        assertEquals("hello jsonata", message.path("Body").asString());
+        deleteMessage(queueUrl, message.path("ReceiptHandle").asString());
     }
 
     @Test

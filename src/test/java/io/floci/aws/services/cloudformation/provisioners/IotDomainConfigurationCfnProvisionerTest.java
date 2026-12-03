@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
@@ -13,6 +12,9 @@ import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateS
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -55,7 +57,7 @@ class IotDomainConfigurationCfnProvisionerTest {
 
     private final IotDomainConfigurationService service = mock(IotDomainConfigurationService.class);
     private final IotDomainConfigurationCfnProvisioner provisioner = new IotDomainConfigurationCfnProvisioner(service);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -65,7 +67,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
@@ -148,23 +150,23 @@ class IotDomainConfigurationCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx());
 
         JsonNode body = capturedCreateBody(NAME);
-        assertEquals("iot.example.com", body.path("domainName").asText());
-        assertEquals("JOBS", body.path("serviceType").asText());
-        assertEquals(CERTIFICATE_ARN, body.path("serverCertificateArns").get(0).asText());
-        assertEquals(CERTIFICATE_ARN, body.path("validationCertificateArn").asText());
-        assertEquals("my-authorizer", body.path("authorizerConfig").path("defaultAuthorizerName").asText());
+        assertEquals("iot.example.com", body.path("domainName").asString());
+        assertEquals("JOBS", body.path("serviceType").asString());
+        assertEquals(CERTIFICATE_ARN, body.path("serverCertificateArns").get(0).asString());
+        assertEquals(CERTIFICATE_ARN, body.path("validationCertificateArn").asString());
+        assertEquals("my-authorizer", body.path("authorizerConfig").path("defaultAuthorizerName").asString());
         assertTrue(body.path("authorizerConfig").path("allowAuthorizerOverride").isBoolean());
         assertTrue(body.path("authorizerConfig").path("allowAuthorizerOverride").asBoolean());
-        assertEquals("IoTSecurityPolicy_TLS12_1_2_2022_10", body.path("tlsConfig").path("securityPolicy").asText());
+        assertEquals("IoTSecurityPolicy_TLS12_1_2_2022_10", body.path("tlsConfig").path("securityPolicy").asString());
         assertTrue(body.path("serverCertificateConfig").path("enableOCSPCheck").asBoolean());
         assertEquals("arn:aws:lambda:us-east-1:000000000000:function:ocsp",
-                body.path("serverCertificateConfig").path("ocspLambdaArn").asText());
-        assertEquals("CUSTOM_AUTH", body.path("authenticationType").asText());
-        assertEquals("MQTT_WSS", body.path("applicationProtocol").asText());
+                body.path("serverCertificateConfig").path("ocspLambdaArn").asString());
+        assertEquals("CUSTOM_AUTH", body.path("authenticationType").asString());
+        assertEquals("MQTT_WSS", body.path("applicationProtocol").asString());
         assertEquals("arn:aws:lambda:us-east-1:000000000000:function:callback",
-                body.path("clientCertificateConfig").path("clientCertificateCallbackArn").asText());
-        assertEquals("env", body.path("tags").get(0).path("Key").asText());
-        assertEquals("test", body.path("tags").get(0).path("Value").asText());
+                body.path("clientCertificateConfig").path("clientCertificateCallbackArn").asString());
+        assertEquals("env", body.path("tags").get(0).path("Key").asString());
+        assertEquals("test", body.path("tags").get(0).path("Value").asString());
         assertFalse(body.has("domainConfigurationName"));
         assertFalse(body.has("domainConfigurationStatus"));
         assertFalse(body.has("Tags"));
@@ -195,7 +197,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         order.verify(service).createDomainConfiguration(eq(NAME), any(), eq(REGION));
         order.verify(service).updateDomainConfiguration(eq(NAME), any(), eq(REGION));
         JsonNode update = capturedUpdateBody(NAME);
-        assertEquals("DISABLED", update.path("domainConfigurationStatus").asText());
+        assertEquals("DISABLED", update.path("domainConfigurationStatus").asString());
         assertEquals(1, update.size());
         assertEquals(NAME, r.getPhysicalId());
         assertEquals(ARN, r.getAttributes().get("Arn"));
@@ -241,8 +243,8 @@ class IotDomainConfigurationCfnProvisionerTest {
         verify(service, never()).createDomainConfiguration(any(), any(), any());
         verify(service, never()).deleteDomainConfiguration(any(), any());
         JsonNode update = capturedUpdateBody(NAME);
-        assertEquals("DISABLED", update.path("domainConfigurationStatus").asText());
-        assertEquals("IoTSecurityPolicy_TLS12_1_2_2022_10", update.path("tlsConfig").path("securityPolicy").asText());
+        assertEquals("DISABLED", update.path("domainConfigurationStatus").asString());
+        assertEquals("IoTSecurityPolicy_TLS12_1_2_2022_10", update.path("tlsConfig").path("securityPolicy").asString());
         assertTrue(update.path("removeAuthorizerConfig").asBoolean(),
                 "the template dropped AuthorizerConfig, so the update must remove it");
         assertFalse(update.has("authorizerConfig"));
@@ -267,7 +269,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         provisioner.provision(resource(), props, ctx(NAME));
 
         JsonNode update = capturedUpdateBody(NAME);
-        assertEquals("new-authorizer", update.path("authorizerConfig").path("defaultAuthorizerName").asText());
+        assertEquals("new-authorizer", update.path("authorizerConfig").path("defaultAuthorizerName").asString());
         assertFalse(update.has("removeAuthorizerConfig"));
         // No DomainConfigurationStatus in the template leaves the status alone, as the AWS handler does.
         assertFalse(update.has("domainConfigurationStatus"));
@@ -306,7 +308,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         InOrder order = inOrder(service);
         order.verify(service).createDomainConfiguration(eq(NAME), any(), eq(REGION));
         order.verify(service).updateDomainConfiguration(eq("old-name"),
-                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asText())), eq(REGION));
+                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
         order.verify(service).deleteDomainConfiguration("old-name", REGION);
         assertEquals(NAME, r.getPhysicalId());
         assertEquals(ARN, r.getAttributes().get("Arn"));
@@ -344,7 +346,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         verify(service).createDomainConfiguration(eq(r.getPhysicalId()), any(), eq(REGION));
         InOrder order = inOrder(service);
         order.verify(service).updateDomainConfiguration(eq(priorName),
-                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asText())), eq(REGION));
+                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
         order.verify(service).deleteDomainConfiguration(priorName, REGION);
         assertEquals(ARN, r.getAttributes().get("Arn"));
     }
@@ -407,7 +409,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         when(service.describeDomainConfiguration("old-name", REGION)).thenReturn(old);
         when(service.updateDomainConfiguration(eq("old-name"), any(), eq(REGION))).thenAnswer(inv -> {
             JsonNode body = inv.getArgument(1);
-            old.setDomainConfigurationStatus(body.path("domainConfigurationStatus").asText());
+            old.setDomainConfigurationStatus(body.path("domainConfigurationStatus").asString());
             return old;
         });
         when(service.createDomainConfiguration(eq(NAME), any(), eq(REGION)))
@@ -423,10 +425,10 @@ class IotDomainConfigurationCfnProvisionerTest {
         assertEquals("InternalFailureException", failure.getErrorCode());
         InOrder order = inOrder(service);
         order.verify(service).updateDomainConfiguration(eq(NAME),
-                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asText())), eq(REGION));
+                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
         order.verify(service).deleteDomainConfiguration(NAME, REGION);
         order.verify(service).updateDomainConfiguration(eq("old-name"),
-                argThat(body -> "ENABLED".equals(body.path("domainConfigurationStatus").asText())), eq(REGION));
+                argThat(body -> "ENABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
         assertEquals("ENABLED", old.getDomainConfigurationStatus());
         assertEquals("true", r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
         assertEquals("old-name", r.getPhysicalId());
@@ -506,7 +508,7 @@ class IotDomainConfigurationCfnProvisionerTest {
 
         InOrder order = inOrder(service);
         order.verify(service).updateDomainConfiguration(eq(NAME),
-                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asText())), eq(REGION));
+                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
         order.verify(service).deleteDomainConfiguration(NAME, REGION);
     }
 

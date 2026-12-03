@@ -57,8 +57,8 @@ public class ReplayDispatcher {
         cancelFlags.put(replayArn, cancelled);
 
         // A replay outlives its HTTP request and must not share that request's CDI context.
-        VertxContext.createNewDuplicatedContext(vertx.getOrCreateContext()).executeBlocking(promise ->
-                RequestScopes.runAs(replayAccount, replayRegion, () -> {
+        VertxContext.createNewDuplicatedContext(vertx.getOrCreateContext()).executeBlocking(() -> {
+            RequestScopes.runAs(replayAccount, replayRegion, () -> {
                     try {
                         stateUpdater.accept(replayName, ReplayState.RUNNING);
 
@@ -77,7 +77,6 @@ public class ReplayDispatcher {
                         for (ArchivedEvent event : window) {
                             if (cancelled.get()) {
                                 stateUpdater.accept(replayName, ReplayState.CANCELLED);
-                                promise.complete();
                                 return;
                             }
                             Map<String, Object> entry = new HashMap<>();
@@ -90,15 +89,15 @@ public class ReplayDispatcher {
                         }
 
                         stateUpdater.accept(replayName, ReplayState.COMPLETED);
-                        promise.complete();
                     } catch (Exception e) {
                         LOG.warnv("Replay {0} failed: {1}", replayName, e.getMessage());
                         stateUpdater.accept(replayName, ReplayState.FAILED);
-                        promise.fail(e);
                     } finally {
                         cancelFlags.remove(replayArn, cancelled);
                     }
-                }));
+                });
+            return null;
+        });
     }
 
     /**

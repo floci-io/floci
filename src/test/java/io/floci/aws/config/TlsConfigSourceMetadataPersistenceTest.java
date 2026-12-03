@@ -1,12 +1,13 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -231,7 +232,7 @@ class TlsConfigSourceMetadataPersistenceTest {
      */
     private CertificateMetadata readMetadata(Path metadataFile) throws IOException {
         String json = Files.readString(metadataFile);
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         return objectMapper.readValue(json, CertificateMetadata.class);
     }
 }

@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudfront.CloudFrontService;
@@ -23,6 +23,7 @@ import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -358,7 +359,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> domains = new ArrayList<>();
         for (JsonNode domain : resolved) {
-            domains.add(domain.asText());
+            domains.add(JsonNodes.asText(domain));
         }
         return domains;
     }
@@ -649,7 +650,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     private static String text(JsonNode node, String name) {
         JsonNode value = node.get(name);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static List<String> textList(JsonNode node, String name) {
@@ -659,7 +660,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> list = new ArrayList<>();
         for (JsonNode element : value) {
-            list.add(element.asText());
+            list.add(JsonNodes.asText(element));
         }
         return list;
     }
@@ -678,7 +679,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      */
     static Map<String, Object> toConfigMap(JsonNode config) {
         Map<String, Object> map = new LinkedHashMap<>();
-        for (Iterator<Map.Entry<String, JsonNode>> it = config.fields(); it.hasNext(); ) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = config.properties().iterator(); it.hasNext(); ) {
             Map.Entry<String, JsonNode> field = it.next();
             if (MODEL_FIELDS.contains(field.getKey())) {
                 continue;
@@ -697,7 +698,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         if (node.isObject()) {
             Map<String, Object> map = new LinkedHashMap<>();
-            for (Iterator<Map.Entry<String, JsonNode>> it = node.fields(); it.hasNext(); ) {
+            for (Iterator<Map.Entry<String, JsonNode>> it = node.properties().iterator(); it.hasNext(); ) {
                 Map.Entry<String, JsonNode> field = it.next();
                 Object value = toConfigValue(field.getValue());
                 if (value != null) {
@@ -716,7 +717,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             }
             return list;
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     // The distribution itself, moved out of the former CloudFormation monolith. It reads the

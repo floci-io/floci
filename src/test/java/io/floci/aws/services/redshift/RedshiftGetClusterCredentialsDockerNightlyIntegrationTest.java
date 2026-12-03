@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -140,7 +140,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
 
         // Wire proxy: current_user is also "analyst".
         String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, "IAMA:analyst", dbPassword);
+        try (Connection conn = JdbcConnections.open(jdbcUrl, "IAMA:analyst", dbPassword);
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT current_user")) {
             assertTrue(rs.next());
@@ -171,7 +171,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
 
         // Missing role with AutoCreate=false must fail on both wire and Data API (never fall back to master).
         String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl, "IAM:restricted", noAutoPw));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl, "IAM:restricted", noAutoPw));
 
         String failId = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
                 {"Sql": "SELECT 1", "ClusterIdentifier": "%s", "DbUser": "IAM:restricted", "Database": "dev"}
@@ -227,7 +227,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         awaitFinished(retainedId);
 
         // Wire proxy also honors DbGroups and revokes temporary membership on disconnect.
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, "IAM:restricted", groupPw);
+        try (Connection conn = JdbcConnections.open(jdbcUrl, "IAM:restricted", groupPw);
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT v FROM secret_tbl")) {
             assertTrue(rs.next());
@@ -262,7 +262,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         .then()
             .statusCode(200)
             .extract().asString().replaceAll("(?s).*<DbPassword>(.*?)</DbPassword>.*", "$1");
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl, "IAM:restricted", missingGroupPw));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl, "IAM:restricted", missingGroupPw));
     }
 
     @Test

@@ -1,8 +1,7 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
@@ -10,6 +9,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,7 +33,7 @@ import static org.mockito.Mockito.when;
 class DynamoDbDataSourceInvokerTest {
 
     private final DynamoDbJsonHandler handler = mock(DynamoDbJsonHandler.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final DynamoDbDataSourceInvoker invoker = new DynamoDbDataSourceInvoker(handler, mapper);
 
     private DataSource dataSource() {
@@ -79,8 +80,8 @@ class DynamoDbDataSourceInvokerTest {
                         "scopes", List.of("read", "write"), "meta", Map.of("tier", "small")),
                 stripNulls(result));
         JsonNode sent = captureRequest("GetItem");
-        assertEquals("auth-keys", sent.path("TableName").asText());
-        assertEquals("556677", sent.path("Key").path("regNo").path("S").asText());
+        assertEquals("auth-keys", sent.path("TableName").asString());
+        assertEquals("556677", sent.path("Key").path("regNo").path("S").asString());
     }
 
     @Test
@@ -109,10 +110,10 @@ class DynamoDbDataSourceInvokerTest {
         JsonNode sent = captureRequest("PutItem");
         // The key is part of the item on the way to DynamoDB, and wins over an attribute of the
         // same name, as AppSync documents.
-        assertEquals("556677", sent.path("Item").path("regNo").path("S").asText());
-        assertEquals("Acme", sent.path("Item").path("name").path("S").asText());
-        assertEquals("attribute_not_exists(#r)", sent.path("ConditionExpression").asText());
-        assertEquals("regNo", sent.path("ExpressionAttributeNames").path("#r").asText());
+        assertEquals("556677", sent.path("Item").path("regNo").path("S").asString());
+        assertEquals("Acme", sent.path("Item").path("name").path("S").asString());
+        assertEquals("attribute_not_exists(#r)", sent.path("ConditionExpression").asString());
+        assertEquals("regNo", sent.path("ExpressionAttributeNames").path("#r").asString());
         assertEquals(Map.of("regNo", "556677", "name", "Acme"), result);
     }
 
@@ -128,10 +129,10 @@ class DynamoDbDataSourceInvokerTest {
                 """), "eu-west-1");
 
         JsonNode sent = captureRequest("UpdateItem");
-        assertEquals("ADD calls :one", sent.path("UpdateExpression").asText());
-        assertEquals("1", sent.path("ExpressionAttributeValues").path(":one").path("N").asText());
+        assertEquals("ADD calls :one", sent.path("UpdateExpression").asString());
+        assertEquals("1", sent.path("ExpressionAttributeValues").path(":one").path("N").asString());
         // ALL_NEW: an AppSync UpdateItem resolver returns the updated item.
-        assertEquals("ALL_NEW", sent.path("ReturnValues").asText());
+        assertEquals("ALL_NEW", sent.path("ReturnValues").asString());
         assertEquals(Map.of("regNo", "556677", "calls", 43L), result);
     }
 
@@ -152,13 +153,13 @@ class DynamoDbDataSourceInvokerTest {
                 """), "eu-west-1");
 
         JsonNode sent = captureRequest("Query");
-        assertEquals("#r = :r", sent.path("KeyConditionExpression").asText());
-        assertEquals("active = :a", sent.path("FilterExpression").asText());
+        assertEquals("#r = :r", sent.path("KeyConditionExpression").asString());
+        assertEquals("active = :a", sent.path("FilterExpression").asString());
         // Both the key condition's and the filter's placeholders live in one shared map; setting
         // rather than merging them would drop whichever came first.
-        assertEquals("1", sent.path("ExpressionAttributeValues").path(":r").path("S").asText());
+        assertEquals("1", sent.path("ExpressionAttributeValues").path(":r").path("S").asString());
         assertTrue(sent.path("ExpressionAttributeValues").path(":a").path("BOOL").asBoolean());
-        assertEquals("byRegNo", sent.path("IndexName").asText());
+        assertEquals("byRegNo", sent.path("IndexName").asString());
         assertEquals(25, sent.path("Limit").asInt());
         assertTrue(sent.has("ScanIndexForward"));
 
@@ -196,7 +197,7 @@ class DynamoDbDataSourceInvokerTest {
                 """.formatted(nextToken)), "eu-west-1");
 
         JsonNode sent = captureRequest("Scan");
-        assertEquals("2", sent.path("ExclusiveStartKey").path("regNo").path("S").asText());
+        assertEquals("2", sent.path("ExclusiveStartKey").path("regNo").path("S").asString());
     }
 
     @Test

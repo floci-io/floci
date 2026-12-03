@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,7 +50,7 @@ public final class VendoredPatterns {
      * text beside the model's and what the request is held to stays the model's own.
      */
     public static String quoted(JsonNode shape) {
-        return shape.path("quotedPattern").asText(shape.path("pattern").asText(null));
+        return JsonNodes.asText(shape.path("quotedPattern"), JsonNodes.asText(shape.path("pattern"), null));
     }
 
     /**

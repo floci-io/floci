@@ -1,7 +1,7 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -62,7 +62,7 @@ class EksPodIdentityCredentialsControllerTest {
         oidcService = Mockito.mock(EksOidcService.class);
         associationService = Mockito.mock(EksPodIdentityAssociationService.class);
         iamService = Mockito.mock(IamService.class);
-        tokenVerifier = new WebIdentityTokenVerifier(new ObjectMapper());
+        tokenVerifier = new WebIdentityTokenVerifier(JacksonConfig.jsonMapper());
 
         controller = new EksPodIdentityCredentialsController(
                 eksService, oidcService, associationService, iamService, tokenVerifier

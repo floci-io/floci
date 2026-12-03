@@ -1,8 +1,5 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -26,6 +23,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.UUID;
@@ -234,7 +234,7 @@ class DynamoDbBackendSelectionTest {
     private List<String> listedStreamArns(Scope scope, String tableName) throws Exception {
         ObjectNode body = mapper.createObjectNode().put("TableName", tableName);
         JsonNode reply = operations.execute(new Call(scope, Api.DYNAMODB_STREAMS, "ListStreams", body)).body();
-        return reply.path("Streams").findValuesAsText("StreamArn");
+        return reply.path("Streams").findValuesAsString("StreamArn");
     }
 
     @Test
@@ -248,9 +248,9 @@ class DynamoDbBackendSelectionTest {
             items.putItem(ACCOUNT_A, tableName, item, null, null, null);
             ObjectNode stream = mapper.createObjectNode().put("StreamArn", streamArn);
             String shardId = streams(ACCOUNT_A, "DescribeStream", stream)
-                    .path("StreamDescription").path("Shards").path(0).path("ShardId").asText();
+                    .path("StreamDescription").path("Shards").path(0).path("ShardId").asString();
             ObjectNode fromStart = stream.deepCopy().put("ShardId", shardId).put("ShardIteratorType", "TRIM_HORIZON");
-            String iterator = streams(ACCOUNT_A, "GetShardIterator", fromStart).path("ShardIterator").asText();
+            String iterator = streams(ACCOUNT_A, "GetShardIterator", fromStart).path("ShardIterator").asString();
             ObjectNode read = mapper.createObjectNode().put("ShardIterator", iterator);
 
             for (Scope outside : List.of(ACCOUNT_B, new Scope(ACCOUNT_A.accountId(), "eu-west-1"))) {

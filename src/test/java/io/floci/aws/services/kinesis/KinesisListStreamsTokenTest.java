@@ -1,15 +1,16 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class KinesisListStreamsTokenTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
             new RegionResolver(REGION, "000000000000"));
     private final KinesisJsonHandler handler = new KinesisJsonHandler(service, mapper, 300_000);
@@ -42,7 +43,7 @@ class KinesisListStreamsTokenTest {
         assertTrue(first.path("HasMoreStreams").asBoolean());
         assertTrue(first.hasNonNull("NextToken"));
 
-        ObjectNode last = list(Map.of("NextToken", first.path("NextToken").asText()));
+        ObjectNode last = list(Map.of("NextToken", first.path("NextToken").asString()));
         assertEquals(50, names(last).size());
         seen.addAll(names(last));
         assertEquals(expected, seen);
@@ -58,7 +59,7 @@ class KinesisListStreamsTokenTest {
         assertTrue(first.hasNonNull("NextToken"));
         service.deleteStream("a", REGION);
 
-        ObjectNode last = list(Map.of("NextToken", first.path("NextToken").asText(), "Limit", 2));
+        ObjectNode last = list(Map.of("NextToken", first.path("NextToken").asString(), "Limit", 2));
         assertEquals(List.of("b", "c"), names(last));
         assertFalse(last.path("HasMoreStreams").asBoolean());
         assertFalse(last.has("NextToken"));
@@ -90,7 +91,7 @@ class KinesisListStreamsTokenTest {
         assertTrue(first.hasNonNull("NextToken"));
         AwsException regionError = assertThrows(AwsException.class,
                 () -> handler.handle("ListStreams", mapper.valueToTree(Map.of(
-                        "NextToken", first.path("NextToken").asText())), "eu-west-1"));
+                        "NextToken", first.path("NextToken").asString())), "eu-west-1"));
         assertEquals("InvalidArgumentException", regionError.getErrorCode());
         AwsException operationError = assertThrows(AwsException.class,
                 () -> list(Map.of("NextToken", KinesisJsonHandler.encodeNextToken("a", "shard-0",
@@ -98,7 +99,7 @@ class KinesisListStreamsTokenTest {
         assertEquals("InvalidArgumentException", operationError.getErrorCode());
         AwsException reverseOperationError = assertThrows(AwsException.class,
                 () -> handler.handle("ListShards", mapper.valueToTree(Map.of(
-                        "NextToken", first.path("NextToken").asText())), REGION));
+                        "NextToken", first.path("NextToken").asString())), REGION));
         assertEquals("InvalidArgumentException", reverseOperationError.getErrorCode());
     }
 
@@ -123,7 +124,7 @@ class KinesisListStreamsTokenTest {
         try (Response first = expiringHandler.handle(operation, mapper.valueToTree(firstRequest), REGION)) {
             ObjectNode page = (ObjectNode) first.getEntity();
             assertTrue(page.hasNonNull("NextToken"));
-            token = page.path("NextToken").asText();
+            token = page.path("NextToken").asString();
         }
 
         AwsException error = assertThrows(AwsException.class,
@@ -149,7 +150,7 @@ class KinesisListStreamsTokenTest {
             } else {
                 assertEquals(2, page.path("Shards").size());
                 assertEquals(service.describeStream("a", REGION).getShards().get(1).getShardId(),
-                        page.path("Shards").get(0).path("ShardId").asText());
+                        page.path("Shards").get(0).path("ShardId").asString());
             }
             assertFalse(page.has("NextToken"));
         }

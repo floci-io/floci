@@ -109,7 +109,8 @@ provisions it from a stack. A SAM function's `EventInvokeConfig` expands into th
 `sam deploy` does: on `$LATEST`, or on the `AutoPublishAlias` alias, with the inline role policy for
 each destination and the SQS queue or SNS topic SAM creates when a destination gives only its `Type`.
 Asynchronous invocations apply its retry, event age, destination settings, and dead-letter queue
-configurations (`DeadLetterConfig`).
+configurations (`DeadLetterConfig`). `DeleteFunction` on the whole function removes its asynchronous
+invocation settings for every qualifier, so a function recreated under the same name starts without them.
 
 ### Deployment package storage
 
@@ -200,6 +201,10 @@ subsequent unqualified `GetFunction` responses.
 `PutFunctionRecursionConfig` stores `RecursiveLoop` (`Allow` or `Terminate`) on the function and
 `GetFunctionRecursionConfig` reads it back, `Terminate` until one is put. The setting is
 function-wide: it is read from `$LATEST` whichever version or alias is invoked.
+
+CloudFormation applies `AWS::Lambda::Function.RecursiveLoop` on creation and updates the same
+function when the value changes. In Floci, removing the property restores `Terminate`. If neither
+template declares it, a stack update preserves the setting from `PutFunctionRecursionConfig`.
 
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
@@ -796,7 +801,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Explicit host/IP that spawned Lambda containers use to reach Floci's Runtime API, bypassing auto-detection |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
 | `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum concurrent first-time code-volume populates. See the note below |
 | `FLOCI_SERVICES_LAMBDA_EXECUTOR` | `docker` | Execution backend: `docker` (containers), `kubernetes` (pods) or `process` (local processes, see [Process executor](#process-executor)) |
@@ -922,13 +927,19 @@ correct and needs no configuration.
 
 On unusual network topologies, for example rootless Podman, auto-detection
 can pick an address the Lambda container cannot reach, and invocations fail with
-`connect ECONNREFUSED <ip>:12000`. Set `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE`
-to the host or IP that containers can actually reach Floci on, and Floci uses it
-verbatim instead of auto-detecting:
+`connect ECONNREFUSED <ip>:12000`. Set `FLOCI_DOCKER_HOST_OVERRIDE`
+(`floci.docker.host-override`) to the host or IP that containers can actually
+reach Floci on, and Floci uses it verbatim instead of auto-detecting:
 
 ```bash
-FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE=floci
+FLOCI_DOCKER_HOST_OVERRIDE=floci
 ```
+
+The override applies to every container Floci starts, not only Lambda's. The
+former key `floci.services.lambda.docker-host-override`
+(`FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE`) still works when the new one is
+unset, and Floci logs a deprecation warning the first time it uses it. When both
+are set, `FLOCI_DOCKER_HOST_OVERRIDE` wins.
 
 See [Docker Configuration → Running on Podman (rootless)](../configuration/docker.md#running-on-podman-rootless)
 for a full rootless Podman walkthrough.

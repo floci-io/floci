@@ -1,8 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.PassedRoleMembers.Into;
 import io.floci.aws.core.common.PassedRoleMembers.Step;
 import io.floci.aws.core.common.TagOnCreateMembers.Entry;
@@ -13,6 +10,9 @@ import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +36,7 @@ import static org.mockito.Mockito.when;
  */
 class TagOnCreateMembersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void theTableReadsTheOperationsOfEveryNamespaceItCoversOnce() {

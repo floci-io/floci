@@ -1,12 +1,13 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -40,7 +41,7 @@ class EksPodIdentityWebhookTest {
 
     private static final String CLUSTER_NAME = "demo";
     private static final String ACCOUNT_ID = "123456789012";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FLOCI_ENDPOINT = "http://floci.local:4566";
 
     private EksService eks;
@@ -287,8 +288,8 @@ class EksPodIdentityWebhookTest {
                 admissionReview(Map.of("kind", "Pod", "spec", spec))));
 
         assertEquals(3, patch.size());
-        assertEquals("/spec/containers/0/env/-", patch.get(0).get("path").asText());
-        assertEquals("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", patch.get(0).get("value").get("name").asText());
+        assertEquals("/spec/containers/0/env/-", patch.get(0).get("path").asString());
+        assertEquals("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", patch.get(0).get("value").get("name").asString());
     }
 
     /** A workload that points its SDK somewhere itself keeps that choice, for STS too. */
@@ -303,8 +304,8 @@ class EksPodIdentityWebhookTest {
 
         List<String> added = new ArrayList<>();
         for (JsonNode operation : patch) {
-            if (operation.get("path").asText().equals("/spec/containers/0/env/-")) {
-                added.add(operation.get("value").get("name").asText() + "=" + operation.get("value").get("value").asText());
+            if (operation.get("path").asString().equals("/spec/containers/0/env/-")) {
+                added.add(operation.get("value").get("name").asString() + "=" + operation.get("value").get("value").asString());
             }
         }
         assertEquals(List.of(
@@ -324,7 +325,7 @@ class EksPodIdentityWebhookTest {
                 admissionReview(pod("checkout", List.of(container)))));
 
         JsonNode env = patch.get(patch.size() - 1);
-        assertEquals("/spec/containers/0/env", env.get("path").asText());
+        assertEquals("/spec/containers/0/env", env.get("path").asString());
         assertEquals(MAPPER.readTree("""
                 [{"name":"AWS_CONTAINER_CREDENTIALS_FULL_URI","value":"http://169.254.170.23/v1/credentials"},
                  {"name":"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
@@ -435,7 +436,7 @@ class EksPodIdentityWebhookTest {
         JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
                 admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
 
-        assertEquals("eks-pod-identity-token", patch.get(0).get("value").get(0).get("name").asText());
+        assertEquals("eks-pod-identity-token", patch.get(0).get("value").get(0).get("name").asString());
         assertFalse(patch.toString().contains("AWS_ROLE_ARN"), patch.toString());
         assertEquals(List.of(), serviceAccountReads);
     }
@@ -449,7 +450,7 @@ class EksPodIdentityWebhookTest {
         JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
                 admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
 
-        assertEquals("aws-iam-token", patch.get(0).get("value").get(0).get("name").asText());
+        assertEquals("aws-iam-token", patch.get(0).get("value").get(0).get("name").asString());
     }
 
     @Test
@@ -545,7 +546,7 @@ class EksPodIdentityWebhookTest {
     private static String envOf(JsonNode patch, int container) {
         StringBuilder env = new StringBuilder();
         patch.forEach(operation -> {
-            if (operation.get("path").asText().startsWith("/spec/containers/" + container + "/env")) {
+            if (operation.get("path").asString().startsWith("/spec/containers/" + container + "/env")) {
                 env.append(operation.get("value"));
             }
         });
@@ -611,7 +612,7 @@ class EksPodIdentityWebhookTest {
                 Map.of("eks.amazonaws.com/skip-containers", "migrate, proxy"), spec))));
 
         List<String> paths = new ArrayList<>();
-        patch.forEach(operation -> paths.add(operation.get("path").asText()));
+        patch.forEach(operation -> paths.add(operation.get("path").asString()));
         assertEquals(List.of("/spec/volumes", "/spec/containers/0/volumeMounts", "/spec/containers/0/env"), paths);
     }
 
@@ -632,7 +633,7 @@ class EksPodIdentityWebhookTest {
                 admissionReview(pod("checkout", List.of(container)))));
 
         assertEquals(1, patch.size(), patch.toString());
-        assertEquals("/spec/volumes", patch.get(0).get("path").asText());
+        assertEquals("/spec/volumes", patch.get(0).get("path").asString());
     }
 
     @Test
@@ -647,8 +648,8 @@ class EksPodIdentityWebhookTest {
 
         List<String> appended = new ArrayList<>();
         patch.forEach(operation -> {
-            if (operation.get("path").asText().equals("/spec/containers/0/env/-")) {
-                appended.add(operation.get("value").get("name").asText());
+            if (operation.get("path").asString().equals("/spec/containers/0/env/-")) {
+                appended.add(operation.get("value").get("name").asString());
             }
         });
         assertEquals(List.of("AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_STS_REGIONAL_ENDPOINTS",

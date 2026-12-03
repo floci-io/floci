@@ -8,6 +8,9 @@ import java.util.Map;
 
 @RegisterForReflection
 public class CreateCrawlerRequest {
+    @JsonProperty("CatalogId")
+    private String catalogId;
+
     @JsonProperty("Classifiers")
     private List<String> classifiers;
 
@@ -54,6 +57,9 @@ public class CreateCrawlerRequest {
     private CrawlerTargets targets;
 
     public CreateCrawlerRequest() {}
+
+    public String getCatalogId() { return catalogId; }
+    public void setCatalogId(String catalogId) { this.catalogId = catalogId; }
 
     public List<String> getClassifiers() { return classifiers; }
     public void setClassifiers(List<String> classifiers) { this.classifiers = classifiers; }

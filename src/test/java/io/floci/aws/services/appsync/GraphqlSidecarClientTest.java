@@ -1,9 +1,8 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.DenyField;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.PlanResult;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.ResolveField;
@@ -15,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -41,7 +42,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class GraphqlSidecarClientTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AtomicReference<String> lastPath = new AtomicReference<>();
     private final AtomicReference<JsonNode> lastBody = new AtomicReference<>();
     private HttpServer server;
@@ -68,8 +69,8 @@ class GraphqlSidecarClientTest {
         client.validateSchema("type Query { hello: String }", Map.of("AWSDateTime", "date-time"));
 
         assertThat(lastPath.get(), equalTo("/v1/schema/validate"));
-        assertThat(lastBody.get().get("sdl").asText(), equalTo("type Query { hello: String }"));
-        assertThat(lastBody.get().get("scalars").get("AWSDateTime").asText(), equalTo("date-time"));
+        assertThat(lastBody.get().get("sdl").asString(), equalTo("type Query { hello: String }"));
+        assertThat(lastBody.get().get("scalars").get("AWSDateTime").asString(), equalTo("date-time"));
     }
 
     @Test
@@ -81,12 +82,12 @@ class GraphqlSidecarClientTest {
                         List.of(new ResolveField("Query", "getPost")), 100));
 
         JsonNode resolve = lastBody.get().get("resolve");
-        assertThat(resolve.get("url").asText(), equalTo("http://floci:4566/_floci/appsync/resolve"));
-        assertThat(resolve.get("token").asText(), equalTo("tok-1"));
+        assertThat(resolve.get("url").asString(), equalTo("http://floci:4566/_floci/appsync/resolve"));
+        assertThat(resolve.get("token").asString(), equalTo("tok-1"));
         assertThat(resolve.get("maxBatch").asInt(), equalTo(100));
         assertThat(resolve.get("fields").size(), equalTo(1));
-        assertThat(resolve.get("fields").get(0).get("typeName").asText(), equalTo("Query"));
-        assertThat(resolve.get("fields").get(0).get("fieldName").asText(), equalTo("getPost"));
+        assertThat(resolve.get("fields").get(0).get("typeName").asString(), equalTo("Query"));
+        assertThat(resolve.get("fields").get(0).get("fieldName").asString(), equalTo("getPost"));
     }
 
     @Test
@@ -112,7 +113,7 @@ class GraphqlSidecarClientTest {
         PlanResult result = client.plan("type Query { hello: String }", Map.of("AWSJSON", "json-string"),
                 "{ hello }", null);
 
-        assertThat(lastBody.get().get("scalars").get("AWSJSON").asText(), equalTo("json-string"));
+        assertThat(lastBody.get().get("scalars").get("AWSJSON").asString(), equalTo("json-string"));
         assertThat(lastBody.get().has("operationName"), is(false));
         assertThat(result.operationType(), equalTo("QUERY"));
         assertThat(result.fields().get(0).typeName(), equalTo("Query"));
@@ -128,11 +129,11 @@ class GraphqlSidecarClientTest {
                 "{ hello }", Map.of("x", 1), "GetHello",
                 List.of(new DenyField("Query", "secret", "Unauthorized", "nope")));
 
-        assertThat(lastBody.get().get("scalars").get("AWSJSON").asText(), equalTo("json-string"));
+        assertThat(lastBody.get().get("scalars").get("AWSJSON").asString(), equalTo("json-string"));
         assertThat(lastBody.get().get("variables").get("x").asInt(), equalTo(1));
-        assertThat(lastBody.get().get("operationName").asText(), equalTo("GetHello"));
-        assertThat(lastBody.get().get("denyFields").get(0).get("typeName").asText(), equalTo("Query"));
-        assertThat(lastBody.get().get("denyFields").get(0).get("errorType").asText(), equalTo("Unauthorized"));
+        assertThat(lastBody.get().get("operationName").asString(), equalTo("GetHello"));
+        assertThat(lastBody.get().get("denyFields").get(0).get("typeName").asString(), equalTo("Query"));
+        assertThat(lastBody.get().get("denyFields").get(0).get("errorType").asString(), equalTo("Unauthorized"));
         assertThat(result.get("data"), is(Collections.singletonMap("hello", null)));
     }
 

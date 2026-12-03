@@ -25,7 +25,7 @@ import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.net.NetServerOptions;
-import io.vertx.core.net.SSLOptions;
+import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -372,7 +372,7 @@ class ElbV2ReservedPortTest {
             publishRuntime(dataPlane, listener, region, listener.getPort(), List.of());
             assertEquals(Pem.parseCertificate(replacement.certificatePem()),
                     servedCertificate(options.getValue(), "tls.example.test"));
-            verify(server, never()).updateSSLOptions(any(SSLOptions.class), eq(true));
+            verify(server, never()).updateSSLOptions(any(ServerSSLOptions.class), eq(true));
         } finally {
             dataPlane.shutdown();
         }
@@ -519,9 +519,9 @@ class ElbV2ReservedPortTest {
             when(server.close()).thenReturn(Future.succeededFuture());
         }
         when(oldServer.close()).thenReturn(oldClose.future());
-        when(dataPlane.vertx.createHttpServer(argThat(options -> options != null && options.getPort() == 8443)))
+        when(dataPlane.vertx.createHttpServer(argThat((HttpServerOptions options) -> options != null && options.getPort() == 8443)))
                 .thenReturn(oldServer, reusedServer);
-        when(dataPlane.vertx.createHttpServer(argThat(options -> options != null && options.getPort() == 9443))).thenReturn(movedServer);
+        when(dataPlane.vertx.createHttpServer(argThat((HttpServerOptions options) -> options != null && options.getPort() == 9443))).thenReturn(movedServer);
         Listener old = new Listener();
         Listener moved = new Listener();
         Listener reused = new Listener();
@@ -705,7 +705,7 @@ class ElbV2ReservedPortTest {
         verify(server).requestHandler(handler.capture());
         HttpServerRequest request = mock(HttpServerRequest.class);
         HttpServerResponse response = mock(HttpServerResponse.class);
-        when(request.host()).thenReturn(host);
+        when(request.getHeader("Host")).thenReturn(host);
         when(request.response()).thenReturn(response);
         when(response.setStatusCode(anyInt())).thenReturn(response);
         handler.getValue().handle(request);

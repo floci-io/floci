@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
 import io.floci.aws.testing.CloudTrailLogFiles;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -17,6 +16,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -75,24 +75,24 @@ class IamCloudTrailIntegrationTest {
         List<JsonNode> records = iamRecords(logs, suffix);
 
         JsonNode createUser = only(records, "CreateUser", ACCOUNT);
-        assertThat(createUser.path("eventCategory").asText(), equalTo("Management"));
+        assertThat(createUser.path("eventCategory").asString(), equalTo("Management"));
         assertThat(createUser.path("managementEvent").asBoolean(), equalTo(true));
         assertThat(createUser.path("readOnly").asBoolean(), equalTo(false));
-        assertThat(createUser.path("awsRegion").asText(), equalTo("us-east-1"));
-        assertThat(createUser.path("eventTime").asText(), matchesPattern("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"));
-        assertThat(createUser.path("recipientAccountId").asText(), equalTo(ACCOUNT));
-        assertThat(createUser.path("sourceIPAddress").asText(), equalTo("127.0.0.1"));
-        assertThat(createUser.path("userAgent").asText(), not(emptyOrNullString()));
-        assertThat(createUser.path("requestParameters").path("userName").asText(), equalTo(user));
-        assertThat(createUser.path("requestParameters").path("tags").get(0).path("key").asText(), equalTo("team"));
-        assertThat(createUser.path("requestParameters").path("tags").get(0).path("value").asText(), equalTo("it"));
-        assertThat(createUser.path("responseElements").path("user").path("userName").asText(), equalTo(user));
-        assertThat(createUser.path("responseElements").path("user").path("createDate").asText(),
+        assertThat(createUser.path("awsRegion").asString(), equalTo("us-east-1"));
+        assertThat(createUser.path("eventTime").asString(), matchesPattern("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"));
+        assertThat(createUser.path("recipientAccountId").asString(), equalTo(ACCOUNT));
+        assertThat(createUser.path("sourceIPAddress").asString(), equalTo("127.0.0.1"));
+        assertThat(createUser.path("userAgent").asString(), not(emptyOrNullString()));
+        assertThat(createUser.path("requestParameters").path("userName").asString(), equalTo(user));
+        assertThat(createUser.path("requestParameters").path("tags").get(0).path("key").asString(), equalTo("team"));
+        assertThat(createUser.path("requestParameters").path("tags").get(0).path("value").asString(), equalTo("it"));
+        assertThat(createUser.path("responseElements").path("user").path("userName").asString(), equalTo(user));
+        assertThat(createUser.path("responseElements").path("user").path("createDate").asString(),
                 matchesPattern("[A-Z][a-z]{2} \\d{1,2}, \\d{4} \\d{1,2}:\\d{2}:\\d{2} [AP]M"));
 
         JsonNode createKey = only(records, "CreateAccessKey", ACCOUNT);
         JsonNode created = createKey.path("responseElements").path("accessKey");
-        assertThat(created.path("accessKeyId").asText(), equalTo(accessKeyId));
+        assertThat(created.path("accessKeyId").asString(), equalTo(accessKeyId));
         assertThat(created.path("secretAccessKey").isMissingNode(), equalTo(true));
 
         JsonNode getUser = only(records, "GetUser", ACCOUNT);
@@ -100,23 +100,23 @@ class IamCloudTrailIntegrationTest {
         assertThat(getUser.path("responseElements").isNull(), equalTo(true));
 
         JsonNode denied = only(records, "CreateUser", accessKeyId);
-        assertThat(denied.path("errorCode").asText(), equalTo("AccessDenied"));
+        assertThat(denied.path("errorCode").asString(), equalTo("AccessDenied"));
         // The record carries what the refusal answered, so the two can be matched by message and request ID.
-        assertThat(denied.path("errorMessage").asText(), equalTo(refusal.getString("ErrorResponse.Error.Message")));
-        assertThat(denied.path("requestID").asText(), equalTo(refusal.getString("ErrorResponse.RequestId")));
-        assertThat(denied.path("userIdentity").path("userName").asText(), equalTo(user));
+        assertThat(denied.path("errorMessage").asString(), equalTo(refusal.getString("ErrorResponse.Error.Message")));
+        assertThat(denied.path("requestID").asString(), equalTo(refusal.getString("ErrorResponse.RequestId")));
+        assertThat(denied.path("userIdentity").path("userName").asString(), equalTo(user));
         assertThat(denied.path("requestParameters").isNull(), equalTo(true));
         assertThat(denied.path("responseElements").isNull(), equalTo(true));
 
         JsonNode deactivated = only(records, "UpdateAccessKey", ACCOUNT);
-        assertThat(deactivated.path("requestParameters").path("accessKeyId").asText(), equalTo(accessKeyId));
-        assertThat(deactivated.path("requestParameters").path("status").asText(), equalTo("Inactive"));
+        assertThat(deactivated.path("requestParameters").path("accessKeyId").asString(), equalTo(accessKeyId));
+        assertThat(deactivated.path("requestParameters").path("status").asString(), equalTo("Inactive"));
         assertThat(deactivated.path("responseElements").isNull(), equalTo(true));
 
         JsonNode missing = only(records, "DeleteUser", ACCOUNT);
-        assertThat(missing.path("errorCode").asText(), equalTo("NoSuchEntityException"));
-        assertThat(missing.path("requestParameters").path("userName").asText(), equalTo("ct-missing-" + suffix));
-        assertThat(missing.path("errorMessage").asText(), not(emptyOrNullString()));
+        assertThat(missing.path("errorCode").asString(), equalTo("NoSuchEntityException"));
+        assertThat(missing.path("requestParameters").path("userName").asString(), equalTo("ct-missing-" + suffix));
+        assertThat(missing.path("errorMessage").asString(), not(emptyOrNullString()));
     }
 
     @Test
@@ -130,7 +130,7 @@ class IamCloudTrailIntegrationTest {
         iam(ACCOUNT, "DeleteLoginProfile", "UserName", user).statusCode(200);
 
         JsonNode login = only(iamRecords(logs, suffix), "CreateLoginProfile", ACCOUNT);
-        assertThat(login.path("requestParameters").path("userName").asText(), equalTo(user));
+        assertThat(login.path("requestParameters").path("userName").asString(), equalTo(user));
         assertThat(login.path("requestParameters").path("passwordResetRequired").isBoolean(), equalTo(true));
         assertThat(login.path("requestParameters").has("password"), equalTo(false));
         assertThat(login.toString().contains("Sup3r-secret-"), equalTo(false));
@@ -185,7 +185,7 @@ class IamCloudTrailIntegrationTest {
         iam(accessKeyId, "DeleteAccessKey", "UserName", user, "AccessKeyId", accessKeyId).statusCode(200);
 
         JsonNode deleted = only(iamRecords(logs, suffix), "DeleteAccessKey", accessKeyId);
-        assertThat(deleted.path("userIdentity").path("userName").asText(), equalTo(user));
+        assertThat(deleted.path("userIdentity").path("userName").asString(), equalTo(user));
         assertThat(deleted.path("errorCode").isMissingNode(), equalTo(true));
     }
 
@@ -210,8 +210,8 @@ class IamCloudTrailIntegrationTest {
                 .formParam("Version", "2010-05-08").when().post("/").then().statusCode(403).extract().xmlPath();
 
         JsonNode refused = only(iamRecords(logs, sessionKey), "ListUsers", sessionKey);
-        assertThat(refused.path("errorCode").asText(), equalTo("AccessDenied"));
-        assertThat(refused.path("errorMessage").asText(), equalTo(refusal.getString("ErrorResponse.Error.Message")));
+        assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
+        assertThat(refused.path("errorMessage").asString(), equalTo(refusal.getString("ErrorResponse.Error.Message")));
         assertThat(refused.path("requestParameters").isNull(), equalTo(true));
     }
 
@@ -259,17 +259,17 @@ class IamCloudTrailIntegrationTest {
     private List<JsonNode> iamRecords(String bucket, String marker) throws IOException {
         writer.flushNow();
         return CloudTrailLogFiles.records(bucket, auth(ACCOUNT, "s3")).stream()
-                .filter(record -> "iam.amazonaws.com".equals(record.path("eventSource").asText()))
+                .filter(record -> "iam.amazonaws.com".equals(record.path("eventSource").asString()))
                 .filter(record -> record.path("requestParameters").toString().contains(marker)
-                        || record.path("userIdentity").path("userName").asText().contains(marker)
-                        || record.path("userIdentity").path("accessKeyId").asText().equals(marker))
+                        || record.path("userIdentity").path("userName").asString().contains(marker)
+                        || record.path("userIdentity").path("accessKeyId").asString().equals(marker))
                 .toList();
     }
 
     private static JsonNode only(List<JsonNode> records, String eventName, String accessKeyId) {
         List<JsonNode> found = records.stream()
-                .filter(record -> eventName.equals(record.path("eventName").asText()))
-                .filter(record -> accessKeyId.equals(record.path("userIdentity").path("accessKeyId").asText()))
+                .filter(record -> eventName.equals(record.path("eventName").asString()))
+                .filter(record -> accessKeyId.equals(record.path("userIdentity").path("accessKeyId").asString()))
                 .toList();
         assertThat(eventName + " by " + accessKeyId + " in " + records, found, hasSize(1));
         return found.getFirst();

@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -9,6 +8,8 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,7 +47,7 @@ class DelegationNotificationIntegrationTest {
 
     private static final String JSON_10 = "application/x-amz-json-1.0";
     private static final String TEMPLATE = "arn:aws:iam::partner:policy/template/example";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -129,7 +130,7 @@ class DelegationNotificationIntegrationTest {
                 continue;
             }
             for (String body : bodies) {
-                payloads.add(MAPPER.readTree(MAPPER.readTree(body).path("Message").asText()));
+                payloads.add(MAPPER.readTree(MAPPER.readTree(body).path("Message").asString()));
             }
         }
         return payloads;
@@ -146,25 +147,25 @@ class DelegationNotificationIntegrationTest {
 
         List<JsonNode> payloads = delivered(queueUrl, 4);
         List<String> announced = payloads.stream()
-                .map(payload -> payload.path("Type").asText() + ":" + payload.path("State").asText())
+                .map(payload -> payload.path("Type").asString() + ":" + payload.path("State").asString())
                 .sorted().toList();
         // Four notifications for three calls: FINALIZED carries a state change and the token.
         assertEquals(List.of("ExchangeToken:FINALIZED", "StateChange:ACCEPTED",
                 "StateChange:ASSIGNED", "StateChange:FINALIZED"), announced);
 
         JsonNode tokenNotice = payloads.stream()
-                .filter(payload -> "ExchangeToken".equals(payload.path("Type").asText()))
+                .filter(payload -> "ExchangeToken".equals(payload.path("Type").asString()))
                 .findFirst().orElseThrow();
-        assertEquals(id, tokenNotice.path("RequestId").asText());
-        assertEquals(CUSTOMER, tokenNotice.path("OwnerAccountId").asText());
-        assertTrue(tokenNotice.path("ExpiresAt").asText().endsWith("Z"),
+        assertEquals(id, tokenNotice.path("RequestId").asString());
+        assertEquals(CUSTOMER, tokenNotice.path("OwnerAccountId").asString());
+        assertTrue(tokenNotice.path("ExpiresAt").asString().endsWith("Z"),
                 "ISO 8601, as the guide's example carries it");
 
         // The loop closes: the token the partner was sent is the one STS exchanges.
         given().header("Authorization", PARTNER_STS_AUTH)
                 .formParam("Action", "GetDelegatedAccessToken")
                 .formParam("Version", "2011-06-15")
-                .formParam("TradeInToken", tokenNotice.path("ExchangeToken").asText())
+                .formParam("TradeInToken", tokenNotice.path("ExchangeToken").asString())
             .when().post("/").then().statusCode(200)
                 .body("GetDelegatedAccessTokenResponse.GetDelegatedAccessTokenResult"
                         + ".Credentials.AccessKeyId", startsWith("ASIA"));

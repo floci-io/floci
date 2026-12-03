@@ -1,9 +1,8 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import jakarta.ws.rs.core.Response;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,7 @@ class OrganizationsJsonHandlerTest {
     private static final String TAGS = "\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"},{\"Key\":\"note\",\"Value\":\"\"}]";
     private static final Map<String, String> EXPECTED = Map.of("team", "red", "note", "");
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private OrganizationsService service;
     private OrganizationsJsonHandler handler;
     private String root;
@@ -45,18 +46,18 @@ class OrganizationsJsonHandlerTest {
     void validTagsReachEveryTaggedOperation() throws Exception {
         String unit = ok("CreateOrganizationalUnit", OWNER,
                 "{\"ParentId\":\"" + root + "\",\"Name\":\"Unit\"," + TAGS + "}")
-                .path("OrganizationalUnit").path("Id").asText();
+                .path("OrganizationalUnit").path("Id").asString();
         assertEquals(EXPECTED, service.listTagsForResource(OWNER, unit));
 
         String account = ok("CreateAccount", OWNER,
                 "{\"Email\":\"tagged@example.test\",\"AccountName\":\"Tagged\"," + TAGS + "}")
-                .path("CreateAccountStatus").path("AccountId").asText();
+                .path("CreateAccountStatus").path("AccountId").asString();
         assertEquals(EXPECTED, service.listTagsForResource(OWNER, account));
 
         service.enablePolicyType(OWNER, root, "SERVICE_CONTROL_POLICY");
         String policy = ok("CreatePolicy", OWNER, "{\"Content\":\"{}\",\"Description\":\"\",\"Name\":\"Policy\","
                 + "\"Type\":\"SERVICE_CONTROL_POLICY\"," + TAGS + "}")
-                .path("Policy").path("PolicySummary").path("Id").asText();
+                .path("Policy").path("PolicySummary").path("Id").asString();
         assertEquals(EXPECTED, service.listTagsForResource(OWNER, policy));
 
         ok("TagResource", OWNER, "{\"ResourceId\":\"" + root + "\"," + TAGS + "}");
@@ -67,7 +68,7 @@ class OrganizationsJsonHandlerTest {
 
         String handshake = ok("InviteAccountToOrganization", OWNER,
                 "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}," + TAGS + "}")
-                .path("Handshake").path("Id").asText();
+                .path("Handshake").path("Id").asString();
         ok("AcceptHandshake", INVITEE, "{\"HandshakeId\":\"" + handshake + "\"}");
         assertEquals(EXPECTED, service.listTagsForResource(OWNER, INVITEE));
     }
@@ -93,8 +94,8 @@ class OrganizationsJsonHandlerTest {
                 + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"},{\"Key\":\"team\",\"Value\":\"blue\"}]}"), OWNER)) {
             assertEquals(400, response.getStatus());
             JsonNode body = (JsonNode) response.getEntity();
-            assertEquals("InvalidInputException", body.path("__type").asText());
-            assertEquals("DUPLICATE_TAG_KEY", body.path("Reason").asText());
+            assertEquals("InvalidInputException", body.path("__type").asString());
+            assertEquals("DUPLICATE_TAG_KEY", body.path("Reason").asString());
         }
         assertEquals(Map.of(), service.listTagsForResource(OWNER, root));
     }

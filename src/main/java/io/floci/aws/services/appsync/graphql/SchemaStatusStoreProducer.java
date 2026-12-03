@@ -1,12 +1,12 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 

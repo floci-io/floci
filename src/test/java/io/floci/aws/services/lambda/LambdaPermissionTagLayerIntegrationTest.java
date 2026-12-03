@@ -1,13 +1,13 @@
 package io.floci.aws.services.lambda;
-
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -124,8 +124,8 @@ class LambdaPermissionTagLayerIntegrationTest {
             .extract().body().asString();
 
         // Policy is a JSON string — parse it and verify statements
-        ObjectMapper om = new ObjectMapper();
-        String policyJson = om.readTree(response).get("Policy").asText();
+        ObjectMapper om = JacksonConfig.jsonMapper();
+        String policyJson = om.readTree(response).get("Policy").asString();
         JsonNode policy = om.readTree(policyJson);
         assert policy.get("Statement").size() == 2;
     }
@@ -162,8 +162,8 @@ class LambdaPermissionTagLayerIntegrationTest {
             .statusCode(200)
             .extract().body().asString();
 
-        ObjectMapper om = new ObjectMapper();
-        String policyJson = om.readTree(response).get("Policy").asText();
+        ObjectMapper om = JacksonConfig.jsonMapper();
+        String policyJson = om.readTree(response).get("Policy").asString();
         JsonNode policy = om.readTree(policyJson);
         assert policy.get("Statement").size() == 1;
     }

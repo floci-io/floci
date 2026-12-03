@@ -1,10 +1,7 @@
 package io.floci.aws.services.identitystore;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.identitystore.model.Group;
@@ -15,6 +12,10 @@ import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -73,7 +74,7 @@ public class IdentityStoreJsonHandler {
      * one it cannot see as not found, and a change from an account that may only read the store as access denied.
      */
     private void requireAccess(String action, JsonNode request) {
-        String storeId = request == null ? null : request.path("IdentityStoreId").asText(null);
+        String storeId = request == null ? null : JsonNodes.asText(request.path("IdentityStoreId"), null);
         if (storeId == null) {
             return;
         }
@@ -230,7 +231,7 @@ public class IdentityStoreJsonHandler {
         ObjectNode out = mapper.createObjectNode();
         out.put("UserId", user.userId());
         out.put("IdentityStoreId", user.identityStoreId());
-        user.attributes().fields().forEachRemaining(entry -> {
+        user.attributes().properties().iterator().forEachRemaining(entry -> {
             if (!"Extensions".equals(entry.getKey()) || includeExtensions) {
                 out.set(entry.getKey(), entry.getValue().deepCopy());
             }
@@ -260,7 +261,7 @@ public class IdentityStoreJsonHandler {
             throw validation("Extensions must contain between 1 and 10 extension names.");
         }
         for (JsonNode extension : extensions) {
-            if (!extension.isTextual() || !ENTERPRISE_EXTENSION.equals(extension.textValue())) {
+            if (!extension.isString() || !ENTERPRISE_EXTENSION.equals(extension.stringValue(null))) {
                 throw validation("Only aws:identitystore:enterprise is supported in Extensions.");
             }
         }

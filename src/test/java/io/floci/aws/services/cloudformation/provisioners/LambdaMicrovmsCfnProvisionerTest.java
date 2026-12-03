@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -44,13 +46,13 @@ class LambdaMicrovmsCfnProvisionerTest {
 
     private final LambdaMicrovmsService service = mock(LambdaMicrovmsService.class);
     private final LambdaMicrovmsCfnProvisioner provisioner = new LambdaMicrovmsCfnProvisioner(service);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }
@@ -217,8 +219,8 @@ class LambdaMicrovmsCfnProvisionerTest {
     @Test
     void latestVersionIsTheOnlyNumericConnectorAttribute() {
         assertTrue(provisioner.attributeValue(CONNECTOR_TYPE, "LatestVersion", "2").isIntegralNumber());
-        assertTrue(provisioner.attributeValue(CONNECTOR_TYPE, "LatestVersionArn", "arn:2").isTextual());
-        assertTrue(provisioner.attributeValue("AWS::Lambda::MicrovmImage", "LatestVersion", "2").isTextual());
+        assertTrue(provisioner.attributeValue(CONNECTOR_TYPE, "LatestVersionArn", "arn:2").isString());
+        assertTrue(provisioner.attributeValue("AWS::Lambda::MicrovmImage", "LatestVersion", "2").isString());
     }
 
     @Test

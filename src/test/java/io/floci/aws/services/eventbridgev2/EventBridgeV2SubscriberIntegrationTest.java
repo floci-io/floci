@@ -1,7 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
@@ -26,12 +25,20 @@ import software.amazon.awssdk.services.eventbridgev2.model.UpdateSubscriberRespo
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Consumer;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -41,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2SubscriberIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 
     @Test
@@ -70,10 +77,10 @@ class EventBridgeV2SubscriberIntegrationTest {
             List<Message> messages = receive(sqs, queueUrl);
             assertEquals(1, messages.size(), messages.toString());
             JsonNode body = MAPPER.readTree(messages.getFirst().body());
-            assertEquals("o-1", body.path("detail").path("id").asText());
-            assertEquals("com.shop", body.path("source").asText());
-            assertEquals("Order Placed", body.path("detail-type").asText());
-            assertEquals(published.entries().getFirst().eventId(), body.path("id").asText());
+            assertEquals("o-1", body.path("detail").path("id").asString());
+            assertEquals("com.shop", body.path("source").asString());
+            assertEquals("Order Placed", body.path("detail-type").asString());
+            assertEquals(published.entries().getFirst().eventId(), body.path("id").asString());
 
             ResourceInUseException inUse = assertThrows(ResourceInUseException.class,
                     () -> events.deleteEventBus(request -> request.eventBusArn(bus)));
@@ -83,6 +90,115 @@ class EventBridgeV2SubscriberIntegrationTest {
             assertThrows(ResourceNotFoundException.class, () -> events.putEvents(request -> request.eventBusArn(bus)
                     .entries(entry -> entry.source("com.shop").detailType("Order Placed"))));
             sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void aMissingFunctionIsDeadLetteredToTheOnFailureQueue() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-dead-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String bus = events.createEventBus(request -> request.name("v2-missing-" + suffix)).eventBusArn();
+            String function = "arn:aws:lambda:us-east-1:000000000000:function:missing-" + suffix;
+            String subscriber = events.createSubscriber(request -> request.name("missing").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(function).roleArn(ROLE))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+
+            List<Message> messages = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> sqs.receiveMessage(request -> request.queueUrl(queueUrl).waitTimeSeconds(0)
+                            .messageAttributeNames("All")).messages(), found -> !found.isEmpty());
+            assertEquals(1, messages.size(), messages.toString());
+            JsonNode body = MAPPER.readTree(messages.getFirst().body());
+            assertEquals("RESOURCE_NOT_FOUND", body.path("errorCode").asString(), body.toString());
+            assertEquals("MaximumRetryAttempts", body.path("exhaustedRetryCondition").asString(), body.toString());
+            assertTrue(body.path("retryAttempts").isNumber(), body.toString());
+            assertEquals(0, body.path("retryAttempts").asInt(), body.toString());
+            assertEquals(subscriber, body.path("subscriberArn").asString(), body.toString());
+            assertEquals(function, body.path("targetArn").asString(), body.toString());
+            assertFalse(body.at("/failedMessages/0/targetRequestId").asString().isEmpty(), body.toString());
+            assertEquals("RESOURCE_NOT_FOUND",
+                    messages.getFirst().messageAttributes().get("ERROR_CODE").stringValue());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void aMissingQueueIsDeadLetteredToTheOnFailureQueue() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String deadUrl = sqs.createQueue(request -> request.queueName("v2-gone-dead-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-gone-" + suffix)).eventBusArn();
+            String missing = "arn:aws:sqs:us-east-1:000000000000:v2-gone-" + suffix;
+            String subscriber = events.createSubscriber(request -> request.name("gone").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(missing).roleArn(ROLE))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn(sqs, deadUrl)))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+
+            List<Message> messages = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, deadUrl), found -> !found.isEmpty());
+            assertEquals(1, messages.size(), messages.toString());
+            JsonNode body = MAPPER.readTree(messages.getFirst().body());
+            assertEquals("RESOURCE_NOT_FOUND", body.path("errorCode").asString(), body.toString());
+            String requestId = body.at("/failedMessages/0/targetRequestId").asString();
+            assertEquals("The specified queue does not exist. (Service: Sqs, Status Code: 400, Request ID: "
+                    + requestId + ") (SDK Attempt Count: 1)", body.path("errorMessage").asString(), body.toString());
+            assertEquals(missing, body.path("targetArn").asString(), body.toString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(deadUrl));
+        }
+    }
+
+    @Test
+    void aDelayTheQueueRefusesDeliversTheOtherEventsAndDeadLettersAPartialBatchFailure() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-delay-" + suffix)).queueUrl();
+            String deadUrl = sqs.createQueue(request -> request.queueName("v2-delay-dead-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-delay-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("delay").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn(sqs, queueUrl)).roleArn(ROLE)
+                            .sqsParameters(parameters -> parameters.delaySeconds("{% $events.Data.detail.delay %}")))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn(sqs, deadUrl)))).subscriberArn();
+
+            PutEventsResponse published = events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
+                    entry -> entry.source("com.shop").detailType("Order Placed")
+                            .detail("{\"id\":\"o-2\",\"delay\":9999}"),
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
+
+            List<String> ids = new ArrayList<>();
+            for (Message message : receive(sqs, queueUrl)) {
+                ids.add(MAPPER.readTree(message.body()).path("detail").path("id").asString());
+            }
+            assertEquals(List.of("o-1", "o-3"), ids);
+            List<Message> messages = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, deadUrl), found -> !found.isEmpty());
+            assertEquals(1, messages.size(), messages.toString());
+            JsonNode body = MAPPER.readTree(messages.getFirst().body());
+            assertEquals("PARTIAL_BATCH_FAILURE", body.path("errorCode").asString(), body.toString());
+            assertEquals("The target rejected one or more batch entries. Target error codes: InvalidParameterValue.",
+                    body.path("errorMessage").asString(), body.toString());
+            assertEquals(3, body.path("failedMessages").size(), body.toString());
+            assertEquals(published.entries().get(1).eventId(), body.at("/failedMessages/1/eventId").asString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            sqs.deleteQueue(request -> request.queueUrl(deadUrl));
         }
     }
 
@@ -104,11 +220,42 @@ class EventBridgeV2SubscriberIntegrationTest {
             List<Message> messages = receive(sqs, queueUrl);
             assertEquals(1, messages.size());
             JsonNode body = MAPPER.readTree(messages.getFirst().body());
-            assertEquals("o-9", body.path("Data").path("detail").path("id").asText());
+            assertEquals("o-9", body.path("Data").path("detail").path("id").asString());
             assertTrue(body.path("Metadata").isObject() && body.path("Metadata").isEmpty(), body.toString());
-            assertEquals("application/eventbridge+json", body.path("SystemMetadata").path("ContentType").asText());
-            assertEquals("customer-1", body.path("SystemMetadata").path("EventGroupId").asText());
-            assertEquals("LIVE", body.path("SystemMetadata").path("aws:DeliveryType").asText());
+            assertEquals("application/eventbridge+json", body.path("SystemMetadata").path("ContentType").asString());
+            assertEquals("customer-1", body.path("SystemMetadata").path("EventGroupId").asString());
+            assertEquals("LIVE", body.path("SystemMetadata").path("aws:DeliveryType").asString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void putEventsFillsTheGroupAndDeduplicationIdsOfTheSystemMetadata() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-ids-" + suffix)).queueUrl();
+            String queueArn = queueArn(sqs, queueUrl);
+            String bus = events.createEventBus(request -> request.name("v2-ids-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("all").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))
+                    .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")));
+            JsonNode none = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body()).path("SystemMetadata");
+            String generated = none.path("DeduplicationId").asString();
+            assertEquals(generated, UUID.fromString(generated).toString());
+            assertEquals(generated, none.path("EventGroupId").asString());
+            assertNotEquals(none.path("aws:EventId").asString(), generated);
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")
+                    .systemMetadata(system -> system.eventGroupId("g1"))));
+            JsonNode groupOnly = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body()).path("SystemMetadata");
+            String deduplicationId = groupOnly.path("DeduplicationId").asString();
+            assertEquals("g1", groupOnly.path("EventGroupId").asString());
+            assertEquals(deduplicationId, UUID.fromString(deduplicationId).toString());
 
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
             events.deleteEventBus(request -> request.eventBusArn(bus));
@@ -182,7 +329,7 @@ class EventBridgeV2SubscriberIntegrationTest {
                     entry -> entry.source("com.other").detailType("t").detail("{\"id\":\"new\"}")));
             List<Message> messages = receive(sqs, queueUrl);
             assertEquals(1, messages.size(), messages.toString());
-            assertEquals("new", MAPPER.readTree(messages.getFirst().body()).path("detail").path("id").asText());
+            assertEquals("new", MAPPER.readTree(messages.getFirst().body()).path("detail").path("id").asString());
 
             events.updateSubscriber(request -> request.subscriberArn(subscriber).state(SubscriberState.STOPPED));
             sqs.deleteMessage(request -> request.queueUrl(queueUrl).receiptHandle(messages.getFirst().receiptHandle()));
@@ -283,6 +430,51 @@ class EventBridgeV2SubscriberIntegrationTest {
                     + "failed to satisfy constraint: Member must satisfy enum value set: [REQUEST_RESPONSE, EVENT]",
                     refused(events, bus, function,
                             invoke -> invoke.lambdaParameters(lambda -> lambda.invocationType("Event"))));
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    @Test
+    void aDeadLetterQueueOfAnotherAccountIsRefusedWithTheMeasuredMessage() {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-dlq-refused-" + suffix)).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                    request -> request.name("refused").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke
+                                    .targetArn("arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix)
+                                    .roleArn(ROLE))
+                            .onFailureConfiguration(failure -> failure
+                                    .arn("arn:aws:sqs:us-east-1:123456789012:dead"))));
+            assertEquals(400, e.statusCode());
+            assertEquals("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
+                    + "'000000000000'", e.awsErrorDetails().errorMessage());
+
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+        }
+    }
+
+    @Test
+    void aDeadLetterArnWithASlashedQueueNameIsRefusedWithTheModelPattern() {
+        String suffix = suffix();
+        String slashed = "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim";
+        try (EventBridgeV2Client events = events()) {
+            String bus = events.createEventBus(request -> request.name("v2-dlq-slashed-" + suffix)).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(
+                    request -> request.name("refused").eventBusArn(bus)
+                            .invokeConfiguration(invoke -> invoke
+                                    .targetArn("arn:aws:lambda:us-east-1:000000000000:function:v2-handler-" + suffix)
+                                    .roleArn(ROLE))
+                            .onFailureConfiguration(failure -> failure.arn(slashed))));
+            assertEquals(400, e.statusCode());
+            assertEquals("1 validation error detected: Value '" + slashed + "' at 'onFailureConfiguration.arn' "
+                    + "failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                    + "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:"
+                    + "([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*",
+                    e.awsErrorDetails().errorMessage());
 
             events.deleteEventBus(request -> request.eventBusArn(bus));
         }

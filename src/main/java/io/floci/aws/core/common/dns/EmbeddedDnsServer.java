@@ -339,7 +339,7 @@ public class EmbeddedDnsServer {
                             } else {
                                 byte[] refused = buildPublicResponse(data, txId, questionOffset, questionEnd,
                                         DnsAnswer.refused());
-                                socket.send(Buffer.buffer(refused), senderPort, senderHost, v -> {});
+                                socket.send(Buffer.buffer(refused), senderPort, senderHost);
                             }
                             return;
                         }
@@ -353,7 +353,7 @@ public class EmbeddedDnsServer {
                                 ? buildAResponse(data, txId, questionOffset, questionEnd, records)
                                 : buildEmptyResponse(data, txId, questionOffset, questionEnd,
                                         records.nameExists() ? 0 : 3);
-                        socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {});
+                        socket.send(Buffer.buffer(response), senderPort, senderHost);
                     })
                     .onFailure(e -> LOG.warnv("DNS record lookup failed for {0}: {1}", qname, e.getMessage()));
         } catch (Exception e) {
@@ -821,7 +821,7 @@ public class EmbeddedDnsServer {
         }
         submitForward(forwardPool(vertx), () -> forwardToUpstreams(query, upstreams, DNS_PORT))
                 .onSuccess(response ->
-                        socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {}))
+                        socket.send(Buffer.buffer(response), senderPort, senderHost))
                 .onFailure(e ->
                         LOG.warnv("DNS forwarding failed on all upstreams {0}: {1}",
                                 upstreams, e.getMessage()));
@@ -842,13 +842,13 @@ public class EmbeddedDnsServer {
                                       short txId, int questionOffset, int questionEnd) {
         submitForward(forwardPool(vertx), () -> forwardToTargets(query, shuffled(targets)))
                 .onSuccess(response ->
-                        socket.send(Buffer.buffer(response), senderPort, senderHost, v -> {}))
+                        socket.send(Buffer.buffer(response), senderPort, senderHost))
                 .onFailure(e -> {
                     LOG.warnv("Resolver rule forwarding for {0} failed on every target {1}: {2}",
                             qname, targets, e.getMessage());
                     socket.send(Buffer.buffer(
                                     buildServerFailureResponse(query, txId, questionOffset, questionEnd)),
-                            senderPort, senderHost, v -> {});
+                            senderPort, senderHost);
                 });
     }
 

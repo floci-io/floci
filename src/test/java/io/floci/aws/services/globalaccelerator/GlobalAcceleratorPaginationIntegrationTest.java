@@ -1,6 +1,5 @@
 package io.floci.aws.services.globalaccelerator;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -24,6 +23,7 @@ import software.amazon.awssdk.services.globalaccelerator.GlobalAcceleratorClient
 import software.amazon.awssdk.services.globalaccelerator.model.InvalidArgumentException;
 import software.amazon.awssdk.services.globalaccelerator.model.InvalidNextTokenException;
 import software.amazon.awssdk.services.globalaccelerator.model.ListAcceleratorsResponse;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.time.Instant;

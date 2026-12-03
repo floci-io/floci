@@ -11,6 +11,11 @@ their region explicitly in all storage modes.
 
 The management plane allows you to create and manage applications, environments, configuration profiles, and hosted configuration versions.
 
+Both `CreateHostedConfigurationVersion` and `GetHostedConfigurationVersion` return a `VersionNumber`.
+Pass that number as the optional `LatestVersionNumber` on your next `CreateHostedConfigurationVersion`
+call for the same profile. If another writer has since created a version, Floci rejects the write
+with `ConflictException` (HTTP 409).
+
 ### Supported Operations
 
 - `CreateApplication`

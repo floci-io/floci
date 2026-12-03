@@ -1,6 +1,5 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -16,6 +15,7 @@ import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -144,7 +144,9 @@ class AutoScalingTargetCleanupStorageTest {
     }
 
     private void closeWithoutCompaction() throws Exception {
-        List<?> stores = (List<?>) field(StorageFactory.class, "walBackends").get(factory);
+        Object base = field(StorageFactory.class, "base").get(factory);
+        // Qualified: the generic factory has the simple name of the AWS StorageFactory this file imports.
+        List<?> stores = (List<?>) field(io.floci.aws.core.storage.base.StorageFactory.class, "walBackends").get(base);
         for (Object store : stores) {
             ((WalStorage<?, ?>) store).shutdown();
         }

@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.IntegrationRoleFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -12,6 +12,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.WebSocket;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * With IAM enforcement on, a WebSocket SQS integration without {@code credentialsArn} calls SQS only when the
@@ -36,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestProfile(IamEnforcementProfile.class)
 class WebSocketSqsPermissionIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String SEND = "Action=SendMessage&MessageBody=$context.eventType";
@@ -137,6 +139,27 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     @Test
+    void getQueueUrlIsDecidedByThePolicyOfTheQueueItNames() throws Exception {
+        route("$default", "Action=GetQueueUrl&QueueName=" + queue, null, "$input.body");
+        allow("sqs:GetQueueUrl", sourceArn(apiId, "*"));
+
+        send();
+
+        String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
+        assertNotNull(reply, "no reply on the connection");
+        assertTrue(reply.contains("<GetQueueUrlResponse"), reply);
+        assertTrue(reply.contains(queue), reply);
+    }
+
+    @Test
+    void getQueueUrlOfAnotherQueueIsNotGrantedByThisQueuesPolicy() throws Exception {
+        route("$default", "Action=GetQueueUrl&QueueName=other-" + queue, null);
+        allow("sqs:GetQueueUrl", sourceArn(apiId, "*"));
+
+        assertInternalServerError();
+    }
+
+    @Test
     void refusedSendOnConnectRefusesTheUpgrade() {
         route("$connect", SEND, null);
 
@@ -229,7 +252,7 @@ class WebSocketSqsPermissionIntegrationTest {
         send();
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
         assertNotNull(reply, "no error frame on the connection");
-        assertEquals("Internal server error", MAPPER.readTree(reply).path("message").asText());
+        assertEquals("Internal server error", MAPPER.readTree(reply).path("message").asString());
     }
 
     private void send() throws Exception {
@@ -242,6 +265,10 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private void route(String routeKey, String requestTemplate, String credentialsArn) {
+        route(routeKey, requestTemplate, credentialsArn, null);
+    }
+
+    private void route(String routeKey, String requestTemplate, String credentialsArn, String responseTemplate) {
         Map<String, Object> integration = new HashMap<>(Map.of(
                 "integrationType", "AWS", "integrationMethod", "POST",
                 "integrationUri", "arn:aws:apigateway:" + REGION + ":sqs:path/" + ACCOUNT + "/" + queue,
@@ -250,9 +277,16 @@ class WebSocketSqsPermissionIntegrationTest {
         if (credentialsArn != null) {
             integration.put("credentialsArn", credentialsArn);
         }
+        if (responseTemplate != null) {
+            integration.put("responseTemplates", Map.of("$default", responseTemplate));
+        }
         String integrationId = create("/v2/apis/" + apiId + "/integrations", integration, "integrationId");
-        create("/v2/apis/" + apiId + "/routes",
-                Map.of("routeKey", routeKey, "target", "integrations/" + integrationId), "routeId");
+        Map<String, Object> route = new HashMap<>(
+                Map.of("routeKey", routeKey, "target", "integrations/" + integrationId));
+        if (responseTemplate != null) {
+            route.put("routeResponseSelectionExpression", "$default");
+        }
+        create("/v2/apis/" + apiId + "/routes", route, "routeId");
     }
 
     private void allow(String action, String sourceArn) {

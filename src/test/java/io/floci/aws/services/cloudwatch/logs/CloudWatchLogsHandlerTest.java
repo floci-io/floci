@@ -1,10 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
@@ -12,6 +9,10 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -44,7 +45,7 @@ class CloudWatchLogsHandlerTest {
             "arn:aws:logs:" + REGION + ":" + ACCOUNT + ":log-group:" + GROUP;
     private static final String GROUP_ARN_WILDCARD = GROUP_ARN + ":*";
     private static final String STREAM_ARN = GROUP_ARN + ":log-stream:" + STREAM;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchLogsService service;
     private CloudWatchLogsHandler handler;
@@ -85,7 +86,7 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, response.getStatus());
         JsonNode streams = ((ObjectNode) response.getEntity()).path("logStreams");
         assertEquals(1, streams.size());
-        assertEquals(STREAM, streams.get(0).path("logStreamName").asText());
+        assertEquals(STREAM, streams.get(0).path("logStreamName").asString());
     }
 
     @Test
@@ -107,12 +108,12 @@ class CloudWatchLogsHandlerTest {
         ObjectNode entity = (ObjectNode) response.getEntity();
         JsonNode streams = entity.path("logStreams");
         assertEquals(1, streams.size());
-        assertEquals(STREAM, streams.get(0).path("logStreamName").asText());
+        assertEquals(STREAM, streams.get(0).path("logStreamName").asString());
         assertTrue(entity.has("nextToken"));
 
-        ObjectNode nextRequest = request.deepCopy().put("nextToken", entity.path("nextToken").asText());
+        ObjectNode nextRequest = request.deepCopy().put("nextToken", entity.path("nextToken").asString());
         ObjectNode nextEntity = (ObjectNode) handler.handle("DescribeLogStreams", nextRequest, REGION).getEntity();
-        assertEquals("another-stream", nextEntity.path("logStreams").get(0).path("logStreamName").asText());
+        assertEquals("another-stream", nextEntity.path("logStreams").get(0).path("logStreamName").asString());
         assertFalse(nextEntity.has("nextToken"));
     }
 
@@ -173,7 +174,7 @@ class CloudWatchLogsHandlerTest {
 
         assertEquals(200, response.getStatus());
         JsonNode body = (JsonNode) response.getEntity();
-        assertEquals(GROUP, body.path("logGroupIdentifier").asText());
+        assertEquals(GROUP, body.path("logGroupIdentifier").asString());
         assertTrue(body.path("policyDocument").isMissingNode());
     }
 
@@ -185,7 +186,7 @@ class CloudWatchLogsHandlerTest {
         Response response = handler.handle("GetDataProtectionPolicy", request, REGION);
 
         assertEquals(200, response.getStatus());
-        assertEquals(GROUP, ((JsonNode) response.getEntity()).path("logGroupIdentifier").asText());
+        assertEquals(GROUP, ((JsonNode) response.getEntity()).path("logGroupIdentifier").asString());
     }
 
     @Test
@@ -201,7 +202,7 @@ class CloudWatchLogsHandlerTest {
         describe.put("logGroupNamePrefix", protectedGroup);
         JsonNode group = ((JsonNode) handler.handle("DescribeLogGroups", describe, REGION).getEntity())
                 .path("logGroups").get(0);
-        assertEquals(protectedGroup, group.path("logGroupName").asText());
+        assertEquals(protectedGroup, group.path("logGroupName").asString());
         assertTrue(group.path("deletionProtectionEnabled").asBoolean());
     }
 
@@ -214,17 +215,18 @@ class CloudWatchLogsHandlerTest {
 
         JsonNode created = (JsonNode) handler.handle("PutResourcePolicy", put, REGION).getEntity();
 
-        assertEquals("delivery-policy", created.path("resourcePolicy").path("policyName").asText());
-        assertEquals(document, created.path("resourcePolicy").path("policyDocument").asText());
+        assertEquals("delivery-policy", created.path("resourcePolicy").path("policyName").asString());
+        assertEquals("ACCOUNT", created.path("resourcePolicy").path("policyScope").asString());
+        assertEquals(document, created.path("resourcePolicy").path("policyDocument").asString());
         assertTrue(created.path("resourcePolicy").path("lastUpdatedTime").asLong() > 0);
 
         JsonNode described = (JsonNode) handler.handle(
                 "DescribeResourcePolicies", MAPPER.createObjectNode(), REGION).getEntity();
         assertEquals(1, described.path("resourcePolicies").size());
         assertEquals("delivery-policy",
-                described.path("resourcePolicies").get(0).path("policyName").asText());
+                described.path("resourcePolicies").get(0).path("policyName").asString());
         assertEquals(document,
-                described.path("resourcePolicies").get(0).path("policyDocument").asText());
+                described.path("resourcePolicies").get(0).path("policyDocument").asString());
     }
 
     @Test
@@ -336,7 +338,7 @@ class CloudWatchLogsHandlerTest {
         Response response = handler.handle("DescribeLogStreams", request, REGION);
 
         JsonNode stream = ((ObjectNode) response.getEntity()).path("logStreams").get(0);
-        assertEquals(STREAM_ARN, stream.path("arn").asText());
+        assertEquals(STREAM_ARN, stream.path("arn").asString());
     }
 
     @Test
@@ -391,7 +393,7 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, response.getStatus());
         JsonNode events = ((ObjectNode) response.getEntity()).path("events");
         assertEquals(1, events.size());
-        assertEquals("via arn", events.get(0).path("message").asText());
+        assertEquals("via arn", events.get(0).path("message").asString());
     }
 
     // ──────────────────────────── FilterLogEvents ────────────────────────────
@@ -415,8 +417,8 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, response.getStatus());
         JsonNode events = ((ObjectNode) response.getEntity()).path("events");
         assertEquals(1, events.size());
-        assertThat(events.get(0).path("message").asText(), containsString("ERROR"));
-        assertEquals(STREAM, events.get(0).path("logStreamName").asText());
+        assertThat(events.get(0).path("message").asString(), containsString("ERROR"));
+        assertEquals(STREAM, events.get(0).path("logStreamName").asString());
     }
 
     @Test
@@ -443,8 +445,8 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, response.getStatus());
         JsonNode events = ((ObjectNode) response.getEntity()).path("events");
         assertEquals(2, events.size());
-        assertEquals(STREAM, events.get(0).path("logStreamName").asText());
-        assertEquals(otherStream, events.get(1).path("logStreamName").asText());
+        assertEquals(STREAM, events.get(0).path("logStreamName").asString());
+        assertEquals(otherStream, events.get(1).path("logStreamName").asString());
     }
 
     @Test
@@ -507,8 +509,8 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, firstResponse.getStatus());
         ObjectNode firstBody = (ObjectNode) firstResponse.getEntity();
         assertEquals(3, firstBody.path("events").size());
-        assertEquals("msg-0", firstBody.path("events").get(0).path("message").asText());
-        String nextToken = firstBody.path("nextToken").asText(null);
+        assertEquals("msg-0", firstBody.path("events").get(0).path("message").asString());
+        String nextToken = firstBody.path("nextToken").asString(null);
         assertNotNull(nextToken, "a capped page must advertise the rest");
 
         ObjectNode secondRequest = MAPPER.createObjectNode();
@@ -520,8 +522,8 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, secondResponse.getStatus());
         ObjectNode secondBody = (ObjectNode) secondResponse.getEntity();
         assertEquals(2, secondBody.path("events").size());
-        assertEquals("msg-3", secondBody.path("events").get(0).path("message").asText());
-        assertEquals("msg-4", secondBody.path("events").get(1).path("message").asText());
+        assertEquals("msg-3", secondBody.path("events").get(0).path("message").asString());
+        assertEquals("msg-4", secondBody.path("events").get(1).path("message").asString());
         assertTrue(secondBody.path("nextToken").isMissingNode(),
                 "an absent nextToken is how FilterLogEvents says pagination is finished");
     }
@@ -549,7 +551,7 @@ class CloudWatchLogsHandlerTest {
         Response response = handler.handle("DescribeLogStreams", request, REGION);
 
         String arn = ((ObjectNode) response.getEntity())
-                .path("logStreams").get(0).path("arn").asText();
+                .path("logStreams").get(0).path("arn").asString();
         assertTrue(arn.contains(":log-stream:" + STREAM));
         assertThat(arn, not(containsString(":*")));
     }
@@ -607,7 +609,7 @@ class CloudWatchLogsHandlerTest {
         assertEquals(200, handler.handle("AssociateKmsKey", associate, REGION).getStatus());
 
         JsonNode group = describeGroup();
-        assertEquals(KEY_ARN, group.path("kmsKeyId").asText());
+        assertEquals(KEY_ARN, group.path("kmsKeyId").asString());
     }
 
     @Test
@@ -638,7 +640,7 @@ class CloudWatchLogsHandlerTest {
         associate.put("kmsKeyId", KEY_ARN);
 
         assertEquals(200, handler.handle("AssociateKmsKey", associate, REGION).getStatus());
-        assertEquals(KEY_ARN, describeGroup().path("kmsKeyId").asText());
+        assertEquals(KEY_ARN, describeGroup().path("kmsKeyId").asString());
     }
 
     @Test
@@ -718,7 +720,7 @@ class CloudWatchLogsHandlerTest {
         Response response = handler.handle("DescribeLogGroups", describeRequest, REGION);
         ArrayNode groups = (ArrayNode) ((ObjectNode) response.getEntity()).path("logGroups");
         assertEquals(1, groups.size());
-        assertEquals(KEY_ARN, groups.get(0).path("kmsKeyId").asText());
+        assertEquals(KEY_ARN, groups.get(0).path("kmsKeyId").asString());
     }
 
     @Test

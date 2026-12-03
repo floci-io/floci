@@ -1,8 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -10,6 +9,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -283,21 +283,21 @@ class DynamoDbExportIntegrationTest {
 
         byte[] summaryBytes = s3Object(dir + "manifest-summary.json");
         assertEquals(md5Base64(summaryBytes), new String(s3Object(dir + "manifest-summary.md5"), StandardCharsets.UTF_8));
-        JsonNode summary = new ObjectMapper().readTree(summaryBytes);
+        JsonNode summary = JacksonConfig.jsonMapper().readTree(summaryBytes);
         List<String> fields = new ArrayList<>();
-        summary.fieldNames().forEachRemaining(fields::add);
+        summary.propertyNames().iterator().forEachRemaining(fields::add);
         assertEquals(List.of("version", "exportArn", "startTime", "endTime", "tableArn", "tableId", "exportTime",
                 "s3Bucket", "s3Prefix", "s3SseAlgorithm", "s3SseKmsKeyId", "manifestFilesS3Key", "billedSizeBytes",
                 "itemCount", "outputFormat"), fields);
-        assertEquals("2020-06-30", summary.get("version").asText());
-        assertEquals(manifestTime(decimalAt(describe, "/ExportDescription/StartTime")), summary.get("startTime").asText());
-        assertEquals(manifestTime(decimalAt(describe, "/ExportDescription/EndTime")), summary.get("endTime").asText());
-        assertEquals(tableId(TABLE_NAME), summary.get("tableId").asText());
-        assertEquals("exports-data", summary.get("s3Prefix").asText());
+        assertEquals("2020-06-30", summary.get("version").asString());
+        assertEquals(manifestTime(decimalAt(describe, "/ExportDescription/StartTime")), summary.get("startTime").asString());
+        assertEquals(manifestTime(decimalAt(describe, "/ExportDescription/EndTime")), summary.get("endTime").asString());
+        assertEquals(tableId(TABLE_NAME), summary.get("tableId").asString());
+        assertEquals("exports-data", summary.get("s3Prefix").asString());
         assertTrue(summary.get("s3SseKmsKeyId").isNull());
-        assertEquals(dir + "manifest-files.json", summary.get("manifestFilesS3Key").asText());
+        assertEquals(dir + "manifest-files.json", summary.get("manifestFilesS3Key").asString());
         assertEquals(3, summary.get("itemCount").asInt());
-        assertEquals("DYNAMODB_JSON", summary.get("outputFormat").asText());
+        assertEquals("DYNAMODB_JSON", summary.get("outputFormat").asString());
 
         String ndjson = decompressGzip(gzipData);
         String[] lines = ndjson.split("\n");

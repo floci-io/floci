@@ -1,9 +1,10 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class LambdaWebPolicyTextTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROOT = "arn:aws:iam::111122223333:root";
     private static final String ENDPOINTS = "arn:aws:lambda:us-east-1:111122223333:web-function/app/endpoint/*";
     private static final String GRANT = "'Principal':{'AWS':'" + ROOT + "'},'Action':'lambda:InvokeWebFunctionEndpoint',"
@@ -136,7 +137,7 @@ class LambdaWebPolicyTextTest {
                         + "'Action':'lambda:InvokeWebFunctionEndpoint','Resource':'" + ENDPOINTS + "'}]}"),
                 read(kept, "aws"));
         assertEquals("arn:aws-us-gov:iam::111122223333:root",
-                statement(read(kept, "aws-us-gov")).path("Principal").path("AWS").textValue());
+                statement(read(kept, "aws-us-gov")).path("Principal").path("AWS").stringValue());
     }
 
     private static String kept(String policy) {
@@ -157,7 +158,7 @@ class LambdaWebPolicyTextTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

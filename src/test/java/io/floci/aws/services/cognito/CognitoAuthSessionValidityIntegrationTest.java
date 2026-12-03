@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -9,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.UUID;
 
@@ -32,7 +32,7 @@ class CognitoAuthSessionValidityIntegrationTest {
     void createPool() throws Exception {
         poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"session-validity-%s"}
-                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asText();
+                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asString();
     }
 
     @AfterEach
@@ -47,14 +47,14 @@ class CognitoAuthSessionValidityIntegrationTest {
     void createAndDescribeReturnConfiguredMinutes(int minutes) throws Exception {
         JsonNode client = createClient(Integer.toString(minutes));
         assertEquals(minutes, client.path("AuthSessionValidity").asInt());
-        assertEquals(minutes, describeClient(client.path("ClientId").asText())
+        assertEquals(minutes, describeClient(client.path("ClientId").asString())
                 .path("AuthSessionValidity").asInt());
     }
 
     @ParameterizedTest
     @ValueSource(ints = {3, 10, 15})
     void updateAndDescribeReturnConfiguredMinutes(int minutes) throws Exception {
-        String clientId = createClient("7").path("ClientId").asText();
+        String clientId = createClient("7").path("ClientId").asString();
         JsonNode updated = cognitoJson("UpdateUserPoolClient", """
                 {"UserPoolId":"%s","ClientId":"%s","AuthSessionValidity":%d}
                 """.formatted(poolId, clientId, minutes)).path("UserPoolClient");
@@ -72,10 +72,10 @@ class CognitoAuthSessionValidityIntegrationTest {
                 {"UserPoolId":"%s","ClientName":"default-client"}
                 """.formatted(poolId)).path("UserPoolClient");
         assertEquals(3, defaultClient.path("AuthSessionValidity").asInt());
-        assertEquals(3, describeClient(defaultClient.path("ClientId").asText())
+        assertEquals(3, describeClient(defaultClient.path("ClientId").asString())
                 .path("AuthSessionValidity").asInt());
 
-        String clientId = createClient("10").path("ClientId").asText();
+        String clientId = createClient("10").path("ClientId").asString();
         JsonNode updated = cognitoJson("UpdateUserPoolClient", """
                 {"UserPoolId":"%s","ClientId":"%s","ClientName":"renamed"}
                 """.formatted(poolId, clientId)).path("UserPoolClient");
@@ -87,17 +87,17 @@ class CognitoAuthSessionValidityIntegrationTest {
     void explicitNullHasTheSameMeaningAsAnOmittedValue() throws Exception {
         JsonNode created = createClient("null");
         assertEquals(3, created.path("AuthSessionValidity").asInt());
-        assertEquals(3, describeClient(created.path("ClientId").asText())
+        assertEquals(3, describeClient(created.path("ClientId").asString())
                 .path("AuthSessionValidity").asInt());
 
-        String clientId = createClient("10").path("ClientId").asText();
+        String clientId = createClient("10").path("ClientId").asString();
         JsonNode updated = cognitoJson("UpdateUserPoolClient", """
                 {"UserPoolId":"%s","ClientId":"%s","ClientName":"renamed","AuthSessionValidity":null}
                 """.formatted(poolId, clientId)).path("UserPoolClient");
         assertEquals(3, updated.path("AuthSessionValidity").asInt());
         JsonNode stored = describeClient(clientId);
         assertEquals(3, stored.path("AuthSessionValidity").asInt());
-        assertEquals("renamed", stored.path("ClientName").asText());
+        assertEquals("renamed", stored.path("ClientName").asString());
     }
 
     @ParameterizedTest
@@ -127,7 +127,7 @@ class CognitoAuthSessionValidityIntegrationTest {
                 {"UserPoolId":"%s"}
                 """.formatted(poolId)).path("UserPoolClients").size());
 
-        String clientId = createClient("10").path("ClientId").asText();
+        String clientId = createClient("10").path("ClientId").asString();
         cognitoAction("UpdateUserPoolClient", """
                 {"UserPoolId":"%s","ClientId":"%s","ClientName":"changed","AuthSessionValidity":%s}
                 """.formatted(poolId, clientId, value))
@@ -135,7 +135,7 @@ class CognitoAuthSessionValidityIntegrationTest {
                 .body("message", equalTo(message));
         JsonNode stored = describeClient(clientId);
         assertEquals(10, stored.path("AuthSessionValidity").asInt());
-        assertEquals("session-client", stored.path("ClientName").asText());
+        assertEquals("session-client", stored.path("ClientName").asString());
     }
 
     private void assertRejectedBeforeResourceLookup(String value, String error, String message) {

@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -15,6 +14,8 @@ import software.amazon.awssdk.services.lambda.model.AddLayerVersionPermissionRes
 import software.amazon.awssdk.services.lambda.model.GetLayerVersionPolicyResponse;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
 import software.amazon.awssdk.services.lambda.model.PublishLayerVersionResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.UUID;
@@ -39,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LambdaLayerVersionPermissionIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -59,15 +60,15 @@ class LambdaLayerVersionPermissionIntegrationTest {
 
             AddLayerVersionPermissionResponse added = grant(lambda, name, version, "share", ACCOUNT, r -> { });
             JsonNode statement = JSON.readTree(added.statement());
-            assertEquals("share", statement.get("Sid").asText());
-            assertEquals("Allow", statement.get("Effect").asText());
-            assertEquals("arn:aws:iam::" + ACCOUNT + ":root", statement.get("Principal").get("AWS").asText());
-            assertEquals("lambda:GetLayerVersion", statement.get("Action").asText());
-            assertEquals(layer.layerVersionArn(), statement.get("Resource").asText());
+            assertEquals("share", statement.get("Sid").asString());
+            assertEquals("Allow", statement.get("Effect").asString());
+            assertEquals("arn:aws:iam::" + ACCOUNT + ":root", statement.get("Principal").get("AWS").asString());
+            assertEquals("lambda:GetLayerVersion", statement.get("Action").asString());
+            assertEquals(layer.layerVersionArn(), statement.get("Resource").asString());
 
             GetLayerVersionPolicyResponse policy = lambda.getLayerVersionPolicy(r -> r.layerName(name)
                     .versionNumber(version));
-            assertEquals("share", JSON.readTree(policy.policy()).get("Statement").get(0).get("Sid").asText());
+            assertEquals("share", JSON.readTree(policy.policy()).get("Statement").get(0).get("Sid").asString());
             assertEquals(added.revisionId(), policy.revisionId());
 
             // A statement id already in the policy is a conflict, and leaves the revision as it was.
@@ -87,7 +88,7 @@ class LambdaLayerVersionPermissionIntegrationTest {
                             .statementId("share")));
             // The freed statement id can be added again.
             assertEquals("share", JSON.readTree(grant(lambda, name, version, "share", ACCOUNT, r -> { })
-                    .statement()).get("Sid").asText());
+                    .statement()).get("Sid").asString());
         }
     }
 
@@ -111,7 +112,7 @@ class LambdaLayerVersionPermissionIntegrationTest {
             assertEquals(2, statements(lambda, name, version).size());
             lambda.removeLayerVersionPermission(r -> r.layerName(name).versionNumber(version).statementId("first")
                     .revisionId(second));
-            assertEquals("second", statements(lambda, name, version).get(0).get("Sid").asText());
+            assertEquals("second", statements(lambda, name, version).get(0).get("Sid").asString());
         }
     }
 
@@ -127,9 +128,9 @@ class LambdaLayerVersionPermissionIntegrationTest {
                             r -> r.organizationId("o-abcdefghij")));
             JsonNode statement = JSON.readTree(grant(lambda, name, version, "org", "*",
                     r -> r.organizationId("o-abcdefghij")).statement());
-            assertEquals("*", statement.get("Principal").asText());
+            assertEquals("*", statement.get("Principal").asString());
             assertEquals("o-abcdefghij",
-                    statement.get("Condition").get("StringEquals").get("aws:PrincipalOrgID").asText());
+                    statement.get("Condition").get("StringEquals").get("aws:PrincipalOrgID").asString());
             assertEquals(1, statements(lambda, name, version).size());
         }
     }

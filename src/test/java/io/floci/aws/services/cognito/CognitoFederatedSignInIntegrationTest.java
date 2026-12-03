@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
@@ -9,6 +8,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
         restrictToAnnotatedClass = true)
 class CognitoFederatedSignInIntegrationTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String DOMAIN = "federated-" + System.nanoTime() + ".teos.localhost.floci.io";
     private MockOidcProvider googleProvider;
 
@@ -73,12 +74,12 @@ class CognitoFederatedSignInIntegrationTest {
     void googleProviderSignsInWithConfiguredIssuerAndPreservesAwsProviderDetails() throws Exception {
         String domain = "google-" + System.nanoTime() + ".teos.localhost.floci.io";
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"GoogleFederationPool\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"google-client","AllowedOAuthFlowsUserPoolClient":true,
                  "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
                  "SupportedIdentityProviders":["Google"],"CallbackURLs":["https://client.example/callback"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"Google","ProviderType":"Google",
                  "ProviderDetails":{"client_id":"google-client","client_secret":"google-secret",
@@ -112,7 +113,7 @@ class CognitoFederatedSignInIntegrationTest {
             JsonNode users = cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(poolId)).path("Users");
             assertEquals(1, users.size());
             JsonNode user = users.get(0);
-            String username = user.path("Username").asText();
+            String username = user.path("Username").asString();
             assertEquals("Google_provider-subject", username);
             if (firstUsername != null) {
                 assertEquals(firstUsername, username);
@@ -126,9 +127,9 @@ class CognitoFederatedSignInIntegrationTest {
             assertEquals("User", attributeValue(attributes, "family_name"));
             assertEquals("https://picture.example/user", attributeValue(attributes, "picture"));
             JsonNode identity = OBJECT_MAPPER.readTree(attributeValue(attributes, "identities")).get(0);
-            assertEquals("Google", identity.path("providerName").asText());
-            assertEquals("Google", identity.path("providerType").asText());
-            assertEquals("provider-subject", identity.path("userId").asText());
+            assertEquals("Google", identity.path("providerName").asString());
+            assertEquals("Google", identity.path("providerType").asString());
+            assertEquals("provider-subject", identity.path("userId").asString());
         }
 
         cognitoAction("AdminDisableUser", """
@@ -166,12 +167,12 @@ class CognitoFederatedSignInIntegrationTest {
     void oidcProviderReceivesAuthorizationRequestAndDiscoveryAdvertisesCodeFlow() throws Exception {
         try (MockOidcProvider provider = new MockOidcProvider()) {
             String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"FederatedPool\"}")
-                    .path("UserPool").path("Id").asText();
+                    .path("UserPool").path("Id").asString();
             JsonNode client = cognitoJson("CreateUserPoolClient", """
                     {"UserPoolId":"%s","ClientName":"federated-client","AllowedOAuthFlowsUserPoolClient":true,
                      "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
                     """.formatted(poolId)).path("UserPoolClient");
-            String clientId = client.path("ClientId").asText();
+            String clientId = client.path("ClientId").asString();
             cognitoJson("CreateIdentityProvider", """
                     {"UserPoolId":"%s","ProviderName":"LocalOidc","ProviderType":"OIDC",
                      "ProviderDetails":{"authorize_url":"%s/authorize","token_url":"%s/token","attributes_url":"%s/userinfo","client_id":"provider-client","client_secret":"provider-secret"},
@@ -241,8 +242,8 @@ class CognitoFederatedSignInIntegrationTest {
             JsonNode attributes = users.path("Users").get(0).path("Attributes");
             assertEquals("federated@example.com", attributeValue(attributes, "email"));
             JsonNode identities = OBJECT_MAPPER.readTree(attributeValue(attributes, "identities")).get(0);
-            assertEquals("LocalOidc", identities.path("providerName").asText());
-            assertEquals("provider-subject", identities.path("userId").asText());
+            assertEquals("LocalOidc", identities.path("providerName").asString());
+            assertEquals("provider-subject", identities.path("userId").asString());
             assertFalse(identities.path("primary").asBoolean());
             String accessToken = tokenResponse.path("access_token").toString();
             assertFalse(accessToken.isBlank());
@@ -273,8 +274,8 @@ class CognitoFederatedSignInIntegrationTest {
 
     private String attributeValue(JsonNode attributes, String name) {
         for (JsonNode attribute : attributes) {
-            if (name.equals(attribute.path("Name").asText())) {
-                return attribute.path("Value").asText();
+            if (name.equals(attribute.path("Name").asString())) {
+                return attribute.path("Value").asString();
             }
         }
         return null;

@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 
@@ -18,7 +18,7 @@ public final class AwsJsonTimestamp {
         if (!node.isNumber()) {
             throw new AwsException(errorCode, field + " must be a timestamp.", 400);
         }
-        double epochMillis = node.asDouble() * 1000;
+        double epochMillis = JsonNodes.asDouble(node, 0.0) * 1000;
         if (!Double.isFinite(epochMillis) || epochMillis < Long.MIN_VALUE || epochMillis >= 0x1.0p63) {
             throw new AwsException(errorCode, field + " is outside the timestamp range.", 400);
         }

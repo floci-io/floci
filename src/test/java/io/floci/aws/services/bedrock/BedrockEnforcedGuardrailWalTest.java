@@ -1,8 +1,6 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,7 +39,7 @@ class BedrockEnforcedGuardrailWalTest {
     @TempDir
     Path directory;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, Guardrail> guardrails = new InMemoryStorage<>();
 
     @Test
@@ -67,8 +68,8 @@ class BedrockEnforcedGuardrailWalTest {
             assertEquals(created, recovered.getCreatedAt());
             assertEquals(CALLER, recovered.getCreatedBy());
             assertEquals(OTHER_CALLER, recovered.getUpdatedBy());
-            assertEquals("ALL", recovered.getModelEnforcement().path("includedModels").get(0).asText());
-            assertEquals("SELECTIVE", recovered.getSelectiveContentGuarding().path("system").asText());
+            assertEquals("ALL", recovered.getModelEnforcement().path("includedModels").get(0).asString());
+            assertEquals("SELECTIVE", recovered.getSelectiveContentGuarding().path("system").asString());
             service.deleteEnforcedGuardrailConfiguration(id, REGION);
         } finally {
             raw.shutdown();

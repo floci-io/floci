@@ -1,8 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -16,6 +15,8 @@ import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -243,9 +244,9 @@ public class BedrockAgentCoreControlService {
         if (value.isMissingNode() || value.isNull()) {
             throw new AwsException("ValidationException", member + " is required", 400);
         }
-        if (!value.isTextual() || !allowed.contains(value.asText())) {
+        if (!value.isString() || !allowed.contains(JsonNodes.asText(value))) {
             throw SmithyValidationErrors.validationException(
-                    "Value '" + value.asText() + "' at '" + member
+                    "Value '" + JsonNodes.asText(value) + "' at '" + member
                             + "' failed to satisfy constraint: Member must satisfy enum value set: "
                             + allowed);
         }

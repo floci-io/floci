@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.HashMap;
 
@@ -24,7 +26,7 @@ final class IotCfnProvisionerTestSupport {
     static final String REGION = "us-east-1";
     static final String ACCOUNT = "000000000000";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private IotCfnProvisionerTestSupport() {
     }
@@ -45,7 +47,7 @@ final class IotCfnProvisionerTestSupport {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> resolveIntrinsics(inv.getArgument(0)));
         when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> {
@@ -53,13 +55,13 @@ final class IotCfnProvisionerTestSupport {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;
             }
-            return node.isTextual() ? node.asText() : node.toString();
+            return node.isString() ? node.asString() : node.toString();
         });
         return new ProvisionContext(engine, REGION, ACCOUNT, "my-stack", priorPhysicalId, event -> {}, priorProperties);
     }
 
     static JsonNode resolveIntrinsics(JsonNode node) {
-        if (node == null || !node.isContainerNode()) {
+        if (node == null || !node.isContainer()) {
             return node;
         }
         if (node.isArray()) {
@@ -69,13 +71,13 @@ final class IotCfnProvisionerTestSupport {
         }
         if (node.has("Fn::GetAtt")) {
             JsonNode target = node.get("Fn::GetAtt");
-            return TextNode.valueOf("resolved:" + target.get(0).asText() + "." + target.get(1).asText());
+            return StringNode.valueOf("resolved:" + target.get(0).asString() + "." + target.get(1).asString());
         }
         if (node.has("Ref")) {
-            return TextNode.valueOf("resolved:" + node.get("Ref").asText());
+            return StringNode.valueOf("resolved:" + node.get("Ref").asString());
         }
         ObjectNode out = MAPPER.createObjectNode();
-        node.fields().forEachRemaining(field -> out.set(field.getKey(), resolveIntrinsics(field.getValue())));
+        node.properties().iterator().forEachRemaining(field -> out.set(field.getKey(), resolveIntrinsics(field.getValue())));
         return out;
     }
 

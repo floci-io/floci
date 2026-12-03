@@ -1,12 +1,11 @@
 package io.floci.aws.services.appsync.graphql.js;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -20,6 +19,8 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -350,12 +351,12 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
                         ? response.get("stash")
                         : objectMapper.createObjectNode(),
                 Map.class);
-        if (response.path("ok").asBoolean(false)) {
+        if (JsonNodes.asBoolean(response.path("ok"), false)) {
             return new JsEvaluation(unwrap(response.get("result")), stash,
-                    response.path("earlyReturn").asBoolean(false), appended, null, false);
+                    JsonNodes.asBoolean(response.path("earlyReturn"), false), appended, null, false);
         }
         return new JsEvaluation(null, stash, false, appended, toError(response.path("error")),
-                response.path("missingHandler").asBoolean(false));
+                JsonNodes.asBoolean(response.path("missingHandler"), false));
     }
 
     private JsEvaluation.JsError toError(JsonNode node) {
@@ -363,8 +364,8 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
             return null;
         }
         return new JsEvaluation.JsError(
-                node.path("message").asText(null),
-                node.path("type").isNull() ? null : node.path("type").asText(null),
+                JsonNodes.asText(node.path("message"), null),
+                node.path("type").isNull() ? null : JsonNodes.asText(node.path("type"), null),
                 unwrap(node.get("data")),
                 unwrap(node.get("errorInfo")));
     }

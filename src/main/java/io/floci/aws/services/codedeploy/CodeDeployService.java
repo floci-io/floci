@@ -1,12 +1,10 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -33,6 +31,9 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -92,7 +93,7 @@ public class CodeDeployService {
         this.ssmCommandService = ssmCommandService;
         this.ec2Service = ec2Service;
         this.mapper = mapper;
-        this.yamlMapper = new ObjectMapper(new YAMLFactory());
+        this.yamlMapper = JacksonConfig.yamlMapper();
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.hookCallbackTimeout = hookCallbackTimeout;
@@ -553,11 +554,11 @@ public class CodeDeployService {
 
     // ---- Deployment Configs ----
 
-    public DeploymentConfig createDeploymentConfig(String region, String name,
-                                                    Map<String, Object> minimumHealthyHosts,
-                                                    String computePlatform,
-                                                    Map<String, Object> trafficRoutingConfig,
-                                                    Map<String, Object> zonalConfig) {
+    public synchronized DeploymentConfig createDeploymentConfig(String region, String name,
+                                                                Map<String, Object> minimumHealthyHosts,
+                                                                String computePlatform,
+                                                                Map<String, Object> trafficRoutingConfig,
+                                                                Map<String, Object> zonalConfig) {
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
@@ -566,6 +567,10 @@ public class CodeDeployService {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot create a deployment configuration starting with 'CodeDeployDefault.'", 400);
+        }
+        if (trafficRoutingConfig != null) {
+            validateTrafficStep(trafficRoutingConfig.get("timeBasedCanary"), "canaryPercentage", "canaryInterval");
+            validateTrafficStep(trafficRoutingConfig.get("timeBasedLinear"), "linearPercentage", "linearInterval");
         }
         DeploymentConfig cfg = new DeploymentConfig();
         cfg.setDeploymentConfigId(UUID.randomUUID().toString());
@@ -580,6 +585,27 @@ public class CodeDeployService {
         return cfg;
     }
 
+    private static void validateTrafficStep(Object step, String percentageField, String intervalField) {
+        if (step == null) {
+            return;
+        }
+        if (!(step instanceof Map<?, ?> fields)) {
+            throw invalidTrafficRouting("A traffic shift must be an object");
+        }
+        Object percentage = fields.get(percentageField);
+        if (percentage != null && (!(percentage instanceof Integer value) || value < 1 || value > 99)) {
+            throw invalidTrafficRouting(percentageField + " must be between 1 and 99");
+        }
+        Object interval = fields.get(intervalField);
+        if (interval != null && (!(interval instanceof Integer value) || value < 0)) {
+            throw invalidTrafficRouting(intervalField + " must be a nonnegative integer");
+        }
+    }
+
+    private static AwsException invalidTrafficRouting(String message) {
+        return new AwsException("InvalidTrafficRoutingConfigurationException", message, 400);
+    }
+
     public DeploymentConfig getDeploymentConfig(String region, String name) {
         DeploymentConfig cfg = deploymentConfigsFor(region).get(name);
         if (cfg == null) {
@@ -589,7 +615,7 @@ public class CodeDeployService {
         return cfg;
     }
 
-    public void deleteDeploymentConfig(String region, String name) {
+    public synchronized void deleteDeploymentConfig(String region, String name) {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot delete a built-in deployment configuration.", 400);
@@ -1093,27 +1119,27 @@ public class CodeDeployService {
         try {
             JsonNode root = yamlMapper.readTree(content);
             if (root.has("os")) {
-                info.os = root.get("os").asText("linux");
+                info.os = JsonNodes.asText(root.get("os"), "linux");
             }
             JsonNode hooksNode = root.get("hooks");
             if (hooksNode != null && hooksNode.isObject()) {
-                hooksNode.fields().forEachRemaining(entry -> {
+                hooksNode.properties().iterator().forEachRemaining(entry -> {
                     String hookName = entry.getKey();
                     JsonNode steps = entry.getValue();
                     List<Map<String, Object>> stepList = new ArrayList<>();
                     if (steps.isArray()) {
                         steps.forEach(s -> {
                             Map<String, Object> step = new java.util.LinkedHashMap<>();
-                            if (s.has("location")) { step.put("location", s.get("location").asText()); }
+                            if (s.has("location")) { step.put("location", JsonNodes.asText(s.get("location"))); }
                             if (s.hasNonNull("timeout")) {
                                 JsonNode value = s.get("timeout");
-                                int timeout = value.asInt(0);
-                                if ((!value.isNumber() && !value.isTextual()) || timeout <= 0) {
+                                int timeout = JsonNodes.asInt(value, 0);
+                                if ((!value.isNumber() && !value.isString()) || timeout <= 0) {
                                     throw new IllegalArgumentException("Invalid script timeout");
                                 }
                                 step.put("timeout", timeout);
                             }
-                            if (s.has("runas")) { step.put("runas", s.get("runas").asText("root")); }
+                            if (s.has("runas")) { step.put("runas", JsonNodes.asText(s.get("runas"), "root")); }
                             stepList.add(step);
                         });
                     }
@@ -1230,22 +1256,22 @@ public class CodeDeployService {
             if (resources != null && resources.isArray() && !resources.isEmpty()) {
                 JsonNode firstResource = resources.get(0);
                 if (firstResource.isObject()) {
-                    JsonNode resourceNode = firstResource.fields().next().getValue();
+                    JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.functionName = props.path("Name").asText(null);
-                    info.aliasName = props.path("Alias").asText(null);
-                    info.currentVersion = props.path("CurrentVersion").asText(null);
-                    info.targetVersion = props.path("TargetVersion").asText(null);
+                    info.functionName = JsonNodes.asText(props.path("Name"), null);
+                    info.aliasName = JsonNodes.asText(props.path("Alias"), null);
+                    info.currentVersion = JsonNodes.asText(props.path("CurrentVersion"), null);
+                    info.targetVersion = JsonNodes.asText(props.path("TargetVersion"), null);
                 }
             }
             JsonNode hooks = root.get("Hooks");
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asText(null);
+                        info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asText(null);
+                        info.afterAllowTraffic = JsonNodes.asText(hook.get("AfterAllowTraffic"), null);
                     }
                 }
             }
@@ -1281,13 +1307,13 @@ public class CodeDeployService {
             if (resources != null && resources.isArray() && !resources.isEmpty()) {
                 JsonNode firstResource = resources.get(0);
                 if (firstResource.isObject()) {
-                    JsonNode resourceNode = firstResource.fields().next().getValue();
+                    JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.taskDefinition = props.path("TaskDefinition").asText(null);
+                    info.taskDefinition = JsonNodes.asText(props.path("TaskDefinition"), null);
                     JsonNode lbInfo = props.path("LoadBalancerInfo");
                     if (!lbInfo.isMissingNode()) {
-                        info.containerName = lbInfo.path("ContainerName").asText(null);
-                        info.containerPort = lbInfo.path("ContainerPort").asInt(80);
+                        info.containerName = JsonNodes.asText(lbInfo.path("ContainerName"), null);
+                        info.containerPort = JsonNodes.asInt(lbInfo.path("ContainerPort"), 80);
                     }
                 }
             }
@@ -1295,16 +1321,16 @@ public class CodeDeployService {
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeInstall")) {
-                        info.beforeInstall = hook.get("BeforeInstall").asText(null);
+                        info.beforeInstall = JsonNodes.asText(hook.get("BeforeInstall"), null);
                     }
                     if (hook.has("AfterInstall")) {
-                        info.afterInstall = hook.get("AfterInstall").asText(null);
+                        info.afterInstall = JsonNodes.asText(hook.get("AfterInstall"), null);
                     }
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asText(null);
+                        info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asText(null);
+                        info.afterAllowTraffic = JsonNodes.asText(hook.get("AfterAllowTraffic"), null);
                     }
                 }
             }

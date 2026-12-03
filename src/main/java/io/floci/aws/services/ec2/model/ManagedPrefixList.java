@@ -31,6 +31,7 @@ public class ManagedPrefixList {
     private String ownerId;
     private String region;
     private boolean awsManaged;
+    private Integer quotaWeight;
     private Map<String, List<PrefixListEntry>> entriesByVersion = new LinkedHashMap<>();
     private List<Tag> tags = new ArrayList<>();
 
@@ -69,6 +70,10 @@ public class ManagedPrefixList {
     /** AWS-managed lists (the gateway-endpoint service lists) are read-only. */
     public boolean isAwsManaged() { return awsManaged; }
     public void setAwsManaged(boolean awsManaged) { this.awsManaged = awsManaged; }
+
+    /** Internal quota weight for an AWS-managed list; not an EC2 response member. */
+    public Integer getQuotaWeight() { return quotaWeight; }
+    public void setQuotaWeight(Integer quotaWeight) { this.quotaWeight = quotaWeight; }
 
     // Keyed by version as a string: Jackson writes non-String map keys as strings anyway, so
     // using String here keeps the persisted JSON stable across a serialize/deserialize round trip.

@@ -3,6 +3,13 @@ quarkus:
     # Quarkus 3.37 stopped tolerating empty response beans; AWS StartApplication/
     # StopApplication legitimately return {}, so keep the pre-3.37 behaviour.
     fail-on-empty-beans: false
+    # Jackson 3 changed these defaults; keep the Jackson 2 behaviour the Quarkus-managed mapper had on
+    # Quarkus 3, so REST bodies keep their shape. The rest are restored in JacksonConfig.MapperCustomizer.
+    fail-on-null-for-primitives: false
+    fail-on-trailing-tokens: false
+    default-view-inclusion: true
+    use-getters-as-setters: true
+    allow-final-fields-as-mutators: true
   log:
     console:
       format: "%d{yyyy-MM-dd HH:mm:ss,SSS} %-5p [%c{3.}] %s%e%n"
@@ -16,6 +23,9 @@ quarkus:
 
   http:
     port: ${floci.port}
+    # Quarkus 3 (Vert.x 4) split query strings on ';' as well as '&'; Quarkus 4 splits on '&' only.
+    # Keep the Quarkus 3 split so a query a client sends with a raw ';' reads as it did before.
+    use-semicolon-as-query-param-delimiter: true
     # Loopback by default. Any other address (0.0.0.0, a LAN IP) also needs
     # floci.security.allow-unsafe-network-exposure, or Floci refuses to start.
     # Env var: QUARKUS_HTTP_HOST=0.0.0.0
@@ -471,6 +481,12 @@ floci:
     # step with the @WithDefault on EmulatorConfig.DockerConfig.logDriverPort.
     log-driver-port: 12201
     resource-namespace: ""          # FLOCI_DOCKER_RESOURCE_NAMESPACE; scopes child container/volume names
+    # FLOCI_DOCKER_HOST_OVERRIDE: the address containers Floci starts use to reach it, instead of the
+    # detected one (this container's IP in Docker, host.docker.internal on the host). The self-signed
+    # TLS certificate does not name it. Unset by default. The former floci.services.lambda.docker-host-override
+    # (FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE) still works when this is unset, with a deprecation
+    # warning; this key wins when both are set.
+    # host-override: floci
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
@@ -605,7 +621,7 @@ floci:
       enabled: true
       mock: false
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
       # bootstrap-hostname: unset by default, so GetBootstrapBrokers returns the broker's
@@ -615,6 +631,9 @@ floci:
       # returns both listeners, <container-name>:9092,<hostname>:<port>, so clients on the
       # Docker host and in sibling containers can each discover the broker.
       # Env var: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME=localhost
+      # AWS tags no MSK configuration and refuses its ARN on the tag operations ("Invalid input resource arn"), as
+      # Floci does by default. true keeps Floci's earlier tagging of configurations, for state or scripts relying on it.
+      configuration-tags: false
     amazonmq:
       enabled: true
       mock: false
@@ -679,7 +698,7 @@ floci:
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
       export-staging-bucket: floci-rds-export-staging  # Where snapshot exports stage rows and Parquet before writing to the export bucket
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000       # Max time a client has to complete the startup/auth handshake
       proxy-backend-connect-timeout-millis: 5000  # Max time to wait for the backend TCP connect
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
@@ -825,7 +844,7 @@ floci:
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:latest"
+      default-image: "floci/floci-duck:0.4.3"
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
@@ -866,8 +885,11 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
@@ -881,7 +903,7 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: true
       volume-helper-image: alpine:3.21
       mock: false
@@ -997,12 +1019,13 @@ floci:
       max-vcpus: 0             # optional k3s container CPU ceiling; 0 follows the node type
       # node-instance-type: t2.2xlarge # optional catalog type to size the k3s node from; the API keeps the node group's type
       provider: k3s
-      default-image: "rancher/k3s:latest"
+      default-image: "rancher/k3s:v1.36.0-k3s1"
       # image-template: "myregistry.io/k3s:v%s" # optional custom image format template taking cluster version
       api-server-base-port: 6500
       api-server-max-port: 6599
       data-path: ./data/eks
       keep-running-on-shutdown: false
+      control-plane-runs-pods-without-nodes: true # false leaves a cluster's pods Pending while it has no node group and no Auto Mode, as EKS does
       endpoint-mode: host          # host = https://localhost:<hostPort> (host-reachable); network = container DNS name
       # endpoint-host: aws.example.test  # host mode advertises this instead of localhost; added to the k3s cert
       iam-auth-webhook: true       # validate `aws eks get-token` SigV4 tokens through a k3s webhook
@@ -1035,10 +1058,12 @@ floci:
       enabled: true
       mock: false
     elbv2:
+      max-health-check-interval-millis: 0
       enabled: true
       mock: false
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
+      # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
 
       alb-zone-rule: ${FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE:aws}
       # Per-region entries override this global setting, including an explicit aws reset.
@@ -1264,7 +1289,7 @@ floci:
     pipes:
       enabled: true
       kafka-rest-bridge:
-        default-image: "ghcr.io/aiven-open/karapace:latest"
+        default-image: "ghcr.io/aiven-open/karapace:6.2.4"
         host-port-base: 9500
         host-port-max: 9599
     configservice:
@@ -1284,6 +1309,7 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
       # cedar-url: http://floci-cedar:8180  # set to skip sidecar container management

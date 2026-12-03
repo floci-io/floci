@@ -81,6 +81,9 @@ match every filter. A subscriber without a `FilterConfiguration` receives every 
 | `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none |
 | `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
 
+For `PutEvents`, `EventGroupId` and `DeduplicationId` come from the entry's `SystemMetadata`. A missing
+`DeduplicationId` is a random UUID, and a missing `EventGroupId` takes the `DeduplicationId`.
+
 Patterns support exact values, `prefix`, `suffix`, `equals-ignore-case`, `anything-but`, `numeric`,
 `exists` and `$or`. As on AWS, a wildcard is rejected, as are two filters of one scope and patterns
 over 4,096 bytes in all, a field given a single value rather than a list, and a `numeric` matcher
@@ -98,10 +101,16 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
   take a literal, or an expression that is a path into the event, such as
   `{% $events.SystemMetadata.EventGroupId %}` or `{% $events.SystemMetadata."aws:EventId" %}`. Other
   JSONata is refused when the subscriber is created.
-- A queue gets one message per event at once, in the bus's sequence order, also across concurrent
-  `PutEvents` requests. A delivery that fails, for example to a queue or a function that does not
-  exist, is logged and its events are dropped: `RetryPolicy` and `OnFailureConfiguration` are stored
-  but not applied.
+- A queue gets the events one `PutEvents` call, webhook event or AWS service event makes for the subscriber
+  in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per event, at
+  once and in the bus's sequence order, also across concurrent `PutEvents` requests. A failed batch is
+  retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue can get an
+  event twice.
+- A queue batch fails with `RESOURCE_NOT_FOUND` when the queue does not exist. It fails with
+  `CUSTOMER_VALIDATION` when a `DelaySeconds` is not an integer, or when the queue refuses the batch as a
+  whole, for example a FIFO queue and an event without a group id. It fails with `PARTIAL_BATCH_FAILURE`
+  when the queue refuses some entries, and it takes the rest. An expression with no value leaves its
+  parameter out. A message attribute gets an empty value instead, which the queue refuses.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
@@ -112,6 +121,21 @@ A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeri
   to Invoke. `InvocationType` `EVENT` invokes the function asynchronously. `REQUEST_RESPONSE`, the
   default, invokes it synchronously. A subscriber's invocations run in order and never hold up `PutEvents`.
   `TenantId` and `InvocationTimeoutSeconds` are stored but not applied.
+- A failed batch, for a function or a queue, is retried after about 0.5 s, then four times longer each time.
+  The retries stop when `MaxRetryAttempts` (5 when not set) is used up, or when the next retry would start
+  later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion. A `FIFO` subscriber's
+  later events wait meanwhile. An `UNORDERED` subscriber's do not. Then the batch goes to the
+  `OnFailureConfiguration` queue as one message. Its body has `id`, `version`, `busArn`, `subscriberArn`,
+  `targetArn`, `errorCode`, `errorMessage`, `exhaustedRetryCondition`, `retryAttempts` and `failedMessages`,
+  which lists `eventId`, `eventGroupId`, `deduplicationId` and `timestamp` for each event. A missing function
+  is `RESOURCE_NOT_FOUND` with a `targetRequestId`, any other function failure is `COMPUTE_EXECUTION_ERROR`.
+  A queue's codes are in the bullet above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
+  `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A standard
+  queue gets the first event's group id as its message group id. A FIFO queue also gets the event id as its
+  deduplication id. An `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept
+  in memory. A reset, a restart or deleting the subscriber drops them.
+- The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
+  `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
 - The `RoleArn` is checked for shape only; delivery does not assume it.

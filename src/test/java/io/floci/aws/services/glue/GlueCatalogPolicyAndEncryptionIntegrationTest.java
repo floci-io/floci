@@ -1,13 +1,14 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -19,6 +20,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -65,7 +67,7 @@ class GlueCatalogPolicyAndEncryptionIntegrationTest {
     void putResourcePolicy_notExistThenMustExist_createsThenUpdates() throws Exception {
         JsonNode created = awsActionJson(GLUE, "PutResourcePolicy",
                 "{\"PolicyInJson\": " + quoted(POLICY) + ", \"PolicyExistsCondition\": \"NOT_EXIST\"}");
-        policyHash = created.get("PolicyHash").asText();
+        policyHash = created.get("PolicyHash").asString();
 
         awsAction(GLUE, "GetResourcePolicy", "{}")
                 .then()
@@ -85,7 +87,7 @@ class GlueCatalogPolicyAndEncryptionIntegrationTest {
         JsonNode updated = awsActionJson(GLUE, "PutResourcePolicy",
                 "{\"PolicyInJson\": " + quoted(POLICY_V2) + ", \"PolicyExistsCondition\": \"MUST_EXIST\","
                         + " \"PolicyHashCondition\": " + quoted(policyHash) + ", \"EnableHybrid\": \"TRUE\"}");
-        policyHash = updated.get("PolicyHash").asText();
+        policyHash = updated.get("PolicyHash").asString();
         awsAction(GLUE, "GetResourcePolicies", "{}")
                 .then()
                 .statusCode(200)
@@ -119,7 +121,7 @@ class GlueCatalogPolicyAndEncryptionIntegrationTest {
                 .body("DataCatalogEncryptionSettings.ConnectionPasswordEncryption.ReturnConnectionPasswordEncrypted", equalTo(false));
 
         String keyId = awsActionJson(KMS, "CreateKey", "{\"Description\": \"glue connection passwords\"}")
-                .path("KeyMetadata").path("KeyId").asText();
+                .path("KeyMetadata").path("KeyId").asString();
         awsAction(GLUE, "PutDataCatalogEncryptionSettings", """
                 {"DataCatalogEncryptionSettings": {
                    "EncryptionAtRest": {"CatalogEncryptionMode": "DISABLED"},
@@ -142,12 +144,12 @@ class GlueCatalogPolicyAndEncryptionIntegrationTest {
 
         JsonNode connection = awsActionJson(GLUE, "GetConnection", "{\"Name\": \"" + name + "\"}").path("Connection");
         JsonNode properties = connection.path("ConnectionProperties");
-        assertEquals("app", properties.path("USERNAME").asText());
+        assertEquals("app", properties.path("USERNAME").asString());
         assertEquals(false, properties.has("PASSWORD"));
-        String encrypted = properties.path("ENCRYPTED_PASSWORD").asText();
+        String encrypted = properties.path("ENCRYPTED_PASSWORD").asString();
         // The stored value is a real KMS ciphertext: KMS itself decrypts it back to the password.
         JsonNode decrypted = awsActionJson(KMS, "Decrypt", "{\"CiphertextBlob\": " + quoted(encrypted) + "}");
-        assertEquals("s3cret", new String(Base64.getDecoder().decode(decrypted.path("Plaintext").asText()), StandardCharsets.UTF_8));
+        assertEquals("s3cret", new String(Base64.getDecoder().decode(decrypted.path("Plaintext").asString()), StandardCharsets.UTF_8));
 
         awsAction(GLUE, "GetConnection", "{\"Name\": \"" + name + "\", \"HidePassword\": true}")
                 .then()
@@ -174,6 +176,36 @@ class GlueCatalogPolicyAndEncryptionIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidInputException"));
+    }
+
+    @Test
+    @Order(6)
+    void encryptionSettingsForAnotherCatalogDoNotReadOrChangeTheDefaultCatalog() throws Exception {
+        JsonNode original = awsActionJson(GLUE, "GetDataCatalogEncryptionSettings", "{}")
+                .path("DataCatalogEncryptionSettings");
+        try {
+            Response otherRead = awsAction(GLUE, "GetDataCatalogEncryptionSettings",
+                    "{\"CatalogId\":\"missing-catalog\"}");
+            Response otherWrite = awsAction(GLUE, "PutDataCatalogEncryptionSettings", """
+                    {"CatalogId":"missing-catalog","DataCatalogEncryptionSettings":{
+                      "ConnectionPasswordEncryption":{
+                        "ReturnConnectionPasswordEncrypted":true,
+                        "AwsKmsKeyId":"alias/other-catalog-test"
+                      }
+                    }}
+                    """);
+            JsonNode after = awsActionJson(GLUE, "GetDataCatalogEncryptionSettings", "{}")
+                    .path("DataCatalogEncryptionSettings");
+            assertAll(
+                    () -> assertEquals(400, otherRead.statusCode()),
+                    () -> assertEquals("InvalidInputException", otherRead.jsonPath().getString("__type")),
+                    () -> assertEquals(400, otherWrite.statusCode()),
+                    () -> assertEquals("InvalidInputException", otherWrite.jsonPath().getString("__type")),
+                    () -> assertEquals(original, after, "default catalog settings must survive"));
+        } finally {
+            awsAction(GLUE, "PutDataCatalogEncryptionSettings",
+                    "{\"DataCatalogEncryptionSettings\":" + original + "}").then().statusCode(200);
+        }
     }
 
     private static String quoted(String value) {

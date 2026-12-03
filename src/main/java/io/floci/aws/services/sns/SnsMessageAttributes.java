@@ -1,8 +1,9 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Base64;
 import java.util.HashMap;
@@ -17,11 +18,11 @@ public final class SnsMessageAttributes {
         if (!attrsNode.isObject()) {
             return attributes;
         }
-        attrsNode.fields().forEachRemaining(entry -> {
+        attrsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            String binaryValueBase64 = valueNode.path("BinaryValue").asText(null);
+            String binaryValueBase64 = JsonNodes.asText(valueNode.path("BinaryValue"), null);
             String defaultDataType = binaryValueBase64 != null ? "Binary" : "String";
-            String dataType = valueNode.path("DataType").asText(defaultDataType);
+            String dataType = JsonNodes.asText(valueNode.path("DataType"), defaultDataType);
             if (binaryValueBase64 != null) {
                 byte[] binaryValue;
                 try {
@@ -32,7 +33,7 @@ public final class SnsMessageAttributes {
                 }
                 attributes.put(entry.getKey(), new MessageAttributeValue(binaryValue, dataType));
             } else {
-                String stringValue = valueNode.path("StringValue").asText();
+                String stringValue = JsonNodes.asText(valueNode.path("StringValue"));
                 attributes.put(entry.getKey(), new MessageAttributeValue(stringValue, dataType));
             }
         });

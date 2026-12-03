@@ -1,10 +1,10 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -134,7 +134,7 @@ class CredentialScopeCoverageTest {
 
     /** Every AWS signing name mapped to the request-URI templates its operations declare. */
     private static Map<String, Set<String>> routeTemplatesBySigningName() throws IOException {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Map<String, Set<String>> bySigningName = new HashMap<>();
         try (Stream<Path> services = Files.list(BOTOCORE)) {
             for (Path service : services.filter(Files::isDirectory).toList()) {
@@ -144,13 +144,13 @@ class CredentialScopeCoverageTest {
                 }
                 JsonNode root = mapper.readTree(model.get().toFile());
                 JsonNode metadata = root.path("metadata");
-                String signingName = metadata.path("signingName").asText(
-                        metadata.path("endpointPrefix").asText(null));
+                String signingName = metadata.path("signingName").asString(
+                        metadata.path("endpointPrefix").asString(null));
                 if (signingName == null || signingName.isBlank()) {
                     continue;
                 }
                 root.path("operations").forEach(operation -> {
-                    String uri = operation.path("http").path("requestUri").asText(null);
+                    String uri = operation.path("http").path("requestUri").asString(null);
                     if (uri == null) {
                         return;
                     }

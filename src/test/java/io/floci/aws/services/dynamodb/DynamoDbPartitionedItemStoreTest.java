@@ -1,10 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,6 +16,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -46,7 +47,7 @@ class DynamoDbPartitionedItemStoreTest {
     private static final String ACCOUNT = "111111111111";
     private static final FileTime LONG_AGO = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<PartitionedFileStorage<JsonNode>> opened = new ArrayList<>();
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
 
@@ -177,7 +178,7 @@ class DynamoDbPartitionedItemStoreTest {
         // the time the batch writes its second item, the first must already be on disk.
         doAnswer(invocation -> {
             JsonNode written = invocation.getArgument(2);
-            if ("node-b".equals(written.get("id").get("S").asText())) {
+            if ("node-b".equals(written.get("id").get("S").asString())) {
                 onDiskWhenTheSecondItemWasWritten.add(restart().getItem("Nodes", key("node-a"), REGION));
             }
             return null;
@@ -390,6 +391,6 @@ class DynamoDbPartitionedItemStoreTest {
 
     private static String value(JsonNode item) {
         assertNotNull(item);
-        return item.path("v").path("S").asText();
+        return item.path("v").path("S").asString();
     }
 }

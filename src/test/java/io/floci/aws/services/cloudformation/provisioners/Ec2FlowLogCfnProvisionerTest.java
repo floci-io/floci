@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -14,7 +12,11 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -44,10 +46,12 @@ class Ec2FlowLogCfnProvisionerTest {
     private final FlowLogService flowLogs = mock(FlowLogService.class);
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2FlowLogCfnProvisioner provisioner = new Ec2FlowLogCfnProvisioner(flowLogs, ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    /** {@code {"Ref": "TagKey"}}: a tag key the template takes from its TagKey parameter. */
+    private final ObjectNode tagKeyRef = mapper.createObjectNode().put("Ref", "TagKey");
 
     private ProvisionContext ctx() {
-        return new ProvisionContext(engine(), "us-east-1", "000000000000", "my-stack");
+        return updateCtx(null, null, ProvisionContexts.passthroughEngine(), null);
     }
 
     /** An update of the stack resource at {@code priorId} whose previous template declared {@code priorTagKeys}. */
@@ -56,17 +60,24 @@ class Ec2FlowLogCfnProvisionerTest {
         for (String key : priorTagKeys) {
             priorProps.withArray("Tags").addObject().put("Key", key).put("Value", "prior");
         }
-        return new ProvisionContext(engine(), "us-east-1", "000000000000", "my-stack", priorId, event -> { },
-                priorProps);
+        return updateCtx(priorId, priorProps, ProvisionContexts.passthroughEngine(), null);
     }
 
-    private CloudFormationTemplateEngine engine() {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
-        });
-        when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+    /**
+     * An update of the stack resource at {@code priorId}, or a create when it is null, whose previous template,
+     * {@code priorProps}, {@code priorEngine} resolves as that deployment did, where this one resolves with
+     * {@code engine}.
+     */
+    private ProvisionContext updateCtx(String priorId, JsonNode priorProps, CloudFormationTemplateEngine engine,
+                                       CloudFormationTemplateEngine priorEngine) {
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorId, event -> { },
+                priorProps, null, null, priorEngine);
+    }
+
+    /** The engine of a deployment whose TagKey parameter, which {@link #tagKeyRef} reads, is {@code tagKey}. */
+    private CloudFormationTemplateEngine engine(String tagKey) {
+        CloudFormationTemplateEngine engine = ProvisionContexts.passthroughEngine();
+        when(engine.resolve(tagKeyRef)).thenReturn(tagKey);
         return engine;
     }
 
@@ -342,16 +353,22 @@ class Ec2FlowLogCfnProvisionerTest {
         verify(ec2).createTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("team", "core"));
     }
 
-    @Test
-    void aTagKeyFromAChangedParameterRemovesTheKeyTheLastDeploymentWrote() {
-        // Key: {Ref: TagKey} with TagKey changed from team to owner. Re-resolving the previous
-        // template reads owner on both sides, so the recorded key is what says team is the stack's.
+    @ParameterizedTest
+    @CsvSource({"true, owner", "false, team"})
+    void aTagKeyFromAChangedParameterRemovesTheKeyTheLastDeploymentWrote(boolean recorded,
+                                                                         String previousTemplateKey) {
+        // Key: {Ref: TagKey} with TagKey changed from team to owner. The recorded key says team is the
+        // stack's even when the previous template now reads owner, as a value from outside the stack
+        // can; a log provisioned before records were kept reads team from that template, resolved
+        // with the parameter it was deployed with.
         StackResource r = reusedFlowLogWithTags(Map.of("team", "core", "external", "preserve"));
-        r.getAttributes().put(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
+        if (recorded) {
+            r.getAttributes().put(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
+        }
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
-        props.putArray("Tags").addObject().put("Key", "owner").put("Value", "core");
+        props.putArray("Tags").addObject().put("Value", "core").set("Key", tagKeyRef);
 
-        provisioner.provision(r, props, updateCtx("fl-0abc", "owner"));
+        provisioner.provision(r, props, updateCtx("fl-0abc", props, engine("owner"), engine(previousTemplateKey)));
 
         verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("team", "core"));
         verify(ec2).createTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("owner", "core"));

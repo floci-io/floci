@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -31,6 +30,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -75,6 +75,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     private final StorageBackend<String, SubscriptionFilter> subscriptionFilterStore;
     private final StorageBackend<String, MetricFilter> metricFilterStore;
     private final StorageBackend<String, ResourcePolicy> resourcePolicyStore;
+    private final Set<String> issuedRevisionIds = ConcurrentHashMap.newKeySet();
     private final RegionResolver regionResolver;
     /**
      * What ingestion and group deletion tell the rest of the emulator, so features AWS drives from
@@ -234,11 +235,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     @Override
     public void clear() {
         clearEveryIndex();
+        issuedRevisionIds.clear();
     }
 
     @Override
     public void afterReset() {
         clearEveryIndex();
+        issuedRevisionIds.clear();
         resetting = false;
     }
 
@@ -354,6 +357,11 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                                     .orElse(false))
                     .toList().forEach(subscriptionFilterStore::delete);
             groupStore.delete(key);
+            // After the group is gone, so a concurrent scoped put either lands first and is removed
+            // here, or sees no group and is refused.
+            synchronized (resourcePolicyStore) {
+                resourcePolicyStore.delete(scopedKey(region, name));
+            }
             LOG.infov("Deleted log group: {0}", name);
             if (logGroupDeleted != null) {
                 logGroupDeleted.fire(new LogGroupDeleted(region, name));
@@ -1110,22 +1118,24 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         private final String failureReason;
         private boolean cancelled;
 
-        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long completeAtMs) {
-            this(rows, recordsScanned, completeAtMs, null);
+        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                    long recordsMatched, long completeAtMs) {
+            this(rows, recordsScanned, recordsMatched, completeAtMs, null);
         }
 
-        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long completeAtMs,
+        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                             long recordsMatched, long completeAtMs,
                              String failureReason) {
             this.rows = rows;
             this.recordsScanned = recordsScanned;
-            this.recordsMatched = rows.size();
+            this.recordsMatched = recordsMatched;
             this.completeAtMs = completeAtMs;
             this.failureReason = failureReason;
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
         static QueryRecord failed(long recordsScanned, long completeAtMs, String failureReason) {
-            return new QueryRecord(List.of(), recordsScanned, completeAtMs, failureReason);
+            return new QueryRecord(List.of(), recordsScanned, 0, completeAtMs, failureReason);
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1142,7 +1152,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
          * Snapshot this query in the AWS GetQueryResults shape. Rows are exposed only once
          * {@code Complete}, and always as a defensive copy (the cached list is never handed out); while
          * Running or Cancelled the rows are masked empty, but {@code recordsMatched} still reports the
-         * full match count. A Failed query exposes neither: it has no rows and no matches to report,
+         * evaluated count (matched events for stats, returned rows otherwise). A Failed query exposes
+         * neither: it has no rows and no matches to report,
          * so both fields are empty and zero respectively.
          */
         synchronized QueryState snapshot(long nowMs) {
@@ -1221,9 +1232,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
 
         int effectiveLimit = (limit != null && limit > 0) ? Math.min(limit, maxEventsPerQuery) : maxEventsPerQuery;
-        List<LinkedHashMap<String, String>> rows = parsedQuery.evaluate(gathered, effectiveLimit);
+        LogsInsightsQuery.Evaluation evaluation = parsedQuery.evaluate(gathered, effectiveLimit);
+        List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
-        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), completeAtMs));
+        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
@@ -1232,7 +1244,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     /**
      * Return a query's status and, once {@code Complete}, its rows. Mirrors AWS: while {@code Running}
      * or after a StopQuery ({@code Cancelled}) the result set is empty, though {@code recordsMatched}
-     * still reports the full match count; once the query string is found to contain unsupported syntax
+     * still reports the evaluated count; once the query string contains unsupported syntax
      * ({@code Failed}) both the rows and {@code recordsMatched} are empty, since such a query is never
      * evaluated. Only a Complete query exposes rows. An unknown queryId is an error on real AWS, and a
      * query that has fallen out of the bounded LRU cache 404s the same way.
@@ -1389,20 +1401,104 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     // ──────────────────────────── Resource Policies ────────────────────────────
 
-    public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String region) {
-        ResourcePolicy policy = new ResourcePolicy();
-        policy.setPolicyName(policyName);
-        policy.setPolicyDocument(policyDocument);
-        policy.setLastUpdatedTime(System.currentTimeMillis());
-        resourcePolicyStore.put(resourcePolicyKey(region, policyName), policy);
-        return policy;
+    public ResourcePolicy putResourcePolicy(String policyName, String policyDocument, String resourceArn,
+                                            String expectedRevisionId, String region) {
+        boolean scoped = resourceArn != null;
+        String groupName = scoped ? scopedGroupName(resourceArn, region) : null;
+        String key = scoped ? scopedKey(region, groupName) : resourcePolicyKey(region, policyName);
+        synchronized (resourcePolicyStore) {
+            ResourcePolicy existing = resourcePolicyStore.get(key).orElse(null);
+            if (scoped) {
+                if (!logGroupExists(groupName, region)) {
+                    throw new AwsException("ResourceNotFoundException", "The specified log group does not exist.", 400);
+                }
+                if (existing == null && expectedRevisionId != null) {
+                    throw new AwsException("InvalidParameterException",
+                            "expectedRevisionId must be omitted when creating the resource policy for a "
+                                    + "resource for the first time", 400);
+                }
+                if (existing != null && expectedRevisionId == null) {
+                    throw new AwsException("InvalidParameterException",
+                            "expectedRevisionId is required when resourceArn names a resource that already "
+                                    + "has a resource policy", 400);
+                }
+                if (existing != null && !expectedRevisionId.equals(existing.getRevisionId())) {
+                    throw revisionConflict(expectedRevisionId, region);
+                }
+            }
+            ResourcePolicy policy = new ResourcePolicy();
+            policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
+                    : "ResourcePolicy-" + UUID.randomUUID()) : policyName);
+            policy.setPolicyDocument(policyDocument);
+            policy.setLastUpdatedTime(System.currentTimeMillis());
+            if (scoped) {
+                policy.setResourceArn(resourceArn);
+                policy.setRevisionId(UUID.randomUUID().toString());
+                issuedRevisionIds.add(region + "::" + policy.getRevisionId());
+            }
+            resourcePolicyStore.put(key, policy);
+            return policy;
+        }
     }
 
-    public List<ResourcePolicy> describeResourcePolicies(String region) {
-        List<ResourcePolicy> policies = resourcePolicyStore.scan(
-                key -> key.startsWith(resourcePolicyKeyPrefix(region)));
+    public List<ResourcePolicy> describeResourcePolicies(boolean resourceScope, String resourceArn, String region) {
+        List<ResourcePolicy> policies;
+        if (resourceScope && resourceArn != null) {
+            policies = new ArrayList<>(resourcePolicyStore
+                    .get(scopedKey(region, scopedGroupName(resourceArn, region))).stream().toList());
+        } else {
+            String prefix = resourceScope ? scopedKeyPrefix(region) : resourcePolicyKeyPrefix(region);
+            policies = resourcePolicyStore.scan(key -> key.startsWith(prefix));
+        }
         policies.sort(Comparator.comparing(ResourcePolicy::getPolicyName));
         return policies;
+    }
+
+    public void deleteResourcePolicy(String policyName, String region) {
+        String key = resourcePolicyKey(region, policyName);
+        if (resourcePolicyStore.get(key).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Policy with name [" + policyName + "] does not exist.", 400);
+        }
+        resourcePolicyStore.delete(key);
+    }
+
+    public void deleteResourcePolicyByArn(String resourceArn, String expectedRevisionId, String region) {
+        String key = scopedKey(region, scopedGroupName(resourceArn, region));
+        synchronized (resourcePolicyStore) {
+            ResourcePolicy policy = resourcePolicyStore.get(key).orElseThrow(() -> new AwsException(
+                    "ResourceNotFoundException", "The specified resource policy does not exist.", 400));
+            if (!expectedRevisionId.equals(policy.getRevisionId())) {
+                throw revisionConflict(expectedRevisionId, region);
+            }
+            resourcePolicyStore.delete(key);
+        }
+    }
+
+    /** The group a scoped policy names: only a log-group ARN of this account and region, never a bare name. */
+    private String scopedGroupName(String resourceArn, String region) {
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            throw new AwsException("InvalidParameterException", "resourceArn must be a log group ARN", 400);
+        }
+        return resolveTagTarget(resourceArn, region).name();
+    }
+
+    // Its own prefix, so no account policy name can ever select a scoped entry
+    private static String scopedKeyPrefix(String region) {
+        return region + "::scopedpolicy::";
+    }
+
+    private static String scopedKey(String region, String groupName) {
+        return scopedKeyPrefix(region) + groupName;
+    }
+
+    /** A revision this store never issued is invalid; one it issued and has since superseded is a conflict. */
+    private AwsException revisionConflict(String expectedRevisionId, String region) {
+        if (!issuedRevisionIds.contains(region + "::" + expectedRevisionId)) {
+            return new AwsException("InvalidParameterException", "Invalid ExpectedRevisionId", 400);
+        }
+        return new AwsException("OperationAbortedException",
+                "A conflicting operation is currently in progress against this resource. Please try again.", 400);
     }
 
     // ──────────────────────────── Helpers ────────────────────────────

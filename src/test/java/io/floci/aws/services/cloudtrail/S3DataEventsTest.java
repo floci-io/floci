@@ -1,7 +1,8 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Optional;
 
@@ -46,7 +47,7 @@ class S3DataEventsTest {
 
     @Test
     void aFileWithoutAnEventsNameOrFlagIsRefused() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertThrows(IllegalStateException.class, () -> new S3DataEvents(mapper.createObjectNode()));
         assertThrows(IllegalStateException.class, () -> new S3DataEvents(mapper.readTree(
                 "{\"dataEvents\":{\"GetObject\":{\"eventName\":\"GetObject\"}}}")));

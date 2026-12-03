@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,6 +7,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -60,7 +60,7 @@ class CognitoIdentityProviderIntegrationTest {
                   "PoolName": "IdentityProviderTestPool"
                 }
                 """);
-        poolId = response.path("UserPool").path("Id").asText();
+        poolId = response.path("UserPool").path("Id").asString();
     }
 
     @Test
@@ -95,10 +95,10 @@ class CognitoIdentityProviderIntegrationTest {
                 }
                 """.formatted(poolId, OIDC_DETAILS)).path("IdentityProvider");
 
-        assertEquals("TestOidc", provider.path("ProviderName").asText());
-        assertEquals("OIDC", provider.path("ProviderType").asText());
-        assertEquals("idp-test-client", provider.path("ProviderDetails").path("client_id").asText());
-        assertEquals("sub", provider.path("AttributeMapping").path("username").asText());
+        assertEquals("TestOidc", provider.path("ProviderName").asString());
+        assertEquals("OIDC", provider.path("ProviderType").asString());
+        assertEquals("idp-test-client", provider.path("ProviderDetails").path("client_id").asString());
+        assertEquals("sub", provider.path("AttributeMapping").path("username").asString());
         assertEquals(1, provider.path("AttributeMapping").size());
         assertTrue(provider.path("IdpIdentifiers").isMissingNode(),
                 "AWS omits IdpIdentifiers from a create response that did not supply it");
@@ -117,7 +117,7 @@ class CognitoIdentityProviderIntegrationTest {
         assertTrue(provider.path("IdpIdentifiers").isArray(),
                 "Describe returns IdpIdentifiers even when it is empty");
         assertEquals(0, provider.path("IdpIdentifiers").size());
-        assertEquals(poolId, provider.path("UserPoolId").asText());
+        assertEquals(poolId, provider.path("UserPoolId").asString());
     }
 
     @Test
@@ -152,8 +152,8 @@ class CognitoIdentityProviderIntegrationTest {
                 """.formatted(poolId, OIDC_DETAILS)).path("IdentityProvider");
 
         assertEquals(1, provider.path("IdpIdentifiers").size());
-        assertEquals("alias-keep", provider.path("IdpIdentifiers").get(0).asText());
-        assertEquals("email", provider.path("AttributeMapping").path("email").asText());
+        assertEquals("alias-keep", provider.path("IdpIdentifiers").get(0).asString());
+        assertEquals("email", provider.path("AttributeMapping").path("email").asString());
     }
 
     @Test
@@ -179,8 +179,8 @@ class CognitoIdentityProviderIntegrationTest {
 
         assertEquals(1, described.path("IdpIdentifiers").size(),
                 "omitting IdpIdentifiers preserves the stored value");
-        assertEquals("alias-keep", described.path("IdpIdentifiers").get(0).asText());
-        assertEquals("email", described.path("AttributeMapping").path("email").asText());
+        assertEquals("alias-keep", described.path("IdpIdentifiers").get(0).asString());
+        assertEquals("email", described.path("AttributeMapping").path("email").asString());
     }
 
     @Test
@@ -381,7 +381,7 @@ class CognitoIdentityProviderIntegrationTest {
                 {
                   "PoolName": "idp-concurrency-pool"
                 }
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
 
         cognitoAction("CreateIdentityProvider", """
                 {
@@ -435,7 +435,7 @@ class CognitoIdentityProviderIntegrationTest {
                 assertTrue(described.path("AttributeMapping").has(attribute),
                         "round " + round + ": the concurrent IdpIdentifiers update discarded "
                                 + "the AttributeMapping write");
-                assertEquals(identifier, described.path("IdpIdentifiers").path(0).asText(),
+                assertEquals(identifier, described.path("IdpIdentifiers").path(0).asString(),
                         "round " + round + ": the concurrent AttributeMapping update discarded "
                                 + "the IdpIdentifiers write");
             }

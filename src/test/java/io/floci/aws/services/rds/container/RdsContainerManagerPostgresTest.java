@@ -46,10 +46,14 @@ class RdsContainerManagerPostgresTest {
     private static final String MASTER_PASSWORD = "secret";
     private static final String DB_NAME = "appdb";
     private static final int PG_PORT = 5432;
+    private static final String WRAPPED = "SELECT prolang <> 12 FROM pg_proc "
+            + "WHERE proname = 'pg_create_logical_replication_slot' AND pronamespace = 'pg_catalog'::regnamespace";
+    private static final String SLOT_REFUSAL = "ERROR:  permission denied to use replication slots";
 
     private DockerClient dockerClient;
     private String sourceContainerId;
     private String targetContainerId;
+    private String slotContainerId;
 
     @BeforeAll
     void setUp() {
@@ -71,6 +75,7 @@ class RdsContainerManagerPostgresTest {
     void tearDown() {
         removeContainer(sourceContainerId);
         removeContainer(targetContainerId);
+        removeContainer(slotContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -117,6 +122,51 @@ class RdsContainerManagerPostgresTest {
                 "A dump without the predefined roles should restore with them");
     }
 
+    @Test
+    void slotFunctionsInEveryDatabaseLetAMemberUseLogicalSlotsWhileItMayExecuteThem() throws Exception {
+        slotContainerId = startPostgresContainer("floci-test-pg-slots");
+        waitForPostgresReady(slotContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, RdsContainerManager.postgresIamRoleInitSql());
+        String oddName = "odd\nname ";
+        execPsql(slotContainerId, MASTER_USER, "postgres", "CREATE DATABASE \"" + oddName + "\"");
+        execPsql(slotContainerId, MASTER_USER, DB_NAME,
+                "REVOKE EXECUTE ON FUNCTION pg_drop_replication_slot(name) FROM PUBLIC");
+
+        String[] install = {"sh", "-c", RdsContainerManager.postgresSlotFunctionsScript(), "sh", MASTER_USER};
+        for (int run = 0; run < 2; run++) {
+            ContainerExec.Result result = exec(slotContainerId, install, 60);
+            assertEquals(0, result.exitCode(), result.stderr());
+        }
+        for (String database : List.of("postgres", "template1", DB_NAME, oddName)) {
+            assertEquals("t", queryPsql(slotContainerId, MASTER_USER, database, WRAPPED).trim(), database);
+        }
+
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, "CREATE ROLE member LOGIN;"
+                + "GRANT rds_replication TO member; CREATE ROLE outsider LOGIN;");
+        assertEquals("member_slot", queryPsql(slotContainerId, "member", DB_NAME,
+                "SELECT slot_name FROM pg_create_logical_replication_slot('member_slot', 'test_decoding', true)")
+                .trim());
+        assertRefused("member", "SELECT pg_drop_replication_slot('member_slot')",
+                "ERROR:  permission denied for function pg_drop_replication_slot");
+        assertRefused("member", "SELECT pg_create_physical_replication_slot('member_physical')", SLOT_REFUSAL);
+        assertRefused("outsider", "SELECT pg_create_logical_replication_slot('outsider_slot', 'test_decoding')",
+                SLOT_REFUSAL);
+
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, "REVOKE EXECUTE ON FUNCTION "
+                + "pg_create_logical_replication_slot(name, name, boolean, boolean) FROM PUBLIC");
+        assertRefused("member", "SELECT pg_create_logical_replication_slot('revoked', 'test_decoding')",
+                "ERROR:  permission denied for function pg_create_logical_replication_slot");
+        assertRefused("member",
+                "SELECT floci_member_pg_create_logical_replication_slot('revoked', 'test_decoding')", SLOT_REFUSAL);
+    }
+
+    private void assertRefused(String user, String sql, String error) {
+        ContainerExec.Result result = exec(slotContainerId,
+                new String[]{"psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", DB_NAME, "-c", sql}, 30);
+        assertEquals(1, result.exitCode(), result.stdout());
+        assertTrue(result.stderr().startsWith(error), result.stderr());
+    }
+
     private String startPostgresContainer(String name) {
         removeContainerByName(name);
 
@@ -132,6 +182,7 @@ class RdsContainerManagerPostgresTest {
                         "POSTGRES_DB=" + DB_NAME,
                         "POSTGRES_HOST_AUTH_METHOD=md5"
                 )
+                .withCmd("postgres", "-c", "wal_level=logical")
                 .exec();
 
         dockerClient.startContainerCmd(container.getId()).exec();

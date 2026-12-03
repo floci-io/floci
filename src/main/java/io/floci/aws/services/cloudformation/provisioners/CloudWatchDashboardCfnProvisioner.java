@@ -1,16 +1,18 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +39,7 @@ import java.util.function.UnaryOperator;
 public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::CloudWatch::Dashboard";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DASHBOARD_NAME_MAX_LENGTH = 255;
     /** The registry schema's {@code maxItems} for Tags, which CloudFormation checks before the handler runs. */
     private static final int MAX_TAGS = 50;
@@ -213,18 +215,18 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the dashboard update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String region = snapshot.path("region").asText();
-        String name = snapshot.path("name").asText();
-        if (snapshot.path("absent").asBoolean(false)) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String name = JsonNodes.asText(snapshot.path("name"));
+        if (JsonNodes.asBoolean(snapshot.path("absent"), false)) {
             delete(TYPE, name, region);
         } else {
             Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").fields().forEachRemaining(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
-            Dashboard restored = dashboardsService.putDashboard(name, snapshot.path("body").asText(), tags, region);
+            snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+            Dashboard restored = dashboardsService.putDashboard(name, JsonNodes.asText(snapshot.path("body")), tags, region);
             reconcileTags(restored.getDashboardArn(), tags, region);
         }
         resource.getAttributes().remove(CfnRollback.DASHBOARD_UPDATE_SNAPSHOT_ATTR);

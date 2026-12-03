@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
@@ -18,6 +18,8 @@ import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -53,8 +55,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final S3Service s3 = mock(S3Service.class);
     private final ApiGatewayRestApiCfnProvisioner provisioner =
-            new ApiGatewayRestApiCfnProvisioner(api, s3, new ObjectMapper());
-    private final ObjectMapper mapper = new ObjectMapper();
+            new ApiGatewayRestApiCfnProvisioner(api, s3, JacksonConfig.jsonMapper());
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void restApiPublishesIdAndRootResourceId() throws Exception {
@@ -969,12 +971,12 @@ class ApiGatewayRestApiCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             List<String> values = new ArrayList<>();
-            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
+            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asString()));
             return values;
         });
         return priorProperties == null

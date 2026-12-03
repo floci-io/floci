@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
@@ -29,12 +30,14 @@ import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
 import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
+import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.codeartifact.CodeArtifactController;
 import io.floci.aws.services.codeartifact.CodeArtifactMavenController;
 import io.floci.aws.services.codeartifact.CodeArtifactPypiController;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerController;
 import io.floci.aws.services.cognito.CognitoOAuthController;
 import io.floci.aws.services.cognito.CognitoWellKnownController;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityWellKnownController;
 import io.floci.aws.services.connect.ConnectController;
 import io.floci.aws.services.controlcatalog.ControlCatalogController;
 import io.floci.aws.services.controltower.ControlTowerControlController;
@@ -126,7 +129,7 @@ import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
-public class ResolvedServiceCatalog {
+public class ResolvedServiceCatalog implements StorageCatalog {
 
     /**
      * Signing scopes that share another service's IAM namespace. S3 Express One Zone clients sign
@@ -315,7 +318,8 @@ public class ResolvedServiceCatalog {
                         config.storage().services().cloudwatchmetrics().flushIntervalMs(), AwsNamespaces.CW, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY, ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("GraniteServiceVersion20100801."), Set.of("monitoring"),
-                        Set.of("GraniteServiceVersion20100801"), Set.of(OtlpMetricsController.class), "CloudWatchVersion20130116."),
+                        Set.of("GraniteServiceVersion20100801"),
+                        Set.of(OtlpMetricsController.class, PromQlController.class), "CloudWatchVersion20130116."),
                 descriptor("paymentcryptography", "paymentcryptography",
                         config.services().paymentcryptography().enabled(), true,
                         "paymentcryptography",
@@ -822,7 +826,8 @@ public class ResolvedServiceCatalog {
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
-                        Set.of("AWSCognitoIdentityService."), Set.of("cognito-identity"), Set.of(), Set.of()),
+                        Set.of("AWSCognitoIdentityService."), Set.of("cognito-identity"), Set.of(),
+                        Set.of(CognitoIdentityWellKnownController.class)),
                 descriptor("globalaccelerator", "globalaccelerator",
                         config.services().globalaccelerator().enabled(), true,
                         "globalaccelerator", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -960,6 +965,14 @@ public class ResolvedServiceCatalog {
 
     public List<ServiceDescriptor> allStatusDescriptors() {
         return catalog.allStatusDescriptors();
+    }
+
+    @Override
+    public List<StoredService> storedServices() {
+        return all().stream()
+                .filter(d -> d.enabled() && d.supportsStorage())
+                .map(d -> new StoredService(d.storageKey(), d.storageMode()))
+                .toList();
     }
 
     private static ServiceDescriptor descriptor(

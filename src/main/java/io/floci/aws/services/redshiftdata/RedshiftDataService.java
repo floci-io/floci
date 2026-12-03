@@ -1,12 +1,9 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
@@ -29,6 +26,10 @@ import io.floci.aws.services.redshiftdata.RedshiftDataStatementStore.StoredParam
 import io.floci.aws.services.redshiftdata.RedshiftDataStatementStore.StoredStatement;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -174,7 +175,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         String token = RedshiftDataIdempotencyStore.clientToken(request);
         int waitSeconds = waitSeconds(request);
         RedshiftDataSessions.validate(request);
-        boolean retained = request.has("SessionId") || request.path("SessionKeepAliveSeconds").asInt() > 0;
+        boolean retained = request.has("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
         RedshiftDataSessions.Scope owner = retained ? sessionScope(region, principal)
                 : new RedshiftDataSessions.Scope(store.accountId(), region, null);
         if (token != null && request.has("SessionId")) {
@@ -250,7 +251,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 throw new AwsException("ResourceNotFoundException", "Session was not found", 400);
             }
         }
-        String id = receipt.response.path("Id").asText();
+        String id = JsonNodes.asText(receipt.response.path("Id"));
         RedshiftDataStatementStore.StoredStatement current = store.getForAccount(scope.accountId(), id);
         return new Admission(scope.accountId(), id, current == null ? receipt.response : executeResponse(current),
                 executor.execution(scope.accountId(), id));
@@ -392,10 +393,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             return 0;
         }
         JsonNode wait = request.get("WaitTimeSeconds");
-        if (!wait.isIntegralNumber() || !wait.canConvertToInt() || wait.asInt() < 1 || wait.asInt() > 30) {
+        if (!wait.isIntegralNumber() || !JsonNodes.canConvertToInt(wait) || JsonNodes.asInt(wait, 0) < 1 || JsonNodes.asInt(wait, 0) > 30) {
             throw new AwsException("ValidationException", "WaitTimeSeconds must be an integer between 1 and 30", 400);
         }
-        return wait.asInt();
+        return JsonNodes.asInt(wait, 0);
     }
 
     private void capture(RedshiftDataStatementStore.StoredStatement stored,
@@ -404,7 +405,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.accountId = arn.accountId();
         stored.region = region;
         stored.resourceArn = target.arn();
-        stored.withEvent = request.path("WithEvent").asBoolean(false);
+        stored.withEvent = JsonNodes.asBoolean(request.path("WithEvent"), false);
         stored.expiresAt = store.expiresAt(stored.createdAt);
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
             stored.principal = iamService.resolveCallerArn(requestContext.getAccessKeyId()).orElse(null);
@@ -432,7 +433,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.workgroupName = workgroupNameOrNull(resolved.parameters());
         stored.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         stored.database = target.database();
-        stored.resultFormat = request.path("ResultFormat").asText("JSON");
+        stored.resultFormat = JsonNodes.asText(request.path("ResultFormat"), "JSON");
         stored.queryParameters = storedParameters(parameters);
         capture(stored, target, region, request);
 
@@ -449,7 +450,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private ResolvedTarget resolveTarget(JsonNode request, String region, RedshiftDataSessions.Scope owner) {
         if (request.has("SessionId")) {
-            RedshiftDataSessions.Session session = sessions.find(owner, request.get("SessionId").asText());
+            RedshiftDataSessions.Session session = sessions.find(owner, JsonNodes.asText(request.get("SessionId")));
             return new ResolvedTarget(session.target(request), session.parameters());
         }
         return new ResolvedTarget(resolver.resolve(request, region), request);
@@ -930,7 +931,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 line.append(',');
             }
             JsonNode field = row.get(i);
-            if (field.path("isNull").asBoolean(false)) {
+            if (JsonNodes.asBoolean(field.path("isNull"), false)) {
                 continue;
             }
             line.append(csvCell(fieldText(field)));
@@ -940,19 +941,19 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private static String fieldText(JsonNode field) {
         if (field.has("stringValue")) {
-            return field.get("stringValue").asText();
+            return JsonNodes.asText(field.get("stringValue"));
         }
         if (field.has("longValue")) {
-            return Long.toString(field.get("longValue").asLong());
+            return Long.toString(JsonNodes.asLong(field.get("longValue"), 0L));
         }
         if (field.has("doubleValue")) {
-            return Double.toString(field.get("doubleValue").asDouble());
+            return Double.toString(JsonNodes.asDouble(field.get("doubleValue"), 0.0));
         }
         if (field.has("booleanValue")) {
-            return Boolean.toString(field.get("booleanValue").asBoolean());
+            return Boolean.toString(JsonNodes.asBoolean(field.get("booleanValue"), false));
         }
         if (field.has("blobValue")) {
-            return field.get("blobValue").asText();
+            return JsonNodes.asText(field.get("blobValue"));
         }
         return "";
     }
@@ -983,7 +984,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         List<String> sqls = new ArrayList<>();
         for (JsonNode n : sqlsNode) {
-            sqls.add(n.asText());
+            sqls.add(JsonNodes.asText(n));
         }
         Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
 
@@ -998,7 +999,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         parent.workgroupName = workgroupNameOrNull(resolved.parameters());
         parent.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         parent.database = target.database();
-        parent.resultFormat = request.path("ResultFormat").asText("JSON");
+        parent.resultFormat = JsonNodes.asText(request.path("ResultFormat"), "JSON");
         parent.subStatements = new ArrayList<>();
         parent.queryParameters = storedParameters(parameters);
         capture(parent, target, region, request);
@@ -1152,7 +1153,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         String statusFilter = textOrNull(request, "Status");
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
-        int maxResults = request.path("MaxResults").asInt(100);
+        int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
         if (maxResults <= 0) {
             maxResults = 100;
         } else if (maxResults > 100) {
@@ -1376,7 +1377,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     private static int pageSize(JsonNode request) {
-        int max = request.path("MaxResults").asInt(PAGE_SIZE);
+        int max = JsonNodes.asInt(request.path("MaxResults"), PAGE_SIZE);
         return max > 0 ? max : PAGE_SIZE;
     }
 
@@ -1500,6 +1501,6 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
 
     private static String textOrNull(JsonNode request, String name) {
         JsonNode node = request.get(name);
-        return node == null || node.isNull() ? null : node.asText();
+        return node == null || node.isNull() ? null : JsonNodes.asText(node);
     }
 }
