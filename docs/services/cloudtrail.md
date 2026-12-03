@@ -198,8 +198,7 @@ the secret-specific event pattern, and the limits of this coverage.
 ## Event History
 
 `LookupEvents` reads the event history: every management event Floci records, in the caller's
-account and region, whether or not a trail is logging, as on AWS. Today those are the Secrets Manager
-`PutSecretValue` and `UpdateSecret` writes above. Events come back newest first, at most 50 a page
+account and region, whether or not a trail is logging, as on AWS. Events come back newest first, at most 50 a page
 with a `NextToken` for the rest (as on AWS, the token is accepted only with the same parameters), and can be narrowed by `StartTime`, `EndTime` and one
 `LookupAttributes` entry (`EventId`, `EventName`, `EventSource`, `ReadOnly`, `Username` or
 `AccessKeyId`). Each event carries `CloudTrailEvent`, the full record as a trail delivers it.
