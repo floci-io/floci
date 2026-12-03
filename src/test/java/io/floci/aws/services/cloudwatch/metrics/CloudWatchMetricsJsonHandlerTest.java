@@ -403,7 +403,8 @@ class CloudWatchMetricsJsonHandlerTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> handler.handle("PutMetricAlarm", request, REGION));
 
-        assertEquals("InvalidParameterCombinationException", refused.jsonType());
+        assertEquals("ValidationError", refused.jsonType());
+        assertEquals("EvaluationCriteria is required when EvaluationInterval is specified", refused.getMessage());
     }
 
     private static ObjectNode alarmRequest(String name) {
