@@ -256,6 +256,35 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anMwaaEnvironmentNeedsPassRoleOnItsExecutionRoleForMwaa() {
+        // The Service Reference passes CreateEnvironment's and UpdateEnvironment's ExecutionRoleArn to MWAA alone.
+        String role = role("mwaa-execution");
+        String other = role("mwaa-execution-update");
+        User user = user("passrole-mwaa");
+        String name = "passrole-mwaa-" + suffix();
+        String environment = """
+                {"ExecutionRoleArn":"%s","SourceBucketArn":"arn:aws:s3:::passrole-mwaa","DagS3Path":"dags",
+                 "NetworkConfiguration":{"SubnetIds":["subnet-1","subnet-2"],"SecurityGroupIds":["sg-1"]}}"""
+                .formatted(role);
+        String create = allow("airflow:CreateEnvironment", "*");
+
+        user.policy(create);
+        denied(user.rest("airflow").body(environment).put("/environments/" + name).then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("airflow").body(environment).put("/environments/" + name).then());
+        user.policy(create + "," + passRole(role, "airflow.amazonaws.com"));
+        user.rest("airflow").body(environment).put("/environments/" + name).then().statusCode(200);
+        cleanup.register(() -> admin("airflow").delete("/environments/" + name));
+
+        String update = allow("airflow:UpdateEnvironment", "*");
+        String patch = "{\"ExecutionRoleArn\":\"" + other + "\"}";
+        user.policy(update + "," + passRole(role, "airflow.amazonaws.com"));
+        denied(user.rest("airflow").body(patch).patch("/environments/" + name).then());
+        user.policy(update + "," + passRole(other, "airflow.amazonaws.com"));
+        user.rest("airflow").body(patch).patch("/environments/" + name).then().statusCode(200);
+    }
+
+    @Test
     void apiGatewayNeedsPassRoleOnTheRolesAnIntegrationAnUpdateOrAnImportNames() {
         // API Gateway is authorized by HTTP method, and its roles are checked for the operation its route resolves:
         // PutIntegration's credentials, the role an UpdateIntegration's patch operation sets, and an imported

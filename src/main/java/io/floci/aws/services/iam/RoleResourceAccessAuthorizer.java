@@ -75,8 +75,7 @@ public class RoleResourceAccessAuthorizer {
 
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(resourcePolicies, resource.service(), action, resourceArn);
-        String ownerAccount = policies.isEmpty()
-                ? (resource == null ? null : resource.accountId()) : policies.getFirst().ownerAccountId();
+        String ownerAccount = ResourcePolicyProviders.ownerAccount(policies, resourceArn);
         List<String> documents = policies.stream()
                 .map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank())

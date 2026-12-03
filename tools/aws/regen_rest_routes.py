@@ -101,6 +101,7 @@ MODELS: dict[str, str] = {
     "lambda-microvms": "lambda",
     "lambda-web": "lambda",
     "macie2": "macie2",
+    "mwaa": "airflow",
     "oam": "oam",
     "opensearch": "es",
     # The data plane is signed for the service, which is one scope for both of its planes.

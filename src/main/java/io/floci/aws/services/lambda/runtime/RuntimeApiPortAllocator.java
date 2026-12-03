@@ -1,4 +1,4 @@
-package io.floci.aws.core.common.port;
+package io.floci.aws.services.lambda.runtime;
 
 import io.floci.aws.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,9 +21,9 @@ import java.util.function.IntPredicate;
  * exhausted; the caller releases a port back to the pool via {@link #release(int)}.
  */
 @ApplicationScoped
-public class PortAllocator {
+public class RuntimeApiPortAllocator {
 
-    private static final Logger LOG = Logger.getLogger(PortAllocator.class);
+    private static final Logger LOG = Logger.getLogger(RuntimeApiPortAllocator.class);
     private static final int PRESSURE_WARNING_PERCENT = 90;
 
     private final int basePort;
@@ -36,20 +36,20 @@ public class PortAllocator {
     private final IntPredicate bindable;
 
     @Inject
-    public PortAllocator(EmulatorConfig config) {
+    public RuntimeApiPortAllocator(EmulatorConfig config) {
         this(config.services().lambda().runtimeApiBasePort(),
                 config.services().lambda().runtimeApiMaxPort());
     }
 
-    PortAllocator(int basePort, int maxPort) {
+    RuntimeApiPortAllocator(int basePort, int maxPort) {
         this(basePort, maxPort, LOG::warn);
     }
 
-    PortAllocator(int basePort, int maxPort, Consumer<String> warningSink) {
-        this(basePort, maxPort, warningSink, PortAllocator::isBindable);
+    RuntimeApiPortAllocator(int basePort, int maxPort, Consumer<String> warningSink) {
+        this(basePort, maxPort, warningSink, RuntimeApiPortAllocator::isBindable);
     }
 
-    PortAllocator(int basePort, int maxPort, Consumer<String> warningSink, IntPredicate bindable) {
+    RuntimeApiPortAllocator(int basePort, int maxPort, Consumer<String> warningSink, IntPredicate bindable) {
         this.basePort = basePort;
         this.maxPort = maxPort;
         this.poolSize = maxPort - basePort + 1;

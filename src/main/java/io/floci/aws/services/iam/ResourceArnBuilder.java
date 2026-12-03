@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -170,6 +171,24 @@ public class ResourceArnBuilder {
         }
         return RequestResources.forwarded(operation, resources, accountId,
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), this::storedResourceArns);
+    }
+
+    /**
+     * Whether the service of {@code namespace} acts on the resource {@code arn} names in the account the ARN names,
+     * another than the caller's {@code accountId}, as its {@link StoredResourceArns#reachedInItsAccount} answers, so
+     * whether the caller may use it is that service's handler's to answer; false when the namespace registers no
+     * finder.
+     */
+    public boolean reachedInItsAccount(String namespace, String arn, String accountId) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        String owner = AwsArnUtils.parse(arn).accountId();
+        if (owner.isEmpty() || owner.equals(accountId)) {
+            return false;
+        }
+        StoredResourceArns stored = storedResourceArns(namespace);
+        return stored != null && stored.reachedInItsAccount(arn, accountId);
     }
 
     /** The registered finder of the namespace's stored ARNs; null when there is none. */

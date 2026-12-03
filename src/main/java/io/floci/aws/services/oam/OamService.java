@@ -215,6 +215,14 @@ public class OamService implements StoredResourceArns {
         return sinkAcrossAccounts(arn).orElseThrow(() -> notFound("Sink", arn));
     }
 
+    /**
+     * The policy of the sink stored under {@code arn} in the account it names, whichever account asks; empty for
+     * another ARN, a sink OAM does not hold, or one with no policy.
+     */
+    public Optional<String> storedSinkPolicy(String arn) {
+        return arnAccount(arn) == null ? Optional.empty() : sinkAcrossAccounts(arn).map(OamSink::getPolicy);
+    }
+
     /** The sink stored under the ARN in the account it names, which a link is made to from another account. */
     private Optional<OamSink> sinkAcrossAccounts(String arn) {
         String owner = arnAccount(arn);

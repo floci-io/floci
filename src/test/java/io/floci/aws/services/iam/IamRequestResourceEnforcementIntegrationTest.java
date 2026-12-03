@@ -739,20 +739,41 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(describeRepositoriesWith(user, "{\"repositoryNames\":\"" + name + "\"}"), "ecr:DescribeRepositories");
     }
 
-    /** A repository is checked in the registry the request's {@code registryId} selects, the one ECR acts in. */
+    /**
+     * A repository is checked in the registry the request's {@code registryId} selects, the one ECR acts in. That
+     * registry is another account's, so the policy its repository holds must allow the caller too, as it must on AWS.
+     */
     @Test
     void aRepositoryIsCheckedInTheRegistryItsRequestNames() {
         String name = "res-repo-" + suffix();
         String other = "111122223333";
+        String inOther = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}";
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.CreateRepository")
+                .body("{\"repositoryName\":\"" + name + "\"}").post("/").then().statusCode(200);
+        cleanup.register(() -> ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.DeleteRepository")
+                .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
         User user = user("res-repo-registry");
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name));
-        describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}")
-                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        describeRepositoriesWith(user, inOther).statusCode(400).body(containsString("RepositoryNotFoundException"));
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
 
+        // Its policy allows another account, not the caller's, so the owner's side allows nothing.
+        allowDescribeRepositories(other, name, "444455556666");
+        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+        allowDescribeRepositories(other, name, ACCOUNT);
+        describeRepositoriesWith(user, inOther).body(not(containsString("AccessDeniedException")));
+
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
-        refusedJson(describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name
-                + "\"]}"), "ecr:DescribeRepositories");
+        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+    }
+
+    /** Sets the policy of {@code account}'s repository {@code name} to allow {@code principal} to describe it. */
+    private static void allowDescribeRepositories(String account, String name, String principal) {
+        String policy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + principal + "\"},\"Action\":\"ecr:DescribeRepositories\"}]}").replace("\"", "\\\"");
+        ownerJson(account, "ecr", "AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy")
+                .body("{\"repositoryName\":\"" + name + "\",\"policyText\":\"" + policy + "\"}")
+                .post("/").then().statusCode(200);
     }
 
     /** A {@code registryId} of JSON null is no registry, as ECR reads it, so a deny on the caller's repository holds. */
@@ -4159,6 +4180,12 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"S3Region\":\"" + REGION + "\",\"S3OutputConfigurations\":{\"Format\":\"PARQUET\",\"Compression\":"
                 + "\"PARQUET\",\"OutputType\":\"CUSTOM\",\"Overwrite\":\"OVERWRITE_REPORT\"}}},"
                 + "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}";
+    }
+
+    /** A JSON request signed as the root of {@code account}, which owns what it makes there. */
+    private static RequestSpecification ownerJson(String account, String service, String target) {
+        return given().header("Authorization", auth(account, REGION, service)).header("X-Amz-Target", target)
+                .contentType("application/x-amz-json-1.1");
     }
 
     private static RequestSpecification adminJson(String service, String target) {
