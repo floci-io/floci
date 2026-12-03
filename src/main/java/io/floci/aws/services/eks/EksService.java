@@ -2214,6 +2214,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     }
                     storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
                     stored = true;
+                    if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
+                        applyControlPlaneTaint(clusterName);
+                    }
                 }
             } finally {
                 if (ownsPendingFirst) {
@@ -2221,9 +2224,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     pendingFirst.complete(stored && nodeGroup.getStatus() == NodegroupStatus.ACTIVE);
                 }
             }
-        }
-        if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
-            applyControlPlaneTaint(clusterName);
         }
         return nodeGroup;
     }

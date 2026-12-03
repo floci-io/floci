@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
@@ -77,9 +78,11 @@ import java.lang.management.ThreadInfo;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -2129,9 +2132,7 @@ class EksServiceTest {
     void deleteIssuedDuringTheFirstNodeGroupSwapWaitsAndThenDeletesCleanly() throws Exception {
         EksClusterManager clusterManager = capacitySwapManager(true);
         AutoScalingService autoScaling = mock(AutoScalingService.class);
-        EksService service = new EksService(storageFactory, testConfig(false), regionResolver, clusterManager, null,
-                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                null, null, autoScaling);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, false, null);
         activeClusterWithRunningNode(service, "deleted-during-swap");
         List<String> stoppedContainers = new CopyOnWriteArrayList<>();
         doAnswer(invocation -> {
@@ -2151,10 +2152,7 @@ class EksServiceTest {
             return true;
         });
         doAnswer(invocation -> {
-            ThreadInfo waiting = ManagementFactory.getThreadMXBean().getThreadInfo(deleter.threadId());
-            assertNotNull(waiting, "The delete must still be waiting for the taint update");
-            assertEquals(Thread.currentThread().threadId(), waiting.getLockOwnerId(),
-                    "The delete must wait until the taint update finishes");
+            assertDeleteWaitingForTaint(deleter);
             return null;
         }).when(clusterManager).applyControlPlaneTaint(any(), eq("replacement-container"));
 
@@ -2180,6 +2178,66 @@ class EksServiceTest {
         order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
         verifyNoMoreInteractions(autoScaling);
         assertEquals(List.of("replacement-container"), stoppedContainers);
+    }
+
+    @Test
+    void deleteIssuedDuringLaunchTemplateNodeGroupStorageWaitsForTheTaintUpdate() throws Exception {
+        String clusterName = "deleted-after-bootstrap";
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        AutoScalingService autoScaling = mock(AutoScalingService.class);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, false, ec2Service);
+        Cluster cluster = activeClusterWithRunningNode(service, clusterName);
+        String userData = Base64.getEncoder().encodeToString("echo bootstrap\n".getBytes(StandardCharsets.UTF_8));
+        LaunchTemplateData templateData = new LaunchTemplateData();
+        templateData.setUserData(userData);
+        LaunchTemplate template = ec2Service.createLaunchTemplate("us-east-1", "bootstrap-template",
+                templateData, null, null);
+        CreateNodeGroupRequest request = nodeGroupRequest("first");
+        request.setLaunchTemplate(Map.of("id", template.getLaunchTemplateId(), "version", "1"));
+        when(clusterManager.executeUserData(any(), eq("first"), eq(userData)))
+                .thenReturn(UserDataPipeline.ExecutionResult.success(0L, "ok"));
+
+        AtomicReference<Throwable> deleteError = new AtomicReference<>();
+        Thread deleter = deleteThread(service, clusterName, deleteError);
+        doAnswer(invocation -> {
+            deleter.start();
+            assertEquals(Thread.State.BLOCKED,
+                    awaitBlockedOrTerminated(deleter, "the delete during launch-template node group storage"));
+            return null;
+        }).when(autoScaling).createEksManagedGroup(anyString(), anyString(), anyInt(), anyInt(), anyInt(), any(), any());
+        doAnswer(invocation -> {
+            assertDeleteWaitingForTaint(deleter);
+            return null;
+        }).when(clusterManager).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
+
+        Nodegroup group;
+        try {
+            group = service.createNodeGroup(clusterName, request);
+        } finally {
+            deleter.join(5000);
+        }
+
+        assertFalse(deleter.isAlive());
+        assertNull(deleteError.get());
+        assertEquals(NodegroupStatus.ACTIVE, group.getStatus());
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeCluster(clusterName));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        String groupName = reportedAutoScalingGroup(group);
+        InOrder order = inOrder(clusterManager, autoScaling);
+        order.verify(clusterManager).executeUserData(any(), eq("first"), eq(userData));
+        order.verify(autoScaling).createEksManagedGroup(eq("us-east-1"), eq(groupName),
+                anyInt(), anyInt(), anyInt(), any(), any());
+        order.verify(clusterManager).applyControlPlaneTaint(any(), anyString());
+        order.verify(clusterManager).stopCluster(any());
+        order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
+        verifyNoMoreInteractions(autoScaling);
+    }
+
+    private static void assertDeleteWaitingForTaint(Thread deleter) {
+        ThreadInfo waiting = ManagementFactory.getThreadMXBean().getThreadInfo(deleter.threadId());
+        assertNotNull(waiting, "The delete must still be waiting for the taint update");
+        assertEquals(Thread.currentThread().threadId(), waiting.getLockOwnerId(),
+                "The delete must wait until the taint update finishes");
     }
 
     @Test
@@ -2332,7 +2390,7 @@ class EksServiceTest {
     void aNodeGroupGetsTheAutoScalingGroupItReportsHoldingTheClusterNode() {
         EksClusterManager clusterManager = mock(EksClusterManager.class);
         AutoScalingService autoScaling = mock(AutoScalingService.class);
-        EksService service = serviceWithAutoScaling(clusterManager, autoScaling);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, true, null);
         service.createCluster(createTestClusterRequest("asg-cluster"));
         Instance node = clusterNode("i-0123456789abcdef0", "asg-cluster");
         when(clusterManager.getRegisteredClusterNodeInstance(any())).thenReturn(node);
@@ -2357,7 +2415,7 @@ class EksServiceTest {
     void aNodeRegisteringAfterItsNodeGroupsJoinsEachOfTheirAutoScalingGroups() {
         EksClusterManager clusterManager = mock(EksClusterManager.class);
         AutoScalingService autoScaling = mock(AutoScalingService.class);
-        EksService service = serviceWithAutoScaling(clusterManager, autoScaling);
+        EksService service = serviceWithAutoScaling(clusterManager, autoScaling, true, null);
         service.init();
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Consumer<Instance>> listener = ArgumentCaptor.forClass(Consumer.class);
@@ -2390,7 +2448,7 @@ class EksServiceTest {
     @Test
     void deletingANodeGroupOrItsClusterDeletesTheirAutoScalingGroups() {
         AutoScalingService autoScaling = mock(AutoScalingService.class);
-        EksService service = serviceWithAutoScaling(mock(EksClusterManager.class), autoScaling);
+        EksService service = serviceWithAutoScaling(mock(EksClusterManager.class), autoScaling, true, null);
         service.createCluster(createTestClusterRequest("asg-delete"));
         String first = reportedAutoScalingGroup(service.createNodeGroup("asg-delete", nodeGroupRequest("first")));
         String second = reportedAutoScalingGroup(service.createNodeGroup("asg-delete", nodeGroupRequest("second")));
@@ -2411,7 +2469,7 @@ class EksServiceTest {
     @Test
     void anAutoScalingGroupThatFailsToDeleteLeavesTheNodeGroupAndClusterDeletionsToFinish() {
         AutoScalingService autoScaling = mock(AutoScalingService.class);
-        EksService service = serviceWithAutoScaling(mock(EksClusterManager.class), autoScaling);
+        EksService service = serviceWithAutoScaling(mock(EksClusterManager.class), autoScaling, true, null);
         service.createCluster(createTestClusterRequest("asg-delete-failure"));
         String first = reportedAutoScalingGroup(
                 service.createNodeGroup("asg-delete-failure", nodeGroupRequest("first")));
@@ -2485,8 +2543,9 @@ class EksServiceTest {
         verifyNoMoreInteractions(autoScaling);
     }
 
-    private EksService serviceWithAutoScaling(EksClusterManager clusterManager, AutoScalingService autoScaling) {
-        return new EksService(storageFactory, testConfig(true), regionResolver, clusterManager, null,
+    private EksService serviceWithAutoScaling(EksClusterManager clusterManager, AutoScalingService autoScaling,
+                                              boolean mock, Ec2Service launchTemplates) {
+        return new EksService(storageFactory, testConfig(mock), regionResolver, clusterManager, launchTemplates,
                 new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
                 mock(EksPodIdentityAssociationService.class), null, autoScaling);
     }
