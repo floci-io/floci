@@ -21,6 +21,7 @@ import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -50,6 +51,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class RdsProxyManagerTest {
 
+    private static final InetSocketAddress LOOPBACK = new InetSocketAddress("127.0.0.1", 0);
+
     @Test
     void interruptedRetirementRetainsOwnershipAndCanBeRetried() throws Exception {
         RdsProxyManager manager = manager();
@@ -60,8 +63,8 @@ class RdsProxyManagerTest {
         AtomicBoolean interrupted = new AtomicBoolean();
         ConcurrentHashMap<String, RdsAuthProxy> owned = registry(manager, "proxies");
         try (ServerSocket listener = new ServerSocket()) {
-            bindLoopback(listener, 0);
-            int port = listener.getLocalPort();
+            bindReusable(listener, LOOPBACK);
+            SocketAddress address = listener.getLocalSocketAddress();
             setServerSocket(proxy, listener);
             setAcceptThread(proxy, accepting);
             owned.put("proxy", proxy);
@@ -79,12 +82,12 @@ class RdsProxyManagerTest {
             assertInstanceOf(InterruptedException.class, failure.get().getCause());
             assertTrue(interrupted.get());
             assertSame(proxy, owned.get("proxy"));
-            assertPortAvailable(port);
+            assertAddressAvailable(address);
             release.countDown();
             assertTrue(accepting.join(Duration.ofSeconds(2)));
             manager.stopProxy("proxy");
             assertFalse(owned.containsKey("proxy"));
-            assertPortAvailable(port);
+            assertAddressAvailable(address);
         } finally {
             release.countDown();
             assertTrue(accepting.join(Duration.ofSeconds(2)));
@@ -101,19 +104,19 @@ class RdsProxyManagerTest {
         Thread accepting = blockedRetirement(release);
         ConcurrentHashMap<String, RdsAuthProxy> owned = registry(manager, "proxies");
         try (ServerSocket listener = new ServerSocket()) {
-            bindLoopback(listener, 0);
-            int port = listener.getLocalPort();
+            bindReusable(listener, LOOPBACK);
+            SocketAddress address = listener.getLocalSocketAddress();
             setServerSocket(proxy, listener);
             setAcceptThread(proxy, accepting);
             owned.put("proxy", proxy);
             assertThrows(IllegalStateException.class, () -> manager.stopProxy("proxy"));
             assertSame(proxy, owned.get("proxy"));
-            assertPortAvailable(port);
+            assertAddressAvailable(address);
             release.countDown();
             assertTrue(accepting.join(Duration.ofSeconds(2)));
             manager.stopProxy("proxy");
             assertFalse(owned.containsKey("proxy"));
-            assertPortAvailable(port);
+            assertAddressAvailable(address);
         } finally {
             release.countDown();
             assertTrue(accepting.join(Duration.ofSeconds(2)));
@@ -422,7 +425,7 @@ class RdsProxyManagerTest {
         String runtimeId = "arn:aws:rds:us-east-1:123456789012:db:db-a";
         when(backendGate.enterRuntime(runtimeId)).thenReturn(RdsBackendGate.Lease.NONE);
         try (ServerSocket backend = new ServerSocket()) {
-            bindLoopback(backend, 0);
+            bindReusable(backend, LOOPBACK);
             when(containerManager.resolveBackendEndpoint(runtimeId, DatabaseEngine.SQLSERVER))
                     .thenReturn(new EndpointInfo("127.0.0.1", backend.getLocalPort()));
             RdsProxyManager manager = new RdsProxyManager(
@@ -551,24 +554,28 @@ class RdsProxyManagerTest {
     }
 
     private static void assertPortAvailable(int port) {
-        await("release of RDS proxy port " + port)
+        assertAddressAvailable(new InetSocketAddress(port));
+    }
+
+    private static void assertAddressAvailable(SocketAddress address) {
+        await("release of RDS proxy listener " + address)
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
                 .ignoreException(BindException.class)
-                .untilAsserted(() -> probePort(port));
+                .untilAsserted(() -> probeAddress(address));
     }
 
     private static void assertPortUnavailable(int port) {
-        assertThrows(BindException.class, () -> probePort(port));
+        assertThrows(BindException.class, () -> probeAddress(new InetSocketAddress(port)));
     }
 
-    private static void probePort(int port) throws IOException {
+    private static void probeAddress(SocketAddress address) throws IOException {
         try (ServerSocket probe = new ServerSocket()) {
-            bindLoopback(probe, port);
+            bindReusable(probe, address);
         }
     }
 
-    private static void bindLoopback(ServerSocket socket, int port) throws IOException {
+    private static void bindReusable(ServerSocket socket, SocketAddress address) throws IOException {
         socket.setReuseAddress(true);
-        socket.bind(new InetSocketAddress("127.0.0.1", port));
+        socket.bind(address);
     }
 }
