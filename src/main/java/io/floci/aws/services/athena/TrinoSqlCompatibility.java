@@ -21,7 +21,11 @@ import java.util.regex.Pattern;
  * date with an optional time and offset, after giving a time written to the minute its seconds, and
  * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
  * the session's time zone, which the macros pin to UTC, Athena's: floci-duck's sessions default to
- * UTC only because its container does. DuckDB keeps
+ * UTC only because its container does. {@code with_timezone} is DuckDB's {@code timezone} with its
+ * arguments in Trino's order, the cast keeping it from reading a zoned value back into a plain one.
+ * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
+ * a {@code Z} after them: the session is UTC and DuckDB keeps no zone on a value, so UTC is the only
+ * zone it can show. DuckDB keeps
  * macros and views apart, so a Glue table named like one of them still gets its view.
  *
  * <p>{@link #translate} rewrites, outside string literals, quoted identifiers and comments:
@@ -46,6 +50,7 @@ import java.util.regex.Pattern;
 final class TrinoSqlCompatibility {
 
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
+    private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
 
     static final String FUNCTION_MACROS = String.join("\n",
             "SET TimeZone = 'UTC';",
@@ -63,6 +68,10 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
                     + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
                     + " AS TIMESTAMP WITH TIME ZONE));",
+            "CREATE OR REPLACE MACRO with_timezone(t, z) AS timezone(z, CAST(t AS TIMESTAMP));",
+            "CREATE OR REPLACE MACRO to_iso8601(t) AS CASE typeof(t) WHEN 'DATE' THEN strftime(t, '%Y-%m-%d')"
+                    + " WHEN 'TIMESTAMP WITH TIME ZONE' THEN strftime(t, '" + ISO_8601_MILLIS + "') || 'Z'"
+                    + " ELSE strftime(CAST(t AS TIMESTAMP), '" + ISO_8601_MILLIS + "') END;",
             "");
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
