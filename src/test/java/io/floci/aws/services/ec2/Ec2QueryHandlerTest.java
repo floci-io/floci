@@ -698,7 +698,8 @@ class Ec2QueryHandlerTest {
         Response response = new Ec2QueryHandler(
                 service, mock(EmulatorConfig.class), mock(FlowLogService.class),
                 mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
-                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"), clientVpn)
+                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"), clientVpn,
+                null)
                 .handle("DescribeClientVpnEndpoints", params, "us-east-1");
 
         assertEquals(412, response.getStatus());
