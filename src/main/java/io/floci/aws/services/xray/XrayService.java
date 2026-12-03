@@ -635,7 +635,7 @@ public class XrayService implements Resettable {
                 .filter(rule -> arn.equals(rule.getRuleArn()))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource " + arn + " not found.", 404));
+                        "Resource " + arn + " not found", 404));
     }
 
     /** The tags a request lists, refused whole when one breaks the limits AWS documents for them. */

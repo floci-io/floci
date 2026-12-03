@@ -509,6 +509,7 @@ class XrayServiceTest {
             AwsException listed = assertThrows(AwsException.class, () -> tags(arn), arn);
             assertEquals("ResourceNotFoundException", listed.getErrorCode(), arn);
             assertEquals(404, listed.getHttpStatus(), arn);
+            assertEquals("Resource " + arn + " not found", listed.getMessage(), arn);
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.tagResource(
                     objectMapper.readTree(tagRequest(arn, "[]")), REGION), arn).getErrorCode(), arn);
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.untagResource(
