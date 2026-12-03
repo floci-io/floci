@@ -15,7 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;

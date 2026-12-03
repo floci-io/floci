@@ -57,6 +57,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code CertificateGenerator} is the AWS copy that core replaces with its own, reached through a
  * seam.
  *
+ * <p>Some classes inside a core-bound package stay in floci-aws and are excluded with {@code !}. The
+ * AWS account-scoping {@code io.floci.aws.core.storage.StorageFactory}, {@code AccountAwareStorageBackend}
+ * and {@code RegionScopedStorage} keep AWS's {@code <account>/<region>/<key>} layout: core takes the
+ * generic {@code io.floci.aws.core.storage.base.StorageFactory} and its own scoped-storage decorator,
+ * which each emulator configures with its key format, so the AWS scoping classes remain AWS code and
+ * stay where their callers already import them from.
+ *
  * <p><b>Flipping to the end state.</b> Today the guard runs in report mode: the allowlist is the
  * report of what is left to untangle. Each untangling change removes its lines (the stale-entry
  * check forces it). Once the allowlist is empty, set {@link #ALLOWLIST_MUST_BE_EMPTY} to

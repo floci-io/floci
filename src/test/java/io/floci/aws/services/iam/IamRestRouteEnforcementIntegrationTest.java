@@ -2540,6 +2540,32 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A Detective route is checked on the behavior graph its body names by its ARN, read by the generated table: with
+     * no grant listing its members is refused, as it is under a grant on another graph, and a grant on the graph lets
+     * the request through to Detective, which has no graph enabled here to answer for. An operation the Service
+     * Reference gives no resource type is checked on {@code *}: listing the organization's administrator accounts is
+     * refused until a grant of its action lets it through.
+     */
+    @Test
+    void aDetectiveRouteIsCheckedOnTheGraphItsBodyNames() {
+        String user = user("route-detective");
+        String graph = "arn:aws:detective:us-east-1:" + ACCOUNT + ":graph:" + "0".repeat(31) + "1";
+        String other = graph.substring(0, graph.length() - 1) + "2";
+        String list = "{\"GraphArn\":\"" + graph + "\"}";
+
+        refused(as(user, "detective").body(list).post("/graph/members/list").then(), "detective:ListMembers");
+        policy(user, allow("detective:ListMembers", other));
+        refused(as(user, "detective").body(list).post("/graph/members/list").then(), "detective:ListMembers");
+        policy(user, allow("detective:ListMembers", graph));
+        as(user, "detective").body(list).post("/graph/members/list").then().statusCode(404);
+
+        refused(as(user, "detective").body("{}").post("/orgs/adminAccountslist").then(),
+                "detective:ListOrganizationAdminAccount");
+        policy(user, allow("detective:ListOrganizationAdminAccount", "*"));
+        as(user, "detective").body("{}").post("/orgs/adminAccountslist").then().statusCode(200);
+    }
+
+    /**
      * A Batch route is checked on the resource its request names, read by the generated table: a job queue by its name,
      * the compute environments a queue's order names, the job definition revision a name and revision names, and the
      * revision a definition's name alone names when a job is submitted, its latest active one, as Batch resolves them
