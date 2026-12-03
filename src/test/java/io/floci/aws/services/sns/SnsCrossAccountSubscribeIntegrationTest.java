@@ -101,6 +101,11 @@ class SnsCrossAccountSubscribeIntegrationTest {
                             .attributes(Map.of("RedrivePolicy",
                                     "{\"deadLetterTargetArn\":\"" + tenantQueueArn + "\"}"))));
             assertEquals(403, refusedDeadLetter.statusCode());
+            SnsException refusedHttpDeadLetter = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("http").endpoint("http://127.0.0.1:9/hook")
+                            .attributes(Map.of("RedrivePolicy",
+                                    "{\"deadLetterTargetArn\":\"" + tenantQueueArn + "\"}"))));
+            assertEquals(403, refusedHttpDeadLetter.statusCode());
             ownerSns.publish(r -> r.topicArn(topicArn).message("must-not-arrive"));
             assertEquals(0, tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl).waitTimeSeconds(1))
                     .messages().size());

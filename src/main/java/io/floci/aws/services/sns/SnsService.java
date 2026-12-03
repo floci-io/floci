@@ -1106,18 +1106,18 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
                                              Map<String, String> attributes) {
-        if (protocol == null || endpoint == null || !ARN_ENDPOINT_PROTOCOLS.contains(protocol)) {
-            return;
-        }
         String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
         if (subscriber.equals(topicOwner)) {
             return;
         }
-        String endpointOwner = endpointAccount(endpoint);
+        boolean endpointForeign = protocol != null && endpoint != null
+                && ARN_ENDPOINT_PROTOCOLS.contains(protocol)
+                && !subscriber.equals(endpointAccount(endpoint));
         String deadLetterArn = deadLetterTargetArn(
                 attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY), topicArn);
-        if (!subscriber.equals(endpointOwner)
-                || (deadLetterArn != null && !subscriber.equals(AwsArnUtils.parse(deadLetterArn).accountId()))) {
+        boolean deadLetterForeign = deadLetterArn != null
+                && !subscriber.equals(AwsArnUtils.parse(deadLetterArn).accountId());
+        if (endpointForeign || deadLetterForeign) {
             throw new AwsException("AuthorizationError",
                     "Not authorized to subscribe an endpoint of another account to this topic.", 403);
         }
