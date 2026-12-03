@@ -9,10 +9,14 @@ import io.opentelemetry.proto.metrics.v1.AggregationTemporality;
 import io.opentelemetry.proto.metrics.v1.ExponentialHistogram;
 import io.opentelemetry.proto.metrics.v1.ExponentialHistogramDataPoint;
 import io.opentelemetry.proto.metrics.v1.Gauge;
+import io.opentelemetry.proto.metrics.v1.Histogram;
+import io.opentelemetry.proto.metrics.v1.HistogramDataPoint;
 import io.opentelemetry.proto.metrics.v1.Metric;
 import io.opentelemetry.proto.metrics.v1.NumberDataPoint;
 import io.opentelemetry.proto.metrics.v1.ResourceMetrics;
 import io.opentelemetry.proto.metrics.v1.ScopeMetrics;
+import io.opentelemetry.proto.metrics.v1.Summary;
+import io.opentelemetry.proto.metrics.v1.SummaryDataPoint;
 import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +54,8 @@ class PromQlEngineTest {
     private static final String REGION = "eu-west-1";
     private static final long T0 = 1_780_617_600_000L;
     private static final long STEP = 15_000;
+    private static final AggregationTemporality CUMULATIVE = AggregationTemporality.AGGREGATION_TEMPORALITY_CUMULATIVE;
+    private static final AggregationTemporality DELTA = AggregationTemporality.AGGREGATION_TEMPORALITY_DELTA;
 
     @TempDir
     Path directory;
@@ -883,6 +889,47 @@ class PromQlEngineTest {
     }
 
     @Test
+    void anExplicitBucketHistogramIsQueriedAsTheExponentialHistogramItIsConvertedTo() {
+        metrics.ingest(REGION, request(explicit("latency", T0, CUMULATIVE, new double[] {0, 5, 10},
+                new long[] {0, 6, 4, 0}, 40), summary("rpc", T0)).toByteArray());
+        assertEquals(List.of("latency{__temporality__=cumulative, __type__=histogram}"),
+                keys(queries.instant("{\"latency\"}", T0, null)));
+        assertEquals(Map.of("{__temporality__=cumulative}", 10.0), vector("histogram_count({\"latency\"})", T0));
+        assertEquals(Map.of("{__temporality__=cumulative}", 40.0), vector("histogram_sum({\"latency\"})", T0));
+        // 2.5 of the 6 observations in (0, 5], interpolated from zero as a classic histogram's lowest bucket is.
+        assertEquals(5 * 2.5 / 6, single("histogram_quantile(0.25, {\"latency\"})"), 1e-12);
+        // A summary is not among the metric types the guide lists, and carries no sample.
+        assertEquals(Map.of(), vector("{\"rpc\"}", T0));
+    }
+
+    @Test
+    void aGrowingCumulativeExplicitBucketHistogramIsNoCounterReset() {
+        long t = T0 + 60_000;
+        double[] bounds = {1, 2, 4};
+        metrics.ingest(REGION, request(explicit("latency", t - 30_000, CUMULATIVE, bounds,
+                new long[] {0, 100, 100, 0}, 400)).toByteArray());
+        metrics.ingest(REGION, request(explicit("latency", t, CUMULATIVE, bounds, new long[] {0, 100, 190, 0}, 700))
+                .toByteArray());
+        assertEquals(Map.of("{__temporality__=cumulative}", 0.0), vector("resets({\"latency\"}[1m])", t));
+        // A change of 90 over 30 s of a 1 m range, extrapolated over the 30 s before: twice the change.
+        assertEquals(180.0, vector("histogram_count(increase({\"latency\"}[1m]))", t)
+                .get("{__temporality__=cumulative}"), 1e-9);
+    }
+
+    @Test
+    void aDeltaExplicitBucketHistogramLeansTowardTheDenserNeighborAsTheGuideSays() {
+        double[] bounds = {1, 2, 4};
+        long[] counts = {0, 10, 30, 0};
+        metrics.ingest(REGION, request(explicit("latency", T0, CUMULATIVE, bounds, counts, 100),
+                explicit("latency", T0, DELTA, bounds, counts, 100)).toByteArray());
+        Map<String, Double> medians = vector("histogram_quantile(0.125, {\"latency\"})", T0);
+        // Spread evenly, (1, 2]'s middle observation is about 1.5. Weighted, its density runs from 5 beside the empty
+        // (0, 1] to 12.5 beside (2, 4], whose density is 15: the middle at 1 + t, where (4t + 3t * t) / 7 is a half.
+        assertEquals(1.5, medians.get("{__temporality__=cumulative}"), 0.01);
+        assertEquals(1 + (Math.sqrt(4 + 10.5) - 2) / 3, medians.get("{__temporality__=delta}"), 0.01);
+    }
+
+    @Test
     void aRangeQueryKeepsHistogramSamplesApartFromFloats() {
         long t = T0 + 60_000;
         metrics.ingest(REGION, request(exponential("latency", t)).toByteArray());
@@ -1012,6 +1059,30 @@ class PromQlEngineTest {
                 .setAggregationTemporality(AggregationTemporality.AGGREGATION_TEMPORALITY_CUMULATIVE)
                 .addDataPoints(ExponentialHistogramDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L)
                         .setScale(scale).setCount(count).setSum(6).setPositive(buckets))).build();
+    }
+
+    /** An explicit-bucket histogram of one data point. */
+    private static Metric explicit(String name, long millis, AggregationTemporality temporality, double[] bounds,
+                                   long[] counts, double sum) {
+        HistogramDataPoint.Builder point = HistogramDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L)
+                .setSum(sum);
+        long count = 0;
+        for (long bucket : counts) {
+            point.addBucketCounts(bucket);
+            count += bucket;
+        }
+        for (double bound : bounds) {
+            point.addExplicitBounds(bound);
+        }
+        return Metric.newBuilder().setName(name).setHistogram(Histogram.newBuilder()
+                .setAggregationTemporality(temporality).addDataPoints(point.setCount(count))).build();
+    }
+
+    private static Metric summary(String name, long millis) {
+        return Metric.newBuilder().setName(name).setSummary(Summary.newBuilder().addDataPoints(SummaryDataPoint
+                .newBuilder().setTimeUnixNano(millis * 1_000_000L).setCount(2).setSum(3)
+                .addQuantileValues(SummaryDataPoint.ValueAtQuantile.newBuilder().setQuantile(0.5).setValue(1))))
+                .build();
     }
 
     private static Metric gauge(String name, List<NumberDataPoint> points) {

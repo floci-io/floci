@@ -662,15 +662,42 @@ empty value is no label. A data point attribute whose key starts with `@` or `__
 it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
 the OpenTelemetry Collector renders one: `true` or `false`, a decimal integer, a double as
 JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON. Gauge and sum
-data points become float samples, and exponential histogram data points histogram samples; explicit
-bucket histograms and summaries are not queryable yet, and a data point flagged as having no recorded
-value carries no sample.
+data points become float samples, and exponential and explicit-bucket histogram data points
+histogram samples. A summary's data points carry no sample, as the guide lists gauge, sum, histogram
+and exponential histogram as the OpenTelemetry metric types it stores, and neither does a data point
+flagged as having no recorded value.
 
 An exponential histogram becomes a native histogram as Prometheus's OTLP translator converts one: a
 scale above 8 is lowered to 8, merging the buckets it joins, a scale below -4 carries no sample, as
 does a data point whose buckets lie past the bucket of infinite observations, which no double can
 bound, and the zero bucket's
-threshold is Prometheus's `1e-128`, a bucket wholly within it counted in the zero bucket. Its series is labelled `__type__="histogram"`
+threshold is Prometheus's `1e-128`, a bucket wholly within it counted in the zero bucket.
+
+An explicit-bucket histogram becomes an exponential one, as the guide's "How CloudWatch stores
+histogram metrics" says CloudWatch converts one at ingestion: its count and sum are kept exactly, and
+each bucket's count goes to the exponential buckets that cover its range, weighted by how its density
+compares with its neighbors' rather than spread evenly. The guide gives no more of the algorithm, so
+Floci's is its own. Within a delta data point's bucket the density runs linearly from edge to edge,
+each edge's density the mean of the two buckets it divides (the bucket's own at the histogram's ends),
+and the unbounded lowest and highest buckets reach the data point's `min` and `max` when it records
+them. Any other data point, a cumulative one among them, has its buckets spread evenly, as
+`histogram_quantile` assumes of a classic histogram's, and its `min` and `max` are not read: the
+guide's "Querying histogram metrics" reads a cumulative histogram's growth with `rate`, which takes a
+bucket that falls for a counter reset, and a bucket weighted by its neighbors, or reaching a maximum,
+gives up observations from part of its range as they grow. Without a `min`, the lowest bucket reaches
+down to zero when its bound is above zero, as `histogram_quantile` assumes of a classic histogram,
+and stays at its bound when that is not above zero; without a `max`, the highest bucket stays in the
+bucket just above its bound, where Prometheus places a quantile in it. A bucket that reaches zero
+becomes the zero bucket, its threshold the bucket's other bound (the nearer one for a bucket across
+zero), so a quantile in it is interpolated linearly from zero, as in a classic histogram's lowest
+bucket. The schema is the finest, at most 8, that holds the buckets in at most 160, an OpenTelemetry
+SDK's default size for an exponential histogram; the schema and the zero bucket depend on the bounds,
+and a delta data point's `min` and `max`, never on the counts. A data point whose bounds are not
+finite and strictly increasing, or whose bucket counts are neither one more than its bounds nor none,
+carries no sample. One without bounds keeps its count and sum only, unless it is a delta data point
+with a `min` and a `max`, whose one bucket runs between them.
+
+A histogram series is labelled `__type__="histogram"`
 and `__temporality__` `cumulative` or `delta`, the labels the guide's "Querying histogram metrics"
 reads; float series carry neither. `__type__` is dropped with the metric name, as Prometheus drops
 it. A histogram sample comes back under `histogram` (`value` for a float), and a range's under

@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.function.ToIntFunction;
 
 import static io.floci.aws.services.cloudwatch.metrics.OtlpMetricsValidation.getList;
 
@@ -80,8 +81,8 @@ final class PromQlSeries {
     }
 
     /**
-     * A stored exponential histogram data point not yet converted: how many bucket counts it stores, which its
-     * conversion takes memory for, and the conversion, null when the point carries no sample.
+     * A stored histogram data point not yet converted: how many buckets its conversion takes memory for, and the
+     * conversion, null when the point carries no sample.
      */
     interface StoredHistogram {
 
@@ -117,9 +118,9 @@ final class PromQlSeries {
 
     /**
      * Visits each data point the stored OTLP export requests of an account in a Region carry, a request at a time, with
-     * the labels of its series. A gauge's or a sum's number data points are read as float samples, an exponential
-     * histogram's data points as histogram samples; a data point flagged as having no recorded value carries no
-     * sample.
+     * the labels of its series. A gauge's or a sum's number data points are read as float samples, an exponential or
+     * explicit-bucket histogram's data points as histogram samples; a data point flagged as having no recorded value
+     * carries no sample, nor does a summary's, which the guide does not list among the metric types it stores.
      */
     static void forEachPoint(Iterable<byte[]> requests, String account, String region, PointVisitor visitor) {
         OtlpMetricsDecoder decoder = new OtlpMetricsDecoder();
@@ -164,7 +165,10 @@ final class PromQlSeries {
         } else if (data == OtlpDescriptors.SUM_FIELD) {
             points = OtlpDescriptors.SUM_DATA_POINTS;
         } else if (data == OtlpDescriptors.EXPONENTIAL_HISTOGRAM_FIELD) {
-            readExponentialHistogram(name, (DynamicMessage) metric.getField(data), scopeLabels, visitor);
+            readHistogram(name, (DynamicMessage) metric.getField(data), EXPONENTIAL, scopeLabels, visitor);
+            return;
+        } else if (data == OtlpDescriptors.HISTOGRAM_FIELD) {
+            readHistogram(name, (DynamicMessage) metric.getField(data), EXPLICIT, scopeLabels, visitor);
             return;
         } else {
             return;
@@ -186,38 +190,70 @@ final class PromQlSeries {
     }
 
     /**
-     * An exponential histogram's data points as native histograms, as Prometheus's OTLP translator converts them
-     * ({@link PromQlHistogram#fromOtlpExponential}), each series labelled {@code __type__="histogram"} and with its
-     * {@code __temporality__}. A data point whose scale Prometheus refuses carries no sample.
+     * The fields a histogram's data points are read through, and how a stored data point is converted when a reader
+     * keeps it.
      */
-    private static void readExponentialHistogram(String name, DynamicMessage histogram,
-                                                 Map<String, String> scopeLabels, PointVisitor visitor) {
-        String temporality = switch (((EnumValueDescriptor) histogram.getField(
-                OtlpDescriptors.EXP_HISTOGRAM_TEMPORALITY)).getNumber()) {
+    private record HistogramFields(FieldDescriptor temporality, FieldDescriptor points, FieldDescriptor flags,
+                                   FieldDescriptor attributes, FieldDescriptor time,
+                                   ToIntFunction<DynamicMessage> buckets, Sample sample) {
+    }
+
+    /** How a stored histogram data point converts to a native histogram, told whether its histogram is delta. */
+    private interface Sample {
+
+        PromQlHistogram convert(DynamicMessage point, boolean delta);
+    }
+
+    /**
+     * An exponential histogram's data points, as Prometheus's OTLP translator converts them
+     * ({@link PromQlHistogram#fromOtlpExponential}); a data point whose scale Prometheus refuses carries no sample.
+     */
+    private static final HistogramFields EXPONENTIAL = new HistogramFields(OtlpDescriptors.EXP_HISTOGRAM_TEMPORALITY,
+            OtlpDescriptors.EXPONENTIAL_HISTOGRAM_DATA_POINTS, OtlpDescriptors.EXP_HISTOGRAM_POINT_FLAGS,
+            OtlpDescriptors.EXP_HISTOGRAM_POINT_ATTRIBUTES, OtlpDescriptors.EXP_HISTOGRAM_POINT_TIME_UNIX_NANO,
+            point -> ((DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_POSITIVE))
+                    .getRepeatedFieldCount(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS)
+                    + ((DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_NEGATIVE))
+                    .getRepeatedFieldCount(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS),
+            (point, delta) -> exponentialSample(point));
+
+    /**
+     * An explicit-bucket histogram's data points, converted to exponential histograms as CloudWatch converts them at
+     * ingestion ({@link PromQlExplicitHistogram}): the conversion holds the source buckets and the buckets it fills.
+     */
+    private static final HistogramFields EXPLICIT = new HistogramFields(OtlpDescriptors.HISTOGRAM_TEMPORALITY,
+            OtlpDescriptors.HISTOGRAM_DATA_POINTS, OtlpDescriptors.HISTOGRAM_POINT_FLAGS,
+            OtlpDescriptors.HISTOGRAM_POINT_ATTRIBUTES, OtlpDescriptors.HISTOGRAM_POINT_TIME_UNIX_NANO,
+            point -> 2 * point.getRepeatedFieldCount(OtlpDescriptors.HISTOGRAM_POINT_BUCKET_COUNTS)
+                    + PromQlExplicitHistogram.MAX_BUCKETS + 1,
+            PromQlSeries::explicitSample);
+
+    /**
+     * A histogram's data points as native histograms, each series labelled {@code __type__="histogram"} and with its
+     * {@code __temporality__}.
+     */
+    private static void readHistogram(String name, DynamicMessage histogram, HistogramFields fields,
+                                      Map<String, String> scopeLabels, PointVisitor visitor) {
+        String temporality = switch (((EnumValueDescriptor) histogram.getField(fields.temporality())).getNumber()) {
             case 1 -> "delta";
             case 2 -> "cumulative";
             default -> null;
         };
-        for (DynamicMessage point : getList(histogram, OtlpDescriptors.EXPONENTIAL_HISTOGRAM_DATA_POINTS)) {
-            if ((((Integer) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_FLAGS)) & FLAG_NO_RECORDED_VALUE) != 0) {
+        for (DynamicMessage point : getList(histogram, fields.points())) {
+            if ((((Integer) point.getField(fields.flags())) & FLAG_NO_RECORDED_VALUE) != 0) {
                 continue;
             }
-            SortedMap<String, String> labels =
-                    labels(point, OtlpDescriptors.EXP_HISTOGRAM_POINT_ATTRIBUTES, scopeLabels, name);
+            SortedMap<String, String> labels = labels(point, fields.attributes(), scopeLabels, name);
             labels.put(TYPE, "histogram");
             put(labels, TEMPORALITY, temporality);
-            long millis = Math.floorDiv((Long) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_TIME_UNIX_NANO),
-                    NANOS_PER_MILLI);
-            visitor.point(labels, millis, 0, stored(name, point));
+            long millis = Math.floorDiv((Long) point.getField(fields.time()), NANOS_PER_MILLI);
+            visitor.point(labels, millis, 0, stored(name, point, fields, "delta".equals(temporality)));
         }
     }
 
-    /** A stored exponential histogram point, converted when a reader keeps it. */
-    private static StoredHistogram stored(String name, DynamicMessage point) {
-        DynamicMessage positive = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_POSITIVE);
-        DynamicMessage negative = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_NEGATIVE);
-        int buckets = positive.getRepeatedFieldCount(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS)
-                + negative.getRepeatedFieldCount(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS);
+    /** A stored histogram point, converted when a reader keeps it. */
+    private static StoredHistogram stored(String name, DynamicMessage point, HistogramFields fields, boolean delta) {
+        int buckets = fields.buckets().applyAsInt(point);
         return new StoredHistogram() {
 
             @Override
@@ -228,11 +264,10 @@ final class PromQlSeries {
             @Override
             public PromQlHistogram convert() {
                 try {
-                    return exponentialSample(point);
+                    return fields.sample().convert(point, delta);
                 } catch (RuntimeException e) {
                     // A stored point that fails to convert has no sample, rather than failing the query reading it.
-                    LOG.warnv(e, "Skipping a stored exponential histogram data point of {0} that does not convert",
-                            name);
+                    LOG.warnv(e, "Skipping a stored histogram data point of {0} that does not convert", name);
                     return null;
                 }
             }
@@ -249,6 +284,30 @@ final class PromQlSeries {
                 (Double) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SUM),
                 (Integer) positive.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET), counts(positive),
                 (Integer) negative.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET), counts(negative));
+    }
+
+    private static PromQlHistogram explicitSample(DynamicMessage point, boolean delta) {
+        @SuppressWarnings("unchecked")
+        List<Double> bounds = (List<Double>) point.getField(OtlpDescriptors.HISTOGRAM_POINT_EXPLICIT_BOUNDS);
+        @SuppressWarnings("unchecked")
+        List<Long> counts = (List<Long>) point.getField(OtlpDescriptors.HISTOGRAM_POINT_BUCKET_COUNTS);
+        double[] boundValues = new double[bounds.size()];
+        for (int i = 0; i < boundValues.length; i++) {
+            boundValues[i] = bounds.get(i);
+        }
+        double[] countValues = new double[counts.size()];
+        for (int i = 0; i < countValues.length; i++) {
+            countValues[i] = unsigned(counts.get(i));
+        }
+        return PromQlExplicitHistogram.convert(unsigned((Long) point.getField(OtlpDescriptors.HISTOGRAM_POINT_COUNT)),
+                (Double) point.getField(OtlpDescriptors.HISTOGRAM_POINT_SUM), boundValues, countValues,
+                optional(point, OtlpDescriptors.HISTOGRAM_POINT_MIN),
+                optional(point, OtlpDescriptors.HISTOGRAM_POINT_MAX), delta);
+    }
+
+    /** An optional double field of a data point, NaN when it is not set. */
+    private static double optional(DynamicMessage point, FieldDescriptor field) {
+        return point.hasField(field) ? (Double) point.getField(field) : Double.NaN;
     }
 
     /** A data point's series labels: its attributes, the labels of its scope and resource, and the metric name. */
