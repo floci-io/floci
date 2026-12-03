@@ -102,6 +102,7 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SMS_ATTRIBUTE_NAMES = Set.of("MonthlySpendLimit",
             "DeliveryStatusIAMRole", "DeliveryStatusSuccessSamplingRate", "DefaultSenderID",
             "DefaultSMSType", "UsageReportS3Bucket");
+    private static final Set<String> ARN_ENDPOINT_PROTOCOLS = Set.of("sqs", "lambda", "firehose");
     private static final Pattern SMS_SENDER_ID = Pattern.compile("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}");
     /** The format AWS accepts for a number it opts in or checks the opt-out status of. */
     private static final Pattern E164_PHONE_NUMBER = Pattern.compile("\\+[1-9][0-9]{1,14}");
@@ -1092,13 +1093,28 @@ public class SnsService implements Resettable, ResourceProvider {
         if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
+        String subscriber = regionResolver.getAccountId();
+        requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn);
         // A subscription belongs to the topic, so it is stored with the topic's account, where the
         // topic's own fan-out looks for it, whichever account asked to subscribe.
-        return asTopicOwner(topicArn, () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes));
+        return asTopicOwner(topicArn,
+                () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber));
+    }
+
+    private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn) {
+        if (protocol == null || !ARN_ENDPOINT_PROTOCOLS.contains(protocol) || !AwsArnUtils.isArn(endpoint)) {
+            return;
+        }
+        String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
+        String endpointOwner = AwsArnUtils.parse(endpoint).accountId();
+        if (!subscriber.equals(topicOwner) && endpointOwner != null && !endpointOwner.equals(subscriber)) {
+            throw new AwsException("AuthorizationError",
+                    "Not authorized to subscribe an endpoint of another account to this topic.", 403);
+        }
     }
 
     private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
-                                                  Map<String, String> attributes) {
+                                                  Map<String, String> attributes, String subscriber) {
         if (protocol == null || protocol.isBlank()) {
             throw new AwsException("InvalidParameter", "Protocol is required.", 400);
         }
@@ -1128,8 +1144,7 @@ public class SnsService implements Resettable, ResourceProvider {
             }
 
             String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
-            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
-                    regionResolver.getAccountId());
+            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint, subscriber);
             subscription.setAccountId(regionResolver.getAccountId());
             if (attributes != null) subscription.getAttributes().putAll(attributes);
 
@@ -1168,9 +1183,13 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public String confirmSubscription(String topicArn, String token, String region) {
-        if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+        if (findTopic(topicArn, region).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
+        return asTopicOwner(topicArn, () -> confirmOnTopic(topicArn, token, region));
+    }
+
+    private String confirmOnTopic(String topicArn, String token, String region) {
         for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
             if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
                 sub.getAttributes().put("PendingConfirmation", "false");
