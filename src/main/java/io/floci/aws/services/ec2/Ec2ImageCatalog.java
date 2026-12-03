@@ -19,10 +19,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @ApplicationScoped
 public class Ec2ImageCatalog {
@@ -150,9 +152,12 @@ public class Ec2ImageCatalog {
      * The base entries with the overlay laid over them: an overlay entry whose id the base already has
      * replaces it whole, aliases and all, and one with a new id follows the base entries. The overlay's
      * default image is used when it states one. The merged catalog is validated as a whole, so an overlay
-     * entry whose id or alias another entry already has fails instead of shadowing it.
+     * entry whose id or alias another entry already has fails instead of shadowing it. Neither input may
+     * repeat an id inside itself, since the id-keyed merge would silently choose one of the two entries.
      */
     private static Catalog merge(Catalog base, Catalog overlay) {
+        requireUniqueImageIds(base);
+        requireUniqueImageIds(overlay);
         Map<String, CatalogImage> merged = new LinkedHashMap<>();
         for (CatalogImage image : imagesOf(base)) {
             merged.put(image.imageId, image);
@@ -169,6 +174,20 @@ public class Ec2ImageCatalog {
 
     private static List<CatalogImage> imagesOf(Catalog catalog) {
         return catalog.images == null ? List.of() : catalog.images;
+    }
+
+    /**
+     * Fails on an input that repeats an id inside itself, which the id-keyed merge would otherwise
+     * resolve by keeping the last entry. Cross-input collisions stay with the merged catalog's indexing,
+     * which also weighs aliases.
+     */
+    private static void requireUniqueImageIds(Catalog catalog) {
+        Set<String> seen = new HashSet<>();
+        for (CatalogImage image : imagesOf(catalog)) {
+            if (image.imageId != null && !seen.add(image.imageId)) {
+                throw new IllegalStateException("Duplicate EC2 image catalog id within one file: " + image.imageId);
+            }
+        }
     }
 
     private static <T> T readResource(String resourceName, Class<T> type) {
