@@ -9,6 +9,12 @@
 
 # Storage (Tier 1 InMemoryStorage, PersistentPathValidator; Tier 2 storage; scoped storage)
 io.floci.aws.core.storage.*
+io.floci.aws.core.storage.base.*
+# AWS's own account and region key scoping stays in floci-aws: core takes a generic scoped-storage
+# decorator that each emulator configures with its key format, and AWS keeps these as its layer on it.
+!io.floci.aws.core.storage.StorageFactory
+!io.floci.aws.core.storage.AccountAwareStorageBackend
+!io.floci.aws.core.storage.RegionScopedStorage
 
 # Docker (Tier 1 ContainerDetector, DockerHostResolver, CurrentContainerNetworkResolver, DockerRetry,
 # RetryingTarCopier, ContainerExec, ContainerReachableEndpoint, the io.floci.* label constants in
@@ -19,7 +25,6 @@ io.floci.aws.core.common.docker.*
 !io.floci.aws.core.common.docker.DockerJavaNativeSupport
 io.floci.aws.core.common.ContainerTeardown
 io.floci.aws.core.common.ContainerTeardowns
-io.floci.aws.core.common.port.PortAllocator
 
 # DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer)
 io.floci.aws.core.common.dns.*

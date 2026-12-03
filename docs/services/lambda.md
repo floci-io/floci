@@ -56,9 +56,9 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `AddLayerVersionPermission` | Grant an account, an organization or everyone `lambda:GetLayerVersion` on a layer version |
 | `GetLayerVersionPolicy` | Get a layer version's resource-based policy and its revision |
 | `RemoveLayerVersionPermission` | Remove a statement from a layer version's policy |
-| `ListTags` | List tags on a function or event source mapping |
-| `TagResource` | Tag a function or event source mapping |
-| `UntagResource` | Untag a function or event source mapping |
+| `ListTags` | List tags on a function, event source mapping or code signing configuration |
+| `TagResource` | Tag a function, event source mapping or code signing configuration |
+| `UntagResource` | Untag a function, event source mapping or code signing configuration |
 | `PutFunctionConcurrency` | Set reserved concurrent executions |
 | `GetFunctionConcurrency` | Get reserved concurrent executions |
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
@@ -109,7 +109,8 @@ provisions it from a stack. A SAM function's `EventInvokeConfig` expands into th
 `sam deploy` does: on `$LATEST`, or on the `AutoPublishAlias` alias, with the inline role policy for
 each destination and the SQS queue or SNS topic SAM creates when a destination gives only its `Type`.
 Asynchronous invocations apply its retry, event age, destination settings, and dead-letter queue
-configurations (`DeadLetterConfig`).
+configurations (`DeadLetterConfig`). `DeleteFunction` on the whole function removes its asynchronous
+invocation settings for every qualifier, so a function recreated under the same name starts without them.
 
 ### Deployment package storage
 

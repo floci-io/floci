@@ -9,8 +9,10 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmPromQlCriteria;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -37,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Handles CloudWatch Metrics requests via the JSON 1.0 protocol.
@@ -99,6 +102,7 @@ public class CloudWatchMetricsJsonHandler {
             case "EnableAlarmActions" -> handleAlarmActions(request, region, true);
             case "SetAlarmState" -> handleSetAlarmState(request, region);
             case "DescribeAlarmHistory" -> handleDescribeAlarmHistory(request, region);
+            case "DescribeAlarmContributors" -> handleDescribeAlarmContributors(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
@@ -353,18 +357,26 @@ public class CloudWatchMetricsJsonHandler {
         alarm.setTreatMissingData(JsonNodes.asText(request.path("TreatMissingData"), null));
         alarm.setDimensions(parseDimensionsJson(request.path("Dimensions")));
 
-        metricsService.putMetricAlarm(alarm, region, evaluationInterval(request));
+        JsonNode criteria = request.path("EvaluationCriteria").path("PromQLCriteria");
+        CloudWatchMetricsService.PromQlCriteria promQl = criteria.isObject()
+                ? new CloudWatchMetricsService.PromQlCriteria(JsonNodes.asText(criteria.path("Query"), null),
+                        integer(criteria, "PendingPeriod"), integer(criteria, "RecoveryPeriod"))
+                : null;
+        Set<String> members = CloudWatchMetricsService.PROMQL_EXCLUDED_MEMBERS.stream()
+                .filter(request::hasNonNull).collect(Collectors.toSet());
+        metricsService.putMetricAlarm(alarm, region,
+                new CloudWatchMetricsService.AlarmEvaluation(integer(request, "EvaluationInterval"), promQl, members));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    /** The EvaluationInterval of a PutMetricAlarm request: null when absent or null, an integer otherwise. */
-    private static BigInteger evaluationInterval(JsonNode request) {
-        JsonNode node = request.get("EvaluationInterval");
+    /** An integer member of a PutMetricAlarm request: null when absent or null, an integer otherwise. */
+    private static BigInteger integer(JsonNode request, String member) {
+        JsonNode node = request.get(member);
         if (node == null || node.isNull()) {
             return null;
         }
         if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
-            throw new AwsException("SerializationException", "EvaluationInterval must be an integer", 400);
+            throw new AwsException("SerializationException", member + " must be an integer", 400);
         }
         return node.bigIntegerValue();
     }
@@ -439,6 +451,10 @@ public class CloudWatchMetricsJsonHandler {
                 continue;
             }
             describeAlarmFields(node, a);
+            if (a.promQlCriteria() != null) {
+                promQlAlarmFields(node, a);
+                continue;
+            }
             if (!a.getMetrics().isEmpty()) {
                 node.set("Metrics", objectMapper.valueToTree(a.getMetrics()));
             } else {
@@ -504,6 +520,30 @@ public class CloudWatchMetricsJsonHandler {
                 node.put("StateValue", a.getStateValue());
             }
             node.put("StateUpdatedTimestamp", a.getStateUpdatedTimestamp());
+        }
+    }
+
+    /**
+     * What DescribeAlarms gives of a PromQL alarm beyond what every alarm has: its criteria and interval, as AWS
+     * echoes them, without the members of an alarm on a metric, and how its last evaluation went when it did not
+     * see or run it all.
+     */
+    private static void promQlAlarmFields(ObjectNode node, MetricAlarm a) {
+        AlarmPromQlCriteria promQl = a.promQlCriteria();
+        ObjectNode criteria = node.putObject("EvaluationCriteria").putObject("PromQLCriteria");
+        criteria.put("Query", promQl.query());
+        if (promQl.pendingPeriod() != null) {
+            criteria.put("PendingPeriod", promQl.pendingPeriod());
+        }
+        if (promQl.recoveryPeriod() != null) {
+            criteria.put("RecoveryPeriod", promQl.recoveryPeriod());
+        }
+        node.put("EvaluationInterval", a.getEvaluationInterval());
+        if (a.getTreatMissingData() != null) {
+            node.put("TreatMissingData", a.getTreatMissingData());
+        }
+        if (a.getEvaluationState() != null) {
+            node.put("EvaluationState", a.getEvaluationState());
         }
     }
 
@@ -578,23 +618,47 @@ public class CloudWatchMetricsJsonHandler {
         List<String> types = new ArrayList<>();
         request.path("AlarmTypes").forEach(value -> types.add(JsonNodes.asText(value)));
         PaginatedResult<AlarmHistoryItem> page = metricsService.describeAlarmHistory(
-                JsonNodes.asText(request.path("AlarmName"), null), types, JsonNodes.asText(request.path("HistoryItemType"), null),
+                JsonNodes.asText(request.path("AlarmName"), null),
+                JsonNodes.asText(request.path("AlarmContributorId"), null), types,
+                JsonNodes.asText(request.path("HistoryItemType"), null),
                 parseInstantNode(request.path("StartDate")), parseInstantNode(request.path("EndDate")),
                 Pagination.parseMaxResults(request, "MaxRecords", "MalformedInput"),
                 JsonNodes.asText(request.path("NextToken"), null), JsonNodes.asText(request.path("ScanBy"), null), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("AlarmHistoryItems");
         for (AlarmHistoryItem item : page.items()) {
-            items.addObject()
+            ObjectNode entry = items.addObject()
                     .put("AlarmName", item.alarmName())
                     .put("AlarmType", item.alarmType())
                     .put("HistoryData", item.historyData())
                     .put("HistoryItemType", item.historyItemType())
                     .put("HistorySummary", item.historySummary())
                     .put("Timestamp", EpochSeconds.fromMillis(item.timestamp()));
+            if (item.alarmContributorId() != null) {
+                entry.put("AlarmContributorId", item.alarmContributorId());
+                ObjectNode attributes = entry.putObject("AlarmContributorAttributes");
+                item.alarmContributorAttributes().forEach(attributes::put);
+            }
         }
         if (page.nextToken() != null) {
             response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeAlarmContributors(JsonNode request, String region) {
+        List<AlarmContributor> contributors = metricsService.describeAlarmContributors(
+                JsonNodes.asText(request.path("AlarmName"), null), JsonNodes.asText(request.path("NextToken"), null),
+                region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode items = response.putArray("AlarmContributors");
+        for (AlarmContributor contributor : contributors) {
+            ObjectNode item = items.addObject().put("ContributorId", contributor.id());
+            ObjectNode attributes = item.putObject("ContributorAttributes");
+            contributor.attributes().forEach(attributes::put);
+            // Required, and PromQL alarms give their contributors no reason, as their notifications carry none.
+            item.put("StateReason", "");
+            item.put("StateTransitionedTimestamp", EpochSeconds.fromMillis(contributor.transitionedAt()));
         }
         return Response.ok(response).build();
     }

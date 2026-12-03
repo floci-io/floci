@@ -4,7 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.launcher.ImageResolver;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;

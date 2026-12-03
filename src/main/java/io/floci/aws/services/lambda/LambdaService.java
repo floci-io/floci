@@ -1363,6 +1363,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             versionCounters.remove(versionCounterKey(region, fn));
             versionCounters.remove(legacyVersionCounterKey(region, functionName));
             failedReactiveSyncs.remove(arn);
+            eventInvokeEntries(region, arn).forEach(entry -> eventInvokeConfigs.remove(entry.getKey()));
             if (aliasStore != null) {
                 for (LambdaAlias alias : aliasStore.list(region, functionName)) {
                     aliasStore.delete(region, functionName, alias.getName());
@@ -4483,6 +4484,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // ──────────────────────────── Tags ────────────────────────────
 
     public Map<String, String> listTags(String functionArn) {
+        if (LambdaCodeSigningConfigService.ownsArn(functionArn)) {
+            return codeSigningConfigService.listTags(regionResolver.getAccountId(), functionArn);
+        }
         EventSourceMapping esm = taggedEventSourceMapping(functionArn);
         if (esm != null) {
             return esm.getTags();
@@ -4494,6 +4498,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public void tagResource(String functionArn, Map<String, String> tags) {
         validateTagKeys(tags);
+        if (LambdaCodeSigningConfigService.ownsArn(functionArn)) {
+            codeSigningConfigService.tagResource(regionResolver.getAccountId(), functionArn, tags);
+            return;
+        }
         EventSourceMapping esm = taggedEventSourceMapping(functionArn);
         if (esm != null) {
             synchronized (esm) {
@@ -4529,6 +4537,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public void untagResource(String functionArn, List<String> tagKeys) {
+        if (LambdaCodeSigningConfigService.ownsArn(functionArn)) {
+            codeSigningConfigService.untagResource(regionResolver.getAccountId(), functionArn, tagKeys);
+            return;
+        }
         EventSourceMapping esm = taggedEventSourceMapping(functionArn);
         if (esm != null) {
             synchronized (esm) {
@@ -4563,11 +4575,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * The tags of the function, or the event source mapping, stored under {@code arn} in the account and Region it
-     * names, matched on the whole ARN and left as they are; a version or alias ARN has its function's, as Lambda keeps
-     * tags on the function alone. Empty for an ARN naming nothing stored, or any other Lambda resource.
+     * The tags of the function, the event source mapping or the code signing configuration stored under {@code arn}
+     * in the account and Region it names, matched on the whole ARN and left as they are; a version or alias ARN has
+     * its function's, as Lambda keeps tags on the function alone. Empty for an ARN naming nothing stored, or any other
+     * Lambda resource.
      */
     public Map<String, String> storedTags(String arn) {
+        if (LambdaCodeSigningConfigService.ownsArn(arn)) {
+            return codeSigningConfigService.storedTags(arn);
+        }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String uuid = LambdaArnUtils.eventSourceMappingUuid(parsed);
         if (uuid != null) {
@@ -4670,29 +4686,37 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName,
                                                           String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
-        FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
-        cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), qualifier));
-        cfg.setLastModified(System.currentTimeMillis());
-        applyEventInvokeRequest(cfg, request, true);
-        eventInvokeConfigs.put(key, cfg);
-        return cfg;
+        // Under the lock DeleteFunction holds, and re-checked there: a write that read the function
+        // before a delete must not store settings the delete has already swept.
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
+            cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), qualifier));
+            cfg.setLastModified(System.currentTimeMillis());
+            applyEventInvokeRequest(cfg, request, true);
+            eventInvokeConfigs.put(key, cfg);
+            return cfg;
+        }
     }
 
     public FunctionEventInvokeConfig updateEventInvokeConfig(String region, String functionName,
                                                              String qualifier, Map<String, Object> request) {
         LambdaFunction fn = getFunction(region, functionName);
-        String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
-        FunctionEventInvokeConfig existing = eventInvokeConfigs.get(key);
-        if (existing == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The function " + fn.getFunctionArn() + " doesn't have an EventInvokeConfig", 404);
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
+            String key = eventInvokeKey(region, fn.getFunctionArn(), qualifier);
+            FunctionEventInvokeConfig existing = eventInvokeConfigs.get(key);
+            if (existing == null) {
+                throw new AwsException("ResourceNotFoundException",
+                        "The function " + fn.getFunctionArn() + " doesn't have an EventInvokeConfig", 404);
+            }
+            applyEventInvokeRequest(existing, request, false);
+            existing.setLastModified(System.currentTimeMillis());
+            // Re-put so StorageBackedMap routes the mutation through the backend
+            eventInvokeConfigs.put(key, existing);
+            return existing;
         }
-        applyEventInvokeRequest(existing, request, false);
-        existing.setLastModified(System.currentTimeMillis());
-        // Re-put so StorageBackedMap routes the mutation through the backend
-        eventInvokeConfigs.put(key, existing);
-        return existing;
     }
 
     public FunctionEventInvokeConfig getEventInvokeConfig(String region, String functionName, String qualifier) {
@@ -4717,14 +4741,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public List<FunctionEventInvokeConfig> listEventInvokeConfigs(String region, String functionName) {
         LambdaFunction fn = getFunction(region, functionName);
-        String prefix = region + ":" + fn.getFunctionArn() + ":";
-        List<FunctionEventInvokeConfig> result = new ArrayList<>();
-        for (Map.Entry<String, FunctionEventInvokeConfig> entry : eventInvokeConfigs.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                result.add(entry.getValue());
-            }
-        }
-        return result;
+        return eventInvokeEntries(region, fn.getFunctionArn()).stream().map(Map.Entry::getValue).toList();
     }
 
     public Optional<FunctionEventInvokeConfig> findEventInvokeConfig(LambdaFunction fn) {
@@ -4762,7 +4779,23 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private String eventInvokeKey(String region, String functionArn, String qualifier) {
-        return region + ":" + functionArn + ":" + (qualifier != null ? qualifier : "$LATEST");
+        return eventInvokePrefix(region, functionArn) + (qualifier != null ? qualifier : "$LATEST");
+    }
+
+    private String eventInvokePrefix(String region, String functionArn) {
+        return region + ":" + functionArn + ":";
+    }
+
+    /** Every stored event invoke config of one function, whatever its qualifier, as a snapshot safe to remove from. */
+    private List<Map.Entry<String, FunctionEventInvokeConfig>> eventInvokeEntries(String region, String functionArn) {
+        String prefix = eventInvokePrefix(region, functionArn);
+        List<Map.Entry<String, FunctionEventInvokeConfig>> entries = new ArrayList<>();
+        for (Map.Entry<String, FunctionEventInvokeConfig> entry : eventInvokeConfigs.entrySet()) {
+            if (entry.getKey().startsWith(prefix)) {
+                entries.add(Map.entry(entry.getKey(), entry.getValue()));
+            }
+        }
+        return entries;
     }
 
     private String qualifiedArn(String functionArn, String qualifier) {

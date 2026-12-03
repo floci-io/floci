@@ -28,7 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -72,7 +71,7 @@ class CloudWatchCfnProvisionerTest {
         r.setAttributes(new HashMap<>());
         provisioner.provision(r, props(json), ctx);
         ArgumentCaptor<MetricAlarm> alarm = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), isNull());
+        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), any(CloudWatchMetricsService.AlarmEvaluation.class));
         return alarm.getValue();
     }
 
@@ -92,7 +91,7 @@ class CloudWatchCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey("Arn"), "aws-cloudwatch-alarm.json declares Arn read-only");
 
         ArgumentCaptor<MetricAlarm> alarm = ArgumentCaptor.forClass(MetricAlarm.class);
-        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), isNull());
+        verify(metrics).putMetricAlarm(alarm.capture(), eq(REGION), any(CloudWatchMetricsService.AlarmEvaluation.class));
         assertEquals("CPUUtilization", alarm.getValue().getMetricName());
         assertEquals("AWS/EC2", alarm.getValue().getNamespace());
         assertEquals(80.5, alarm.getValue().getThreshold());
@@ -202,22 +201,27 @@ class CloudWatchCfnProvisionerTest {
         if ("FAIL".equals(expected)) {
             AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
             assertEquals("Value of property EvaluationInterval must be an integer.", refused.getMessage());
-            verify(metrics, never()).putMetricAlarm(any(), anyString(), any());
+            verify(metrics, never()).putMetricAlarm(any(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
             return;
         }
         provisioner.provision(r, props, ctx);
 
-        verify(metrics).putMetricAlarm(any(MetricAlarm.class), eq(REGION),
-                "NONE".equals(expected) ? isNull() : eq(new BigInteger(expected)));
+        assertEquals("NONE".equals(expected) ? null : new BigInteger(expected), evaluation().interval());
+    }
+
+    private CloudWatchMetricsService.AlarmEvaluation evaluation() {
+        ArgumentCaptor<CloudWatchMetricsService.AlarmEvaluation> evaluation =
+                ArgumentCaptor.forClass(CloudWatchMetricsService.AlarmEvaluation.class);
+        verify(metrics).putMetricAlarm(any(MetricAlarm.class), eq(REGION), evaluation.capture());
+        return evaluation.getValue();
     }
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|60|REFUSED",
-            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|NONE|STORED",
-            "[]|60|STORED"})
-    void anIntervalWithMetricsInTheTemplateIsRefusedOnCreateAndUpdate(String metricsJson, String interval,
-            String expected) {
+            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|60|[Metrics]",
+            "[{\"Id\": \"m1\", \"Expression\": \"1 + 1\"}]|NONE|[Metrics]",
+            "[]|60|[Metrics]"})
+    void theTemplatesMembersAndIntervalReachTheServiceAsSet(String metricsJson, String interval, String members) {
         StackResource r = new StackResource();
         r.setLogicalId("Alarm");
         r.setResourceType("AWS::CloudWatch::Alarm");
@@ -226,20 +230,31 @@ class CloudWatchCfnProvisionerTest {
                 {"AlarmName": "a", "Metrics": %s%s}
                 """.formatted(metricsJson, "NONE".equals(interval) ? "" : ", \"EvaluationInterval\": " + interval));
 
-        if ("REFUSED".equals(expected)) {
-            for (ProvisionContext context : List.of(ctx, ctx.withPriorPhysicalId("a"))) {
-                AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
-                assertEquals("InvalidParameterCombination", refused.getErrorCode());
-                assertEquals("EvaluationInterval cannot be specified for alarms configured with MetricName or "
-                        + "Metrics.", refused.getMessage());
-            }
-            verify(metrics, never()).putMetricAlarm(any(), anyString(), any());
-            return;
-        }
         provisioner.provision(r, props, ctx);
 
-        verify(metrics).putMetricAlarm(any(MetricAlarm.class), eq(REGION),
-                "NONE".equals(interval) ? isNull() : eq(new BigInteger(interval)));
+        CloudWatchMetricsService.AlarmEvaluation evaluation = evaluation();
+        assertEquals("NONE".equals(interval) ? null : new BigInteger(interval), evaluation.interval());
+        assertEquals(members, evaluation.members().toString());
+        assertNull(evaluation.promQl());
+    }
+
+    @Test
+    void promQlCriteriaReachTheServiceWithOnlyTheMembersTheTemplateSets() {
+        StackResource r = new StackResource();
+        r.setLogicalId("Alarm");
+        r.setResourceType("AWS::CloudWatch::Alarm");
+        r.setAttributes(new HashMap<>());
+
+        provisioner.provision(r, props("""
+                {"AlarmName": "a", "EvaluationInterval": 60, "EvaluationCriteria": {"PromQLCriteria":
+                  {"Query": "up > 1", "PendingPeriod": 120, "RecoveryPeriod": "300"}}}
+                """), ctx);
+
+        CloudWatchMetricsService.AlarmEvaluation evaluation = evaluation();
+        assertEquals(new CloudWatchMetricsService.PromQlCriteria("up > 1", BigInteger.valueOf(120),
+                BigInteger.valueOf(300)), evaluation.promQl());
+        assertEquals(BigInteger.valueOf(60), evaluation.interval());
+        assertTrue(evaluation.members().isEmpty(), "the provisioner's own defaults are not the template's members");
     }
 
     @Test

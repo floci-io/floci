@@ -131,6 +131,20 @@ class MwaaServiceTest {
     }
 
     @Test
+    void storedTagsAreReadOnlyAtTheArnMwaaMadeTheEnvironmentAt() {
+        currentAccount = "111111111111";
+        currentRegion = "us-east-1";
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::east-bucket", "dags");
+        request.setTags(Map.of("team", "data"));
+        String arn = mwaaService.createEnvironment("tagged", request).getArn();
+
+        assertEquals(Map.of("team", "data"), mwaaService.storedTags(arn));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace(":us-east-1:", ":eu-west-1:")));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace(":111111111111:", ":222222222222:")));
+    }
+
+    @Test
     void cliTokensAreIsolatedForSameNameEnvironments() {
         currentAccount = "111111111111";
         currentRegion = "us-east-1";

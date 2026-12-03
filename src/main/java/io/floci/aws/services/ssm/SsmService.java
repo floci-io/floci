@@ -1418,6 +1418,29 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         LOG.debugv("Deleted resource policy {0} from parameter: {1}", policyId, parameter.getName());
     }
 
+    /**
+     * The resource policy of the parameter {@code arn} names, read in the account and Region the ARN names, as its tags
+     * are, whichever account asks; empty for another ARN, a parameter SSM does not hold, or one with no policy.
+     */
+    public Optional<String> storedParameterPolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String resource = parsed.resource();
+        if (account.isEmpty() || !resource.startsWith(PARAMETER_PREFIX)) {
+            return Optional.empty();
+        }
+        String name = resource.substring(PARAMETER_PREFIX.length());
+        return AccountAwareStorageBackend.readInAccount(parameterStore, account, regionKey(region, "/" + name))
+                .or(() -> AccountAwareStorageBackend.readInAccount(parameterStore, account, regionKey(region, name)))
+                .filter(parameter -> arn.equals(parameter.getArn()))
+                .map(Parameter::getResourcePolicy)
+                .map(ParameterResourcePolicy::policy);
+    }
+
     /** Only a parameter ARN in the caller's account and region addresses a parameter here. */
     private Parameter resourcePolicyParameter(String resourceArn, String region) {
         Optional<Parameter> parameter = AwsArnUtils.isArnFor(resourceArn, "ssm")

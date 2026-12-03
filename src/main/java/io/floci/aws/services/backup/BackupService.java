@@ -1088,6 +1088,24 @@ public class BackupService {
         }
     }
 
+    /**
+     * The access policy Backup holds on the vault {@code arn} names, read in the account and Region the ARN names,
+     * whichever account asks; empty for another ARN, a vault Backup does not hold, or one with no policy.
+     */
+    public Optional<String> storedAccessPolicy(String arn) {
+        return AwsArnUtils.resourceIfArnFor(arn, "backup")
+                .filter(resource -> resource.startsWith("backup-vault:"))
+                .flatMap(resource -> {
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    String region = parsed.region();
+                    return AccountAwareStorageBackend.readInAccount(vaultStore, parsed.accountId(),
+                                    vaultKey(region, resource.substring("backup-vault:".length())))
+                            .filter(vault -> arn.equals(vault.getBackupVaultArn()))
+                            .flatMap(vault -> AccountAwareStorageBackend.readInAccount(accessPolicyStore,
+                                    parsed.accountId(), subResourceKey(region, vault)));
+                });
+    }
+
     /** The vault {@code arn} names, when it is of the request's Region. */
     private Optional<BackupVault> vaultByArn(String arn) {
         if (!regionResolver.inRequestRegion(arn)) {

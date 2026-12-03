@@ -23,7 +23,6 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -430,6 +429,12 @@ class S3CopySimulatorTest {
                 backendFailure.compareAndSet(null, t);
             }
         });
+    }
+
+    private void assertNoMoreClientBytes() throws IOException {
+        // The simulator has returned. Half-closing its output puts EOF after any buffered response bytes.
+        simClient.shutdownOutput();
+        assertEquals(-1, testClient.getInputStream().read(), "unexpected data after ReadyForQuery");
     }
 
     private void joinBackend(Thread t) throws InterruptedException {
@@ -1013,8 +1018,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        testClient.setSoTimeout(400);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes();
     }
 
     @Test
@@ -1131,9 +1135,7 @@ class S3CopySimulatorTest {
             PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
             assertEquals('E', in.nextMessage().type());
             assertEquals('Z', in.nextMessage().type());
-            testClient.setSoTimeout(400);
-            assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read(),
-                    "no leftover or duplicate messages should reach client");
+            assertNoMoreClientBytes();
         } finally {
             S3CopySimulator.UNLOAD_TARGET_FILE_BYTES = saved;
         }
@@ -1733,9 +1735,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        testClient.setSoTimeout(400);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read(),
-                "no second response should follow");
+        assertNoMoreClientBytes();
     }
 
     @Test

@@ -27,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -312,6 +313,18 @@ public class MarketplaceService implements Resettable {
         }
         resourcePolicies.put(arn, mapper.getNodeFactory().textNode(policy));
         return mapper.createObjectNode();
+    }
+
+    /**
+     * The resource policy of the entity or change set {@code arn} names, read in the account the ARN names, whichever
+     * account asks; empty for another ARN or one with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "aws-marketplace")) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(resourcePolicies, AwsArnUtils.parse(arn).accountId(), arn)
+                .map(JsonNodes::asText);
     }
 
     public ObjectNode getResourcePolicy(String arn, String region) {

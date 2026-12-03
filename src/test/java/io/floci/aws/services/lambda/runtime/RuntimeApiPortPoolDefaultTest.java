@@ -1,4 +1,4 @@
-package io.floci.aws.core.common.port;
+package io.floci.aws.services.lambda.runtime;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.smallrye.config.WithDefault;
@@ -133,7 +133,7 @@ class RuntimeApiPortPoolDefaultTest {
         int max = defaultOf("runtimeApiMaxPort");
         // Every port counts as bindable so the assertion is about the configured width, not about
         // what happens to be listening on 12000+ on the machine running the suite.
-        PortAllocator allocator = new PortAllocator(base, max, w -> { }, p -> true);
+        RuntimeApiPortAllocator allocator = new RuntimeApiPortAllocator(base, max, w -> { }, p -> true);
 
         Set<Integer> handed = new HashSet<>();
         for (int i = 0; i < MIN_USABLE_POOL_WIDTH; i++) {

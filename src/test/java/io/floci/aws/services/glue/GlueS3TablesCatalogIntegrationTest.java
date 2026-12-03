@@ -292,6 +292,33 @@ class GlueS3TablesCatalogIntegrationTest {
     }
 
     @Test
+    void unfilteredFederatedSearchPagesInDatabaseThenNameOrder() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3Tables.createNamespace(bucket.getArn(), List.of("alpha"), REGION);
+            s3Tables.createTable(bucket.getArn(), "alpha", "zebra", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+        });
+        try {
+            String request = "{\"CatalogId\":\"s3tablescatalog/" + bucket.getName() + "\",\"MaxResults\":1";
+            String nextToken = glue("SearchTables", request + "}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("zebra")))
+                    .body("TableList[0].DatabaseName", equalTo("alpha"))
+                    .extract().path("NextToken");
+            assertEquals("1", nextToken);
+            glue("SearchTables", request + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("orders")))
+                    .body("TableList[0].DatabaseName", equalTo("sales"))
+                    .body("NextToken", nullValue());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> {
+                s3Tables.deleteTable(bucket.getArn(), "alpha", "zebra", REGION);
+                s3Tables.deleteNamespace(bucket.getArn(), "alpha", REGION);
+            });
+        }
+    }
+
+    @Test
     void unknownCatalogCannotDeleteTheDefaultTable() {
         glue("CreateDatabase", "{\"CatalogId\":\"" + ACCOUNT
                 + "\",\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);

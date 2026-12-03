@@ -20,14 +20,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Amazon Cognito Identity (federated identity pools) management plane.
+ * Amazon Cognito Identity (federated identity pools) handler.
  *
  * <p>Operations that are not implemented fall through to a clean
  * {@code UnknownOperationException} rather than a stub success, so callers fail fast
- * instead of stranding a waiter. The identity and credential-vending operations
- * ({@code GetId}, {@code GetCredentialsForIdentity}, {@code GetOpenIdToken} and peers) are
- * deliberately absent: they mint STS session credentials and signed OIDC tokens, which this
- * management plane has no way to produce.
+ * instead of stranding a waiter.
  */
 @ApplicationScoped
 public class CognitoIdentityJsonHandler {
@@ -126,6 +123,21 @@ public class CognitoIdentityJsonHandler {
                 yield Response.ok(principalTagAttributeMapNode(identityPoolId, attributeMap)).build();
             }
 
+            case "GetOpenIdTokenForDeveloperIdentity" -> {
+                CognitoIdentityService.DeveloperOpenIdToken result =
+                        cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
+                                text(request, "IdentityPoolId"),
+                                text(request, "IdentityId"),
+                                strictStringMap(request.get("Logins"), "Logins"),
+                                strictStringMap(request.get("PrincipalTags"), "PrincipalTags"),
+                                longValue(request, "TokenDuration"),
+                                region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", result.identityId());
+                response.put("Token", result.token());
+                yield Response.ok(response).build();
+            }
+
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported by floci", 400);
         };
@@ -207,6 +219,17 @@ public class CognitoIdentityJsonHandler {
         return JsonNodes.asInt(value, 0);
     }
 
+    private Long longValue(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+            throw new AwsException("SerializationException", field + " must be an integer.", 400);
+        }
+        return value.longValue();
+    }
+
     private Boolean bool(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) {
@@ -225,6 +248,23 @@ public class CognitoIdentityJsonHandler {
                     SmithyValidationErrors.notNull(Character.toLowerCase(field.charAt(0)) + field.substring(1)));
         }
         return value;
+    }
+
+    private Map<String, String> strictStringMap(JsonNode node, String field) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            throw new AwsException("SerializationException", field + " must be a map of strings.", 400);
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        node.properties().iterator().forEachRemaining(entry -> {
+            if (!entry.getValue().isString()) {
+                throw new AwsException("SerializationException", field + " values must be strings.", 400);
+            }
+            values.put(entry.getKey(), entry.getValue().asString());
+        });
+        return values;
     }
 
     private Map<String, String> stringMap(JsonNode node) {

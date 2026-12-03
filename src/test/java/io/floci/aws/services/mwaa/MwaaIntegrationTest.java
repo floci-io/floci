@@ -110,21 +110,22 @@ class MwaaIntegrationTest {
 
         given().contentType(JSON)
                 .body("{\"Tags\":{\"team\":\"data\",\"env\":\"test\"}}")
-                .when().post("/tags/" + arn)
+                .when().post("/tags/{arn}", arn)
                 .then().statusCode(204);
 
         given().contentType(JSON)
-                .when().get("/tags/" + arn)
+                .when().get("/tags/{arn}", arn)
                 .then().statusCode(200)
                 .body("Tags.team", equalTo("data"))
                 .body("Tags.env", equalTo("test"));
 
         given().contentType(JSON)
-                .when().delete("/tags/" + arn + "?tagKeys=env")
+                .queryParam("tagKeys", "env")
+                .when().delete("/tags/{arn}", arn)
                 .then().statusCode(204);
 
         given().contentType(JSON)
-                .when().get("/tags/" + arn)
+                .when().get("/tags/{arn}", arn)
                 .then().statusCode(200)
                 .body("Tags.team", equalTo("data"))
                 .body("Tags.env", nullValue());

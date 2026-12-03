@@ -456,10 +456,10 @@ public class BackupController {
 
     @GET
     @Path("/backup-jobs/")
-    public Response listBackupJobs(@QueryParam("byBackupVaultName") String byVaultName,
-                                    @QueryParam("byState") String byState,
-                                    @QueryParam("byResourceArn") String byResourceArn,
-                                    @QueryParam("byResourceType") String byResourceType,
+    public Response listBackupJobs(@QueryParam("backupVaultName") String byVaultName,
+                                    @QueryParam("state") String byState,
+                                    @QueryParam("resourceArn") String byResourceArn,
+                                    @QueryParam("resourceType") String byResourceType,
                                     @QueryParam("maxResults") String maxResults,
                                     @QueryParam("nextToken") String nextToken) {
         PaginatedResult<BackupJob> page = service.listBackupJobs(byVaultName, byState, byResourceArn, byResourceType,

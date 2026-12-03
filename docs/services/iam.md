@@ -2666,9 +2666,10 @@ puts in another account than the caller's is checked as an ARN of another accoun
 name too, unless its service acts on it in that account: CodeArtifact, ECR, Redshift and Signer do, for the domain, the
 repository, the snapshot and the profile or job a request names by its owner, so those are checked on that account's
 resource, as AWS checks them, and read there. A request reaching another account's CodeArtifact domain, repository or
-package, or Signer profile or job, needs the owner's grant beside the caller's own policy, as AWS requires of a
-cross-account request: the domain's or repository's policy, or a profile permission `AddProfilePermission` adds,
-each of which CodeArtifact and Signer give IAM as the resource's policy. A resource a request names by another
+package, ECR repository, or Signer profile or job, needs the owner's grant beside the caller's own policy, as AWS
+requires of a cross-account request: the domain's or repository's policy, ECR's registry policy, or a profile
+permission `AddProfilePermission` adds, each of which CodeArtifact, ECR and Signer give IAM as the resource's policy.
+A resource a request names by another
 spelling than the one its service stores it under is checked as the service reads it: an AppConfig environment or
 configuration profile named by its name by its id, a CodeArtifact PyPI or NuGet package by its normalized name, as
 AWS writes it in the ARN, and a package group by the ARN CodeArtifact stores for it, however its pattern is encoded. A
@@ -2969,7 +2970,10 @@ compute environments a job queue's `computeEnvironmentOrder` names, the job defi
 names, and for a job submitted from a definition's name alone the latest active revision it runs ("the request ARN
 includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
-`aws:ResourceTag` condition reads the tags MSK holds on a cluster. AWS AppSync's routes are checked the
+`aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
+environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it. Amazon
+Detective's routes are checked the same way: a behavior graph by the ARN its body gives, an operation of no resource
+type on `*`. AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
 API's side (`DisassociateMergedGraphqlApi`) on the `mergedApiAssociation` the Service Reference gives it,
@@ -3526,6 +3530,8 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - An explicit **Deny** in a resource policy overrides any allows.
 - A Deny statement's `NotPrincipal` spares an IAM caller only when it names the caller's account as well as the caller itself, the user, role or role session (the account alone for the account root), and never spares a caller that has a permissions boundary attached, as the IAM User Guide's "AWS JSON policy elements: NotPrincipal" describes: without the account, AWS "might deny access to the entire account", and with a boundary it "will always deny". An Allow with `NotPrincipal`, which Access Analyzer warns can grant to anonymous callers, grants everyone it does not name, and one that names nobody spares nobody and so covers nobody, rather than covering every caller there is; a Deny written that way denies nobody for the same reason.
 - In cross-account scenarios or resource-controlled access, an explicit **Allow** in a resource policy grants access to the principal.
+- A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one with no policy that its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares): whether the caller may use it is the handler's to answer, as RAM, SSM and Redshift answer a share of the owner's.
+- Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, OAM sink policies, the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: an OpenSearch domain access policy, which governs the domain's subresources and never its configuration API; an EFS file system policy, which governs NFS client access; the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
 - A statement that names the caller only through its account, by its id, its root ARN or its S3 canonical user ID, delegates to the account, as the IAM User Guide's "AWS account principals" describes: across accounts it is the resource owner's half of the grant, and within the account it grants nothing on its own, so the caller's identity policies have to allow the request. A statement naming the user, role or role session itself, or `"*"`, grants on its own within the account.
 - For detailed S3 bucket policy behavior and configuration, see [S3 Bucket Policy Enforcement](s3.md#bucket-policy-enforcement).
 - Lambda function policies, the statements `AddPermission` adds, take part the same way. An invoke of another account's function by ARN runs it in that account, so its function policy has to allow the caller as well; see [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
@@ -4052,8 +4058,9 @@ floci populates:
   Secrets Manager answers for its secrets, S3 Tables for its table buckets and tables, EventBridge Scheduler for
   its schedule groups, EventBridge for its event buses and rules, RDS for its resources and DocumentDB's,
   CloudFormation for its stacks, stack sets and change sets, Lambda for its functions, their versions and aliases
-  (the function's tags), event source mappings, web functions, their revisions and endpoints (the web function's
-  tags), MicroVM images and network connectors, Glue for its schema registries and schemas and for the jobs,
+  (the function's tags), event source mappings, code signing configurations, web functions, their revisions and
+  endpoints (the web function's tags), MicroVM images and network connectors, Glue for its schema registries and
+  schemas and for the jobs,
   crawlers, triggers, workflows, connections, databases, tables and other resources it tags, Step Functions for its
   state machines, their versions and executions (the state machine's tags) and activities, CodeBuild for its
   projects and report groups, Athena for its workgroups and data catalogs, Redshift Serverless for its namespaces,
