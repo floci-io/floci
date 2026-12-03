@@ -26,7 +26,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

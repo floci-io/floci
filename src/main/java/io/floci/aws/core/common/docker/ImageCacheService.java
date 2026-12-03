@@ -1,4 +1,4 @@
-package io.floci.aws.services.lambda.launcher;
+package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectImageResponse;
@@ -10,9 +10,6 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
-import io.floci.aws.core.common.docker.DockerClientProducer;
-import io.floci.aws.core.common.docker.DockerPlatform;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -29,11 +26,11 @@ import java.util.regex.Pattern;
 
 /**
  * Ensures each Docker image is pulled only once per platform, except for launches that ask
- * for the ECS agent's pull behaviour through {@link #resolveForLaunch}.
+ * for a pull policy through {@link #resolveForLaunch}.
  * Thread-safe using ConcurrentHashMap for double-checked locking per image.
  */
 @ApplicationScoped
-public class ImageCacheService {
+public class ImageCacheService implements ImageProvider {
 
     private static final Logger LOG = Logger.getLogger(ImageCacheService.class);
 
@@ -60,10 +57,12 @@ public class ImageCacheService {
                 config.docker().imagePullTimeoutSeconds());
     }
 
+    @Override
     public String ensureImageExists(String imageUri) {
         return ensureImageExists(imageUri, null);
     }
 
+    @Override
     public String ensureImageExists(String imageUri, String platform) {
         if (isImageId(imageUri)) {
             return existingImageId(imageUri);
@@ -96,8 +95,8 @@ public class ImageCacheService {
     }
 
     /**
-     * Resolves the image a container launch runs, pulling it as the ECS agent does under
-     * {@code ECS_IMAGE_PULL_BEHAVIOR}.
+     * Resolves the image a container launch runs, pulling it as the policy says (the semantics of
+     * the ECS agent's {@code ECS_IMAGE_PULL_BEHAVIOR}).
      *
      * <p>Unlike {@link #ensureImageExists}, this never reuses the id a reference named the first
      * time it was seen: the local tag is read again on every call, so a tag moved by a pull (this
@@ -108,7 +107,8 @@ public class ImageCacheService {
      * @param platform the Docker platform the launch runs, such as {@code linux/amd64}, or null for
      *        the daemon's own. A local image of another platform is never reused for it.
      */
-    public LaunchImage resolveForLaunch(String imageUri, ImagePullBehavior behavior, String platform) {
+    @Override
+    public LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform) {
         if (isImageId(imageUri)) {
             return new LaunchImage(existingImageId(imageUri), null);
         }
@@ -117,7 +117,7 @@ public class ImageCacheService {
         String pullPlatform = explicitPlatform ? imageKey.platform() : null;
         Object lock = locks.computeIfAbsent(imageUri, k -> new Object());
         synchronized (lock) {
-            LocalImage image = switch (behavior) {
+            LocalImage image = switch (policy) {
                 case DEFAULT -> pullOrUseCached(imageKey, pullPlatform);
                 case ALWAYS -> pull(imageKey, pullPlatform);
                 case ONCE -> pulledImages.contains(imageKey)
@@ -133,15 +133,6 @@ public class ImageCacheService {
             return new LaunchImage(imageId, digest);
         }
     }
-
-    /**
-     * The image a launch resolved a reference to.
-     *
-     * @param imageId the immutable id of the image the launch runs
-     * @param manifestDigest the image's manifest digest in the repository it was named by, null when
-     *        the image was never pulled from or pushed to that repository (a locally built image)
-     */
-    public record LaunchImage(String imageId, String manifestDigest) {}
 
     /** Whether a reference is an image id, which names one immutable image and never needs a pull. */
     public static boolean isImageId(String reference) {
