@@ -13760,6 +13760,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      boolean dryRun) {
         ensureDefaultResources(region);
         RouteTable rt = getRequiredRouteTable(region, routeTableId);
+        subnets.get(key(region, subnetId)).ifPresent(subnet -> {
+            if (!Objects.equals(subnet.getVpcId(), rt.getVpcId())) {
+                throw new AwsException("InvalidParameterValue",
+                        "route table " + routeTableId + " and subnet " + subnetId
+                                + " belong to different networks", 400);
+            }
+        });
         if (dryRun) {
             throw dryRunOperation();
         }
@@ -13783,6 +13790,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void disassociateRouteTable(String region, String associationId) {
+        disassociateRouteTable(region, associationId, false);
+    }
+
+    /** As above; with {@code dryRun} the main-association refusal still applies, then DryRunOperation, nothing removed. */
+    public void disassociateRouteTable(String region, String associationId, boolean dryRun) {
         ensureDefaultResources(region);
         for (RouteTable rt : routeTables.scan(k -> true)) {
             if (rt.getRegion().equals(region)
@@ -13790,6 +13802,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             .anyMatch(a -> a.getRouteTableAssociationId().equals(associationId))) {
                 synchronized (lockFor(key(region, rt.getRouteTableId()))) {
                     RouteTable current = getRequiredRouteTable(region, rt.getRouteTableId());
+                    if (current.getAssociations().stream().anyMatch(
+                            a -> a.getRouteTableAssociationId().equals(associationId) && a.isMain())) {
+                        throw new AwsException("InvalidParameterValue",
+                                "cannot disassociate the main route table association " + associationId, 400);
+                    }
+                    if (dryRun) {
+                        throw dryRunOperation();
+                    }
                     List<RouteTableAssociation> next = new ArrayList<>(current.getAssociations());
                     next.removeIf(a -> a.getRouteTableAssociationId().equals(associationId));
                     current.setAssociations(next);
@@ -13797,6 +13817,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     notifyRouteTableUpdated(region, current);
                 }
             }
+        }
+        if (dryRun) {
+            throw dryRunOperation();
         }
     }
 
