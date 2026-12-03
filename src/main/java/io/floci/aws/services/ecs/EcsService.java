@@ -1588,6 +1588,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                   LaunchType launchType, String group, String startedBy,
                                   List<ContainerOverride> containerOverrides,
                                   NetworkConfiguration networkConfiguration, String region) {
+        return runTask(runTaskRequest(clusterRef, taskDefinitionRef, count, launchType, group, startedBy,
+                containerOverrides, networkConfiguration), region);
+    }
+
+    /**
+     * The RunTask request a caller other than the ECS API builds from its members (an EventBridge or Scheduler
+     * target, a Step Functions task), container overrides set only when there are any; a caller adds what else it
+     * sends, such as its tags.
+     */
+    public static RunTaskRequest runTaskRequest(String clusterRef, String taskDefinitionRef, int count,
+                                                LaunchType launchType, String group, String startedBy,
+                                                List<ContainerOverride> containerOverrides,
+                                                NetworkConfiguration networkConfiguration) {
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster(clusterRef);
         request.setTaskDefinition(taskDefinitionRef);
@@ -1601,7 +1614,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             overrides.setContainerOverrides(containerOverrides);
             request.setOverrides(overrides);
         }
-        return runTask(request, region);
+        return request;
     }
 
     /**

@@ -38,7 +38,6 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.ecs.model.TaskDefinition;
-import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.eventbridge.EventBridgeHandler;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker.ConnectionHttpParameters;
@@ -2396,19 +2395,8 @@ public class AslExecutor {
         JsonNode networkConfigNode = recaseKeys(objectMapper, input.path("NetworkConfiguration"), false);
         NetworkConfiguration networkConfiguration = ecsJsonHandler.parseNetworkConfiguration(networkConfigNode);
 
-        RunTaskRequest request = new RunTaskRequest();
-        request.setCluster(cluster);
-        request.setTaskDefinition(taskDefinition);
-        request.setCount(count);
-        request.setLaunchType(launchType);
-        request.setGroup(group);
-        request.setStartedBy(startedBy);
-        request.setNetworkConfiguration(networkConfiguration);
-        if (!overrides.isEmpty()) {
-            TaskOverride taskOverride = new TaskOverride();
-            taskOverride.setContainerOverrides(overrides);
-            request.setOverrides(taskOverride);
-        }
+        RunTaskRequest request = EcsService.runTaskRequest(cluster, taskDefinition, count, launchType, group,
+                startedBy, overrides, networkConfiguration);
         List<EcsTask> launched;
         try {
             // The tags are authorized as a direct RunTask's are (TaskPermissions), so they tag the tasks as its do.
