@@ -107,10 +107,11 @@ public class IotFleetIndexingController {
     @POST
     @Path("/indices/search")
     public Response searchIndex(@Context HttpHeaders headers, String body) {
-        IotService.Page<ObjectNode> page = fleetIndexingService.searchIndex(IotRequestBody.read(objectMapper, body),
-                regionResolver.getAccountId(), regionResolver.resolveRegion(headers));
+        IotFleetIndexingService.SearchPage page = fleetIndexingService.searchIndex(
+                IotRequestBody.read(objectMapper, body), regionResolver.getAccountId(),
+                regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
-        response.putArray("things").addAll(page.items());
+        response.putArray(page.member()).addAll(page.items());
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
         }

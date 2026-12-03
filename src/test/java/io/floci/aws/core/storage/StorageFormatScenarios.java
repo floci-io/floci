@@ -1,5 +1,6 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
 import io.floci.aws.services.s3.model.ChecksumType;
 import io.floci.aws.services.s3.model.Part;
@@ -8,6 +9,7 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.StorageFactories;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -28,6 +30,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 /**
  * The stores behind the files in {@code src/test/resources/storage/}, and the records in them.
  *
@@ -46,6 +51,7 @@ final class StorageFormatScenarios {
     static final TypeReference<Map<String, List<Message>>> MESSAGES = new TypeReference<>() {};
     static final TypeReference<Map<String, ExportDescription>> EXPORTS = new TypeReference<>() {};
     static final TypeReference<Map<String, S3Object>> OBJECTS = new TypeReference<>() {};
+    static final TypeReference<Map<String, String>> STRINGS = new TypeReference<>() {};
 
     // Sub-second and whole-second instants: Jackson writes the two differently in both of its forms.
     static final Instant T1 = Instant.parse("2026-03-14T15:09:26.535897932Z");
@@ -56,6 +62,7 @@ final class StorageFormatScenarios {
     static final String DYNAMODB_USERS = ACCOUNT + "/us-east-1/Users";
     static final String DYNAMODB_LOGS = OTHER_ACCOUNT + "/eu-west-1/Logs";
     static final String SQS_QUEUE = ACCOUNT + "/us-east-1/orders.fifo";
+    static final String SCOPED_RECORDS = "scoped-records.json";
 
     private StorageFormatScenarios() {
     }
@@ -179,6 +186,54 @@ final class StorageFormatScenarios {
         }
     }
 
+    /**
+     * {@code persistent/scoped-records.json}: the keys a service's account store keeps, written through
+     * the storage factory: unprefixed keys left by a release before multi-account support (written to
+     * the file directly, as that release did), account-prefixed keys in two accounts, and Region-scoped
+     * keys ({@code <account>/<region>/<key>}) written through a {@link RegionScopedStorage} view in two
+     * Regions. Nothing reads the unprefixed keys here, so they are not migrated.
+     */
+    static void writeScopedRecordsPersistent(Path work, Path out) {
+        Path file = work.resolve(SCOPED_RECORDS);
+        PersistentStorage<String, String> older = new PersistentStorage<>(file, STRINGS);
+        older.load();
+        older.put("legacy-record", "written before accounts");
+        older.put("legacy-regional", "written before Regions");
+
+        StorageFactory factory = StorageFactories.open(work, "persistent", ACCOUNT);
+        try {
+            AccountAwareStorageBackend<String> store = factory.create("appconfig", SCOPED_RECORDS, STRINGS);
+            store.put("account-record", "default account");
+            store.putForAccount(OTHER_ACCOUNT, "account-record", "other account");
+            regionView(factory, "us-east-1").put("regional", "default Region");
+            regionView(factory, "eu-west-1").put("regional", "other Region");
+            factory.flushAll();
+            copy(file, out.resolve("persistent/" + SCOPED_RECORDS));
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
+    /** The raw keys and values {@code persistent/scoped-records.json} holds. */
+    static Map<String, String> scopedRecordsContents() {
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("legacy-record", "written before accounts");
+        expected.put("legacy-regional", "written before Regions");
+        expected.put(ACCOUNT + "/account-record", "default account");
+        expected.put(OTHER_ACCOUNT + "/account-record", "other account");
+        expected.put(ACCOUNT + "/us-east-1/regional", "default Region");
+        expected.put(ACCOUNT + "/eu-west-1/regional", "other Region");
+        return expected;
+    }
+
+    /** The {@code appconfig} records store as a request in {@code region} sees it, us-east-1 being the default. */
+    static RegionScopedStorage<String> regionView(StorageFactory factory, String region) {
+        RegionResolver regions = mock(RegionResolver.class);
+        when(regions.getDefaultRegion()).thenReturn("us-east-1");
+        when(regions.getRegion()).thenReturn(region);
+        return new RegionScopedStorage<>(factory, regions, "appconfig", SCOPED_RECORDS, STRINGS);
+    }
+
     // --- partitioned stores: shard files and their journal ---
 
     /**
@@ -250,6 +305,7 @@ final class StorageFormatScenarios {
         writeMessagesHybrid(work.resolve("6"), out);
         writeItemsPartitioned(work.resolve("7"), out);
         writeMessagesPartitioned(work.resolve("8"), out);
+        writeScopedRecordsPersistent(work.resolve("9"), out);
     }
 
     // --- records ---

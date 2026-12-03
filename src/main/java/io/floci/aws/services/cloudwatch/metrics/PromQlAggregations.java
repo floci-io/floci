@@ -42,6 +42,9 @@ final class PromQlAggregations {
             }
         } else if (aggregate.param() != null) {
             param = engine.scalar(aggregate.param(), t);
+            if ("quantile".equals(op)) {
+                PromQlCalls.warnIfNotQuantile(engine, param, aggregate.param());
+            }
         }
         Map<SortedMap<String, String>, List<Sample>> groups = new LinkedHashMap<>();
         for (Sample sample : samples) {

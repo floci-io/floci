@@ -41,6 +41,7 @@ import java.util.function.IntFunction;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,7 @@ class EventBridgeV2LambdaRetryTest {
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String DEAD_LETTER_QUEUE_PREFIX = "arn:aws:sqs:us-east-1:000000000000:";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
+    private static final String GENERATED = "<generated>";
     private static final String INGESTED = "2026-12-01T22:52:52.762Z";
     private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
             + "and request id when investigating, and contact AWS Support if the failure persists.";
@@ -528,7 +530,7 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
-    void fifoDeadLetterQueue_withoutAnEventGroupId_getsARandomUuidGroupId() {
+    void fifoDeadLetterQueue_withoutSystemMetadata_getsTheEventsOwnGeneratedGroupId() {
         outcome = attempt -> FUNCTION_ERROR;
         deadLetterName = "dead.fifo";
         subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
@@ -538,6 +540,9 @@ class EventBridgeV2LambdaRetryTest {
         awaitSent(1);
         String groupId = sent.get(0).groupId();
         assertEquals(groupId, UUID.fromString(groupId).toString());
+        JsonNode failed = json(sent.get(0).body()).path("failedMessages").path(0);
+        assertEquals(groupId, failed.path("eventGroupId").asString());
+        assertEquals(groupId, failed.path("deduplicationId").asString());
         assertEquals(events.get(0).eventId(), sent.get(0).deduplicationId());
     }
 
@@ -624,6 +629,7 @@ class EventBridgeV2LambdaRetryTest {
         expected.put("exhaustedRetryCondition", condition);
         expected.put("retryAttempts", retryAttempts);
         expected.set("failedMessages", failedMessages);
+        resolveGeneratedIds(failedMessages, actual.path("failedMessages"));
         assertEquals(expected, actual);
         assertEquals(names(expected), names(actual));
         for (int i = 0; i < failedMessages.size(); i++) {
@@ -638,6 +644,22 @@ class EventBridgeV2LambdaRetryTest {
         for (String name : ATTRIBUTE_NAMES) {
             assertEquals(values.get(name), message.attributes().get(name).getStringValue(), name);
             assertEquals("String", message.attributes().get(name).getDataType(), name);
+        }
+    }
+
+    private static void resolveGeneratedIds(ArrayNode expected, JsonNode actual) {
+        for (int i = 0; i < expected.size(); i++) {
+            ObjectNode message = (ObjectNode) expected.get(i);
+            JsonNode actualMessage = actual.path(i);
+            String deduplicationId = actualMessage.path("deduplicationId").asString();
+            if (GENERATED.equals(message.path("deduplicationId").asString())) {
+                assertEquals(deduplicationId, UUID.fromString(deduplicationId).toString());
+                assertNotEquals(message.path("eventId").asString(), deduplicationId);
+                message.put("deduplicationId", deduplicationId);
+            }
+            if (GENERATED.equals(message.path("eventGroupId").asString())) {
+                message.put("eventGroupId", deduplicationId);
+            }
         }
     }
 
@@ -661,12 +683,8 @@ class EventBridgeV2LambdaRetryTest {
                                       String timestamp, String targetRequestId) {
         ObjectNode message = MAPPER.createObjectNode();
         message.put("eventId", event.eventId());
-        if (groupId != null) {
-            message.put("eventGroupId", groupId);
-        }
-        if (deduplicationId != null) {
-            message.put("deduplicationId", deduplicationId);
-        }
+        message.put("eventGroupId", groupId == null ? GENERATED : groupId);
+        message.put("deduplicationId", deduplicationId == null ? GENERATED : deduplicationId);
         message.put("timestamp", timestamp);
         if (targetRequestId != null) {
             message.put("targetRequestId", targetRequestId);

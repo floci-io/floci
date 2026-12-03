@@ -645,10 +645,12 @@ samples in its range, left-open, and a subquery without a step steps every minut
 `group_left` and `group_right`), the aggregations (`sum`, `avg`, `min`, `max`, `count`, `group`,
 `stddev`, `stdvar`, `topk`, `bottomk`, `quantile`, `count_values`), the `offset` and `@` modifiers, and
 every function Prometheus 3.0 has that is neither experimental nor of native histograms are served,
-each dropping the metric name where Prometheus does, and of the native histogram functions
-`histogram_count`, `histogram_sum` and `histogram_avg`. The other histogram functions, and the
-experimental functions and aggregations Prometheus serves only behind
-`--enable-feature=promql-experimental-functions`, are refused as unknown.
+each dropping the metric name where Prometheus does, and so are the histogram functions
+`histogram_count`, `histogram_sum`, `histogram_avg`, `histogram_stddev`, `histogram_stdvar`,
+`histogram_quantile` and `histogram_fraction`. The experimental functions and aggregations
+Prometheus serves only behind `--enable-feature=promql-experimental-functions` are refused as
+unknown. `quantile`, `quantile_over_time` and `histogram_quantile` warn of a quantile outside 0 to 1
+(`PromQL warning: quantile value should be between 0 and 1, got 2`), as Prometheus does.
 
 A series carries the labels the user guide's "PromQL querying" page gives an OTLP data point:
 `__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
@@ -703,10 +705,22 @@ histograms in time order, and a range of both kinds has no `rate` or `irate`, wi
 `encountered a mix of histograms and floats` warning. A histogram keeps no counter reset hint, which
 the guide's "every histogram, including delta histograms" also says, so `rate` treats each as a
 counter, and `delta` and `idelta`, which expect gauge histograms, give Prometheus's `this native
-histogram metric is not a gauge` warning. `histogram_quantile`, `histogram_fraction`,
-`histogram_stddev` and `histogram_stdvar` come in a later part. Histogram behavior follows
-Prometheus's latest release, 3.16, whose histogram behavior the guide describes, such as the
-`ignored histogram` annotation that 3.0 does not have.
+histogram metric is not a gauge` warning.
+
+`histogram_quantile` and `histogram_fraction` estimate from a native histogram's buckets as
+Prometheus does: the rank is found from the lowest bucket for a quantile below 0.5 and from the
+highest otherwise, and interpolated within its bucket exponentially, linearly in the zero bucket,
+which reaches only to zero when the histogram has buckets on one side only. `histogram_stddev` and
+`histogram_stdvar` take each bucket's observations at the geometric mean of its bounds. Float series
+with an `le` label are read as the buckets of a classic histogram, grouped by their other labels:
+sorted, buckets of the same bound added together, and counts that fall raised to the count before,
+with Prometheus's `input to histogram_quantile needed to be fixed for monotonicity` info, merged over
+the samples it was given for. A float series whose `le` is missing, or is no number or `NaN` as Go
+reads one, is left out with Prometheus's `bucket label "le" is missing or has a malformed value`
+warning, and a native and a classic histogram of the same labels both are, with its `vector contains
+a mix of classic and native histograms` warning. Histogram behavior follows Prometheus's latest
+release, 3.16, whose histogram behavior the guide describes, such as the `ignored histogram`
+annotation that 3.0 does not have.
 
 Selectors follow Prometheus 3: a metric name or label name may be quoted, which a name with a dot has
 to be (`{"http.server.active_requests", "@resource.service.name"="myservice"}`), and a matcher is

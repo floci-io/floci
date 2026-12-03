@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,14 +68,7 @@ class EventBridgeV2ServiceTest {
         kms = mock(KmsService.class);
         keys = new KmsKeyStubs(kms);
         keys.customerKey("alias/orders");
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                kms);
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        service = serviceAt(NOW);
     }
 
     @Test
@@ -757,6 +751,98 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void putEventsWithoutSystemMetadata_usesOneRandomUuidForBothIds() {
+        List<PublishedEvent> published = putAndCapture("");
+
+        JsonNode system = published.getFirst().systemMetadata();
+        String id = system.path("DeduplicationId").asString();
+        assertEquals(id, UUID.fromString(id).toString());
+        assertEquals(id, system.path("EventGroupId").asString());
+        assertNotEquals(published.getFirst().data().path("id").asString(), id);
+    }
+
+    @Test
+    void putEventsWithEmptySystemMetadata_usesOneRandomUuidForBothIds() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{}").getFirst().systemMetadata();
+
+        String id = system.path("DeduplicationId").asString();
+        assertEquals(id, UUID.fromString(id).toString());
+        assertEquals(id, system.path("EventGroupId").asString());
+    }
+
+    @Test
+    void putEventsWithOnlyADeduplicationId_usesItForTheGroupToo() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{\"DeduplicationId\":\"d1\"}").getFirst()
+                .systemMetadata();
+
+        assertEquals("d1", system.path("DeduplicationId").asString());
+        assertEquals("d1", system.path("EventGroupId").asString());
+    }
+
+    @Test
+    void putEventsWithOnlyAGroupId_getsARandomUuidDeduplicationId() {
+        PublishedEvent published = putAndCapture(",\"SystemMetadata\":{\"EventGroupId\":\"g1\"}").getFirst();
+
+        JsonNode system = published.systemMetadata();
+        String id = system.path("DeduplicationId").asString();
+        assertEquals("g1", system.path("EventGroupId").asString());
+        assertEquals(id, UUID.fromString(id).toString());
+        assertNotEquals(published.data().path("id").asString(), id);
+    }
+
+    @Test
+    void putEventsWithBothIds_keepsThem() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{\"EventGroupId\":\"g2\","
+                + "\"DeduplicationId\":\"d2\"}").getFirst().systemMetadata();
+
+        assertEquals("g2", system.path("EventGroupId").asString());
+        assertEquals("d2", system.path("DeduplicationId").asString());
+    }
+
+    @Test
+    void putEvents_twoEntries_getDifferentGeneratedIds() {
+        String bus = bus("orders");
+        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\"},{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery).deliver(any(), events.capture());
+        List<String> ids = events.getValue().stream()
+                .map(event -> event.systemMetadata().path("DeduplicationId").asString()).toList();
+        assertEquals(2, ids.size());
+        assertNotEquals(ids.get(0), ids.get(1));
+    }
+
+    @Test
+    void putEvents_systemMetadataKeysFollowTheAwsOrder() {
+        JsonNode system = putAndCapture("").getFirst().systemMetadata();
+
+        assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:Source",
+                "aws:DetailType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"),
+                system.propertyStream().map(Map.Entry::getKey).toList());
+    }
+
+    @Test
+    void putEvents_ingestionTimeKeepsThreeFractionDigitsAtAWholeSecond() {
+        EventBridgeV2Service at = serviceAt(Instant.parse("2026-12-02T06:13:46Z"));
+
+        JsonNode system = putAndCapture(at, "").getFirst().systemMetadata();
+
+        assertEquals("2026-12-02T06:13:46.000Z", system.path("aws:IngestionTime").asString());
+    }
+
+    @Test
+    void putEvents_ingestionTimeTruncatesToMilliseconds() {
+        EventBridgeV2Service at = serviceAt(Instant.parse("2026-12-02T06:13:46.379987654Z"));
+
+        JsonNode system = putAndCapture(at, "").getFirst().systemMetadata();
+
+        assertEquals("2026-12-02T06:13:46.379Z", system.path("aws:IngestionTime").asString());
+    }
+
+    @Test
     void putEventsSkipsAStoppedSubscriberAndRefusesAMalformedDetailAlone() {
         String bus = bus("orders");
         service.createSubscriber(json(subscriberRequest("s", bus, ",\"State\":\"STOPPED\"")), REGION);
@@ -836,6 +922,30 @@ class EventBridgeV2ServiceTest {
     /** A copy of what the service stores, as a CloudFormation update snapshots it before changing it. */
     private static <T> T snapshot(T resource, Class<T> type) throws Exception {
         return SNAPSHOTS.readValue(SNAPSHOTS.writeValueAsString(resource), type);
+    }
+
+    private EventBridgeV2Service serviceAt(Instant instant) {
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        Clock clock = Clock.fixed(instant, ZoneOffset.UTC);
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
+        return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+    }
+
+    private List<PublishedEvent> putAndCapture(String extraEntryMembers) {
+        return putAndCapture(service, extraEntryMembers);
+    }
+
+    private List<PublishedEvent> putAndCapture(EventBridgeV2Service target, String extraEntryMembers) {
+        String bus = target.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        target.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        target.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
+                + "\"DetailType\":\"t\"" + extraEntryMembers + "}]}"), REGION);
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery).deliver(any(), events.capture());
+        return events.getValue();
     }
 
     private String bus(String name) {

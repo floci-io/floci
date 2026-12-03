@@ -5,8 +5,10 @@ import io.floci.aws.services.dynamodb.model.ExportDescription;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,15 +27,19 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.StorageFormatScenarios.ACCOUNT;
 import static io.floci.aws.core.storage.StorageFormatScenarios.INTERVAL_MS;
 import static io.floci.aws.core.storage.StorageFormatScenarios.OTHER_ACCOUNT;
+import static io.floci.aws.core.storage.StorageFormatScenarios.SCOPED_RECORDS;
+import static io.floci.aws.core.storage.StorageFormatScenarios.STRINGS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -46,7 +52,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * files, and the shard files and CBOR journal of partitioned stores. The records are real stored
  * models (Secrets Manager secrets, SQS messages, S3 object metadata, DynamoDB items and export
  * descriptions) with instants, nulls, BigDecimals and byte arrays, in two accounts and under an
- * unprefixed pre-multi-account key.
+ * unprefixed pre-multi-account key. {@code persistent/scoped-records.json} came later, written by the
+ * Jackson 3 code through the storage factory, and pins the keys an account store keeps: account-prefixed,
+ * Region-scoped and unprefixed.
  *
  * <p>Each file is read back with today's code, and the same operations are run again with today's
  * code and must write the same bytes (for JSON, the same lines: see {@link #jsonLines}). The fixtures
@@ -79,6 +87,8 @@ class StorageFormatFixtureTest {
                     "dca2f5da5404e6c4200e66872a93f80731841031d4c3ee1b068848e42231c9ff"),
             Map.entry("persistent/s3-objects.json",
                     "ab0dc5cf83e5674d204c65a3ad087baf41f5e99c24b459ed8505ffbb926fe960"),
+            Map.entry("persistent/scoped-records.json",
+                    "cded434b9b9ce3e2fb2a7a5a2750cdf85456e06f6373ec832575973862f6ad65"),
             Map.entry("wal/dynamodb-exports.wal",
                     "154966f7b1ac2fee37712a8ce76526e276d501ccc32cc3a2012c3c729ea7db0c"),
             Map.entry("wal/secrets-snapshot.json",
@@ -242,6 +252,89 @@ class StorageFormatFixtureTest {
         } finally {
             store.shutdown();
         }
+    }
+
+    /**
+     * A service's account store, opened through the storage factory over a data directory as the
+     * current release writes it, reads every key where it was written: account-prefixed keys in their account,
+     * Region-scoped keys in their Region, and unprefixed keys from before multi-account support in the
+     * default account (and the default Region). Reads of scoped keys leave the file as it was; reading
+     * an unprefixed key moves it under the default account's prefix, and nothing else.
+     */
+    @Test
+    void factoryStoreReadsAccountRegionAndLegacyKeysWhereTheyWereWritten() throws IOException {
+        byte[] written = fixtureBytes("persistent/" + SCOPED_RECORDS);
+        Path data = temp.resolve("data");
+        Path file = data.resolve(SCOPED_RECORDS);
+        Files.createDirectories(data);
+        Files.write(file, written);
+
+        StorageFactory factory = StorageFactories.open(data, "persistent", ACCOUNT);
+        try {
+            AccountAwareStorageBackend<String> store = factory.create("appconfig", SCOPED_RECORDS, STRINGS);
+            assertEquals(new TreeMap<>(StorageFormatScenarios.scopedRecordsContents()),
+                    new TreeMap<>(store.scanAllAccountsWithRawKeys()));
+            assertEquals(Optional.of("default account"), store.get("account-record"));
+            assertEquals(Optional.of("other account"), store.getForAccount(OTHER_ACCOUNT, "account-record"));
+            assertEquals(Optional.of("default Region"),
+                    StorageFormatScenarios.regionView(factory, "us-east-1").get("regional"));
+            assertEquals(Optional.of("other Region"),
+                    StorageFormatScenarios.regionView(factory, "eu-west-1").get("regional"));
+            assertEquals(Optional.empty(), StorageFormatScenarios.regionView(factory, "us-west-2").get("regional"));
+            assertEquals(Optional.empty(),
+                    StorageFormatScenarios.regionView(factory, "eu-west-1").get("legacy-regional"));
+            factory.flushAll();
+            byte[] flushed = Files.readAllBytes(file);
+            assertEquals(jsonTree(written), jsonTree(flushed), "reading scoped keys must not change the file");
+            assertEquals(jsonLines(written), jsonLines(flushed), "reading scoped keys must not change the file");
+
+            assertEquals(Optional.of("written before accounts"), store.get("legacy-record"));
+            assertEquals(Optional.of("written before Regions"),
+                    StorageFormatScenarios.regionView(factory, "us-east-1").get("legacy-regional"));
+        } finally {
+            factory.shutdownAll();
+        }
+
+        PersistentStorage<String, String> reread = new PersistentStorage<>(file, STRINGS);
+        reread.load();
+        Map<String, String> migrated = new TreeMap<>(StorageFormatScenarios.scopedRecordsContents());
+        migrated.put(ACCOUNT + "/legacy-record", migrated.remove("legacy-record"));
+        migrated.put(ACCOUNT + "/legacy-regional", migrated.remove("legacy-regional"));
+        assertEquals(migrated, contents(reread));
+    }
+
+    /**
+     * The DynamoDB item store, opened through the storage factory over the partitioned files, reads
+     * each table in its account and still writes single entries; a store the factory keeps in memory
+     * reports itself as such, so DynamoDB can hand it its live item maps.
+     */
+    @Test
+    void factoryPartitionedStoreReadsTablesInTheirAccounts() {
+        TypeReference<Map<String, Map<String, JsonNode>>> type = new TypeReference<>() {};
+        Path directory = installTree("partitioned/dynamodb-items");
+        StorageFactory factory = StorageFactories.open(directory.getParent(), "wal", ACCOUNT);
+        try {
+            AccountAwareStorageBackend<Map<String, JsonNode>> items =
+                    factory.createPartitioned("dynamodb", "dynamodb-items.json", type, JsonNode.class, 4);
+            assertTrue(items.writesEntries());
+            assertFalse(items.isInMemory());
+            Map<String, Map<String, JsonNode>> expected = StorageFormatScenarios.itemsContents();
+            assertEquals(Optional.of(expected.get(StorageFormatScenarios.DYNAMODB_ORDERS)),
+                    items.get("us-east-1/Orders"));
+            assertEquals(Optional.of(expected.get(StorageFormatScenarios.DYNAMODB_LOGS)),
+                    items.getForAccount(OTHER_ACCOUNT, "eu-west-1/Logs"));
+            assertEquals(Optional.empty(), items.get("eu-west-1/Logs"));
+            assertEquals(Optional.empty(), items.get("us-east-1/Users"));
+        } finally {
+            factory.shutdownAll();
+        }
+
+        StorageFactory memory = StorageFactories.open(temp.resolve("memory"), "memory", ACCOUNT);
+        AccountAwareStorageBackend<Map<String, JsonNode>> inMemory =
+                memory.createPartitioned("dynamodb", "dynamodb-items.json", type, JsonNode.class, 4);
+        assertTrue(inMemory.isInMemory());
+        assertFalse(inMemory.writesEntries());
+        memory.shutdownAll();
     }
 
     @Test
