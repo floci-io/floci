@@ -114,7 +114,7 @@ class Ec2PrivateLinkHandler {
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), PERMISSION_FILTERS,
                 "InvalidFilter");
-        List<Map.Entry<String, String>> matching = privateLink.require(region, serviceId).allowedPrincipals()
+        List<Map.Entry<String, String>> matching = privateLink.allowedPrincipals(region, serviceId)
                 .entrySet().stream()
                 .filter(permission -> filters.stream().allMatch(filter -> Ec2Service.matchesFilterValue(
                         filter.getValue(), "principal".equals(filter.getKey()) ? permission.getKey()

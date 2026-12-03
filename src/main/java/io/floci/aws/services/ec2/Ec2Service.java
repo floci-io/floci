@@ -12735,6 +12735,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resourceId.startsWith("lt-")) {
             return "launch-template";
         }
+        // Before vpce-, which an endpoint service id also starts with.
+        if (resourceId.startsWith("vpce-svc-")) {
+            return "vpc-endpoint-service";
+        }
         if (resourceId.startsWith("vpce-")) {
             return "vpc-endpoint";
         }

@@ -109,10 +109,22 @@ public class Ec2PrivateLinkService {
     }
 
     public VpcEndpointServiceConfiguration require(String region, String serviceId) {
+        return find(region, serviceId).orElseThrow(() -> notFound(serviceId));
+    }
+
+    /** The principals DescribeVpcEndpointServicePermissions lists; AWS words its not-found differently. */
+    Map<String, String> allowedPrincipals(String region, String serviceId) {
+        return find(region, serviceId)
+                .orElseThrow(() -> new AwsException("InvalidVpcEndpointServiceId.NotFound",
+                        "The vpc-endpoint-service ID '" + serviceId + "' does not exist", 400))
+                .allowedPrincipals();
+    }
+
+    private Optional<VpcEndpointServiceConfiguration> find(String region, String serviceId) {
         if (serviceId == null || serviceId.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter ServiceId", 400);
         }
-        return configurations.get(key(region, serviceId)).orElseThrow(() -> notFound(serviceId));
+        return configurations.get(key(region, serviceId));
     }
 
     public synchronized void modify(String region, String serviceId, Change change) {
@@ -256,10 +268,15 @@ public class Ec2PrivateLinkService {
     }
 
     private void requireLoadBalancer(String region, String arn, String type) {
-        boolean found = loadBalancing.describeLoadBalancers(region, List.of(), List.of(), null, null).stream()
-                .anyMatch(loadBalancer -> arn.equals(loadBalancer.getLoadBalancerArn())
-                        && type.equals(loadBalancer.getType()));
-        if (!found) {
+        Optional<LoadBalancer> named = loadBalancing.describeLoadBalancers(region, List.of(), List.of(), null, null)
+                .stream()
+                .filter(loadBalancer -> arn.equals(loadBalancer.getLoadBalancerArn()))
+                .findFirst();
+        if ("network".equals(type) && named.filter(found -> "application".equals(found.getType())).isPresent()) {
+            // AWS answers this one with no message.
+            throw new AwsException("InvalidNetworkLoadBalancerArn.Malformed", "", 400);
+        }
+        if (named.filter(found -> type.equals(found.getType())).isEmpty()) {
             throw invalid("The " + type + " load balancer " + arn + " was not found.");
         }
     }

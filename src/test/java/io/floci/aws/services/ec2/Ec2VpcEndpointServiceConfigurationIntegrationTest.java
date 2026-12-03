@@ -1,10 +1,8 @@
 package io.floci.aws.services.ec2;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AllowedPrincipal;
@@ -19,12 +17,13 @@ import software.amazon.awssdk.services.ec2.model.ServiceDetail;
 import software.amazon.awssdk.services.ec2.model.ServiceState;
 import software.amazon.awssdk.services.ec2.model.ServiceType;
 import software.amazon.awssdk.services.ec2.model.Tag;
+import software.amazon.awssdk.services.ec2.model.TagDescription;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
 
-import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,9 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** VPC endpoint service configurations, driven by the AWS SDK. Each test uses its own account. */
 @QuarkusTest
 class Ec2VpcEndpointServiceConfigurationIntegrationTest {
-
-    @TestHTTPResource
-    URI endpoint;
 
     @Test
     void aServiceBackedByANetworkLoadBalancerIsCreatedDiscoveredAndDeleted() {
@@ -112,16 +108,50 @@ class Ec2VpcEndpointServiceConfigurationIntegrationTest {
     }
 
     @Test
+    void theTwoNotFoundAnswersAreWordedAsAwsWordsThem() {
+        try (Ec2Client ec2 = ec2("111100000404")) {
+            String unknown = "vpce-svc-0000000000000000f";
+
+            Ec2Exception configuration = assertThrows(Ec2Exception.class, () -> describe(ec2, unknown));
+            assertEquals("The VpcEndpointService Id '" + unknown + "' does not exist",
+                    configuration.awsErrorDetails().errorMessage());
+            Ec2Exception permissions = assertThrows(Ec2Exception.class,
+                    () -> ec2.describeVpcEndpointServicePermissions(r -> r.serviceId(unknown)));
+            assertEquals("InvalidVpcEndpointServiceId.NotFound", permissions.awsErrorDetails().errorCode());
+            assertEquals("The vpc-endpoint-service ID '" + unknown + "' does not exist",
+                    permissions.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void tagsOfAServiceAreDescribedAsVpcEndpointService() {
+        String account = "111100000405";
+        try (Ec2Client ec2 = ec2(account); ElasticLoadBalancingV2Client elb = elb(account)) {
+            String loadBalancer = loadBalancer(ec2, elb, "tagged", LoadBalancerTypeEnum.NETWORK);
+            String serviceId = ec2.createVpcEndpointServiceConfiguration(r -> r.networkLoadBalancerArns(loadBalancer))
+                    .serviceConfiguration().serviceId();
+            ec2.createTags(r -> r.resources(serviceId).tags(Tag.builder().key("team").value("edge").build()));
+
+            List<TagDescription> tags = ec2.describeTags(r -> r.filters(
+                    Filter.builder().name("resource-type").values("vpc-endpoint-service").build())).tags();
+            assertEquals(List.of(serviceId), tags.stream().map(TagDescription::resourceId).toList());
+            assertEquals(ResourceType.VPC_ENDPOINT_SERVICE, tags.get(0).resourceType());
+        }
+    }
+
+    @Test
     void theLoadBalancersMustExistAndBeOfTheRightKind() {
         String account = "111100000403";
         try (Ec2Client ec2 = ec2(account); ElasticLoadBalancingV2Client elb = elb(account)) {
             String application = loadBalancer(ec2, elb, "web", LoadBalancerTypeEnum.APPLICATION);
 
-            for (String arn : List.of(application, application.replace("web", "gone"))) {
-                Ec2Exception refused = assertThrows(Ec2Exception.class,
-                        () -> ec2.createVpcEndpointServiceConfiguration(r -> r.networkLoadBalancerArns(arn)));
-                assertEquals("InvalidParameter", refused.awsErrorDetails().errorCode());
-            }
+            Ec2Exception wrongKind = assertThrows(Ec2Exception.class,
+                    () -> ec2.createVpcEndpointServiceConfiguration(r -> r.networkLoadBalancerArns(application)));
+            assertEquals("InvalidNetworkLoadBalancerArn.Malformed", wrongKind.awsErrorDetails().errorCode());
+            assertEquals("", Objects.requireNonNullElse(wrongKind.awsErrorDetails().errorMessage(), ""));
+            Ec2Exception unknown = assertThrows(Ec2Exception.class, () -> ec2.createVpcEndpointServiceConfiguration(
+                    r -> r.networkLoadBalancerArns(application.replace("web", "gone"))));
+            assertEquals("InvalidParameter", unknown.awsErrorDetails().errorCode());
             assertThrows(Ec2Exception.class, () -> ec2.createVpcEndpointServiceConfiguration(r -> { }));
             assertEquals(List.of(), ec2.describeVpcEndpointServiceConfigurations(r -> { }).serviceConfigurations());
         }
@@ -143,15 +173,11 @@ class Ec2VpcEndpointServiceConfigurationIntegrationTest {
                 .subnets(subnet, other)).loadBalancers().get(0).loadBalancerArn();
     }
 
-    private Ec2Client ec2(String account) {
-        return Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+    private static Ec2Client ec2(String account) {
+        return AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1);
     }
 
-    private ElasticLoadBalancingV2Client elb(String account) {
-        return ElasticLoadBalancingV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+    private static ElasticLoadBalancingV2Client elb(String account) {
+        return AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), account, Region.US_EAST_1);
     }
 }
