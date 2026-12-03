@@ -99,6 +99,30 @@ class LambdaAliasRoutingClearIntegrationTest {
         assertClears("{\"RoutingConfig\": {\"AdditionalVersionWeights\": null}}");
     }
 
+    @Test
+    @Order(6)
+    void updateWithWeightsThatAreNotAnObjectIsRefusedAndKeepsThem() {
+        update("{\"RoutingConfig\": {\"AdditionalVersionWeights\": {\"2\": 0.5}}}");
+
+        given().contentType("application/json")
+            .body("{\"RoutingConfig\": {\"AdditionalVersionWeights\": []}}")
+        .when().put(ALIASES + "/live").then().statusCode(400);
+
+        given().when().get(ALIASES + "/live").then().statusCode(200)
+            .body("RoutingConfig.AdditionalVersionWeights.2", equalTo(0.5f));
+    }
+
+    @Test
+    @Order(7)
+    void createWithWeightsThatAreNotAnObjectIsRefused() {
+        given().contentType("application/json")
+            .body("{\"Name\": \"bad-weights\", \"FunctionVersion\": \"1\", "
+                + "\"RoutingConfig\": {\"AdditionalVersionWeights\": []}}")
+        .when().post(ALIASES).then().statusCode(400);
+
+        given().when().get(ALIASES + "/bad-weights").then().statusCode(404);
+    }
+
     private static void assertClears(String clearBody) {
         update("{\"RoutingConfig\": {\"AdditionalVersionWeights\": {\"2\": 0.5}}}");
         given().when().get(ALIASES + "/live").then().statusCode(200)
