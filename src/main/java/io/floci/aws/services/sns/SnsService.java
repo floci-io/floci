@@ -715,11 +715,14 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
         Set<String> deleted = new HashSet<>();
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
-            deleted.add(sub.getSubscriptionArn());
+        // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
+        synchronized (this) {
+            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+                subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
+                deleted.add(sub.getSubscriptionArn());
+            }
+            topicStore.delete(key);
         }
-        topicStore.delete(key);
         cancelPendingRetries(deleted);
         LOG.infov("Deleted SNS topic: {0}", topicArn);
     }
@@ -1121,7 +1124,11 @@ public class SnsService implements Resettable, ResourceProvider {
             return AwsArnUtils.parse(endpoint).accountId();
         }
         try {
-            String[] segments = URI.create(endpoint).getPath().split("/");
+            String path = URI.create(endpoint).getPath();
+            if (path == null) {
+                return null;
+            }
+            String[] segments = path.split("/");
             return segments.length >= 2 ? segments[segments.length - 2] : null;
         } catch (IllegalArgumentException ignored) {
             // an endpoint that is neither an ARN nor a URI names no account, so it is refused
@@ -1151,6 +1158,9 @@ public class SnsService implements Resettable, ResourceProvider {
 
         Subscription subscription;
         synchronized (this) {
+            if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+                throw new AwsException("NotFound", "Topic does not exist.", 404);
+            }
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
                 if (protocol.equals(existing.getProtocol())
                         && Objects.equals(endpoint, existing.getEndpoint())) {

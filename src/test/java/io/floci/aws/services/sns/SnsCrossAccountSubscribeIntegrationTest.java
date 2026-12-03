@@ -89,6 +89,9 @@ class SnsCrossAccountSubscribeIntegrationTest {
             SnsException refusedByUrl = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
                     r -> r.topicArn(topicArn).protocol("sqs").endpoint(tenantQueueUrl)));
             assertEquals(403, refusedByUrl.statusCode());
+            SnsException refusedTruncated = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint("arn:aws:sqs")));
+            assertEquals(403, refusedTruncated.statusCode());
             ownerSns.publish(r -> r.topicArn(topicArn).message("must-not-arrive"));
             assertEquals(0, tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl).waitTimeSeconds(1))
                     .messages().size());
