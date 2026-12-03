@@ -436,10 +436,20 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         } finally {
             stopFlags.remove(executionId);
             // However the build ended, its session ends with it.
-            roleCredentials.revoke(executionId);
+            RuntimeException cleanupFailure = null;
+            try {
+                roleCredentials.revoke(executionId);
+            } catch (RuntimeException e) {
+                cleanupFailure = e;
+            }
             boolean containerGone = true;
             if (containerId != null && runningContainers.remove(executionId, containerId)) {
-                containerGone = lifecycleManager.stopAndConfirmRemoved(containerId, logHandle, 5, false);
+                try {
+                    containerGone = lifecycleManager.stopAndConfirmRemoved(containerId, logHandle, 5, false);
+                } catch (RuntimeException e) {
+                    containerGone = false;
+                    cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+                }
                 // A failed removal leaves the log stream open for a retry, and a build has none.
                 if (!containerGone && logHandle != null) {
                     try { logHandle.close(); } catch (Exception ignored) {}
@@ -449,17 +459,42 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             }
             // Whoever removed the container, shutdown included, its address goes back once Docker confirms it gone.
             if (containerId != null) {
-                vpcLeases.releaseIfGone(containerId);
+                try {
+                    vpcLeases.releaseIfGone(containerId);
+                } catch (RuntimeException e) {
+                    cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+                }
             }
             // The address goes back to its network's pool only once no container holds it, as an
             // ECS task's does; a container that survived removal keeps it reserved.
             if (containerGone) {
-                roleCredentials.releaseAddress(executionId);
+                try {
+                    roleCredentials.releaseAddress(executionId);
+                } catch (RuntimeException e) {
+                    cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+                }
             }
             if (workspace != null) {
-                deleteDirectory(workspace);
+                try {
+                    deleteDirectory(workspace);
+                } catch (RuntimeException e) {
+                    cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+                }
+            }
+            if (cleanupFailure != null) {
+                throw cleanupFailure;
             }
         }
+    }
+
+    private static RuntimeException appendCleanupFailure(RuntimeException first, RuntimeException next) {
+        if (first == null) {
+            return next;
+        }
+        if (first != next) {
+            first.addSuppressed(next);
+        }
+        return first;
     }
 
     /**

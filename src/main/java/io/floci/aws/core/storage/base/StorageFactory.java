@@ -286,12 +286,14 @@ public class StorageFactory {
         throwFirst(failures);
     }
 
-    /** Clear all storage backends. */
+    /** Clear and flush all storage backends, reporting failures after attempting every store. */
     public synchronized void clearAll() {
+        List<RuntimeException> failures = new ArrayList<>();
         for (StorageBackend<?, ?> backend : allBackends) {
-            backend.clear();
+            runCollecting(backend::clear, failures);
         }
-        flushAll();
+        runCollecting(this::flushAll, failures);
+        throwFirst(failures);
     }
 
     /**
@@ -328,7 +330,9 @@ public class StorageFactory {
         }
         RuntimeException first = failures.getFirst();
         for (RuntimeException other : failures.subList(1, failures.size())) {
-            first.addSuppressed(other);
+            if (first != other) {
+                first.addSuppressed(other);
+            }
         }
         throw first;
     }

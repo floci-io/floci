@@ -9,7 +9,6 @@ import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
@@ -58,7 +57,6 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    @DisplayName("Should report the selected DynamoDB backend in info")
     void info_reportsTheSelectedDynamoDbBackend() {
         when(dynamoDbBackendSelector.selected()).thenReturn("local");
 
@@ -102,7 +100,6 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    @DisplayName("Should stop every managed container before wiping storage on reset")
     void reset_stopsManagedContainersBeforeClearingStorage() {
         when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown, batchTeardown).iterator());
         when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
@@ -117,7 +114,6 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    @DisplayName("Should continue tearing down other containers and still wipe storage when one teardown fails")
     void reset_continuesAfterATeardownFailure() {
         doThrow(new IllegalStateException("docker daemon unreachable"))
                 .when(sageMakerTeardown).stopManagedContainers();
@@ -131,7 +127,6 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    @DisplayName("Should call beforeReset on every service before the wipe and afterReset after every clear")
     void reset_bracketsTheWipeWithBeforeAndAfterHooks() {
         Resettable second = mock(Resettable.class);
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
@@ -150,21 +145,23 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
-    @DisplayName("Should still call afterReset when the storage wipe fails, then rethrow")
     void reset_runsAfterResetWhenTheWipeFails() {
+        Resettable second = mock(Resettable.class);
         doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll();
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
-        when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
+        when(resettables.iterator()).thenReturn(List.of(resettable, second).iterator());
 
         assertThrows(IllegalStateException.class, controller::reset);
 
         verify(resettable).beforeReset();
+        verify(second).beforeReset();
+        verify(resettable).clear();
+        verify(second).clear();
+        verify(second).afterReset();
         verify(resettable).afterReset();
-        verify(resettable, never()).clear();
     }
 
     @Test
-    @DisplayName("Should call afterReset on every service, even those after a beforeReset that failed, then rethrow")
     void reset_runsAfterResetOnEveryServiceWhenABeforeResetFails() {
         Resettable failing = mock(Resettable.class);
         Resettable later = mock(Resettable.class);

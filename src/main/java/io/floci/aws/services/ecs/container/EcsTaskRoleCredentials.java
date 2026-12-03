@@ -157,9 +157,25 @@ public class EcsTaskRoleCredentials {
     private void revoke(Issued issued) {
         byWorkloadArn.remove(issued.session.getEcsTaskArn(), issued);
         byPath.remove(issued.path, issued);
-        iamService.unregisterSession(issued.session.getOriginAccountId(), issued.session.getAccessKeyId());
+        RuntimeException failure = null;
+        try {
+            iamService.unregisterSession(issued.session.getOriginAccountId(), issued.session.getAccessKeyId());
+        } catch (RuntimeException e) {
+            failure = e;
+        }
         for (SessionCredential previous : issued.previous) {
-            iamService.unregisterSession(previous.getOriginAccountId(), previous.getAccessKeyId());
+            try {
+                iamService.unregisterSession(previous.getOriginAccountId(), previous.getAccessKeyId());
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (failure != e) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 

@@ -145,7 +145,11 @@ class CloudWatchLogsQueryDefinitionResetTest {
         doThrow(new IllegalStateException("wipe failed")).when(factory).clearAll();
 
         assertThrows(IllegalStateException.class, () -> controller(List.of(service)).reset());
-        assertTrue(service.deleteQueryDefinition(id, REGION));
+        assertTrue(service.describeQueryDefinitions(null, null, null, null, REGION).items().isEmpty());
+        String freshId = service.putQueryDefinition(new QueryDefinition(null, "saved", "fields @message",
+                List.of(), null, List.of(), 0, null), REGION);
+        assertNotEquals(id, freshId);
+        assertTrue(service.deleteQueryDefinition(freshId, REGION));
     }
 
     @SuppressWarnings("unchecked")
