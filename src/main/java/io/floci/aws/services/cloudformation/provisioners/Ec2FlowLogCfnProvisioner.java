@@ -208,12 +208,15 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
-        JsonNode options = props == null ? null : props.get("DestinationOptions");
-        rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
-                        existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
-                destinationOptions(ctx.resolveOptional(options, "FileFormat"),
-                        FlowLogService.booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
-                        FlowLogService.booleanOrNull(ctx.resolveOptional(options, "PerHourPartition"))));
+        // A log stored before its options were kept has none to compare, so any template reuses it.
+        if (existing.getDestinationFileFormat() != null) {
+            JsonNode options = props == null ? null : props.get("DestinationOptions");
+            rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
+                            existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
+                    destinationOptions(ctx.resolveOptional(options, "FileFormat"),
+                            FlowLogService.booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
+                            FlowLogService.booleanOrNull(ctx.resolveOptional(options, "PerHourPartition"))));
+        }
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
                 ? props.get("MaxAggregationInterval").asInt()
                 : DEFAULT_MAX_AGGREGATION_INTERVAL;

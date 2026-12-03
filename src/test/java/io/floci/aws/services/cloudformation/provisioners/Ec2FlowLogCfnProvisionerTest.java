@@ -234,6 +234,21 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
+    void aLogStoredBeforeItsOptionsWereKeptReusesUnderAnyDestinationOptions() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+
+        provisioner.provision(r, withOptions("parquet", true, true), ctx());
+
+        assertEquals("fl-0abc", r.getPhysicalId());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any());
+    }
+
+    @Test
     void changingTheDeliverLogsPermissionArnReportsAnUnsupportedReplacement() {
         StackResource r = resource();
         r.setPhysicalId("fl-0abc");
