@@ -1356,6 +1356,9 @@ public interface EmulatorConfig {
 
         @WithDefault("5")
         int standardOnDemandVcpus();
+
+        @WithDefault("60")
+        int rulesPerSecurityGroup();
     }
 
     interface VerifiedPermissionsServiceConfig {
@@ -4083,6 +4086,10 @@ public interface EmulatorConfig {
         /** Enables RunInstances and StartInstances checks against current running vCPU usage. */
         @WithDefault("false")
         boolean enforceVcpuQuotas();
+
+        /** Enforce the VPC rules-per-security-group quota on EC2 ingress and egress authorization. */
+        @WithDefault("true")
+        boolean enforceSecurityGroupRuleQuota();
 
         /**
          * When true, DescribeInstances and IMDS report each instance's CFN- and
