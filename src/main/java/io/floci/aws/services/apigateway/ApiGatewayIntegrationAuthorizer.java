@@ -48,11 +48,14 @@ public class ApiGatewayIntegrationAuthorizer {
      *
      * @param credentials the integration's role ARN, or null or blank for none
      * @param action      the IAM action, such as {@code lambda:InvokeFunction}
-     * @param resourceArn the target resource
+     * @param resourceArn the target resource, or {@code *} for an action that acts on none
+     * @param region      the Region the call is made in, which a role's policies see as
+     *                    {@code aws:RequestedRegion}
      * @param sourceArn   the execute-api ARN of the request
      * @param accountId   the account that owns the API
      */
-    public boolean mayCall(String credentials, String action, String resourceArn, String sourceArn, String accountId) {
+    public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
+                           String accountId) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
         }
@@ -65,8 +68,7 @@ public class ApiGatewayIntegrationAuthorizer {
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(credentials, action, resourceArn,
-                    AwsArnUtils.regionOrDefault(resourceArn, null), Map.of());
+            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
         }
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));

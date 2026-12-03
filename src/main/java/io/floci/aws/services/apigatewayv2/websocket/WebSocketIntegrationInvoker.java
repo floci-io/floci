@@ -363,7 +363,8 @@ public class WebSocketIntegrationInvoker {
                 + "/" + JsonNodes.asText(context.path("stage")) + "/" + routeKey).toString();
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
         for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
-            if (!integrationAuthorizer.mayCall(credentials, check.getKey(), check.getValue(), sourceArn, account)) {
+            if (!integrationAuthorizer.mayCall(credentials, check.getKey(), check.getValue(), queueRegion, sourceArn,
+                    account)) {
                 return false;
             }
         }

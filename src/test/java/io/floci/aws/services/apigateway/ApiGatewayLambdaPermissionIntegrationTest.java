@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -152,6 +153,21 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
         IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
         String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        execute(apiId).statusCode(200);
+
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void stageVariableInTheRoleIsSubstituted() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::" + ACCOUNT + ":role/${stageVariables.role}");
+        apiGateway().body(Map.of("patchOperations", List.of(Map.of("op", "replace", "path", "/variables/role",
+                        "value", role.substring(role.lastIndexOf('/') + 1)))))
+                .patch("/restapis/" + apiId + "/stages/test").then().statusCode(200);
 
         execute(apiId).statusCode(200);
 

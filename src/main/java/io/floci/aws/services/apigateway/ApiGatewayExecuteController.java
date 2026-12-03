@@ -640,7 +640,7 @@ public class ApiGatewayExecuteController {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
-        if (!apiGatewayMayInvoke(integration, functionName, region, apiId, stageName, httpMethod, path)) {
+        if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path)) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -1520,9 +1520,10 @@ public class ApiGatewayExecuteController {
      * source ARN names the API's account, the stage, the request verb and the concrete request path,
      * in the function's Region rather than the API's, as Lambda checks it for a cross-Region API; a
      * function reference without a Region is taken to be in the API's. An integration with
-     * {@code credentials} invokes as that role; one without is decided by the function policy alone.
+     * {@code credentials} invokes as that role, its {@code ${stageVariables.<name>}} references resolved
+     * from the stage; one without is decided by the function policy alone.
      */
-    private boolean apiGatewayMayInvoke(Integration integration, String functionName, String apiRegion,
+    private boolean apiGatewayMayInvoke(Integration integration, Stage stage, String functionName, String apiRegion,
                                         String apiId, String stageName, String httpMethod, String requestPath) {
         if (integrationAuthorizer == null) {
             return true;
@@ -1533,8 +1534,22 @@ public class ApiGatewayExecuteController {
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        return integrationAuthorizer.mayCall(integration.getCredentials(), "lambda:InvokeFunction", functionArn,
-                sourceArn, source.accountId());
+        return integrationAuthorizer.mayCall(withStageVariables(integration.getCredentials(), stage),
+                "lambda:InvokeFunction", functionArn, source.region(), sourceArn, source.accountId());
+    }
+
+    /**
+     * {@code value} with each {@code ${stageVariables.<name>}} replaced by that variable of the stage, or by
+     * nothing when the stage does not set it.
+     */
+    private static String withStageVariables(String value, Stage stage) {
+        if (value == null) {
+            return null;
+        }
+        Map<String, String> variables = stage == null || stage.getVariables() == null
+                ? Map.of() : stage.getVariables();
+        return ApiGatewayService.VPC_LINK_STAGE_VARIABLE.matcher(value)
+                .replaceAll(match -> Matcher.quoteReplacement(variables.getOrDefault(match.group(1), "")));
     }
 
     /**
@@ -2033,8 +2048,8 @@ public class ApiGatewayExecuteController {
                     throw new AwsException("InvalidParameterValueException",
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
-                if (!apiGatewayMayInvoke(integration, functionName, region, scope.apiId(), stageName, httpMethod,
-                        path)) {
+                if (!apiGatewayMayInvoke(integration, scope.stage(), functionName, region, scope.apiId(), stageName,
+                        httpMethod, path)) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
                 }

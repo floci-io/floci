@@ -248,6 +248,30 @@ class WebSocketSqsPermissionIntegrationTest {
         assertEquals("MESSAGE", awaitBody());
     }
 
+    @Test
+    void roleAllowedOnlyInTheQueuesRegionMayListQueues() throws Exception {
+        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        IntegrationRoleFixtures.allow(role, "sqs:ListQueues", "*",
+                "{\"StringEquals\":{\"aws:RequestedRegion\":\"" + REGION + "\"}}");
+        route("$default", "Action=ListQueues", role, "$input.body");
+
+        send();
+
+        String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
+        assertNotNull(reply, "no reply on the connection");
+        assertTrue(reply.contains("<ListQueuesResponse"), reply);
+    }
+
+    @Test
+    void roleAllowedOnlyInAnotherRegionMayNotListQueues() throws Exception {
+        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        IntegrationRoleFixtures.allow(role, "sqs:ListQueues", "*",
+                "{\"StringEquals\":{\"aws:RequestedRegion\":\"eu-west-1\"}}");
+        route("$default", "Action=ListQueues", role);
+
+        assertInternalServerError();
+    }
+
     private void assertInternalServerError() throws Exception {
         send();
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);

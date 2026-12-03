@@ -27,10 +27,19 @@ public final class IntegrationRoleFixtures {
 
     /** Adds an inline policy allowing {@code action} on {@code resource}. */
     public static void allow(String roleArn, String action, String resource) {
+        allow(roleArn, action, resource, null);
+    }
+
+    /**
+     * Adds an inline policy allowing {@code action} on {@code resource} under {@code condition}, a policy
+     * {@code Condition} object as JSON, or null for none.
+     */
+    public static void allow(String roleArn, String action, String resource, String condition) {
+        String conditionMember = condition == null ? "" : ",\"Condition\":" + condition;
         iam(roleArn.split(":")[4], Map.of("Action", "PutRolePolicy", "RoleName", roleName(roleArn),
                 "PolicyName", "allow", "PolicyDocument",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
-                        + "\",\"Resource\":\"" + resource + "\"}]}"));
+                        + "\",\"Resource\":\"" + resource + "\"" + conditionMember + "}]}"));
     }
 
     public static void deleteRole(String roleArn) {
