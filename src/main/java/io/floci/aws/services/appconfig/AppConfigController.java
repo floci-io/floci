@@ -187,8 +187,10 @@ public class AppConfigController {
                                                      @PathParam("profileId") String profileId,
                                                      @HeaderParam("Content-Type") String contentType,
                                                      @HeaderParam("Description") String description,
+                                                     @HeaderParam("Latest-Version-Number") String latestVersionNumber,
                                                      byte[] content) {
-        HostedConfigurationVersion version = service.createHostedConfigurationVersion(appId, profileId, content, contentType, description);
+        HostedConfigurationVersion version = service.createHostedConfigurationVersion(
+                appId, profileId, content, contentType, description, parseLatestVersionNumber(latestVersionNumber));
         return versionResponse(version, 201);
     }
 
@@ -344,6 +346,17 @@ public class AppConfigController {
                 .header("Content-Type", contentType)
                 .header("Configuration-Version", data.configurationVersion())
                 .build();
+    }
+
+    private static Integer parseLatestVersionNumber(String header) {
+        if (header == null) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(header);
+        } catch (NumberFormatException e) {
+            throw new AwsException("BadRequestException", "LatestVersionNumber must be an integer.", 400);
+        }
     }
 
     private static String rawNextToken(String nextToken, UriInfo uriInfo) {
