@@ -1523,7 +1523,8 @@ class RequestResourcesTest {
     void identifierInferenceDoesNotAuthorizeUnrelatedArnPatternMembers() {
         String prefix = "arn:aws:";
         assertEquals(List.of(prefix + "athena:us-east-1:000000000000:workgroup/team"), of("athena:StartSession",
-                json("{\"WorkGroup\":\"team\",\"ExecutionRole\":\"arn:aws:iam::000000000000:role/runner\"}")));
+                RequestResourceMembersTest.servedBy(json("{\"WorkGroup\":\"team\",\"ExecutionRole\":"
+                        + "\"arn:aws:iam::000000000000:role/runner\"}"), "athena")));
         assertEquals(List.of(prefix + "kinesisanalytics:us-east-1:000000000000:application/job"),
                 of("kinesisanalytics:UpdateApplication", json("{\"ApplicationName\":\"job\","
                         + "\"ServiceExecutionRoleUpdate\":\"arn:aws:iam::000000000000:role/runner\"}")));

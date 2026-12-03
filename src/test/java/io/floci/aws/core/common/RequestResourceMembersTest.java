@@ -778,13 +778,15 @@ class RequestResourceMembersTest {
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
                     StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault());
+                    // A request whose members its path or query carry is a REST one.
+                    WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     assertEquals(named, RequestResources.of(operation.getKey(),
-                            sentWith(servedBy(json(body.toString()), resource.endpoint()), query), "aws", "us-east-1",
-                            "000000000000", stored, labels), body + " " + labels + " " + query);
+                            sentWith(servedBy(json(body.toString()), resource.endpoint(), protocol), query), "aws",
+                            "us-east-1", "000000000000", stored, labels), body + " " + labels + " " + query);
                     if (given.keySet().stream().noneMatch(Member::map)) {
                         assertEquals(named, RequestResources.of(operation.getKey(),
-                                sentWith(servedBy(form(form.toString()), resource.endpoint()), query), "aws", "us-east-1",
-                                "000000000000", stored, labels), form + " " + labels + " " + query);
+                                sentWith(servedBy(form(form.toString()), resource.endpoint(), protocol), query), "aws",
+                                "us-east-1", "000000000000", stored, labels), form + " " + labels + " " + query);
                     }
                 })));
     }
@@ -1184,12 +1186,17 @@ class RequestResourceMembersTest {
     }
 
     static ContainerRequestContext servedBy(ContainerRequestContext request, String endpoint) {
+        return servedBy(request, endpoint, WireProtocol.AWS_JSON_1_1);
+    }
+
+    /** The request, claimed by the service of the endpoint as one sent over the protocol. */
+    static ContainerRequestContext servedBy(ContainerRequestContext request, String endpoint, WireProtocol protocol) {
         if (endpoint != null) {
             ServiceDescriptor service = new ServiceDescriptor(endpoint, endpoint, true, true, null, null, 0L, null,
                     ServiceProtocol.JSON, Set.of(ServiceProtocol.JSON), Set.of(), Set.of(), Set.of(), Set.of(),
                     Set.of());
             when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
-                    .thenReturn(new ProtocolClaim(WireProtocol.AWS_JSON_1_1, service, null, null));
+                    .thenReturn(new ProtocolClaim(protocol, service, null, null));
         }
         return request;
     }

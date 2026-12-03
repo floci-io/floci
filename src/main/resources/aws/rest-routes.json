@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.44.14 (installed package)"},
+  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.44.17 (local/aws/botocore)"},
   "models": {
     "accessanalyzer": {
       "credentialScope": "access-analyzer",
@@ -1948,6 +1948,7 @@
       "accessDeniedStatus": 403,
       "operations": {
         "AddLFTagsToResource": {"method": "POST", "requestUri": "/AddLFTagsToResource"},
+        "AnalyzeAccess": {"method": "POST", "requestUri": "/AnalyzeAccess"},
         "AssumeDecoratedRoleWithSAML": {"method": "POST", "requestUri": "/AssumeDecoratedRoleWithSAML"},
         "AttachRLSPolicy": {"method": "POST", "requestUri": "/AttachRLSPolicy"},
         "BatchGrantPermissions": {"method": "POST", "requestUri": "/BatchGrantPermissions"},
