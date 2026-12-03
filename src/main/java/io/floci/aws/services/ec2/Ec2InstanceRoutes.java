@@ -250,10 +250,11 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     }
 
     /**
-     * The routes of {@code instance}'s subnet's table that it can be given: none through itself, nor through an
-     * instance that isn't running, to which AWS blackholes the route, and whose Docker address may by then be another
-     * container's. Nor a link-local one; one covering an address the instance reaches Floci at is left out by
-     * {@link #script}, which resolves those addresses as the instance does.
+     * The routes of {@code instance}'s subnet's table that it can be given. One through an instance that isn't running,
+     * a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not sent
+     * around a stopped firewall or NAT instance by another route. None through itself, nor a link-local one; one
+     * covering an address the instance reaches Floci at is left out by {@link #script}, which resolves those addresses
+     * as the instance does.
      */
     List<VpcRoutes.Entry> routesOf(Instance instance) {
         if (instance.getVpcId() == null || instance.getSubnetId() == null) {
@@ -264,11 +265,12 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         List<RouteTable> applicable = VpcRoutes.applicableTables(instance.getVpcId(),
                 List.of(instance.getSubnetId()), tables);
         return VpcRoutes.resolve("EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
-                        instance.getRegion(), applicable, ec2).stream()
+                        instance.getRegion(), applicable, ec2, true).stream()
                 .filter(entry -> notLinkLocal(instance, entry))
                 .filter(entry -> !instance.getInstanceId().equals(entry.targetInstanceId()))
-                .filter(entry -> entry.targetInstanceId() == null || isRunning(instance.getOwnerId(),
-                        entry.targetInstanceId()))
+                .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
+                        || isRunning(instance.getOwnerId(), entry.targetInstanceId())
+                        ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
                 .toList();
     }
 
@@ -299,15 +301,17 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
      * them, go, which on AWS no route table can redirect: a route covering one of them is left out and reported. A
      * name that doesn't resolve fails the script closed: Floci's routes are deleted and none is set.
      *
-     * <p>Then Floci's routes that aren't among the ones left are deleted, and each of those is added or replaced,
+     * <p>Then Floci's routes that aren't among the ones left are deleted, and each of those is added or replaced (a
+     * blackhole, an entry without a gateway, as {@code ip route replace blackhole}),
      * unless the namespace has a route to that destination that isn't Floci's (the guest's own, or the connected
      * route of a subnet it is on), which is kept and reported. A route that can't be set is reported and the others
      * still are; the script then exits non-zero.
      */
     static String script(List<VpcRoutes.Entry> routes, Collection<String> flociHosts) {
         StringBuilder script = new StringBuilder();
-        String deleteAll = "ip -4 route show proto " + ROUTE_PROTOCOL + " | while read -r destination rest; do"
-                + " ip route del \"$destination\" proto " + ROUTE_PROTOCOL + "; done\n";
+        String deleteAll = "ip -4 route show proto " + ROUTE_PROTOCOL + " | while read -r type destination rest; do"
+                + " [ \"$type\" = blackhole ] || { destination=$type; type=; };"
+                + " ip route del $type \"$destination\" proto " + ROUTE_PROTOCOL + "; done\n";
         script.append("status=0\nfloci=''\n");
         for (String host : flociHosts) {
             if (!HOST.matcher(host).matches()) {
@@ -336,9 +340,11 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         StringBuilder replace = new StringBuilder();
         for (VpcRoutes.Entry route : routes) {
             Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
-            if (destination.isEmpty() || !VpcRoutes.isValidIpv4Address(route.gatewayIp())) {
+            boolean blackhole = route.gatewayIp() == null;
+            if (destination.isEmpty() || (!blackhole && !VpcRoutes.isValidIpv4Address(route.gatewayIp()))) {
                 continue;
             }
+            String via = blackhole ? "blackhole" : "via " + route.gatewayIp();
             String cidr = destination.get().toString();
             // iproute2 lists a host route without its /32.
             String listed = cidr.endsWith("/32") ? cidr + " " + cidr.substring(0, cidr.length() - 3) : cidr;
@@ -350,9 +356,10 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                     .append("fi\n");
             replace.append("case \"$keep\" in *\" ").append(cidr).append(" \"*)\n")
                     .append("  case \"$(ip -4 route show exact ").append(cidr).append(")\" in\n")
-                    .append("    ''|*'proto ").append(ROUTE_PROTOCOL).append("'*) ip route replace ").append(cidr)
-                    .append(" via ").append(route.gatewayIp()).append(" proto ").append(ROUTE_PROTOCOL)
-                    .append(" || { echo 'could not route ").append(cidr).append(" via ").append(route.gatewayIp())
+                    .append("    ''|*'proto ").append(ROUTE_PROTOCOL).append("'*) ")
+                    .append(blackhole ? "ip route replace blackhole " + cidr : "ip route replace " + cidr + " " + via)
+                    .append(" proto ").append(ROUTE_PROTOCOL)
+                    .append(" || { echo 'could not route ").append(cidr).append(" ").append(via)
                     .append("' >&2; status=1; } ;;\n")
                     .append("    *) echo 'kept the route to ").append(cidr)
                     .append(" that is not Floci'\"'\"'s' >&2 ;;\n")
@@ -361,8 +368,9 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         }
         return script
                 .append("ip -4 route show proto ").append(ROUTE_PROTOCOL)
-                .append(" | while read -r destination rest; do\n")
-                .append("  case \"$keep\" in *\" $destination \"*) ;; *) ip route del \"$destination\" proto ")
+                .append(" | while read -r type destination rest; do\n")
+                .append("  [ \"$type\" = blackhole ] || { destination=$type; type=; }\n")
+                .append("  case \"$keep\" in *\" $destination \"*) ;; *) ip route del $type \"$destination\" proto ")
                 .append(ROUTE_PROTOCOL).append(" || echo \"could not delete $destination\" >&2 ;; esac\n")
                 .append("done\n")
                 .append(replace)

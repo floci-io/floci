@@ -103,15 +103,34 @@ class Ec2InstanceRoutesTest {
         assertEquals(List.of(), routes.routesOf(app));
     }
 
+    /** As AWS does: the traffic is dropped, not sent around a stopped firewall or NAT instance by another route. */
     @Test
-    void anInstanceThatIsNotRunningTakesNoRoutesThroughIt() {
+    void aRouteThroughAnInstanceThatIsNotRunningIsABlackhole() {
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
         for (InstanceState state : List.of(InstanceState.pending(), InstanceState.stopping(), InstanceState.stopped(),
                 InstanceState.shuttingDown(), InstanceState.terminated())) {
             router.setState(state);
 
-            assertEquals(List.of(), routes.routesOf(app), state.getName());
+            assertEquals(List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), routes.routesOf(app),
+                    state.getName());
         }
+    }
+
+    @Test
+    void aRouteToADetachedInterfaceOrAGoneTargetIsABlackhole() {
+        NetworkInterface detached = new NetworkInterface();
+        detached.setNetworkInterfaceId("eni-detached");
+        detached.setPrivateIpAddress("10.0.1.70");
+        when(ec2.describeNetworkInterfaces(eq(ACCOUNT), eq(REGION), eq(List.of("eni-detached")), anyMap()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(detached), null));
+        Route toDetached = new Route();
+        toDetached.setDestinationCidrBlock("10.98.0.0/16");
+        toDetached.setNetworkInterfaceId("eni-detached");
+        subnetTable.getRoutes().add(toDetached);
+        subnetTable.getRoutes().add(route("10.97.0.0/16", "i-gone"));
+
+        assertEquals(List.of(new VpcRoutes.Entry("10.98.0.0/16", null, null),
+                new VpcRoutes.Entry("10.97.0.0/16", null, "i-gone")), routes.routesOf(app));
     }
 
     @Test
@@ -157,7 +176,8 @@ class Ec2InstanceRoutesTest {
         routes.namespaceGone(router);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(
+                List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), FLOCI_HOSTS)), anyInt());
     }
 
     @Test
@@ -244,8 +264,8 @@ class Ec2InstanceRoutesTest {
                 status=0
                 floci=''
                 echo 'Floci''s address is not a host name: no route programmed' >&2
-                ip -4 route show proto 252 | while read -r destination rest; do \
-                ip route del "$destination" proto 252; done
+                ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || { \
+                destination=$type; type=; }; ip route del $type "$destination" proto 252; done
                 exit 3
                 """, Ec2InstanceRoutes.script(throughRouter, List.of("floci.test; reboot")));
     }
@@ -296,7 +316,7 @@ class Ec2InstanceRoutesTest {
     @Test
     void theScriptDeletesFlocisOtherRoutesAndSetsEachOfItsOwn() {
         String script = Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
-                new VpcRoutes.Entry("192.0.2.7/32", "10.0.1.6", "i-other")), FLOCI_HOSTS);
+                new VpcRoutes.Entry("192.0.2.7/32", null, "i-other")), FLOCI_HOSTS);
 
         assertEquals("""
                 status=0
@@ -304,16 +324,16 @@ class Ec2InstanceRoutesTest {
                 addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
                   echo 'could not resolve floci.test, where the instance reaches Floci: no route programmed' >&2
-                  ip -4 route show proto 252 | while read -r destination rest; do ip route del "$destination" proto \
-                252; done
+                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || { \
+                destination=$type; type=; }; ip route del $type "$destination" proto 252; done
                   exit 3
                 fi
                 floci="$floci $addresses"
                 addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
                   echo 'could not resolve 10.0.9.9, where the instance reaches Floci: no route programmed' >&2
-                  ip -4 route show proto 252 | while read -r destination rest; do ip route del "$destination" proto \
-                252; done
+                  ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || { \
+                destination=$type; type=; }; ip route del $type "$destination" proto 252; done
                   exit 3
                 fi
                 floci="$floci $addresses"
@@ -336,9 +356,10 @@ class Ec2InstanceRoutesTest {
                 else
                   keep="${keep}192.0.2.7/32 192.0.2.7 "
                 fi
-                ip -4 route show proto 252 | while read -r destination rest; do
-                  case "$keep" in *" $destination "*) ;; *) ip route del "$destination" proto 252 || echo "could \
-                not delete $destination" >&2 ;; esac
+                ip -4 route show proto 252 | while read -r type destination rest; do
+                  [ "$type" = blackhole ] || { destination=$type; type=; }
+                  case "$keep" in *" $destination "*) ;; *) ip route del $type "$destination" proto 252 || echo \
+                "could not delete $destination" >&2 ;; esac
                 done
                 case "$keep" in *" 10.99.0.0/16 "*)
                   case "$(ip -4 route show exact 10.99.0.0/16)" in
@@ -349,8 +370,8 @@ class Ec2InstanceRoutesTest {
                 esac
                 case "$keep" in *" 192.0.2.7/32 "*)
                   case "$(ip -4 route show exact 192.0.2.7/32)" in
-                    ''|*'proto 252'*) ip route replace 192.0.2.7/32 via 10.0.1.6 proto 252 || { echo 'could not \
-                route 192.0.2.7/32 via 10.0.1.6' >&2; status=1; } ;;
+                    ''|*'proto 252'*) ip route replace blackhole 192.0.2.7/32 proto 252 || { echo 'could not route \
+                192.0.2.7/32 blackhole' >&2; status=1; } ;;
                     *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac

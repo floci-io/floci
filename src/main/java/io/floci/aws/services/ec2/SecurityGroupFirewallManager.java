@@ -311,7 +311,7 @@ public class SecurityGroupFirewallManager {
     private void removeRunner(String runnerId) {
         try {
             dockerClient.removeContainerCmd(runnerId).withForce(true).exec();
-        } catch (NotFoundException e) {
+        } catch (NotFoundException ignored) {
             // Already gone.
         } catch (Exception e) {
             LOG.warnv("Could not remove network namespace runner {0}: {1}", runnerId, e.getMessage());

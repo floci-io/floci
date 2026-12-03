@@ -97,7 +97,7 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
      * A route through {@code gateway} is programmed with Floci's protocol; a later run without it deletes it, and
      * leaves a route the guest added itself, even to a destination Floci is then asked to route. A route covering
      * where the namespace reaches Floci, or its default gateway, is left out, and a Floci name that doesn't resolve
-     * there fails the run closed.
+     * there fails the run closed. A route without a gateway is set as a blackhole and deleted like the others.
      */
     private void assertRoutesProgrammedAndReconciled(String namespaceOwner, String gateway) {
         ContainerExec.Result programmed = firewall.runInNamespace(namespaceOwner,
@@ -124,6 +124,17 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                         new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
         assertEquals("kept the route to 10.98.0.0/16 that is not Floci's", kept.stdout().trim());
+        assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
+
+        // A route whose target can't take the traffic is a blackhole, and goes like the others once it is not due.
+        ContainerExec.Result blackholed = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+                new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"),
+                new VpcRoutes.Entry("10.96.0.0/16", null, "i-stopped")), FLOCI), 60);
+        assertEquals(0, blackholed.exitCode(), blackholed.summary());
+        assertEquals("blackhole 10.96.0.0/16\n192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
+        ContainerExec.Result unblackholed = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+                new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
+        assertEquals(0, unblackholed.exitCode(), unblackholed.summary());
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // Routes covering where the namespace reaches Floci, or its default gateway, are left out; a name that doesn't

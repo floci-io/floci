@@ -30,6 +30,7 @@ public final class VpcRoutes {
     /**
      * A route to program: traffic for {@code destinationCidrBlock} goes through {@code gatewayIp}, an address of the
      * instance {@code targetInstanceId} (the route's own target, or the instance its network interface is attached to).
+     * A null {@code gatewayIp} is a blackhole: the target can't take the traffic, and AWS drops it.
      */
     public record Entry(String destinationCidrBlock, String gatewayIp, String targetInstanceId) {}
 
@@ -87,6 +88,15 @@ public final class VpcRoutes {
      */
     public static List<Entry> resolve(String programmedFor, String accountId, String region,
             List<RouteTable> tables, Ec2Service ec2Service) {
+        return resolve(programmedFor, accountId, region, tables, ec2Service, false);
+    }
+
+    /**
+     * As above; with {@code blackholes}, a route whose target can't be found or has no address (an instance that is
+     * gone, an interface that is detached) is returned as a blackhole, as AWS keeps it, not left out.
+     */
+    public static List<Entry> resolve(String programmedFor, String accountId, String region,
+            List<RouteTable> tables, Ec2Service ec2Service, boolean blackholes) {
         if (tables == null || tables.isEmpty() || ec2Service == null) {
             return List.of();
         }
@@ -112,14 +122,20 @@ public final class VpcRoutes {
                     Instance targetInst = accountId != null
                             ? ec2Service.findInstanceById(accountId, route.getInstanceId())
                             : ec2Service.findInstanceById(route.getInstanceId());
+                    targetInstanceId = route.getInstanceId();
                     if (targetInst == null) {
+                        if (blackhole(resolved, dest, targetInstanceId, blackholes)) {
+                            continue;
+                        }
                         LOG.warnv("Cannot program route {0} for {1}: target instance {2} not found",
                                 dest, programmedFor, route.getInstanceId());
                         continue;
                     }
                     gatewayIp = instanceGatewayIp(targetInst);
-                    targetInstanceId = targetInst.getInstanceId();
                     if (!isSet(gatewayIp)) {
+                        if (blackhole(resolved, dest, targetInstanceId, blackholes)) {
+                            continue;
+                        }
                         LOG.warnv("Cannot program route {0} for {1}: target instance {2} has no IP address",
                                 dest, programmedFor, route.getInstanceId());
                         continue;
@@ -130,6 +146,9 @@ public final class VpcRoutes {
                                         List.of(route.getNetworkInterfaceId()), Map.<String, List<String>>of())
                                 .networkInterfaces().stream().findFirst().orElse(null);
                         if (ni == null) {
+                            if (blackhole(resolved, dest, null, blackholes)) {
+                                continue;
+                            }
                             LOG.warnv("Cannot program route {0} for {1}: target ENI {2} not found",
                                     dest, programmedFor, route.getNetworkInterfaceId());
                             continue;
@@ -137,11 +156,17 @@ public final class VpcRoutes {
                         gatewayIp = eniGatewayIp(ni, ec2Service, accountId);
                         targetInstanceId = ni.getAttachment() != null ? ni.getAttachment().getInstanceId() : null;
                         if (!isSet(gatewayIp)) {
+                            if (blackhole(resolved, dest, targetInstanceId, blackholes)) {
+                                continue;
+                            }
                             LOG.warnv("Cannot program route {0} for {1}: target ENI {2} has no reachable IP address",
                                     dest, programmedFor, route.getNetworkInterfaceId());
                             continue;
                         }
                     } catch (AwsException e) {
+                        if (blackhole(resolved, dest, null, blackholes)) {
+                            continue;
+                        }
                         LOG.warnv("Cannot program route {0} for {1}: target ENI {2} not found: {3}",
                                 dest, programmedFor, route.getNetworkInterfaceId(), e.getMessage());
                         continue;
@@ -158,6 +183,17 @@ public final class VpcRoutes {
         }
 
         return new ArrayList<>(resolved.values());
+    }
+
+    /** Records {@code destination} as a blackhole when {@code blackholes} asks for them; whether it did. */
+    private static boolean blackhole(Map<String, Entry> resolved, String destination, String targetInstanceId,
+            boolean blackholes) {
+        if (!blackholes) {
+            return false;
+        }
+        String canonical = Cidr4.parse(destination).map(Cidr4::toString).orElse(destination.trim());
+        resolved.put(canonical, new Entry(canonical, null, targetInstanceId));
+        return true;
     }
 
     /** The address a route to {@code instance} goes through; none for an instance that is going away. */
