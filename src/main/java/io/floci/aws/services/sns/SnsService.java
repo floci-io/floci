@@ -1089,10 +1089,16 @@ public class SnsService implements Resettable, ResourceProvider {
     public SubscriptionCreation subscribeWithStatus(String topicArn, String protocol,
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
-        String topicKey = topicKey(region, topicArn);
-        if (topicStore.get(topicKey).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
+        if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
+        // A subscription belongs to the topic, so it is stored with the topic's account, where the
+        // topic's own fan-out looks for it, whichever account asked to subscribe.
+        return asTopicOwner(topicArn, () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes));
+    }
+
+    private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
+                                                  Map<String, String> attributes) {
         if (protocol == null || protocol.isBlank()) {
             throw new AwsException("InvalidParameter", "Protocol is required.", 400);
         }
