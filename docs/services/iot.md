@@ -193,6 +193,19 @@ Status: control plane only.
 
 Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
 
+## Commands
+
+`CreateCommand`, `GetCommand`, `ListCommands`, `UpdateCommand`, `DeleteCommand`, `GetCommandExecution`, `ListCommandExecutions` and `DeleteCommandExecution` are served, and `StartCommandExecution` for requests signed as `iot-jobs-data`, as the IoT Jobs Data Plane signs it. Commands and executions are stored per account and Region.
+
+- In the `AWS-IoT` namespace a command needs a `payload` or a `payloadTemplate`.
+- `StartCommandExecution` targets a registered thing or an MQTT client ARN. Every declared mandatory parameter needs a value in the request or a default. A deprecated command cannot be started.
+- **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT`. `DeleteCommandExecution` removes a timed out execution.
+- `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
+- `ListCommandExecutions` reads `startedTimeFilter` against the creation time.
+- Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
+
+Requests on `/commands` and `/command-executions` must be signed for IoT: other requests on those paths are left to S3.
+
 ## Logging Options
 
 Status: control plane only.
