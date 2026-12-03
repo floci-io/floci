@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotPackage;
 import io.floci.aws.services.iot.model.IotPackageConfiguration;
@@ -70,9 +71,9 @@ public class IotPackageController {
 
     @GET
     @Path("/packages")
-    public Response listPackages(@Context HttpHeaders headers, @QueryParam("maxResults") Integer maxResults,
+    public Response listPackages(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
                                  @QueryParam("nextToken") String nextToken) {
-        PaginatedResult<IotPackage> page = packageService.listPackages(maxResults, nextToken,
+        PaginatedResult<IotPackage> page = packageService.listPackages(pageSize(maxResults), nextToken,
                 regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("packageSummaries");
@@ -130,10 +131,10 @@ public class IotPackageController {
     @Path("/packages/{packageName}/versions")
     public Response listPackageVersions(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                         @QueryParam("status") String status,
-                                        @QueryParam("maxResults") Integer maxResults,
+                                        @QueryParam("maxResults") String maxResults,
                                         @QueryParam("nextToken") String nextToken) {
-        PaginatedResult<IotPackageVersion> page = packageService.listPackageVersions(packageName, status, maxResults,
-                nextToken, regionResolver.resolveRegion(headers));
+        PaginatedResult<IotPackageVersion> page = packageService.listPackageVersions(packageName, status,
+                pageSize(maxResults), nextToken, regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("packageVersionSummaries");
         page.items().forEach(item -> summaries.addObject()
@@ -181,6 +182,10 @@ public class IotPackageController {
         packageService.updatePackageConfiguration(IotRequestBody.read(objectMapper, body),
                 regionResolver.resolveRegion(headers));
         return empty();
+    }
+
+    private static Integer pageSize(String maxResults) {
+        return Pagination.parseMaxResults(maxResults, "ValidationException");
     }
 
     private ObjectNode summary(IotPackage item) {

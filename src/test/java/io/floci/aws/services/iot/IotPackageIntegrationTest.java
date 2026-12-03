@@ -157,6 +157,15 @@ class IotPackageIntegrationTest {
     }
 
     @Test
+    void aPageSizeThatIsNotANumberIsAValidationError() {
+        for (String path : List.of("/packages?maxResults=abc", "/packages/any/versions?maxResults=abc")) {
+            given().header("Authorization", auth("111100000207", "iot"))
+            .when().get(path)
+            .then().statusCode(400).header("x-amzn-ErrorType", equalTo("ValidationException"));
+        }
+    }
+
+    @Test
     void anS3BucketNamedPackagesIsNotShadowed() {
         String s3 = auth("111100000206", "s3");
         given().header("Authorization", s3).when().put("/packages").then().statusCode(200);
