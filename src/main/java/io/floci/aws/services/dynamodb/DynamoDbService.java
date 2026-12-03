@@ -5513,7 +5513,10 @@ public class DynamoDbService {
         return existing;
     }
 
-    /** An omitted ExportTime means "now" on a retry too, so only an explicit one is compared. */
+    /**
+     * An omitted ExportTime or ExportToTime means "now" on a retry too, so only an explicit one is
+     * compared. An omitted ExportViewType is NEW_AND_OLD_IMAGES, as exportTable stores it.
+     */
     private static boolean sameExportParameters(ExportDescription existing, Map<String, Object> request,
                                                 Instant exportTime, IncrementalExportRequest incremental) {
         return Objects.equals(existing.getTableArn(), request.get("TableArn"))
@@ -5524,9 +5527,22 @@ public class DynamoDbService {
                 && Objects.equals(orDefault(existing.getExportType(), "FULL_EXPORT"),
                         orDefault(request.get("ExportType"), "FULL_EXPORT"))
                 && Objects.equals(existing.getS3SseAlgorithm(), orDefault(request.get("S3SseAlgorithm"), "AES256"))
-                && (exportTime == null || (existing.getExportTime() != null
-                        && existing.getExportTime().compareTo(epochSeconds(exportTime)) == 0))
-                && (incremental == null) == (existing.getIncrementalExportSpecification() == null);
+                && (exportTime == null || sameTime(existing.getExportTime(), exportTime))
+                && sameIncrementalExport(existing.getIncrementalExportSpecification(), incremental);
+    }
+
+    private static boolean sameIncrementalExport(IncrementalExportSpecification existing,
+                                                 IncrementalExportRequest incremental) {
+        if (existing == null || incremental == null) {
+            return existing == null && incremental == null;
+        }
+        return sameTime(existing.getExportFromTime(), incremental.from())
+                && (incremental.to() == null || sameTime(existing.getExportToTime(), incremental.to()))
+                && Objects.equals(existing.getExportViewType(), orDefault(incremental.viewType(), "NEW_AND_OLD_IMAGES"));
+    }
+
+    private static boolean sameTime(BigDecimal stored, Instant requested) {
+        return stored != null && requested != null && stored.compareTo(epochSeconds(requested)) == 0;
     }
 
     private static Object orDefault(Object value, String fallback) {
