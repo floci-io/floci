@@ -25,17 +25,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -316,14 +315,15 @@ class GlueJobRunServiceTest {
             Future<?> start = pool.submit(() -> service.startJobRun("etl", null, new JobRun()));
             assertTrue(store.putStarted.await(10, TimeUnit.SECONDS));
 
-            AtomicReference<Thread> deleting = new AtomicReference<>();
+            CompletableFuture<Thread> deleteWorker = new CompletableFuture<>();
             Future<?> delete = pool.submit(() -> {
                 glueService.deleteJob("etl", REGION);
-                deleting.set(Thread.currentThread());
+                deleteWorker.complete(Thread.currentThread());
                 service.deleteRuns("etl");
             });
-            ThreadStates.awaitBlockedOrDone(deleting, delete);
-            assertFalse(delete.isDone(), "deleteRuns must wait for the paused run write");
+            Thread worker = deleteWorker.get(5, TimeUnit.SECONDS);
+            ThreadStates.awaitState(worker, Set.of(Thread.State.BLOCKED), Duration.ofSeconds(5),
+                    "deleteRuns waiting for the paused run write");
             store.release.countDown();
             start.get(10, TimeUnit.SECONDS);
             delete.get(10, TimeUnit.SECONDS);
