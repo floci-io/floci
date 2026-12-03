@@ -594,7 +594,7 @@ public class CloudFormationService implements ResourceProvider {
      * {@code CreateStack}/{@code UpdateStack}/StackSet deployment create internally and execute
      * immediately.
      *
-     * <p>The difference matters for exactly one case: a CREATE change set is allowed to attach to a
+     * <p>An explicit change set keeps the S3 snippets used in its preview. A CREATE change set can attach to a
      * stack already sitting in {@code REVIEW_IN_PROGRESS}, because that status means "a CREATE
      * change set was created here and nobody has executed it yet" - the stack is a placeholder, not
      * a deployment. {@code aws cloudformation deploy} and SAM rely on this: {@code has_stack} in the
@@ -609,8 +609,13 @@ public class CloudFormationService implements ResourceProvider {
                                                String templateBody, String templateUrl,
                                                Map<String, String> parameters, List<String> capabilities,
                                                Map<String, String> tags, String region) {
-        return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, regionResolver.getAccountId(), true, false, false, null);
+        String accountId = regionResolver.getAccountId();
+        ChangeSet created;
+        do {
+            created = createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
+                    parameters, capabilities, tags, region, accountId, true, false, false, null);
+        } while (created == null);
+        return created;
     }
 
     /**
@@ -635,10 +640,10 @@ public class CloudFormationService implements ResourceProvider {
                                       String templateBody, String templateUrl,
                                       Map<String, String> parameters, List<String> capabilities,
                                       Map<String, String> tags, String region, String accountId,
-                                      boolean attachToReviewInProgressStack, boolean fromPreviousTemplate,
+                                      boolean explicitChangeSet, boolean fromPreviousTemplate,
                                       boolean enableTerminationProtection, String stackPolicy) {
         String resolvedTemplate = resolveTemplate(templateBody, templateUrl);
-        requireValidTemplate(resolvedTemplate);
+        JsonNode submitted = requireValidTemplate(resolvedTemplate);
         boolean isCreateType = "CREATE".equalsIgnoreCase(changeSetType);
         // An update names its stack by name or stack ID; the map is keyed by name. One that names no
         // live stack is keyed as given, so it lands in the missing-stack branch below.
@@ -650,7 +655,7 @@ public class CloudFormationService implements ResourceProvider {
         // deployed value for its UsePreviousValue to keep.
         Stack named = isCreateType ? stacks.get(stackKey(accountId, stackName, region)) : live;
         boolean refusedForItsStack = isCreateType
-                ? named != null && !(attachToReviewInProgressStack && "REVIEW_IN_PROGRESS".equals(named.getStatus()))
+                ? named != null && !(explicitChangeSet && "REVIEW_IN_PROGRESS".equals(named.getStatus()))
                 : named == null || "DELETE_COMPLETE".equals(named.getStatus()) || refusesUpdate(named.getStatus());
         if (!refusedForItsStack) {
             requireParameterValues(resolvedTemplate, parameters);
@@ -668,22 +673,19 @@ public class CloudFormationService implements ResourceProvider {
         String preflightStackId = identity != null ? identity.getStackId()
                 : createdStackId != null ? createdStackId : "";
 
-        // Real CloudFormation runs a declared macro (here, only AWS::Serverless-2016-10-31)
-        // before it ever evaluates the template's own resources or conditions. On real AWS,
-        // create-change-set against a template with an invalid SAM resource (for example a local,
-        // unpackaged DefinitionUri) does not fail the API call: it creates the change set and
-        // marks it FAILED, with the transform's own error in StatusReason. Match that here instead
-        // of throwing, so this failure is reported by the change set, not by a 400 on creation.
-        String samTransformFailureReason = samTransformFailureReason(stackName, resolvedTemplate, parameters, region);
+        ChangeSetIncludes includes = explicitChangeSet
+                ? captureChangeSetIncludes(submitted, parameters, region, accountId, preflightStackName, preflightStackId)
+                : ChangeSetIncludes.NONE;
+        String previewBody = includes.body() != null ? includes.body() : resolvedTemplate;
+        String transformFailure = includes.failureReason() != null ? includes.failureReason()
+                : samTransformFailureReason(stackName, previewBody, parameters, region);
 
         // Reject an unresolvable or circular dependency graph up front, before any stack state is
         // created, so CreateStack/UpdateStack fail synchronously the way real CloudFormation does.
-        // Unconditional: validateResourceDependencies already returns immediately for any
-        // template declaring the SAM transform, whether or not that transform succeeded, so
-        // gating this call on samTransformFailureReason == null duplicates that check for no
-        // effect.
-        validateGetStackOutputPlacement(resolvedTemplate, parameters, preflightStackName, preflightStackId,
-                region, accountId);
+        if (includes.failureReason() == null) {
+            validateGetStackOutputPlacement(previewBody, parameters, preflightStackName, preflightStackId,
+                    region, accountId);
+        }
         validateResourceDependencies(resolvedTemplate, parameters, preflightStackName, preflightStackId,
                 region, accountId);
 
@@ -720,11 +722,15 @@ public class CloudFormationService implements ResourceProvider {
         // AWS::Include fragments from S3, runs the SAM transform and resolves SSM parameters. Inside,
         // the verdict stands only if the stack still holds what it was reached against.
         DeployedState checked = isCreateType || live == null ? null : DeployedState.of(live);
-        boolean unchangedWhenChecked = checked != null
-                && submitsWhatTheStackHas(live, resolvedTemplate, parameters, tags, region);
+        boolean unchangedWhenChecked = checked != null && transformFailure == null
+                && submitsWhatTheStackHas(live, previewBody, parameters, tags, region);
         ChangeSet[] created = new ChangeSet[1];
         boolean[] unchanged = new boolean[1];
         Stack stack = stacks.compute(stackKey(accountId, canonicalStackName, region), (k, existing) -> {
+            if (existing != named && !includes.equals(ChangeSetIncludes.NONE)) {
+                // The stack changed while reading S3. Resolve any AWS::StackId in the location again.
+                return existing;
+            }
             Stack target;
             if (existing == null) {
                 if (!isCreateType) {
@@ -747,7 +753,7 @@ public class CloudFormationService implements ResourceProvider {
             } else {
                 String status = existing.getStatus();
                 boolean reusableReviewPlaceholder =
-                        attachToReviewInProgressStack && "REVIEW_IN_PROGRESS".equals(status);
+                        explicitChangeSet && "REVIEW_IN_PROGRESS".equals(status);
                 if (isCreateType && !reusableReviewPlaceholder) {
                     throw new AwsException("AlreadyExistsException",
                             "Stack [" + stackName + "] already exists", 400);
@@ -779,16 +785,17 @@ public class CloudFormationService implements ResourceProvider {
             cs.setStackId(target.getStackId());
             cs.setChangeSetType(changeSetType != null ? changeSetType : "UPDATE");
             cs.setTemplateBody(resolvedTemplate);
+            cs.setIncludedTemplateBody(includes.body());
             cs.setParameters(parameters);
             cs.setCapabilities(capabilities);
             cs.setTags(tags);
             cs.setStackPolicyBody(stackPolicy);
             // A new stack policy alone is still an update.
             boolean newPolicy = stackPolicy != null && !stackPolicy.equals(target.getStackPolicyBody());
-            if (samTransformFailureReason != null) {
+            if (transformFailure != null) {
                 cs.setStatus("FAILED");
                 cs.setExecutionStatus("UNAVAILABLE");
-                cs.setStatusReason(samTransformFailureReason);
+                cs.setStatusReason(transformFailure);
             } else if (unchanged[0] && !newPolicy) {
                 cs.setStatus("FAILED");
                 cs.setExecutionStatus("UNAVAILABLE");
@@ -1102,15 +1109,12 @@ public class CloudFormationService implements ResourceProvider {
     private List<ResourceChange> computeChangeSetChanges(ChangeSet cs, String region,
                                                          Map<String, JsonNode[]> comparedProperties) {
         if ("FAILED".equals(cs.getStatus())) {
-            // A SAM transform failure already recorded by createChangeSet (see
-            // samTransformFailureReason): the change set carries 0 changes, matching real
-            // CloudFormation's own CreateChangeSet response for the same failure.
             return List.of();
         }
         Stack stack = getStackOrThrow(cs.getStackName(), region);
         String accountId = ownerAccount(stack);
         try {
-            JsonNode newTemplate = parseTemplate(cs.getTemplateBody());
+            JsonNode newTemplate = parseTemplate(cs.templateForExecution());
             // Merge Fn::Transform/AWS::Include snippets before SAM expansion, matching AWS order:
             // an included fragment may itself carry SAM resources.
             newTemplate = mergeAwsIncludes(newTemplate, cs.getParameters(), region, accountId,
@@ -2164,14 +2168,13 @@ public class CloudFormationService implements ResourceProvider {
 
     private Future<?> submitExecution(Stack stack, ClaimedExecution claimed, String region, String accountId) {
         ChangeSet cs = claimed.changeSet();
-        String templateBody = cs.getTemplateBody();
         Map<String, String> params = cs.getParameters() != null ? cs.getParameters() : Map.of();
 
         return submitOperation(() -> RequestScopes.runAs(accountId, region, () -> {
             publishStackStatus(stack, claimed.isCreate() ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
             try {
-                executeTemplate(stack, templateBody, params, cs.getTags(), claimed.isCreate(), region, accountId,
-                        cs.getStackPolicyBody());
+                executeTemplate(stack, cs.getTemplateBody(), cs.templateForExecution(), params, cs.getTags(),
+                        claimed.isCreate(), region, accountId, cs.getStackPolicyBody());
                 String status = stack.getStatus();
                 cs.setExecutionStatus(status != null && (status.contains("ROLLBACK") || status.endsWith("_FAILED"))
                     ? "EXECUTE_FAILED" : "EXECUTE_COMPLETE");
@@ -2927,6 +2930,24 @@ public class CloudFormationService implements ResourceProvider {
         return resolved;
     }
 
+    private record ChangeSetIncludes(String body, String failureReason) {
+        private static final ChangeSetIncludes NONE = new ChangeSetIncludes(null, null);
+    }
+
+    private ChangeSetIncludes captureChangeSetIncludes(JsonNode submitted, Map<String, String> params,
+                                                       String region, String accountId, String stackName, String stackId) {
+        try {
+            JsonNode included = mergeAwsIncludes(submitted, params, region, accountId, stackName, stackId);
+            if (included == submitted) {
+                return ChangeSetIncludes.NONE;
+            }
+            String body = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(included);
+            return new ChangeSetIncludes(body, null);
+        } catch (AwsException e) {
+            return new ChangeSetIncludes(null, e.getMessage());
+        }
+    }
+
     private JsonNode mergeAwsIncludes(JsonNode template, Map<String, String> params, String region,
                                       String accountId, String stackName, String stackId) {
         if (!awsIncludeProcessor.containsAwsInclude(template)) {
@@ -3023,8 +3044,8 @@ public class CloudFormationService implements ResourceProvider {
         return resolved;
     }
 
-    private void executeTemplate(Stack stack, String templateBody, Map<String, String> params,
-                                 Map<String, String> tags,
+    private void executeTemplate(Stack stack, String submittedBody, String templateBody,
+                                 Map<String, String> params, Map<String, String> tags,
                                  boolean isCreate, String region, String accountId, String stackPolicy) {
         Map<String, String> previousTags = stack.tagsSnapshot();
         Map<String, String> operationTags = tags == null ? previousTags : new LinkedHashMap<>(tags);
@@ -3053,7 +3074,7 @@ public class CloudFormationService implements ResourceProvider {
             JsonNode previousTemplate = previousConditions == null ? objectMapper.missingNode() : parsedPrevious;
             JsonNode previousResources = previousResources(previousTemplate, previousConditions);
             JsonNode template = parseTemplate(templateBody);
-            stack.setOriginalTemplateBody(templateBody);
+            stack.setOriginalTemplateBody(submittedBody);
 
             // Merge Fn::Transform/AWS::Include snippets before SAM expansion, matching AWS order:
             // an included fragment may itself carry SAM resources. mergeIncludes returns the same
@@ -5551,7 +5572,8 @@ public class CloudFormationService implements ResourceProvider {
                     savedChildDeployment(childStack, region, accountId).toString());
         }
 
-        executeTemplate(childStack, childTemplate, childParams, childTags, childCreate, region, accountId, null);
+        executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
+                childCreate, region, accountId, null);
 
         resource.setPhysicalId(childStack.getStackId());
         resource.getAttributes().put("Arn", childStack.getStackId());
@@ -5929,8 +5951,10 @@ public class CloudFormationService implements ResourceProvider {
      * UpdateStackSet make of a template before anything is created or kept: a body that is no
      * template ({@link #readTemplate}), then its null values ({@link #requireNoNullValues}).
      */
-    void requireValidTemplate(String templateBody) {
-        requireNoNullValues(readTemplate(templateBody));
+    JsonNode requireValidTemplate(String templateBody) {
+        JsonNode template = readTemplate(templateBody);
+        requireNoNullValues(template);
+        return template;
     }
 
     /**

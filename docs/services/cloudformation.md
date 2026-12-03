@@ -500,10 +500,9 @@ reference whose value moved is. A `Ref` or `Fn::GetAtt` of a resource, `Fn::Impo
 `Fn::GetStackOutput` are compared as written. A new `Description`, template `Metadata` or `Rules`,
 an unused parameter, mapping or condition, a `DependsOn`, a `CreationPolicy`, or an output whose
 condition is false is not an update; tags that differ from the stack's are, and a template with a
-nested stack is always updated, since its child template is read again. The template is processed
-as CloudFormation processes it: `AWS::Include` fragments are read again and merged and the SAM
-transform is applied with the stack's parameter values. The same comparison decides which resources
-a change set modifies.
+nested stack is always updated, since its child template is read again. Each new stack update or
+change set reads its `AWS::Include` fragments from S3 and applies the SAM transform with the
+stack's parameter values. The same comparison decides which resources a change set modifies.
 
 What each dynamic reference resolved to is kept on the stack when an operation completes, as an
 HMAC-SHA256 under a random key of the stack's own, so no resolved value is stored. An update that
@@ -1029,6 +1028,11 @@ the underlying S3 error naming it, for example `NoSuchKey` at HTTP 404, instead 
 `ValidationError`, since that error is what S3 itself already reports and floci has no more specific
 answer to give.
 
+`CreateChangeSet` stores the expanded snippet with the change set. `DescribeChangeSet` and
+`ExecuteChangeSet` use that copy even if the S3 object is overwritten or deleted. Create a new
+change set to pick up an edited snippet. If Floci cannot read the snippet at creation, the change
+set reports `FAILED` and gives the reason in `StatusReason`.
+
 A snippet may not itself use `AWS::Include`; nesting is rejected rather than expanded or looped.
 `Location` must be a plain string; a `Ref` or another intrinsic in its place is rejected, naming
 the rejected node, rather than resolved.
@@ -1059,10 +1063,9 @@ floci expands neither `AWS::LanguageExtensions`, nor a third-party macro, nor th
 `Transform: {Name: AWS::Include, Parameters: {Location: ...}}` form. A template carrying only one of
 those three keeps `Processed` equal to `Original`, byte for byte.
 
-Two triggers break that equality, because `executeTemplate` re-serializes the persisted body when
-either one fires: an embedded `Fn::Transform` that merges, and a SAM transform. A SAM transform goes
-further, because `SamTransformProcessor` removes the whole `Transform` section unconditionally, so a
-macro co-declared beside SAM is absent from `Processed` as well.
+`Processed` differs from `Original` when an embedded `Fn::Transform` merges a snippet or a SAM
+transform expands the template. `SamTransformProcessor` removes the whole `Transform` section,
+so a macro declared alongside SAM is also absent from `Processed`.
 
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.
