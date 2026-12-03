@@ -541,7 +541,7 @@ public class EventBridgeV2Delivery {
     }
 
     private static List<QueueAttribute> queueAttributes(JsonNode attributes, PublishedEvent event) {
-        List<QueueAttribute> resolved = new ArrayList<>();
+        Map<String, QueueAttribute> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
             String name = EventExpressions.resolve(attribute.getKey(), event).orElse(null);
             if (name == null) {
@@ -550,14 +550,14 @@ public class EventBridgeV2Delivery {
             JsonNode value = attribute.getValue();
             String dataType = JsonNodes.asText(value.path("DataType"), "String");
             if (value.hasNonNull("BinaryValue")) {
-                resolved.add(new QueueAttribute(name, dataType, null, JsonNodes.asText(value.get("BinaryValue"))));
+                resolved.put(name, new QueueAttribute(name, dataType, null, JsonNodes.asText(value.get("BinaryValue"))));
             } else {
                 String stringValue = EventExpressions.resolve(JsonNodes.asText(value.path("StringValue"), ""), event)
                         .orElse("");
-                resolved.add(new QueueAttribute(name, dataType, stringValue, null));
+                resolved.put(name, new QueueAttribute(name, dataType, stringValue, null));
             }
         }
-        return resolved;
+        return new ArrayList<>(resolved.values());
     }
 
     private static String resolve(String value, String parameter, PublishedEvent event) {

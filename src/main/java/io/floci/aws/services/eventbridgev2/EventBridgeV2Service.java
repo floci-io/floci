@@ -907,10 +907,25 @@ public class EventBridgeV2Service implements Resettable {
      */
     private void sendToQueue(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
         boolean ordered = "FIFO".equals(subscriber.getType());
-        if (ordered && joinBusyWorker(subscriber, batches)) {
+        OrderedQueue<EventBridgeV2Delivery.Batch> scope;
+        boolean joined;
+        synchronized (invocationsLock) {
+            scope = invocationsBySubscriber.computeIfAbsent(subscriber.getArn(), arn -> new OrderedQueue<>());
+            joined = ordered && scope.isBusy();
+            if (joined) {
+                scope.addAll(batches);
+            }
+        }
+        if (joined) {
+            startWorker(subscriber, scope);
             return;
         }
         for (int i = 0; i < batches.size(); i++) {
+            if (scope.isClosed()) {
+                LOG.debugv("EventBridge V2 subscriber {0} dropped its batches: the subscriber is gone",
+                        subscriber.getArn());
+                return;
+            }
             EventBridgeV2Delivery.Batch batch = batches.get(i);
             EventBridgeV2Delivery.Failure failure = delivery.attempt(batch);
             if (failure == null) {
@@ -920,24 +935,24 @@ public class EventBridgeV2Service implements Resettable {
                 List<EventBridgeV2Delivery.Batch> remaining = new ArrayList<>();
                 remaining.add(((EventBridgeV2Delivery.QueueBatch) batch).withFailure(failure));
                 remaining.addAll(batches.subList(i + 1, batches.size()));
-                queueInvocations(subscriber, remaining);
+                handOff(subscriber, scope, remaining);
                 return;
             }
-            delivery.retryInBackground(batch, invocationsFor(subscriber, List.of()), failure);
+            delivery.retryInBackground(batch, scope, failure);
         }
     }
 
-    private boolean joinBusyWorker(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
-        OrderedQueue<EventBridgeV2Delivery.Batch> invocations;
+    private void handOff(SubscriberV2 subscriber, OrderedQueue<EventBridgeV2Delivery.Batch> scope,
+                         List<EventBridgeV2Delivery.Batch> batches) {
         synchronized (invocationsLock) {
-            invocations = invocationsBySubscriber.get(subscriber.getArn());
-            if (invocations == null || !invocations.isBusy()) {
-                return false;
+            if (scope.isClosed()) {
+                LOG.debugv("EventBridge V2 subscriber {0} dropped a failed batch: the subscriber is gone",
+                        subscriber.getArn());
+                return;
             }
-            invocations.addAll(batches);
+            scope.addAll(batches);
         }
-        startWorker(subscriber, invocations);
-        return true;
+        startWorker(subscriber, scope);
     }
 
     private OrderedQueue<EventBridgeV2Delivery.Batch> invocationsFor(SubscriberV2 subscriber,

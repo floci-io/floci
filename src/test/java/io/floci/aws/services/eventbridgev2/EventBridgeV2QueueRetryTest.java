@@ -17,6 +17,7 @@ import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -45,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class EventBridgeV2QueueRetryTest {
@@ -75,6 +77,8 @@ class EventBridgeV2QueueRetryTest {
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile boolean waitOnScope;
     private volatile boolean targetExists = true;
+    private volatile CountDownLatch sendEntered;
+    private volatile CountDownLatch sendRelease;
     private String targetName = "target";
     private String deadLetterName = "dead";
     private SubscriberV2 waitingSubscriber;
@@ -477,6 +481,89 @@ class EventBridgeV2QueueRetryTest {
         assertEquals(events.get(0).eventId(), deadLetters.get(0).deduplicationId());
     }
 
+    @Test
+    void fifo_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchWithoutRetries() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":0}", null, false);
+    }
+
+    @Test
+    void fifo_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchEvenWithRetriesLeft() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":1}", null, false);
+    }
+
+    @Test
+    void fifo_clearDuringTheFirstAttempt_dropsTheFailedBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":1}", null, true);
+    }
+
+    @Test
+    void unordered_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchWithoutRetries() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":0}", null, false);
+    }
+
+    @Test
+    void unordered_deleteSubscriberDuringTheFirstAttempt_dropsTheFailedBatchEvenWithRetriesLeft() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":1}", null, false);
+    }
+
+    @Test
+    void unordered_clearDuringTheFirstAttempt_dropsTheFailedBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":1}", null, true);
+    }
+
+    @Test
+    void fifo_deleteSubscriberDuringTheFirstOfTwoBatches_sendsNoSecondBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("FIFO", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}", false);
+    }
+
+    @Test
+    void unordered_deleteSubscriberDuringTheFirstOfTwoBatches_sendsNoSecondBatch() throws Exception {
+        assertCancelledDuringFirstAttempt("UNORDERED", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":1}", false);
+    }
+
+    @Test
+    void duplicateAttributeNames_areSizedAndSentOnceWithTheLastValue() {
+        subscribeWith("{\"MessageAttributes\":{\"{% $events.Data.detail.a %}\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"first\"},\"{% $events.Data.detail.b %}\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"last\"}}}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ",\"a\":\"k\",\"b\":\"k\""));
+
+        assertEquals(1, delivered.size());
+        Map<String, MessageAttributeValue> attributes = delivered.get(0).attributes();
+        assertEquals(Set.of("k"), attributes.keySet());
+        assertEquals("last", attributes.get("k").getStringValue());
+        ArgumentCaptor<Integer> size = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService).validateBatchPayloadSize(any(), any(), size.capture());
+        assertEquals(SqsService.computeMessageSize(delivered.get(0).body(), attributes), size.getValue());
+    }
+
+    private void assertCancelledDuringFirstAttempt(String type, String retryPolicy, String batchConfiguration,
+                                                   boolean clear) throws Exception {
+        refusedMarkers.add("one");
+        sendEntered = new CountDownLatch(1);
+        sendRelease = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe(type, retryPolicy, batchConfiguration);
+        Thread publisher = Thread.ofVirtual().start(() -> put(entry("one", ""), entry("two", "")));
+        assertTrue(sendEntered.await(10, TimeUnit.SECONDS));
+
+        if (clear) {
+            service.clear();
+        } else {
+            service.deleteSubscriber(subscriber.getArn(), REGION);
+        }
+        sendRelease.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !publisher.isAlive());
+        if ("UNORDERED".equals(type) && retryPolicy.contains("\"MaxRetryAttempts\":1")) {
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        }
+        boolean oneBatch = batchConfiguration == null;
+        assertEquals(oneBatch ? 2 : 1, targetCalls.get());
+        assertEquals(oneBatch ? List.of("two") : List.of(), deliveredMarkers());
+        assertEquals(List.of(), deadLetters);
+    }
+
     private void assertWaitingRetryEnds(String type, Runnable cancel) {
         refusedMarkers.add("one");
         waitOnScope = true;
@@ -523,6 +610,15 @@ class EventBridgeV2QueueRetryTest {
         targetCalls.incrementAndGet();
         String marker = marker(sent.body());
         timeline.add("attempt " + marker);
+        CountDownLatch release = sendRelease;
+        if (release != null && targetCalls.get() == 1) {
+            sendEntered.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         Integer delay = sent.delaySeconds();
         if (refusedMarkers.contains(marker) || delay != null && delay > 900) {
             throw new AwsException("InvalidParameterValue", "Value " + delay + " for parameter DelaySeconds is invalid. "
