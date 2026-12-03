@@ -73,6 +73,7 @@ MODELS: dict[str, str] = {
     "apigatewayv2": "apigateway",
     "appconfig": "appconfig",
     "appconfigdata": "appconfig",
+    "appintegrations": "app-integrations",
     "appsync": "appsync",
     "backup": "backup",
     "batch": "batch",

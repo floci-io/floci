@@ -77,7 +77,8 @@ import java.util.Optional;
  * for Prometheus, for the tags of a workspace or a rule groups namespace; AWS Config, for the config rule,
  * configuration recorder or conformance pack a name names, whose id it minted; Transcribe, for the tags of a
  * transcription job or a vocabulary; Amazon MSK, for the tags of a cluster; Amazon MWAA, for the tags of an
- * environment; CloudWatch RUM, for the tags of an app monitor); looked up lazily
+ * environment; CloudWatch RUM, for the tags of an app monitor; Amazon AppIntegrations, for the data integration a
+ * name names, whose id it minted, and the tags of an event integration or a data integration); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *

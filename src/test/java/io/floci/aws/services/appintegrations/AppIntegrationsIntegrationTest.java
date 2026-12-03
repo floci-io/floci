@@ -107,7 +107,7 @@ class AppIntegrationsIntegrationTest {
     void tagRoundTripOnTheEventIntegration() {
         given()
         .when()
-            .get("/tags/" + eventIntegrationArn)
+            .get("/tags/{arn}", eventIntegrationArn)
         .then()
             .statusCode(200)
             .body("tags.team", equalTo("data"));
@@ -116,13 +116,13 @@ class AppIntegrationsIntegrationTest {
             .contentType("application/json")
             .body("{\"tags\": {\"env\": \"test\"}}")
         .when()
-            .post("/tags/" + eventIntegrationArn)
+            .post("/tags/{arn}", eventIntegrationArn)
         .then()
             .statusCode(200);
 
         given()
         .when()
-            .get("/tags/" + eventIntegrationArn)
+            .get("/tags/{arn}", eventIntegrationArn)
         .then()
             .statusCode(200)
             .body("tags.env", equalTo("test"));
@@ -130,13 +130,13 @@ class AppIntegrationsIntegrationTest {
         given()
             .queryParam("tagKeys", "env")
         .when()
-            .delete("/tags/" + eventIntegrationArn)
+            .delete("/tags/{arn}", eventIntegrationArn)
         .then()
             .statusCode(200);
 
         given()
         .when()
-            .get("/tags/" + eventIntegrationArn)
+            .get("/tags/{arn}", eventIntegrationArn)
         .then()
             .statusCode(200)
             .body("tags.env", nullValue())
@@ -301,13 +301,13 @@ class AppIntegrationsIntegrationTest {
             .contentType("application/json")
             .body("{\"tags\": {\"tier\": \"gold\"}}")
         .when()
-            .post("/tags/" + dataIntegrationArn)
+            .post("/tags/{arn}", dataIntegrationArn)
         .then()
             .statusCode(200);
 
         given()
         .when()
-            .get("/tags/" + dataIntegrationArn)
+            .get("/tags/{arn}", dataIntegrationArn)
         .then()
             .statusCode(200)
             .body("tags.tier", equalTo("gold"))

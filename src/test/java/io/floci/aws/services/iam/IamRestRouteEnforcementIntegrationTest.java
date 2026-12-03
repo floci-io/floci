@@ -2612,6 +2612,77 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * An AppIntegrations route is checked on the integration its request names, read by the generated table: an event
+     * integration by the name its path gives, an {@code aws:ResourceTag} condition reading the tags AppIntegrations
+     * holds on it, the tags a create carries needing {@code app-integrations:TagResource} on the event integration it
+     * makes, the data integration a create names, found by its name, as its ARN carries the id it mints, and the one a
+     * request names by its id, by that id alone.
+     */
+    @Test
+    void anAppIntegrationsRouteIsCheckedOnTheIntegrationItsRequestNames() {
+        String user = user("route-appintegrations");
+        String data = appEventIntegration("route-ai-data-" + suffix(), "data");
+        String web = appEventIntegration("route-ai-web-" + suffix(), "web");
+        String arn = "arn:aws:app-integrations:us-east-1:" + ACCOUNT + ":";
+        String get = "app-integrations:GetEventIntegration";
+
+        refused(as(user, "app-integrations").get("/eventIntegrations/" + data).then(), get);
+        policy(user, allow(get, arn + "event-integration/" + data));
+        as(user, "app-integrations").get("/eventIntegrations/" + data).then().statusCode(200);
+        refused(as(user, "app-integrations").get("/eventIntegrations/" + web).then(), get);
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"" + get + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "app-integrations").get("/eventIntegrations/" + data).then().statusCode(200);
+        refused(as(user, "app-integrations").get("/eventIntegrations/" + web).then(), get);
+
+        String tagged = "route-ai-tagged-" + suffix();
+        String made = arn + "event-integration/" + tagged;
+        String createEvent = "app-integrations:CreateEventIntegration";
+        String taggedBody = "{\"Name\":\"" + tagged + "\",\"EventBridgeBus\":\"default\","
+                + "\"EventFilter\":{\"Source\":\"aws.partner/example.com/1\"},\"Tags\":{\"team\":\"data\"}}";
+        policy(user, allow(createEvent, made));
+        refused(as(user, "app-integrations").body(taggedBody).post("/eventIntegrations").then(),
+                "app-integrations:TagResource");
+        policy(user, allow(createEvent, made) + "," + allow("app-integrations:TagResource", made));
+        as(user, "app-integrations").body(taggedBody).post("/eventIntegrations").then().statusCode(200);
+        cleanup.register(() -> adminOf("app-integrations").delete("/eventIntegrations/" + tagged));
+
+        String name = "route-ai-dataset-" + suffix();
+        String create = "{\"Name\":\"" + name + "\",\"KmsKey\":\"arn:aws:kms:us-east-1:" + ACCOUNT + ":key/route\","
+                + "\"SourceURI\":\"Salesforce://AppFlow/route\"}";
+        String existing = adminOf("app-integrations").body(create).post("/dataIntegrations").then().statusCode(200)
+                .extract().path("Arn");
+        String id = existing.substring(existing.lastIndexOf('/') + 1);
+        cleanup.register(() -> adminOf("app-integrations").delete("/dataIntegrations/" + id));
+        String createAction = "app-integrations:CreateDataIntegration";
+        policy(user, allow(createAction, arn + "data-integration/other"));
+        refused(as(user, "app-integrations").body(create).post("/dataIntegrations").then(), createAction);
+        policy(user, allow(createAction, existing));
+        as(user, "app-integrations").body(create).post("/dataIntegrations").then().statusCode(409);
+
+        // A request naming a data integration by its id is checked on that one, never on another whose name is the id.
+        String namedLikeTheId = adminOf("app-integrations").body(create.replace(name, id)).post("/dataIntegrations")
+                .then().statusCode(200).extract().path("Arn");
+        String other = namedLikeTheId.substring(namedLikeTheId.lastIndexOf('/') + 1);
+        cleanup.register(() -> adminOf("app-integrations").delete("/dataIntegrations/" + other));
+        String getData = "app-integrations:GetDataIntegration";
+        policy(user, allow(getData, namedLikeTheId));
+        refused(as(user, "app-integrations").get("/dataIntegrations/" + id).then(), getData);
+        policy(user, allow(getData, existing));
+        as(user, "app-integrations").get("/dataIntegrations/" + id).then().statusCode(200);
+    }
+
+    /** Creates an AppIntegrations event integration tagged with the team as the admin, removed afterwards. */
+    private String appEventIntegration(String name, String team) {
+        adminOf("app-integrations").body("{\"Name\":\"" + name + "\",\"EventBridgeBus\":\"default\","
+                + "\"EventFilter\":{\"Source\":\"aws.partner/example.com/1\"},\"Tags\":{\"team\":\"" + team
+                + "\"}}").post("/eventIntegrations").then().statusCode(200);
+        cleanup.register(() -> adminOf("app-integrations").delete("/eventIntegrations/" + name));
+        return name;
+    }
+
+    /**
      * A Batch route is checked on the resource its request names, read by the generated table: a job queue by its name,
      * the compute environments a queue's order names, the job definition revision a name and revision names, and the
      * revision a definition's name alone names when a job is submitted, its latest active one, as Batch resolves them

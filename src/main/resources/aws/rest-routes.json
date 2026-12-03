@@ -433,6 +433,36 @@
         "StartConfigurationSession": {"method": "POST", "requestUri": "/configurationsessions"}
       }
     },
+    "appintegrations": {
+      "credentialScope": "app-integrations",
+      "apiVersion": "2020-07-29",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "CreateApplication": {"method": "POST", "requestUri": "/applications"},
+        "CreateDataIntegration": {"method": "POST", "requestUri": "/dataIntegrations"},
+        "CreateDataIntegrationAssociation": {"method": "POST", "requestUri": "/dataIntegrations/{Identifier}/associations"},
+        "CreateEventIntegration": {"method": "POST", "requestUri": "/eventIntegrations"},
+        "DeleteApplication": {"method": "DELETE", "requestUri": "/applications/{ApplicationIdentifier}"},
+        "DeleteDataIntegration": {"method": "DELETE", "requestUri": "/dataIntegrations/{Identifier}"},
+        "DeleteEventIntegration": {"method": "DELETE", "requestUri": "/eventIntegrations/{Name}"},
+        "GetApplication": {"method": "GET", "requestUri": "/applications/{ApplicationIdentifier}"},
+        "GetDataIntegration": {"method": "GET", "requestUri": "/dataIntegrations/{Identifier}"},
+        "GetEventIntegration": {"method": "GET", "requestUri": "/eventIntegrations/{Name}"},
+        "ListApplicationAssociations": {"method": "GET", "requestUri": "/applications/{ApplicationIdentifier}/associations"},
+        "ListApplications": {"method": "GET", "requestUri": "/applications"},
+        "ListDataIntegrationAssociations": {"method": "GET", "requestUri": "/dataIntegrations/{Identifier}/associations"},
+        "ListDataIntegrations": {"method": "GET", "requestUri": "/dataIntegrations"},
+        "ListEventIntegrationAssociations": {"method": "GET", "requestUri": "/eventIntegrations/{Name}/associations"},
+        "ListEventIntegrations": {"method": "GET", "requestUri": "/eventIntegrations"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{resourceArn}"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{resourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn}"},
+        "UpdateApplication": {"method": "PATCH", "requestUri": "/applications/{ApplicationIdentifier}"},
+        "UpdateDataIntegration": {"method": "PATCH", "requestUri": "/dataIntegrations/{Identifier}"},
+        "UpdateDataIntegrationAssociation": {"method": "PATCH", "requestUri": "/dataIntegrations/{Identifier}/associations/{DataIntegrationAssociationIdentifier}"},
+        "UpdateEventIntegration": {"method": "PATCH", "requestUri": "/eventIntegrations/{Name}"}
+      }
+    },
     "appsync": {
       "credentialScope": "appsync",
       "apiVersion": "2017-07-25",
