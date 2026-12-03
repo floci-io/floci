@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -184,6 +185,64 @@ class LambdaCodeSigningConfigDeleteRaceTest {
                     .orElseThrow().getCodeSigningConfigArn());
         } finally {
             releaseCreate.countDown();
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void deleteWaitsForAValidatedTagWriteAndDropsItsTags(@TempDir Path codePath) throws Exception {
+        Map<String, AccountAwareStorageBackend<Object>> stores = new HashMap<>();
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.create(anyString(), anyString(), any())).thenAnswer(invocation -> stores.computeIfAbsent(
+                invocation.getArgument(1), file -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
+        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
+        LambdaCodeSigningConfigService configs = spy(new LambdaCodeSigningConfigService(factory, regions));
+        CodeSigningConfig.AllowedPublishers publishers = new CodeSigningConfig.AllowedPublishers();
+        publishers.setSigningProfileVersionArns(List.of(
+                "arn:aws:signer:us-east-1:111111111111:/signing-profiles/prof/AbCdEfGhIj"));
+        String configArn = configs.create(REGION, ACCOUNT, null, publishers, null).getCodeSigningConfigArn();
+
+        LambdaFunctionStore functions = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
+                new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
+                new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
+                null, null, null, null, JacksonConfig.jsonMapper(), configs);
+
+        CountDownLatch validated = new CountDownLatch(1);
+        CountDownLatch releaseTag = new CountDownLatch(1);
+        AtomicReference<Thread> tagThread = new AtomicReference<>();
+        doAnswer(invocation -> {
+            CodeSigningConfig result = (CodeSigningConfig) invocation.callRealMethod();
+            if (Thread.currentThread() == tagThread.get()) {
+                validated.countDown();
+                assertTrue(releaseTag.await(15, TimeUnit.SECONDS));
+            }
+            return result;
+        }).when(configs).get(REGION, ACCOUNT, configArn);
+
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> tag = workers.submit(() -> {
+                tagThread.set(Thread.currentThread());
+                lambda.tagResource(configArn, Map.of("team", "data"));
+            });
+            assertTrue(validated.await(5, TimeUnit.SECONDS));
+
+            AtomicReference<Thread> deleteThread = new AtomicReference<>();
+            Future<?> delete = workers.submit(() -> {
+                deleteThread.set(Thread.currentThread());
+                lambda.deleteCodeSigningConfig(REGION, ACCOUNT, configArn);
+            });
+            awaitBlockedOrDone(deleteThread, delete);
+            assertFalse(delete.isDone(), "config deletion must wait for the validated tag write");
+
+            releaseTag.countDown();
+            tag.get(5, TimeUnit.SECONDS);
+            delete.get(5, TimeUnit.SECONDS);
+            assertTrue(stores.get("lambda-code-signing-config-tags.json").isEmptyInAllAccounts(),
+                    "the deleted config's tags must not stay behind");
+        } finally {
+            releaseTag.countDown();
             workers.shutdownNow();
         }
     }
