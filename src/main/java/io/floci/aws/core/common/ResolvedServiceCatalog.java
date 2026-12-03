@@ -57,7 +57,9 @@ import io.floci.aws.services.iot.IotAuthorizerController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.iot.IotDataController;
 import io.floci.aws.services.iot.IotDomainConfigurationController;
+import io.floci.aws.services.iot.IotDynamicThingGroupController;
 import io.floci.aws.services.iot.IotFleetIndexingController;
+import io.floci.aws.services.iot.IotJobTemplateController;
 import io.floci.aws.services.iot.IotLoggingController;
 import io.floci.aws.services.iot.IotPackageController;
 import io.floci.aws.services.kinesisvideo.KinesisVideoController;
@@ -778,7 +780,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("iot", "execute-api", "iot-jobs-data"), Set.of(),
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
-                                IotLoggingController.class, IotPackageController.class)),
+                                IotLoggingController.class, IotPackageController.class,
+                                IotDynamicThingGroupController.class, IotJobTemplateController.class)),
                 descriptor("iotdata", "iotdata", config.services().iotdata().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

@@ -80,6 +80,6 @@ final class IotServiceTestSupport {
                 mock(FirehoseService.class),
                 mock(CloudWatchLogsService.class),
                 certificateAuthority,
-                new IamPolicyEvaluator(objectMapper));
+                new IamPolicyEvaluator(objectMapper), null);
     }
 }
