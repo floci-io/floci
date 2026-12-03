@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.IndexOverride;
@@ -93,7 +94,7 @@ public class NativeDynamoDbJsonHandler {
     private final boolean randomizeOrder;
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final Object importLock = new Object();
-    private final Object exportLock = new Object();
+    private final StripedLocks exportTokenLocks = new StripedLocks(256);
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
@@ -4381,10 +4382,16 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    /** Held across the ClientToken lookup and the export start so identical concurrent requests share one export. */
+    /**
+     * Requests with the same ClientToken take the same lock stripe across the token lookup and the export start,
+     * so identical concurrent requests share one export. A request without a token takes no lock.
+     */
     private ExportDescription findOrStartExport(Map<String, Object> params, Instant exportTime,
                                                 DynamoDbService.IncrementalExportRequest incremental, String region) {
-        synchronized (exportLock) {
+        if (!(params.get("ClientToken") instanceof String clientToken)) {
+            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+        }
+        synchronized (exportTokenLocks.lockFor(clientToken)) {
             ExportDescription existing = dynamoDbService.findExportByClientToken(params, exportTime, incremental);
             if (existing != null) {
                 return existing;
