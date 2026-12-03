@@ -46,10 +46,6 @@ public final class PinCrypto {
      */
     public static String account12(String pan) {
         String accountNumber = accountNumber(PinBlockFormat.ISO_FORMAT_0, pan);
-        if (accountNumber.length() < 12) {
-            throw new IllegalArgumentException("the account field is twelve digits, and the PAN "
-                    + "has fewer");
-        }
         return accountNumber.substring(accountNumber.length() - 12);
     }
 
@@ -65,9 +61,16 @@ public final class PinCrypto {
      *
      * <p>Whatever the form, the twelve right-most digits of the account number are the
      * field and the eleven right-most are the digits of the verification value.
+     *
+     * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
+     *         which is fewer than the account number holds
      */
     private static String accountNumber(PinBlockFormat format, String pan) {
         String d = digits(pan);
+        if (d.length() < 12) {
+            throw new IllegalArgumentException("the account field is twelve digits, and the PAN "
+                    + "has fewer");
+        }
         if (!format.isAes() && d.length() == 12) {
             return d;
         }

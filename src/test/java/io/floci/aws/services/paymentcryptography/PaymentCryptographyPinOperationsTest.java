@@ -685,6 +685,28 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
+    void aTranslationWhoseAttributesCarryANullFormatIsRefused() {
+        // The model's translation attributes carry the account number, and a member that
+        // is null is absent as far as the service is concerned. A request that names no
+        // account number is refused with the refusal the caller can read, not with an
+        // error the service did not map.
+        PaymentCryptographyKey tdesPek = pinEncryptionKey();
+        ObjectNode incoming = mapper.createObjectNode();
+        incoming.putNull("IsoFormat0");
+        ObjectNode outgoing = mapper.createObjectNode();
+        outgoing.putNull("IsoFormat0");
+        AwsException refused = assertThrows(AwsException.class,
+                () -> pin.translatePinData(request(Map.of(
+                        "EncryptedPinBlock", "0000000000000000",
+                        "IncomingKeyIdentifier", tdesPek.getArn(),
+                        "OutgoingKeyIdentifier", tdesPek.getArn(),
+                        "IncomingTranslationAttributes", incoming,
+                        "OutgoingTranslationAttributes", outgoing)),
+                        "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
     void aDukptPinKeyIsDerivedFromTheBaseDerivationKey() {
         // A DUKPT PIN key is derived from the base derivation key, so that is what the
         // identifier names, and the key has to allow the derivation.
