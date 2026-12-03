@@ -2,6 +2,7 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -19,6 +20,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -174,6 +176,36 @@ class GlueCatalogPolicyAndEncryptionIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidInputException"));
+    }
+
+    @Test
+    @Order(6)
+    void encryptionSettingsForAnotherCatalogDoNotReadOrChangeTheDefaultCatalog() throws Exception {
+        JsonNode original = awsActionJson(GLUE, "GetDataCatalogEncryptionSettings", "{}")
+                .path("DataCatalogEncryptionSettings");
+        try {
+            Response otherRead = awsAction(GLUE, "GetDataCatalogEncryptionSettings",
+                    "{\"CatalogId\":\"missing-catalog\"}");
+            Response otherWrite = awsAction(GLUE, "PutDataCatalogEncryptionSettings", """
+                    {"CatalogId":"missing-catalog","DataCatalogEncryptionSettings":{
+                      "ConnectionPasswordEncryption":{
+                        "ReturnConnectionPasswordEncrypted":true,
+                        "AwsKmsKeyId":"alias/other-catalog-test"
+                      }
+                    }}
+                    """);
+            JsonNode after = awsActionJson(GLUE, "GetDataCatalogEncryptionSettings", "{}")
+                    .path("DataCatalogEncryptionSettings");
+            assertAll(
+                    () -> assertEquals(400, otherRead.statusCode()),
+                    () -> assertEquals("InvalidInputException", otherRead.jsonPath().getString("__type")),
+                    () -> assertEquals(400, otherWrite.statusCode()),
+                    () -> assertEquals("InvalidInputException", otherWrite.jsonPath().getString("__type")),
+                    () -> assertEquals(original, after, "default catalog settings must survive"));
+        } finally {
+            awsAction(GLUE, "PutDataCatalogEncryptionSettings",
+                    "{\"DataCatalogEncryptionSettings\":" + original + "}").then().statusCode(200);
+        }
     }
 
     private static String quoted(String value) {
