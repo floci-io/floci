@@ -243,8 +243,7 @@ public class GlueCatalogService {
         if ((searchText == null || searchText.isBlank()) && (filters == null || filters.isEmpty())
                 && (sortCriteria == null || sortCriteria.isEmpty())) {
             List<S3Table> sorted = s3TableList.stream()
-                    .sorted(Comparator.comparing(S3Table::getNamespace, Comparator.nullsLast(String::compareTo))
-                            .thenComparing(S3Table::getName, Comparator.nullsLast(String::compareTo)))
+                    .sorted(GlueService.defaultSearchOrder(S3Table::getNamespace, S3Table::getName))
                     .toList();
             GlueService.Page<S3Table> page = GlueService.paginate(sorted, maxResults, nextToken);
             return new GlueService.Page<>(page.items().stream()
