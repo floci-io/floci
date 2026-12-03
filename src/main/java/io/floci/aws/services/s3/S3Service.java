@@ -3667,15 +3667,21 @@ public class S3Service implements Resettable, ResourceProvider {
                                        Map<String, String> tags) {
         Bucket bucket = resolveBucket(bucketName)
                 .orElseThrow(() -> noSuchBucket());
+        S3Object obj;
+        String sequencer;
         synchronized (bucket) {
             AccountAwareStorageBackend.OwnedEntry<S3Object> ownedObject =
                     getTaggingTargetEntry(bucketName, key, versionId, method);
-            S3Object obj = ownedObject.value();
+            obj = ownedObject.value();
             obj.setTags(tags);
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             LOG.debugv("{0} tags of object: {1}/{2} version {3}", method, bucketName, key, obj.getVersionId());
-            return obj.getVersionId();
+            sequencer = nextEventSequencer();
         }
+        // Fired outside the bucket monitor, like the annotation events.
+        String eventName = "PUT".equals(method) ? "ObjectTagging:Put" : "ObjectTagging:Delete";
+        fireNotifications(bucketName, key, eventName, obj, sequencer);
+        return obj.getVersionId();
     }
 
     /**
@@ -7930,6 +7936,8 @@ public class S3Service implements Resettable, ResourceProvider {
                 String detailType = switch (eventName) {
                     case "ObjectAnnotation:Put" -> "Object Annotation Created";
                     case "ObjectAnnotation:Delete" -> "Object Annotation Removed";
+                    case "ObjectTagging:Put" -> "Object Tags Added";
+                    case "ObjectTagging:Delete" -> "Object Tags Deleted";
                     default -> eventName.startsWith("ObjectCreated") ? "Object Created" : "Object Deleted";
                 };
                 Map<String, Object> entry = EventBridgeService.serviceEventEntry("aws.s3", detailType,
@@ -7968,7 +7976,10 @@ public class S3Service implements Resettable, ResourceProvider {
                 detail.put("requester", "aws:emulator");
                 detail.put("source-ip-address", "127.0.0.1");
             }
-            detail.put("reason", eventBridgeReason(eventName));
+            String reason = eventBridgeReason(eventName);
+            if (reason != null) {
+                detail.put("reason", reason);
+            }
             String deletionType = eventBridgeDeletionType(eventName);
             if (deletionType != null) {
                 detail.put("deletion-type", deletionType);
@@ -7979,9 +7990,13 @@ public class S3Service implements Resettable, ResourceProvider {
         }
     }
 
-    /** EventBridge names the API rather than the classic notification event. */
+    /**
+     * EventBridge names the API rather than the classic notification event. Object Tags Added
+     * and Object Tags Deleted carry no reason, so tagging events return null.
+     */
     private static String eventBridgeReason(String eventName) {
         return switch (eventName) {
+            case "ObjectTagging:Put", "ObjectTagging:Delete" -> null;
             case "ObjectCreated:Put" -> "PutObject";
             case "ObjectCreated:Post" -> "POST Object";
             case "ObjectCreated:Copy" -> "CopyObject";
