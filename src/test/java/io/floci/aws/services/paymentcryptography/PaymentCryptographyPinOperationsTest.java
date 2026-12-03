@@ -144,20 +144,25 @@ class PaymentCryptographyPinOperationsTest {
     @Test
     void aTwelveDigitAccountNumberIsTheAccountField() {
         // The account field is the twelve right-most digits of the account number, and the
-        // account number is the PAN without its check digit. A twelve-digit account number
-        // carries no check digit, so it is the field itself.
-        assertEquals("147008263956", PinCrypto.account12("147008263956"));
+        // account number is the PAN without its check digit. The formats 0 and 3 bind the
+        // PIN to the field, so a twelve-digit account number carries no check digit and
+        // is the field itself.
+        assertEquals("147008263956", PinCrypto.account12(ACCOUNT_FIELD));
         // A longer PAN gives the twelve right-most digits without its check digit.
         assertEquals("147008263956", PinCrypto.account12(PAN));
         // The verification value follows the account number, so the two forms of it give
         // the same value: one party may hold the PAN and another the field.
-        assertEquals(PinCrypto.computePvv(PAN, 1, PIN, PVK),
-                PinCrypto.computePvv("147008263956", 1, PIN, PVK));
+        assertEquals(PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN, PVK),
+                PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, ACCOUNT_FIELD, 1, PIN, PVK));
+        // The format 4 binds the PIN to the whole PAN, so there a twelve-digit account
+        // number is a PAN, and the digit the value leaves out is its check digit.
+        assertEquals("4747", PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_4, ACCOUNT_FIELD, 1,
+                PIN, PVK));
     }
 
     @Test
     void theVerificationValueIsTheOneTheStandardGives() {
-        assertEquals("0463", PinCrypto.computePvv(PAN, 1, PIN, PVK));
+        assertEquals("0463", PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN, PVK));
     }
 
     private static JsonNode visaPinVerificationValue(String block) {
@@ -262,7 +267,8 @@ class PaymentCryptographyPinOperationsTest {
         String block = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_0, "12345", PAN, key,
                 new SecureRandom());
         // The verification value is over the four-digit PIN the issuer holds.
-        String pvv = PinCrypto.computePvv(PAN, 1, PIN, pvk.getKeyMaterialHex());
+        String pvv = PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN,
+                pvk.getKeyMaterialHex());
         AwsException refused = assertThrows(AwsException.class, () -> pin.verifyPinData(request(Map.of(
                 "EncryptionKeyIdentifier", pek.getArn(),
                 "VerificationKeyIdentifier", pvk.getArn(),
@@ -705,7 +711,8 @@ class PaymentCryptographyPinOperationsTest {
                 "EncryptedPinBlock", block,
                 "DukptAttributes", attributes,
                 "VerificationAttributes", visaPin(1,
-                        PinCrypto.computePvv(PAN, 1, PIN, pvk.getKeyMaterialHex())))),
+                        PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN,
+                                pvk.getKeyMaterialHex())))),
                 "us-east-1");
         assertEquals(bdk.getArn(), verified.get("EncryptionKeyArn"));
     }

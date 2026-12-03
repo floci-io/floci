@@ -239,17 +239,19 @@ class PaymentCryptographyPinTest {
         String outgoingKeyArn = createKeyArn(KeyAlgorithm.TDES_2_KEY,
                 KeyUsage.TR31_P0_PIN_ENCRYPTION_KEY, m -> m.encrypt(true).decrypt(true));
 
-        String block0 = client.generatePinData(r -> r
+        // The block the acquirer sends is bound to the account field of the account number.
+        GeneratePinDataResponse generated = client.generatePinData(r -> r
                 .encryptionKeyIdentifier(pinEncryptionKeyArn)
                 .generationKeyIdentifier(visaVerificationKeyArn)
                 .pinBlockFormat(PinBlockFormatForPinData.ISO_FORMAT_0)
-                .primaryAccountNumber(ACCOUNT_FIELD)
+                .primaryAccountNumber(PAN)
                 .generationAttributes(PinGenerationAttributes.builder()
                         .visaPin(VisaPin.builder()
                                 .pinVerificationKeyIndex(VERIFICATION_KEY_INDEX)
                                 .build())
-                        .build()))
-                .encryptedPinBlock();
+                        .build()));
+        String block0 = generated.encryptedPinBlock();
+        String value = generated.pinData().verificationValue();
 
         String translated = client.translatePinData(r -> r
                 .encryptedPinBlock(block0)
@@ -269,6 +271,21 @@ class PaymentCryptographyPinTest {
 
         assertThat(translated).isNotBlank();
         assertThat(translated).hasSize(16);
+
+        // The translated block still verifies against the verification value that goes
+        // with it: the PIN survived the translation, bound to the same account.
+        client.verifyPinData(r -> r
+                .encryptionKeyIdentifier(outgoingKeyArn)
+                .verificationKeyIdentifier(visaVerificationKeyArn)
+                .pinBlockFormat(PinBlockFormatForPinData.ISO_FORMAT_0)
+                .primaryAccountNumber(PAN)
+                .encryptedPinBlock(translated)
+                .verificationAttributes(PinVerificationAttributes.builder()
+                        .visaPin(VisaPinVerification.builder()
+                                .pinVerificationKeyIndex(VERIFICATION_KEY_INDEX)
+                                .verificationValue(value)
+                                .build())
+                        .build()));
     }
 
     @Test

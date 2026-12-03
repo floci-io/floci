@@ -35,26 +35,43 @@ public final class PinCrypto {
      * number is the PAN without its check digit, so the digit is dropped and the twelve
      * right-most of what is left are the field.</p>
      *
-     * <p>A twelve-digit account number is the field itself. The service accepts a
-     * twelve-digit PrimaryAccountNumber, it is the documented minimum, and the value it is
-     * given is the account field: it carries no check digit to drop, and dropping one
-     * would leave eleven digits, which is not a field. A caller that holds the field
-     * rather than the PAN is therefore read the way the reference reads it.</p>
+     * <p>A twelve-digit account number is the field itself. The formats 0 and 3 bind the
+     * PIN to the field, and a caller that holds the field sends it as it is: it carries no
+     * check digit to drop, and dropping one would leave eleven digits, which is not a
+     * field. A caller that holds the field rather than the PAN is therefore read the way
+     * the reference reads it.</p>
      *
      * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
      *         which is fewer than the field holds
      */
     public static String account12(String pan) {
-        String d = digits(pan);
-        if (d.length() < 12) {
+        String accountNumber = accountNumber(PinBlockFormat.ISO_FORMAT_0, pan);
+        if (accountNumber.length() < 12) {
             throw new IllegalArgumentException("the account field is twelve digits, and the PAN "
                     + "has fewer");
         }
-        if (d.length() == 12) {
+        return accountNumber.substring(accountNumber.length() - 12);
+    }
+
+    /**
+     * The account number the request carries.
+     *
+     * <p>The account number is the PAN without its check digit, and the PIN block's
+     * account field is the twelve right-most digits of it. The formats 0 and 3 bind the
+     * PIN to that field, and a caller that holds the field sends it as it is, so a
+     * twelve-digit value is the field and carries no check digit to leave out. The format
+     * 4 binds the PIN to the whole PAN, so the value carries its check digit, and that is
+     * the digit left out.
+     *
+     * <p>Whatever the form, the twelve right-most digits of the account number are the
+     * field and the eleven right-most are the digits of the verification value.
+     */
+    private static String accountNumber(PinBlockFormat format, String pan) {
+        String d = digits(pan);
+        if (!format.isAes() && d.length() == 12) {
             return d;
         }
-        String accountNumber = d.substring(0, d.length() - 1);
-        return accountNumber.substring(accountNumber.length() - 12);
+        return d.substring(0, d.length() - 1);
     }
 
     /**
@@ -352,17 +369,19 @@ public final class PinCrypto {
      *   PVV = decimalize(3DES_EDE(PVK, TSP as an 8-byte block), 4)
      * </pre>
      *
-     * <p>The API takes a primary account number, and it may be the whole PAN or the
-     * account field. The eleven digits of the transformed security parameter are the
-     * eleven right-most of the account field, so the two forms of the account number give
-     * the same eleven digits and the same value, and a party that holds the field and one
-     * that holds the PAN agree on it.
+     * <p>The eleven digits of the transformed security parameter are the eleven right-most
+     * of the account number. The formats 0 and 3 bind the PIN to the account field, so the
+     * value may be that field, and the two forms of the account number give the same
+     * eleven digits and the same value: a party that holds the field and one that holds
+     * the PAN agree on it. The format 4 binds the PIN to the whole PAN, so its value
+     * carries the check digit, and that is the digit left out.
      *
      * <p>{@code pvkHex} is a double-length (16-byte) key.
      */
-    public static String computePvv(String pan, int pvki, String pin, String pvkHex) {
-        String d = digits(pan);
-        String pan11 = account12(d).substring(1);
+    public static String computePvv(PinBlockFormat format, String pan, int pvki, String pin,
+                                    String pvkHex) {
+        String accountNumber = accountNumber(format, pan);
+        String pan11 = accountNumber.substring(accountNumber.length() - 11);
         String p4 = digits(pin);
         if (p4.length() != 4) {
             throw new IllegalArgumentException("Visa PVV uses a 4-digit PIN");
