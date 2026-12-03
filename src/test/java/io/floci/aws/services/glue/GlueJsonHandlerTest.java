@@ -813,6 +813,32 @@ class GlueJsonHandlerTest {
     }
 
     @Test
+    void missingCatalogRefusalsUseConsistentMessages() throws Exception {
+        for (String catalogId : List.of("missing-catalog", "111122223333:s3tablescatalog/no-such-bucket")) {
+            String expected = "Catalog not found: " + catalogId;
+            for (String action : List.of("SearchTables", "CreateConnection")) {
+                AwsException error = assertThrows(AwsException.class, () -> handler.handle(action,
+                        mapper.createObjectNode().put("CatalogId", catalogId), REGION));
+                assertEquals("InvalidInputException", error.getErrorCode());
+                assertEquals(expected, error.getMessage());
+            }
+
+            ObjectNode batch = mapper.createObjectNode();
+            batch.put("CatalogId", catalogId);
+            batch.putArray("ConnectionNameList").add("first").add("second");
+            Response batchResponse = handler.handle("BatchDeleteConnection", batch, REGION);
+            assertEquals(200, batchResponse.getStatus());
+            JsonNode result = mapper.valueToTree(batchResponse.getEntity());
+            assertEquals(0, result.get("Succeeded").size());
+            for (String name : List.of("first", "second")) {
+                JsonNode error = result.get("Errors").get(name);
+                assertEquals("EntityNotFoundException", error.get("ErrorCode").asString());
+                assertEquals(expected, error.get("ErrorMessage").asString());
+            }
+        }
+    }
+
+    @Test
     void resourcePolicyOperationsAnswerWithTheDocumentedBodies() throws Exception {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
         ObjectNode put = mapper.createObjectNode();
