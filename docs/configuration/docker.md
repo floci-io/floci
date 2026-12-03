@@ -452,13 +452,15 @@ What each setting does and why it is needed:
     explicitly to bypass auto-detection:
 
     ```bash
-    FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE=floci
+    FLOCI_DOCKER_HOST_OVERRIDE=floci
     ```
 
-    This forces every spawned Lambda container to reach the Runtime API at the
-    given host (here the `FLOCI_HOSTNAME` value), skipping Floci's
-    auto-detection entirely. See the [Lambda docs](../services/lambda.md#configuration)
-    for details.
+    This forces every container Floci spawns to reach Floci, and Lambda
+    containers its Runtime API, at the given host (here the `FLOCI_HOSTNAME`
+    value), skipping Floci's auto-detection entirely. The former
+    `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` still works when
+    `FLOCI_DOCKER_HOST_OVERRIDE` is unset, but is deprecated. See the
+    [Lambda docs](../services/lambda.md#runtime-api-host-override) for details.
 
 ## Transient I/O retry
 

@@ -97,7 +97,7 @@ public class ContainerReachableEndpoint {
      * TLS enabled, {@code TlsProxyServer} serves https beside http on {@link EmulatorConfig#port()},
      * and every container Floci launches trusts Floci's CA through {@code NODE_EXTRA_CA_CERTS} and
      * the other bundle variables, so the https URL is reachable with no shim in the handler. A host
-     * the certificate does not name, an IP from {@code docker-host-override} or the container-IP
+     * the certificate does not name, an IP from {@code docker.host-override} or the container-IP
      * fallback when the embedded DNS server cannot start, would fail the handler's certificate
      * check where http works, so that URL stays http.
      */
@@ -108,7 +108,7 @@ public class ContainerReachableEndpoint {
     /**
      * {@link #baseUrl(boolean)} over https, when Floci serves TLS under a certificate that names its host, so
      * a client that verifies the name accepts it. Empty otherwise: with TLS off, or for a host the certificate
-     * does not name, such as an IP from {@code docker-host-override}, the container-IP fallback, or a
+     * does not name, such as an IP from {@code docker.host-override}, the container-IP fallback, or a
      * name a user-provided certificate was not issued for.
      */
     public Optional<String> httpsBaseUrl(boolean useEmbeddedDns) {

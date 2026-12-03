@@ -8,13 +8,11 @@ io.floci.aws.config.TlsCertificateManager	io.floci.aws.services.acm.model.KeyAlg
 io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.CertificateGenerator
 io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.model.KeyAlgorithm
 io.floci.aws.config.TlsProxyServer	services().iot()
-io.floci.aws.config.TlsProxyServer	services().lambda()
 io.floci.aws.core.common.docker.ContainerBuilder	io.floci.aws.services.lambda.launcher.ImageCacheService
 io.floci.aws.core.common.docker.ContainerLifecycleManager	EcsServiceConfig
 io.floci.aws.core.common.docker.ContainerLifecycleManager	io.floci.aws.services.lambda.launcher.ImageCacheService
 io.floci.aws.core.common.docker.ContainerLifecycleManager	io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage
 io.floci.aws.core.common.docker.ContainerLogStreamer	io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService
-io.floci.aws.core.common.docker.DockerHostResolver	services().lambda()
 io.floci.aws.core.common.docker.LaunchedContainerAwsEnv	io.floci.aws.services.iam.model.SessionCreds
 io.floci.aws.core.common.port.PortAllocator	services().lambda()
 io.floci.aws.lifecycle.EmulatorInfoController	io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector

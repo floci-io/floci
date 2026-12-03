@@ -259,7 +259,7 @@ public class TlsProxyServer {
         } catch (IllegalArgumentException e) {
             LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
         }
-        config.services().lambda().dockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
+        config.effectiveDockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
         config.services().iot().endpointAddress().filter(address -> !address.isBlank()).ifPresent(address -> {
             try {
                 String iotHost = TlsConfigSource.iotEndpointHost(address);

@@ -123,7 +123,7 @@ class ContainerReachableEndpointTest {
     @Test
     void customResourceResponseUrlStaysHttpForAnIpTheCertificateDoesNotName() {
         // The container-IP fallback when the embedded DNS server cannot start, or an IP set as
-        // docker-host-override: the leaf does not name it, so a handler verifying the certificate
+        // docker.host-override: the leaf does not name it, so a handler verifying the certificate
         // would refuse https where http works.
         when(tls.enabled()).thenReturn(true);
         when(config.port()).thenReturn(4566);
