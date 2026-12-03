@@ -4111,6 +4111,14 @@ public interface EmulatorConfig {
         boolean awsFaithfulPrivateIp();
 
         /**
+         * When true, each running instance gets the routes of its subnet's route table whose target is an instance
+         * or a network interface, programmed in its network namespace, at launch, when it starts again, and when
+         * the table or the subnet's association changes.
+         */
+        @WithDefault("true")
+        boolean vpcRouteProgramming();
+
+        /**
          * Whether an EC2 instance's Docker container IP is routable from the machines that
          * consume Floci's API responses (Terraform, Terratest, your shell). When true,
          * DescribeInstances / DescribeAddresses report the container IP, so the address they
