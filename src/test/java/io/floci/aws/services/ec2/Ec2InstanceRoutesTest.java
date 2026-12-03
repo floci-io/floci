@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -115,8 +116,8 @@ class Ec2InstanceRoutesTest {
     void aNamespaceThatComesUpIsProgrammedEachTime() {
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
 
-        routes.namespaceReady(app);
-        routes.namespaceReady(app);
+        routes.namespaceReady(app, false);
+        routes.namespaceReady(app, false);
 
         verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter)),
                 anyInt());
@@ -125,7 +126,7 @@ class Ec2InstanceRoutesTest {
     /** A VPC that has never had a programmable route: its instances hold none of Floci's routes. */
     @Test
     void nothingRunsForAnInstanceOfAVpcThatHasNeverHadRoutes() throws Exception {
-        routes.namespaceReady(app);
+        routes.namespaceReady(app, false);
         routes.onRouteTableUpdated(REGION, subnetTable);
         routes.awaitUpdates();
 
@@ -135,7 +136,7 @@ class Ec2InstanceRoutesTest {
     @Test
     void aRouteRemovedFromTheTableIsRemovedFromTheInstance() throws Exception {
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
-        routes.namespaceReady(app);
+        routes.namespaceReady(app, false);
 
         subnetTable.getRoutes().removeIf(route -> "i-router".equals(route.getInstanceId()));
         routes.onRouteTableUpdated(REGION, subnetTable);
@@ -148,7 +149,7 @@ class Ec2InstanceRoutesTest {
     @Test
     void anInstanceGoingAwayTakesTheRoutesThroughIt() throws Exception {
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
-        routes.namespaceReady(app);
+        routes.namespaceReady(app, false);
 
         router.setState(InstanceState.stopped());
         routes.namespaceGone(router);
@@ -163,7 +164,7 @@ class Ec2InstanceRoutesTest {
         when(ec2.runningInstancesInVpc(ACCOUNT, REGION, VPC)).thenReturn(List.of(app, router));
 
         router.setContainerBridgeIp("10.0.1.77");
-        routes.namespaceReady(router);
+        routes.namespaceReady(router, false);
         routes.awaitUpdates();
 
         verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(
@@ -175,7 +176,7 @@ class Ec2InstanceRoutesTest {
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
         app.setState(InstanceState.stopping());
 
-        routes.namespaceReady(app);
+        routes.namespaceReady(app, false);
         routes.restored(app);
         routes.awaitUpdates();
 
@@ -224,12 +225,54 @@ class Ec2InstanceRoutesTest {
         verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter)), anyInt());
     }
 
+    /** On AWS a route table never sees an instance's metadata or AWS requests; here they go to Floci's addresses. */
+    @Test
+    void aRouteCoveringAnAddressTheInstanceReachesFlociAtIsLeftOut() {
+        when(containers.flociAddresses(app)).thenReturn(Set.of("10.0.1.200"));
+        subnetTable.getRoutes().add(route("10.0.1.200/32", "i-router"));
+        subnetTable.getRoutes().add(route("10.0.0.0/8", "i-router"));
+        subnetTable.getRoutes().add(route("169.254.169.254/32", "i-router"));
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+
+        assertEquals(throughRouter, routes.routesOf(app));
+    }
+
+    /** A firewall helper's namespace outlives the workload: a route deleted meanwhile must still go. */
+    @Test
+    void aNamespaceThatMayHoldRoutesIsReconciledEvenWithNoneDue() {
+        routes.namespaceReady(app, true);
+
+        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of())), anyInt());
+    }
+
+    /** Only the primary interface's address is assigned in Docker. */
+    @Test
+    void aRouteToASecondaryInterfaceGoesThroughItsInstancesAddress() {
+        when(ec2.isVpcNetworkEnabled()).thenReturn(true);
+        NetworkInterface secondary = new NetworkInterface();
+        secondary.setNetworkInterfaceId("eni-router-1");
+        secondary.setPrivateIpAddress("10.0.1.60");
+        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
+        attachment.setInstanceId("i-router");
+        attachment.setStatus("attached");
+        attachment.setDeviceIndex(1);
+        secondary.setAttachment(attachment);
+        when(ec2.describeNetworkInterfaces(eq(ACCOUNT), eq(REGION), eq(List.of("eni-router-1")), anyMap()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(secondary), null));
+        Route toInterface = new Route();
+        toInterface.setDestinationCidrBlock("10.99.0.0/16");
+        toInterface.setNetworkInterfaceId("eni-router-1");
+        subnetTable.getRoutes().add(toInterface);
+
+        assertEquals(throughRouter, routes.routesOf(app));
+    }
+
     @Test
     void nothingIsProgrammedWhenRouteProgrammingIsOff() throws Exception {
         enabled.set(false);
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
 
-        routes.namespaceReady(app);
+        routes.namespaceReady(app, false);
         routes.onRouteTableUpdated(REGION, subnetTable);
         routes.awaitUpdates();
 

@@ -48,12 +48,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -705,7 +709,7 @@ public class Ec2ContainerManager {
                         metadataHost(started.vpcNetwork(), flociHost), imdsPort);
 
                 // Routes from the subnet's route table, before UserData, which may use them.
-                networkReady(instance);
+                networkReady(instance, false);
 
                 installInstanceConnectTrustAnchor(containerId, instanceId);
 
@@ -1006,8 +1010,13 @@ public class Ec2ContainerManager {
     /** Told when an instance's network namespace comes up and when it goes. */
     interface NamespaceListener {
 
-        /** The namespace is up: at launch, before user data runs; when the instance starts again; after a reboot. */
-        void namespaceReady(Instance instance);
+        /**
+         * The namespace is up: at launch, before user data runs; when the instance starts again; after a reboot.
+         *
+         * @param mayHoldRoutes whether the namespace may hold routes Floci set before (a firewall helper's, which
+         *     outlives the workload), rather than being new
+         */
+        void namespaceReady(Instance instance, boolean mayHoldRoutes);
 
         /** The instance stopped (its state stored), so it no longer runs in its namespace. */
         void namespaceGone(Instance instance);
@@ -1017,13 +1026,13 @@ public class Ec2ContainerManager {
         this.namespaceListener = namespaceListener;
     }
 
-    private void networkReady(Instance instance) {
+    private void networkReady(Instance instance, boolean mayHoldRoutes) {
         NamespaceListener listener = namespaceListener;
         if (listener == null) {
             return;
         }
         try {
-            listener.namespaceReady(instance);
+            listener.namespaceReady(instance, mayHoldRoutes);
         } catch (Exception e) {
             LOG.warnv("Error preparing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
         }
@@ -1039,6 +1048,49 @@ public class Ec2ContainerManager {
         } catch (Exception e) {
             LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
         }
+    }
+
+    /** Whether {@code containerId} runs in a firewall helper's namespace; true when that can't be told. */
+    private boolean isProtected(String containerId) {
+        try {
+            return namespaceOwnerId(dockerClient.inspectContainerCmd(containerId).exec()) != null;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /**
+     * The IPv4 addresses at which {@code instance} reaches Floci: its metadata endpoint's host, Floci's address on
+     * the Docker host, and the service endpoint's host. A route to one of them would send the instance's metadata
+     * and AWS requests, role credentials among them, somewhere else.
+     */
+    Set<String> flociAddresses(Instance instance) {
+        Set<String> hosts = new LinkedHashSet<>();
+        hosts.add(dockerHostResolver.resolve());
+        try {
+            hosts.add(URI.create(reachableEndpoint.baseUrl()).getHost());
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not read the service endpoint''s host: {0}", e.getMessage());
+        }
+        if (instance.getDockerContainerId() != null) {
+            hosts.add(metadataHost(instance, instance.getDockerContainerId()));
+        }
+        Set<String> addresses = new LinkedHashSet<>();
+        for (String host : hosts) {
+            if (host == null || host.isBlank()) {
+                continue;
+            }
+            try {
+                for (InetAddress address : InetAddress.getAllByName(host)) {
+                    if (address instanceof Inet4Address) {
+                        addresses.add(address.getHostAddress());
+                    }
+                }
+            } catch (Exception e) {
+                LOG.debugv("Could not resolve Floci''s address {0}: {1}", host, e.getMessage());
+            }
+        }
+        return addresses;
     }
 
     /**
@@ -1455,6 +1507,8 @@ public class Ec2ContainerManager {
         instance.setState(pending);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             boolean setUpMetadataEndpoint = false;
+            // A firewall helper's namespace outlives the workload, routes and all.
+            boolean helperNamespace = false;
             boolean confirmedRunning = false;
             DnsSuspension dnsSuspension = metadataServer.suspendDns(instance);
             String protectedMetadataAddress = null;
@@ -1462,6 +1516,7 @@ public class Ec2ContainerManager {
             try {
                 String instanceId = instance.getInstanceId();
                 ProtectedNamespace namespace = protectedNamespace(instance);
+                helperNamespace = namespace != null;
                 if (namespace != null) {
                     // The helper survives a workload stop. Migrate its old TCP/80 listener before
                     // a restarted guest can bind a wildcard HTTP server during boot.
@@ -1535,7 +1590,7 @@ public class Ec2ContainerManager {
             }
             persist(instance);
             watchForGuestShutdown(instance, containerId);
-            networkReady(instance);
+            networkReady(instance, helperNamespace);
             if (postStart != null) {
                 try {
                     postStart.run();
@@ -2147,7 +2202,7 @@ public class Ec2ContainerManager {
                 // Even a restart that reported an error may have given the container a new namespace; it is
                 // programmed again. The instance stays running throughout, so others keep their routes through it,
                 // as on AWS.
-                networkReady(instance);
+                networkReady(instance, isProtected(containerId));
             }
         });
     }

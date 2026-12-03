@@ -207,7 +207,9 @@ public final class VpcRoutes {
                 && ec2Service.isVpcNetworkEnabled()
                 && !ec2Service.isSecurityGroupEnforcementEnabled();
 
-        if (vpcNetworkActive && isSet(ni.getPrivateIpAddress())) {
+        // Only the primary interface's address is assigned in Docker; a secondary one's exists in EC2's records only,
+        // so a route to it goes through its instance's reachable address.
+        if (vpcNetworkActive && isSet(ni.getPrivateIpAddress()) && ni.getAttachment().getDeviceIndex() == 0) {
             return ni.getPrivateIpAddress();
         }
 

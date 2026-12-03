@@ -42,6 +42,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /** The {@code proto} of every route Floci programs: unassigned in iproute2's {@code rt_protos}. */
     static final int ROUTE_PROTOCOL = 252;
     private static final int TIMEOUT_SECONDS = 30;
+    private static final Cidr4 LINK_LOCAL = Cidr4.parse("169.254.0.0/16").orElseThrow();
 
     private final Ec2Service ec2;
     private final Ec2ContainerManager containers;
@@ -67,13 +68,16 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         this.enabled = enabled;
     }
 
-    /** Programs {@code instance}, whose namespace has just come up, then the other instances of its VPC. */
+    /**
+     * Programs {@code instance}, whose namespace has just come up, then the other instances of its VPC. A namespace
+     * that may hold Floci's routes from before (a firewall helper's) is reconciled even with no route due.
+     */
     @Override
-    public void namespaceReady(Instance instance) {
+    public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
         if (!enabled.getAsBoolean() || instance.getInstanceId() == null) {
             return;
         }
-        program(instance, false);
+        program(instance, mayHoldRoutes);
         updateVpc(instance.getOwnerId(), instance.getRegion(), instance.getVpcId(), instance.getInstanceId());
     }
 
@@ -243,7 +247,9 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /**
      * The routes of {@code instance}'s subnet's table that it can be given: none through itself, nor through an
      * instance that isn't running, to which AWS blackholes the route, and whose Docker address may by then be another
-     * container's.
+     * container's. Nor one whose destination covers an address the instance reaches Floci at, or is link-local:
+     * it would send the instance's metadata and AWS requests, role credentials among them, through another instance,
+     * where on AWS they never cross a route table.
      */
     List<VpcRoutes.Entry> routesOf(Instance instance) {
         if (instance.getVpcId() == null || instance.getSubnetId() == null) {
@@ -253,12 +259,28 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                 Map.of("vpc-id", List.of(instance.getVpcId())));
         List<RouteTable> applicable = VpcRoutes.applicableTables(instance.getVpcId(),
                 List.of(instance.getSubnetId()), tables);
+        List<Cidr4> floci = containers.flociAddresses(instance).stream()
+                .flatMap(address -> Cidr4.parse(address + "/32").stream()).toList();
         return VpcRoutes.resolve("EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
                         instance.getRegion(), applicable, ec2).stream()
+                .filter(entry -> reachesFlociUnchanged(instance, entry, floci))
                 .filter(entry -> !instance.getInstanceId().equals(entry.targetInstanceId()))
                 .filter(entry -> entry.targetInstanceId() == null || isRunning(instance.getOwnerId(),
                         entry.targetInstanceId()))
                 .toList();
+    }
+
+    private static boolean reachesFlociUnchanged(Instance instance, VpcRoutes.Entry entry, List<Cidr4> floci) {
+        Optional<Cidr4> destination = Cidr4.parse(entry.destinationCidrBlock());
+        if (destination.isEmpty()) {
+            return false;
+        }
+        if (destination.get().overlaps(LINK_LOCAL) || floci.stream().anyMatch(destination.get()::contains)) {
+            LOG.warnv("Left out the route {0} of EC2 instance {1}: it covers an address the instance reaches Floci at",
+                    entry.destinationCidrBlock(), instance.getInstanceId());
+            return false;
+        }
+        return true;
     }
 
     private boolean isRunning(String accountId, String instanceId) {
