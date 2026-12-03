@@ -902,6 +902,33 @@ class GlueJsonHandlerTest {
     }
 
     @Test
+    void existingNonDefaultCatalogBatchDeleteKeepsDefaultConnections() throws Exception {
+        ObjectNode catalog = mapper.createObjectNode().put("Name", "other");
+        catalog.putObject("CatalogInput");
+        handler.handle("CreateCatalog", catalog, REGION);
+
+        ObjectNode connection = mapper.createObjectNode();
+        connection.set("ConnectionInput", connectionInput("orders"));
+        handler.handle("CreateConnection", connection, REGION);
+
+        ObjectNode batch = mapper.createObjectNode().put("CatalogId", "other");
+        batch.putArray("ConnectionNameList").add("orders").add("missing");
+        Response response = handler.handle("BatchDeleteConnection", batch, REGION);
+        assertEquals(200, response.getStatus());
+        JsonNode result = mapper.valueToTree(response.getEntity());
+        assertEquals(0, result.get("Succeeded").size());
+        for (String name : List.of("orders", "missing")) {
+            JsonNode error = result.get("Errors").get(name);
+            assertEquals("InvalidInputException", error.get("ErrorCode").asString());
+            assertEquals("Glue BatchDeleteConnection does not support catalog other",
+                    error.get("ErrorMessage").asString());
+        }
+        assertEquals("orders", mapper.valueToTree(handler.handle("GetConnection",
+                mapper.createObjectNode().put("Name", "orders"), REGION).getEntity())
+                .get("Connection").get("Name").asString());
+    }
+
+    @Test
     void resourcePolicyOperationsAnswerWithTheDocumentedBodies() throws Exception {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
         ObjectNode put = mapper.createObjectNode();
