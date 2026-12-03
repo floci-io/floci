@@ -70,6 +70,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -92,6 +93,7 @@ public class CloudFormationService implements ResourceProvider {
 
     private static final int MAX_OPERATION_THREADS = 16;
     private static final int MAX_QUEUED_OPERATIONS = 128;
+    private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
 
     // Texts a client may match on, kept here so each has one place to change. All but
@@ -540,18 +542,27 @@ public class CloudFormationService implements ResourceProvider {
                                                          List<String> capabilities,
                                                          Map<String, String> tags, String region,
                                                          String stackPolicy) {
-        ChangeSet created = null;
-        while (created == null) {
-            Stack stack = resolveStack(stackName, region);
-            if (stack == null) {
-                throw new AwsException("ValidationError",
-                        "Stack with id " + stackName + " does not exist", 400);
-            }
-            String previousTemplate = previousTemplateOf(stack);
-            created = createChangeSet(stackName, changeSetName, "UPDATE", previousTemplate, null,
-                    parameters, capabilities, tags, region, currentAccount(), false, true, false, stackPolicy);
-        }
-        return created;
+        return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities,
+                tags, region, false, stackPolicy);
+    }
+
+    ChangeSet createChangeSetForRequestUsingPreviousTemplate(String stackName, String changeSetName,
+                                                            Map<String, String> parameters, List<String> capabilities,
+                                                            Map<String, String> tags, String region) {
+        return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities,
+                tags, region, true, null);
+    }
+
+    private ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
+                                                          Map<String, String> parameters, List<String> capabilities,
+                                                          Map<String, String> tags, String region,
+                                                          boolean explicitChangeSet, String stackPolicy) {
+        String accountId = currentAccount();
+        return createChangeSetAgainstCurrentStack(stackName, () -> {
+            String previousTemplate = previousTemplateOf(getStackOrThrow(stackName, region, accountId));
+            return createChangeSet(stackName, changeSetName, "UPDATE", previousTemplate, null,
+                    parameters, capabilities, tags, region, accountId, explicitChangeSet, true, false, stackPolicy);
+        });
     }
 
     private static String previousTemplateOf(Stack stack) {
@@ -610,12 +621,21 @@ public class CloudFormationService implements ResourceProvider {
                                                Map<String, String> parameters, List<String> capabilities,
                                                Map<String, String> tags, String region) {
         String accountId = regionResolver.getAccountId();
-        ChangeSet created;
-        do {
-            created = createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                    parameters, capabilities, tags, region, accountId, true, false, false, null);
-        } while (created == null);
-        return created;
+        return createChangeSetAgainstCurrentStack(stackName, () ->
+                createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
+                        parameters, capabilities, tags, region, accountId, true, false, false, null));
+    }
+
+    /** A null result means the stack changed before its change set could be recorded. */
+    static ChangeSet createChangeSetAgainstCurrentStack(String stackName, Supplier<ChangeSet> attempt) {
+        for (int i = 0; i < MAX_CHANGE_SET_CREATION_ATTEMPTS; i++) {
+            ChangeSet created = attempt.get();
+            if (created != null) {
+                return created;
+            }
+        }
+        throw new AwsException("ServiceUnavailable",
+                "Stack " + stackName + " changed while creating the change set. Retry the request.", 503);
     }
 
     /**

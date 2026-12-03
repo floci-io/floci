@@ -1030,8 +1030,9 @@ answer to give.
 
 `CreateChangeSet` stores the expanded snippet with the change set. `DescribeChangeSet` and
 `ExecuteChangeSet` use that copy even if the S3 object is overwritten or deleted. Create a new
-change set to pick up an edited snippet. If Floci cannot read the snippet at creation, the change
-set reports `FAILED` and gives the reason in `StatusReason`.
+change set to pick up an edited snippet. With `UsePreviousTemplate`, Floci reads the snippet
+from S3 when it creates the new change set from the stack's original template. If Floci cannot
+read the snippet at creation, the change set reports `FAILED` and gives the reason in `StatusReason`.
 
 A snippet may not itself use `AWS::Include`; nesting is rejected rather than expanded or looped.
 `Location` must be a plain string; a `Ref` or another intrinsic in its place is rejected, naming

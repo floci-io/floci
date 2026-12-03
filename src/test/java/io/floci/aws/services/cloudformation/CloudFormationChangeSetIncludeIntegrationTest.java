@@ -83,6 +83,23 @@ class CloudFormationChangeSetIncludeIntegrationTest {
     }
 
     @Test
+    void previousTemplateKeepsTheSnippetReadForTheUpdateChangeSet() {
+        putSnippet("DeployedQueue");
+        execute(createChangeSet(ChangeSetType.CREATE), "CREATE_COMPLETE", "DeployedQueue");
+
+        putSnippet("PreviewQueue");
+        String update = cfn.createChangeSet(request -> request.stackName(stackId)
+                .changeSetName("previous-template").changeSetType(ChangeSetType.UPDATE)
+                .usePreviousTemplate(true)).id();
+        Set<String> planned = Set.of("Remove DeployedQueue", "Add PreviewQueue");
+        assertEquals(planned, preview(update));
+
+        putSnippet("LaterQueue");
+        assertEquals(planned, preview(update));
+        execute(update, "UPDATE_COMPLETE", "PreviewQueue");
+    }
+
+    @Test
     void anUnreadableSnippetFailsTheChangeSetBeforeItCanExecute() {
         String changeSet = createChangeSet(ChangeSetType.CREATE);
         DescribeChangeSetResponse failed = cfn.describeChangeSet(request -> request.changeSetName(changeSet));
