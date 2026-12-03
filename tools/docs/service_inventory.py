@@ -62,6 +62,7 @@ NON_AWS_CONFIG_KEYS = {"duck", "ui"}
 # added without being registered in the catalog.
 PACKAGE_NOTES = {
     "cloudwatch": "one package, two descriptors: cloudwatchlogs and cloudwatchmetrics",
+    "common": "helpers shared by several services, not an AWS service",
     "floci": "Floci's own control surface, not an AWS service",
     "lambdamicrovms": "controllers attached to the lambda descriptor",
     "lambdaweb": "controller attached to the lambda descriptor",

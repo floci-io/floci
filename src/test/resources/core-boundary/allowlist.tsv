@@ -9,7 +9,6 @@ io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.CertificateGenerat
 io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.model.KeyAlgorithm
 io.floci.aws.config.TlsProxyServer	services().iot()
 io.floci.aws.core.common.docker.ContainerLogStreamer	io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService
-io.floci.aws.core.common.docker.LaunchedContainerAwsEnv	io.floci.aws.services.iam.model.SessionCreds
 io.floci.aws.lifecycle.EmulatorInfoController	io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector
 io.floci.aws.lifecycle.EmulatorInfoController	services().ui()
 io.floci.aws.lifecycle.EmulatorLifecycle	Ec2ServiceConfig
