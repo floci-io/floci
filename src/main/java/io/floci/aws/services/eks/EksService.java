@@ -2165,6 +2165,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
             nodeGroupStorage.put(storageKey, nodeGroup);
+            if (pendingFirst == null && nodeGroup.getStatus() != NodegroupStatus.CREATING) {
+                // Finish a synchronous create under the swap's lock before a waiting delete removes the cluster.
+                storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
+                if (nodeGroup.getStatus() == NodegroupStatus.ACTIVE) {
+                    applyControlPlaneTaint(clusterName);
+                }
+                return nodeGroup;
+            }
             if (ownsPendingFirst) {
                 pendingFirstNodeGroups.put(capacityKey, pendingFirst);
             }
@@ -2204,9 +2212,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                             nodeGroup.setStatus(NodegroupStatus.ACTIVE);
                         }
                     }
-                    // The node group is already stored, so a node registering meanwhile finds it.
-                    createNodeGroupAutoScalingGroup(accountId, currentCluster, nodeGroup);
-                    nodeGroupStorage.put(storageKey, nodeGroup);
+                    storeNodeGroupWithAutoScalingGroup(accountId, currentCluster, storageKey, nodeGroup);
                     stored = true;
                 }
             } finally {
@@ -2220,6 +2226,13 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             applyControlPlaneTaint(clusterName);
         }
         return nodeGroup;
+    }
+
+    private void storeNodeGroupWithAutoScalingGroup(String accountId, Cluster cluster, String storageKey,
+                                                    Nodegroup nodeGroup) {
+        // The node group is already stored, so a node registering meanwhile finds it.
+        createNodeGroupAutoScalingGroup(accountId, cluster, nodeGroup);
+        nodeGroupStorage.put(storageKey, nodeGroup);
     }
 
     /**

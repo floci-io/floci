@@ -72,6 +72,8 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -2126,7 +2128,10 @@ class EksServiceTest {
     @Test
     void deleteIssuedDuringTheFirstNodeGroupSwapWaitsAndThenDeletesCleanly() throws Exception {
         EksClusterManager clusterManager = capacitySwapManager(true);
-        EksService service = newService(clusterManager, false);
+        AutoScalingService autoScaling = mock(AutoScalingService.class);
+        EksService service = new EksService(storageFactory, testConfig(false), regionResolver, clusterManager, null,
+                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                null, null, autoScaling);
         activeClusterWithRunningNode(service, "deleted-during-swap");
         List<String> stoppedContainers = new CopyOnWriteArrayList<>();
         doAnswer(invocation -> {
@@ -2145,15 +2150,35 @@ class EksServiceTest {
             swapping.setContainerId("replacement-container");
             return true;
         });
+        doAnswer(invocation -> {
+            ThreadInfo waiting = ManagementFactory.getThreadMXBean().getThreadInfo(deleter.threadId());
+            assertNotNull(waiting, "The delete must still be waiting for the taint update");
+            assertEquals(Thread.currentThread().threadId(), waiting.getLockOwnerId(),
+                    "The delete must wait until the taint update finishes");
+            return null;
+        }).when(clusterManager).applyControlPlaneTaint(any(), eq("replacement-container"));
 
-        Nodegroup group = service.createNodeGroup("deleted-during-swap", nodeGroupRequest("first"));
-        deleter.join(5000);
+        Nodegroup group;
+        try {
+            group = service.createNodeGroup("deleted-during-swap", nodeGroupRequest("first"));
+        } finally {
+            deleter.join(5000);
+        }
 
         assertEquals(Thread.State.BLOCKED, deleterDuringSwap.get());
         assertFalse(deleter.isAlive());
         assertNull(deleteError.get());
         assertEquals(NodegroupStatus.ACTIVE, group.getStatus());
-        assertTrue(createdStorage("eks-clusters.json").get("deleted-during-swap").isEmpty());
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeCluster("deleted-during-swap"));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        String groupName = reportedAutoScalingGroup(group);
+        InOrder order = inOrder(autoScaling, clusterManager);
+        order.verify(autoScaling).createEksManagedGroup(eq("us-east-1"), eq(groupName),
+                anyInt(), anyInt(), anyInt(), any(), any());
+        order.verify(clusterManager).applyControlPlaneTaint(any(), eq("replacement-container"));
+        order.verify(clusterManager).stopCluster(any());
+        order.verify(autoScaling).deleteEksManagedGroup("us-east-1", groupName);
+        verifyNoMoreInteractions(autoScaling);
         assertEquals(List.of("replacement-container"), stoppedContainers);
     }
 
