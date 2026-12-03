@@ -911,20 +911,20 @@ public class EventBridgeV2Service implements Resettable {
         data.set("detail", detail);
 
         ObjectNode system = JsonNodeFactory.instance.objectNode();
-        system.put("ContentType", PUT_EVENTS_CONTENT_TYPE);
         JsonNode supplied = entry.path("SystemMetadata");
-        if (supplied.hasNonNull("EventGroupId")) {
-            system.put("EventGroupId", JsonNodes.asText(supplied.get("EventGroupId")));
-        }
-        if (supplied.hasNonNull("DeduplicationId")) {
-            system.put("DeduplicationId", JsonNodes.asText(supplied.get("DeduplicationId")));
-        }
-        system.put("aws:EventId", eventId);
-        system.put("aws:IngestionTime", ingested.toString());
-        system.put("aws:SequenceNumber", sequenceNumber);
-        system.put("aws:DeliveryType", "LIVE");
+        String deduplicationId = supplied.hasNonNull("DeduplicationId")
+                ? JsonNodes.asText(supplied.get("DeduplicationId")) : UUID.randomUUID().toString();
+        String eventGroupId = supplied.hasNonNull("EventGroupId")
+                ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
+        system.put("EventGroupId", eventGroupId);
+        system.put("DeduplicationId", deduplicationId);
+        system.put("ContentType", PUT_EVENTS_CONTENT_TYPE);
+        system.put("aws:IngestionTime", WebhookEvents.INGESTION_TIME.format(ingested));
         system.put("aws:Source", JsonNodes.asText(entry.get("Source")));
         system.put("aws:DetailType", JsonNodes.asText(entry.get("DetailType")));
+        system.put("aws:EventId", eventId);
+        system.put("aws:SequenceNumber", sequenceNumber);
+        system.put("aws:DeliveryType", "LIVE");
         return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system);
     }
 
