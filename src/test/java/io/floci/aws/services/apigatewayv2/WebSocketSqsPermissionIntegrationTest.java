@@ -1,8 +1,9 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.apigateway.IntegrationRoleFixtures;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,6 +13,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -46,9 +48,11 @@ class WebSocketSqsPermissionIntegrationTest {
     @TestHTTPResource("/")
     URI baseUri;
 
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
     private String apiId;
     private String queue;
-    private String role;
     private WebSocket socket;
     private final WebSocketTestSupport.MultiMessageCapture capture = new WebSocketTestSupport.MultiMessageCapture();
 
@@ -67,9 +71,6 @@ class WebSocketSqsPermissionIntegrationTest {
             socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
         }
         signed("apigateway").when().delete("/v2/apis/" + apiId);
-        if (role != null) {
-            IntegrationRoleFixtures.deleteRole(role);
-        }
         sqs(Map.of("Action", "DeleteQueue", "QueueUrl", queueUrl(queue)));
     }
 
@@ -169,8 +170,7 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void roleAllowedToSendSendsWithoutAQueuePolicy() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "sqs:SendMessage", queueArn());
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:SendMessage", queueArn()));
         route("$default", SEND, role);
 
         send();
@@ -188,8 +188,7 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void roleThatDoesNotTrustApiGatewayIsRefused() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "lambda.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "sqs:SendMessage", queueArn());
+        String role = createRole("lambda.amazonaws.com", rolePolicy("sqs:SendMessage", queueArn()));
         route("$default", SEND, role);
 
         assertInternalServerError();
@@ -198,7 +197,7 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void roleWithoutAPermissionIsRefusedWhateverTheQueuePolicyGrantsApiGateway() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:GetQueueAttributes", queueArn()));
         route("$default", SEND, role);
         allow("sqs:SendMessage", sourceArn(apiId, "*"));
 
@@ -208,8 +207,7 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void explicitDenyInTheQueuePolicyRefusesAnAllowedRole() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "sqs:SendMessage", queueArn());
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:SendMessage", queueArn()));
         route("$default", SEND, role);
         setPolicy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"sqs:SendMessage",
@@ -222,7 +220,7 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void queuePolicyGrantToTheRoleAllowsTheSend() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:GetQueueAttributes", queueArn()));
         route("$default", SEND, role);
         setPolicy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
@@ -236,8 +234,7 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void stageVariableInTheRoleIsSubstituted() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "sqs:SendMessage", queueArn());
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:SendMessage", queueArn()));
         signed("apigateway").contentType(ContentType.JSON)
                 .body(Map.of("stageVariables", Map.of("role", role.substring(role.lastIndexOf('/') + 1))))
                 .when().patch("/v2/apis/" + apiId + "/stages/dev").then().statusCode(200);
@@ -250,9 +247,8 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void roleAllowedOnlyInTheQueuesRegionMayListQueues() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "sqs:ListQueues", "*",
-                "{\"StringEquals\":{\"aws:RequestedRegion\":\"" + REGION + "\"}}");
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:ListQueues", "*",
+                "{\"StringEquals\":{\"aws:RequestedRegion\":\"" + REGION + "\"}}"));
         route("$default", "Action=ListQueues", role, "$input.body");
 
         send();
@@ -264,9 +260,8 @@ class WebSocketSqsPermissionIntegrationTest {
 
     @Test
     void roleAllowedOnlyInAnotherRegionMayNotListQueues() throws Exception {
-        role = IntegrationRoleFixtures.createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "sqs:ListQueues", "*",
-                "{\"StringEquals\":{\"aws:RequestedRegion\":\"eu-west-1\"}}");
+        String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:ListQueues", "*",
+                "{\"StringEquals\":{\"aws:RequestedRegion\":\"eu-west-1\"}}"));
         route("$default", "Action=ListQueues", role);
 
         assertInternalServerError();
@@ -325,6 +320,25 @@ class WebSocketSqsPermissionIntegrationTest {
     private void setPolicy(String policy) {
         sqs(Map.of("Action", "SetQueueAttributes", "QueueUrl", queueUrl(queue),
                 "Attribute.1.Name", "Policy", "Attribute.1.Value", policy));
+    }
+
+    /** Creates a role {@code service} may assume, with {@code policy} inline, deleted after the test. */
+    private String createRole(String service, String policy) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "integration-" + UUID.randomUUID().toString().substring(0, 8), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service), policy);
+    }
+
+    private static String rolePolicy(String action, String resource) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + EnforcementFixtures.statement("Allow", action, resource) + "]}";
+    }
+
+    /** A policy allowing {@code action} on {@code resource} under {@code condition}, a policy Condition as JSON. */
+    private static String rolePolicy(String action, String resource, String condition) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
+                + "\",\"Resource\":\"" + resource + "\",\"Condition\":" + condition + "}]}";
     }
 
     private String queueArn() {

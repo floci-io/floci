@@ -12,6 +12,7 @@ import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
+import io.floci.aws.services.apigateway.StageVariables;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
@@ -44,13 +45,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Resolves and invokes integration targets for WebSocket routes.
@@ -64,8 +62,6 @@ public class WebSocketIntegrationInvoker {
     /**
      * Regex pattern matching ${stageVariables.variableName} references in URIs.
      */
-    private static final Pattern STAGE_VAR_PATTERN =
-            Pattern.compile("\\$\\{stageVariables\\.([^}]+)}");
     private static final String APPLICATION_JSON = "application/json";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String HTTP_SCHEME = "http";
@@ -724,24 +720,6 @@ public class WebSocketIntegrationInvoker {
      * @return the URI with all stage variable references substituted
      */
     String substituteStageVariables(String uri, Map<String, String> stageVariables) {
-        if (uri == null) {
-            return null;
-        }
-        if (stageVariables == null) {
-            stageVariables = Collections.emptyMap();
-        }
-
-        Matcher matcher = STAGE_VAR_PATTERN.matcher(uri);
-        StringBuilder result = new StringBuilder();
-        Map<String, String> vars = stageVariables;
-
-        while (matcher.find()) {
-            String variableName = matcher.group(1);
-            String replacement = vars.getOrDefault(variableName, "");
-            matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
-        }
-        matcher.appendTail(result);
-
-        return result.toString();
+        return StageVariables.substitute(uri, stageVariables);
     }
 }

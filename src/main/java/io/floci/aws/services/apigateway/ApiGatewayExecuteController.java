@@ -1534,22 +1534,10 @@ public class ApiGatewayExecuteController {
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        return integrationAuthorizer.mayCall(withStageVariables(integration.getCredentials(), stage),
-                "lambda:InvokeFunction", functionArn, source.region(), sourceArn, source.accountId());
-    }
-
-    /**
-     * {@code value} with each {@code ${stageVariables.<name>}} replaced by that variable of the stage, or by
-     * nothing when the stage does not set it.
-     */
-    private static String withStageVariables(String value, Stage stage) {
-        if (value == null) {
-            return null;
-        }
-        Map<String, String> variables = stage == null || stage.getVariables() == null
-                ? Map.of() : stage.getVariables();
-        return ApiGatewayService.VPC_LINK_STAGE_VARIABLE.matcher(value)
-                .replaceAll(match -> Matcher.quoteReplacement(variables.getOrDefault(match.group(1), "")));
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                stage == null ? null : stage.getVariables());
+        return integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
+                sourceArn, source.accountId());
     }
 
     /**

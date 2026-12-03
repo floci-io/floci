@@ -4,17 +4,21 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
+import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -57,6 +61,9 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     LambdaService lambdaService;
 
     private final Deque<Runnable> cleanup = new ArrayDeque<>();
+
+    @RegisterExtension
+    final PartitionCleanup roleCleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -150,8 +157,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void roleAllowedToInvokeInvokesWithoutAFunctionPolicy() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
         String apiId = createApi("AWS_PROXY", functionArn, role);
 
         execute(apiId).statusCode(200);
@@ -162,8 +168,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void stageVariableInTheRoleIsSubstituted() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
         String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::" + ACCOUNT + ":role/${stageVariables.role}");
         apiGateway().body(Map.of("patchOperations", List.of(Map.of("op", "replace", "path", "/variables/role",
                         "value", role.substring(role.lastIndexOf('/') + 1)))))
@@ -177,7 +182,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void roleOfANonProxyIntegrationIsChecked() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null, rolePolicy("lambda:GetFunction", functionArn));
         String apiId = createApi("AWS", functionArn, role);
 
         execute(apiId)
@@ -214,8 +219,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void roleOfAnotherAccountIsRefused() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole("111111111111", "apigateway.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String role = createRole("111111111111", "apigateway.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
         String apiId = createApi("AWS_PROXY", functionArn, role);
 
         execute(apiId)
@@ -228,8 +232,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void roleThatDoesNotTrustApiGatewayIsRefused() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole(ACCOUNT, "lambda.amazonaws.com", null);
-        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String role = createRole(ACCOUNT, "lambda.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
         String apiId = createApi("AWS_PROXY", functionArn, role);
 
         execute(apiId)
@@ -242,8 +245,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void roleThatTrustsAnotherApiOnlyIsRefused() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", "arn:aws:execute-api:*:*:otherapi/*");
-        IntegrationRoleFixtures.allow(role, "lambda:InvokeFunction", functionArn);
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", "arn:aws:execute-api:*:*:otherapi/*", rolePolicy("lambda:InvokeFunction", functionArn));
         String apiId = createApi("AWS_PROXY", functionArn, role);
 
         execute(apiId)
@@ -256,7 +258,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     @Test
     void roleWithoutAPermissionIsRefusedWhateverTheFunctionPolicyGrantsApiGateway() {
         String functionArn = createFunction("role-" + suffix());
-        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null);
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null, rolePolicy("lambda:GetFunction", functionArn));
         String apiId = createApi("AWS_PROXY", functionArn, role);
 
         addPermission(functionArn, "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/*/GET/items");
@@ -343,10 +345,21 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
     }
 
-    private String createRole(String account, String service, String sourceArn) {
-        String role = IntegrationRoleFixtures.createRole(account, service, sourceArn);
-        cleanup.push(() -> IntegrationRoleFixtures.deleteRole(role));
-        return role;
+    /**
+     * Creates a role {@code service} may assume, only for {@code sourceArn} when it is not null, with
+     * {@code policy} inline, deleted after the test.
+     */
+    private String createRole(String account, String service, String sourceArn, String policy) {
+        String condition = sourceArn == null ? ""
+                : ",\"Condition\":{\"ArnLike\":{\"aws:SourceArn\":\"" + sourceArn + "\"}}";
+        return EnforcementFixtures.createRole(roleCleanup, RestAssured.port, account, "/", "integration-" + suffix(),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\""
+                        + service + "\"},\"Action\":\"sts:AssumeRole\"" + condition + "}]}", policy);
+    }
+
+    private static String rolePolicy(String action, String resource) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + EnforcementFixtures.statement("Allow", action, resource) + "]}";
     }
 
     private static String suffix() {
