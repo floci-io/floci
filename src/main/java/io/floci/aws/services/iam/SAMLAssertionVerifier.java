@@ -5,18 +5,12 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.SamlSignatures;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
 
-import javax.xml.crypto.dsig.CanonicalizationMethod;
-import javax.xml.crypto.dsig.Reference;
-import javax.xml.crypto.dsig.Transform;
-import javax.xml.crypto.dsig.XMLSignature;
-import javax.xml.crypto.dsig.XMLSignatureFactory;
-import javax.xml.crypto.dsig.dom.DOMValidateContext;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
@@ -29,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -68,9 +61,6 @@ final class SAMLAssertionVerifier {
     // The pattern AWS names in its error for a RoleSessionName attribute outside it.
     static final String ROLE_SESSION_NAME_INVALID = "RoleSessionName in AuthnResponse must match [a-zA-Z_0-9+=,.@-]{2,64}";
     private static final Pattern ROLE_SESSION_NAME_PATTERN = Pattern.compile("[a-zA-Z_0-9+=,.@-]{2,64}");
-    // SAML 2.0 core 5.4.4. AWS rejects any other reference transform as an invalid signature.
-    private static final Set<String> ALLOWED_TRANSFORMS = Set.of(
-            Transform.ENVELOPED, CanonicalizationMethod.EXCLUSIVE, CanonicalizationMethod.EXCLUSIVE_WITH_COMMENTS);
 
     private SAMLAssertionVerifier() {}
 
@@ -96,7 +86,7 @@ final class SAMLAssertionVerifier {
             Document document = SAMLXml.document(new String(bytes, StandardCharsets.UTF_8));
             Element assertion = document.getDocumentElement();
             if ("Response".equals(assertion.getLocalName())) {
-                assertion = first(assertion, SAML, "Assertion");
+                assertion = child(assertion, SAML, "Assertion");
             }
             if (assertion == null || !"Assertion".equals(assertion.getLocalName())
                     || !SAML.equals(assertion.getNamespaceURI())) {
@@ -107,32 +97,25 @@ final class SAMLAssertionVerifier {
                 throw invalid("assertion ID");
             }
             assertion.setIdAttribute("ID", true);
-            Element signature = first(assertion, DS, "Signature");
+            Element signature = child(assertion, DS, "Signature");
             if (signature == null) {
                 throw invalid("signature missing");
             }
-            Element signedInfo = first(signature, DS, "SignedInfo");
+            Element signedInfo = child(signature, DS, "SignedInfo");
             if (signedInfo == null) {
                 throw invalid("signed info missing");
             }
-            // Checked on the DOM because unmarshalling some transform parameters fails in the native image.
-            NodeList transforms = signedInfo.getElementsByTagNameNS(DS, "Transform");
-            for (int i = 0; i < transforms.getLength(); i++) {
-                String algorithm = ((Element) transforms.item(i)).getAttribute("Algorithm");
-                if (!ALLOWED_TRANSFORMS.contains(algorithm)) {
-                    throw new InvalidAssertionException("reference transform " + algorithm, SIGNATURE_INVALID);
-                }
-            }
             X509Certificate certificate = certificate(provider.getCertificate());
-            DOMValidateContext context = new DOMValidateContext(certificate.getPublicKey(), signature);
-            context.setProperty("org.jcp.xml.dsig.secureValidation", Boolean.TRUE);
-            XMLSignature xmlSignature = XMLSignatureFactory.getInstance("DOM").unmarshalXMLSignature(context);
-            if (xmlSignature.getSignedInfo().getReferences().size() != 1
-                    || !(xmlSignature.getSignedInfo().getReferences().get(0) instanceof Reference reference)
-                    || !("#" + assertionId).equals(reference.getURI())) {
+            boolean valid;
+            try {
+                valid = SamlSignatures.validates(assertion, signature, certificate.getPublicKey());
+            } catch (SamlSignatures.Rejected e) {
+                if (e.problem() == SamlSignatures.Problem.TRANSFORM) {
+                    throw new InvalidAssertionException("reference transform " + e.getMessage(), SIGNATURE_INVALID);
+                }
                 throw invalid("signature reference");
             }
-            if (!xmlSignature.validate(context)) {
+            if (!valid) {
                 throw invalid("signature validation");
             }
 
@@ -140,7 +123,7 @@ final class SAMLAssertionVerifier {
             if (!provider.getEntityId().equals(issuer)) {
                 throw invalid("issuer");
             }
-            Element conditions = first(assertion, SAML, "Conditions");
+            Element conditions = child(assertion, SAML, "Conditions");
             if (conditions == null) {
                 throw invalid("conditions missing");
             }
@@ -152,30 +135,28 @@ final class SAMLAssertionVerifier {
             if (notOnOrAfter == null || !now.isBefore(notOnOrAfter)) {
                 throw invalid("assertion expiry");
             }
-            Element restriction = first(conditions, SAML, "AudienceRestriction");
+            Element restriction = child(conditions, SAML, "AudienceRestriction");
             if (restriction == null || !hasText(restriction, SAML, "Audience", AUDIENCE)) {
                 throw invalid("audience");
             }
 
-            Element subject = first(assertion, SAML, "Subject");
+            Element subject = child(assertion, SAML, "Subject");
             String name = childText(subject, SAML, "NameID");
             if (name == null || name.isBlank()) {
                 throw invalid("subject");
             }
-            Element nameId = first(subject, SAML, "NameID");
+            Element nameId = child(subject, SAML, "NameID");
             String subjectType = nameId == null ? null : nameId.getAttribute("Format");
-            NodeList confirmations = subject == null
-                    ? null : ((Element) subject).getElementsByTagNameNS(SAML, "SubjectConfirmation");
-            if (confirmations == null || confirmations.getLength() == 0) {
+            List<Element> confirmations = subject == null ? List.of() : children(subject, SAML, "SubjectConfirmation");
+            if (confirmations.isEmpty()) {
                 throw invalid("subject confirmation missing");
             }
             String acceptedRecipient = null;
-            for (int i = 0; i < confirmations.getLength(); i++) {
-                Element confirmation = (Element) confirmations.item(i);
+            for (Element confirmation : confirmations) {
                 if (!"urn:oasis:names:tc:SAML:2.0:cm:bearer".equals(confirmation.getAttribute("Method"))) {
                     continue;
                 }
-                Element confirmationData = first(confirmation, SAML, "SubjectConfirmationData");
+                Element confirmationData = child(confirmation, SAML, "SubjectConfirmationData");
                 if (confirmationData == null) {
                     continue;
                 }
@@ -192,15 +173,16 @@ final class SAMLAssertionVerifier {
             }
 
             List<RolePair> roles = new ArrayList<>();
-            NodeList attributes = assertion.getElementsByTagNameNS(SAML, "Attribute");
-            for (int i = 0; i < attributes.getLength(); i++) {
-                Element attribute = (Element) attributes.item(i);
+            List<Element> attributes = new ArrayList<>();
+            for (Element statement : children(assertion, SAML, "AttributeStatement")) {
+                attributes.addAll(children(statement, SAML, "Attribute"));
+            }
+            for (Element attribute : attributes) {
                 if (!"https://aws.amazon.com/SAML/Attributes/Role".equals(attribute.getAttribute("Name"))) {
                     continue;
                 }
-                NodeList values = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
-                for (int j = 0; j < values.getLength(); j++) {
-                    String[] pair = values.item(j).getTextContent().trim().split(",", -1);
+                for (Element value : children(attribute, SAML, "AttributeValue")) {
+                    String[] pair = value.getTextContent().trim().split(",", -1);
                     if (pair.length != 2) {
                         throw invalid("role pair format");
                     }
@@ -233,13 +215,12 @@ final class SAMLAssertionVerifier {
      * The value of the RoleSessionName attribute, whose name is case-sensitive and which "contains
      * one AttributeValue element", or null when the assertion has no such attribute.
      */
-    private static String roleSessionName(NodeList attributes) throws InvalidAssertionException {
-        for (int i = 0; i < attributes.getLength(); i++) {
-            Element attribute = (Element) attributes.item(i);
+    private static String roleSessionName(List<Element> attributes) throws InvalidAssertionException {
+        for (Element attribute : attributes) {
             if (!ROLE_SESSION_NAME.equals(attribute.getAttribute("Name"))) {
                 continue;
             }
-            Element value = first(attribute, SAML, "AttributeValue");
+            Element value = child(attribute, SAML, "AttributeValue");
             String sessionName = value == null ? "" : value.getTextContent();
             if (!ROLE_SESSION_NAME_PATTERN.matcher(sessionName).matches()) {
                 throw new InvalidAssertionException("role session name", ROLE_SESSION_NAME_INVALID);
@@ -265,10 +246,9 @@ final class SAMLAssertionVerifier {
      * which is how a tag key already on an identity resolves, a second tag replacing the first
      * rather than being added beside it.
      */
-    private static Map<String, String> principalTags(NodeList attributes) throws InvalidAssertionException {
+    private static Map<String, String> principalTags(List<Element> attributes) throws InvalidAssertionException {
         Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 0; i < attributes.getLength(); i++) {
-            Element attribute = (Element) attributes.item(i);
+        for (Element attribute : attributes) {
             String name = attribute.getAttribute("Name");
             if (PRINCIPAL_TAG == null || name == null || !name.startsWith(PRINCIPAL_TAG)) {
                 continue;
@@ -277,11 +257,11 @@ final class SAMLAssertionVerifier {
             if (key.isEmpty()) {
                 throw new InvalidAssertionException("principal tag key", TAG_KEY_MISSING);
             }
-            NodeList values = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
-            if (values.getLength() != 1) {
+            List<Element> values = children(attribute, SAML, "AttributeValue");
+            if (values.size() != 1) {
                 throw new InvalidAssertionException("principal tag values", singleValueRequired(key));
             }
-            tags.put(key, values.item(0).getTextContent());
+            tags.put(key, values.get(0).getTextContent());
         }
         return tags;
     }
@@ -295,30 +275,26 @@ final class SAMLAssertionVerifier {
      * attribute's is. Which of them select a tag is the session's business, not this one's: a key
      * naming no session tag carries no tag onward, and nothing published says AWS refuses it.
      */
-    private static List<String> transitiveTagKeys(NodeList attributes) {
+    private static List<String> transitiveTagKeys(List<Element> attributes) {
         List<String> keys = new ArrayList<>();
-        for (int i = 0; i < attributes.getLength(); i++) {
-            Element attribute = (Element) attributes.item(i);
+        for (Element attribute : attributes) {
             if (!TRANSITIVE_TAG_KEYS.equals(attribute.getAttribute("Name"))) {
                 continue;
             }
-            NodeList values = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
-            for (int j = 0; j < values.getLength(); j++) {
-                keys.add(values.item(j).getTextContent());
+            for (Element value : children(attribute, SAML, "AttributeValue")) {
+                keys.add(value.getTextContent());
             }
         }
         return keys;
     }
 
     /** Each attribute's values, by the attribute's name, in the order the assertion gives them. */
-    private static Map<String, List<String>> attributeValues(NodeList attributes) {
+    private static Map<String, List<String>> attributeValues(List<Element> attributes) {
         Map<String, List<String>> values = new LinkedHashMap<>();
-        for (int i = 0; i < attributes.getLength(); i++) {
-            Element attribute = (Element) attributes.item(i);
+        for (Element attribute : attributes) {
             List<String> own = values.computeIfAbsent(attribute.getAttribute("Name"), ignored -> new ArrayList<>());
-            NodeList attributeValues = attribute.getElementsByTagNameNS(SAML, "AttributeValue");
-            for (int j = 0; j < attributeValues.getLength(); j++) {
-                own.add(attributeValues.item(j).getTextContent());
+            for (Element value : children(attribute, SAML, "AttributeValue")) {
+                own.add(value.getTextContent());
             }
         }
         return values;
@@ -335,22 +311,37 @@ final class SAMLAssertionVerifier {
         return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
     }
 
-    private static Element first(Node parent, String namespace, String local) {
+    /**
+     * The first child element of that name. Never a deeper descendant: the enveloped signature
+     * leaves its own {@code ds:Signature} out of the digest, so an element placed inside it is
+     * not signed.
+     */
+    private static Element child(Node parent, String namespace, String local) {
         if (parent == null) {
             return null;
         }
-        NodeList list = ((Element) parent).getElementsByTagNameNS(namespace, local);
-        return list.getLength() == 0 ? null : (Element) list.item(0);
+        List<Element> elements = children(parent, namespace, local);
+        return elements.isEmpty() ? null : elements.get(0);
+    }
+
+    private static List<Element> children(Node parent, String namespace, String local) {
+        List<Element> elements = new ArrayList<>();
+        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node instanceof Element element && namespace.equals(element.getNamespaceURI())
+                    && local.equals(element.getLocalName())) {
+                elements.add(element);
+            }
+        }
+        return elements;
     }
     private static String childText(Node parent, String namespace, String local) {
-        Element e = first(parent, namespace, local);
+        Element e = child(parent, namespace, local);
         return e == null ? null : e.getTextContent().trim();
     }
 
     private static boolean hasText(Node parent, String namespace, String local, String expected) {
-        NodeList list = ((Element) parent).getElementsByTagNameNS(namespace, local);
-        for (int i = 0; i < list.getLength(); i++) {
-            if (expected.equals(list.item(i).getTextContent().trim())) {
+        for (Element element : children(parent, namespace, local)) {
+            if (expected.equals(element.getTextContent().trim())) {
                 return true;
             }
         }
