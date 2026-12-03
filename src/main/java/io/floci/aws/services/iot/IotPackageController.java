@@ -1,7 +1,6 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
-import io.floci.aws.core.common.IamOperation;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -30,7 +29,6 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * REST-JSON routes for the AWS IoT software package catalog, on the paths the AWS SDKs use.
  * {@link IotPackageRouteFilter} moves requests signed for IoT under this controller's internal prefix.
- * IoT has no vendored REST routes, so each method names the IAM operation it is checked as.
  */
 @Path(IotPackageRouteFilter.INTERNAL_PREFIX)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -51,7 +49,6 @@ public class IotPackageController {
 
     @PUT
     @Path("/packages/{packageName}")
-    @IamOperation(namespace = "iot", operation = "CreatePackage")
     public Response createPackage(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                   String body) {
         IotPackage created = packageService.createPackage(packageName, IotRequestBody.read(objectMapper, body),
@@ -65,7 +62,6 @@ public class IotPackageController {
 
     @GET
     @Path("/packages/{packageName}")
-    @IamOperation(namespace = "iot", operation = "GetPackage")
     public Response getPackage(@Context HttpHeaders headers, @PathParam("packageName") String packageName) {
         IotPackage found = packageService.getPackage(packageName, regionResolver.resolveRegion(headers));
         ObjectNode response = summary(found).put("packageArn", found.packageArn());
@@ -75,7 +71,6 @@ public class IotPackageController {
 
     @GET
     @Path("/packages")
-    @IamOperation(namespace = "iot", operation = "ListPackages")
     public Response listPackages(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
                                  @QueryParam("nextToken") String nextToken) {
         PaginatedResult<IotPackage> page = packageService.listPackages(pageSize(maxResults), nextToken,
@@ -89,7 +84,6 @@ public class IotPackageController {
 
     @PATCH
     @Path("/packages/{packageName}")
-    @IamOperation(namespace = "iot", operation = "UpdatePackage")
     public Response updatePackage(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                   String body) {
         packageService.updatePackage(packageName, IotRequestBody.read(objectMapper, body),
@@ -100,7 +94,6 @@ public class IotPackageController {
     @DELETE
     @Path("/packages/{packageName}")
     @Consumes(MediaType.WILDCARD)
-    @IamOperation(namespace = "iot", operation = "DeletePackage")
     public Response deletePackage(@Context HttpHeaders headers, @PathParam("packageName") String packageName) {
         packageService.deletePackage(packageName, regionResolver.resolveRegion(headers));
         return empty();
@@ -108,7 +101,6 @@ public class IotPackageController {
 
     @PUT
     @Path("/packages/{packageName}/versions/{versionName}")
-    @IamOperation(namespace = "iot", operation = "CreatePackageVersion")
     public Response createPackageVersion(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                          @PathParam("versionName") String versionName, String body) {
         IotPackageVersion created = packageService.createPackageVersion(packageName, versionName,
@@ -118,7 +110,6 @@ public class IotPackageController {
 
     @GET
     @Path("/packages/{packageName}/versions/{versionName}")
-    @IamOperation(namespace = "iot", operation = "GetPackageVersion")
     public Response getPackageVersion(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                       @PathParam("versionName") String versionName) {
         IotPackageVersion found = packageService.getPackageVersion(packageName, versionName,
@@ -138,7 +129,6 @@ public class IotPackageController {
 
     @GET
     @Path("/packages/{packageName}/versions")
-    @IamOperation(namespace = "iot", operation = "ListPackageVersions")
     public Response listPackageVersions(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                         @QueryParam("status") String status,
                                         @QueryParam("maxResults") String maxResults,
@@ -159,7 +149,6 @@ public class IotPackageController {
 
     @PATCH
     @Path("/packages/{packageName}/versions/{versionName}")
-    @IamOperation(namespace = "iot", operation = "UpdatePackageVersion")
     public Response updatePackageVersion(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                          @PathParam("versionName") String versionName, String body) {
         packageService.updatePackageVersion(packageName, versionName, IotRequestBody.read(objectMapper, body),
@@ -170,7 +159,6 @@ public class IotPackageController {
     @DELETE
     @Path("/packages/{packageName}/versions/{versionName}")
     @Consumes(MediaType.WILDCARD)
-    @IamOperation(namespace = "iot", operation = "DeletePackageVersion")
     public Response deletePackageVersion(@Context HttpHeaders headers, @PathParam("packageName") String packageName,
                                          @PathParam("versionName") String versionName) {
         packageService.deletePackageVersion(packageName, versionName, regionResolver.resolveRegion(headers));
@@ -179,7 +167,6 @@ public class IotPackageController {
 
     @GET
     @Path("/package-configuration")
-    @IamOperation(namespace = "iot", operation = "GetPackageConfiguration")
     public Response getPackageConfiguration(@Context HttpHeaders headers) {
         IotPackageConfiguration configuration = packageService.getPackageConfiguration(
                 regionResolver.resolveRegion(headers));
@@ -191,7 +178,6 @@ public class IotPackageController {
 
     @PATCH
     @Path("/package-configuration")
-    @IamOperation(namespace = "iot", operation = "UpdatePackageConfiguration")
     public Response updatePackageConfiguration(@Context HttpHeaders headers, String body) {
         packageService.updatePackageConfiguration(IotRequestBody.read(objectMapper, body),
                 regionResolver.resolveRegion(headers));
