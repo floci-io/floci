@@ -249,6 +249,24 @@ class Ec2FlowLogCfnProvisionerTest {
     }
 
     @Test
+    void addingDestinationOptionsToANonS3LogStoredWithoutThemReportsAnUnsupportedReplacement() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setLogDestinationType("cloud-watch-logs");
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                withOptions("parquet", null, null).put("LogDestinationType", "cloud-watch-logs"), ctx()));
+        assertEquals("Updating DestinationOptions requires resource replacement, which is not supported.",
+                e.getMessage());
+        provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123")
+                .put("LogDestinationType", "cloud-watch-logs"), ctx());
+        assertEquals("fl-0abc", r.getPhysicalId());
+    }
+
+    @Test
     void changingTheDeliverLogsPermissionArnReportsAnUnsupportedReplacement() {
         StackResource r = resource();
         r.setPhysicalId("fl-0abc");

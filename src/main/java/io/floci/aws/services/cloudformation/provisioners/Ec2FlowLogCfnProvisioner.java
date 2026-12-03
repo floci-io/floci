@@ -208,8 +208,9 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
-        // A log stored before its options were kept has none to compare, so any template reuses it.
-        if (existing.getDestinationFileFormat() != null) {
+        // Only an s3 log stored before its options were kept has none to compare, so any template
+        // reuses it. A non-s3 log stores none unless sent, so its absence is a real default.
+        if (!"s3".equals(existing.getLogDestinationType()) || existing.getDestinationFileFormat() != null) {
             JsonNode options = props == null ? null : props.get("DestinationOptions");
             rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
                             existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
