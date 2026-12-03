@@ -2,8 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -294,8 +292,8 @@ class Ec2SecurityGroupCfnProvisionerTest {
         provisioner.provision(r, props(untagged), ctx("sg-1"));
         assertEquals("[]", r.getAttributes().get(Ec2SecurityGroupCfnProvisioner.TAG_KEYS_ATTR));
 
-        // An Fn::If over the next update's conditions can make the previous Tags resolve to a key
-        // that deployment never wrote; the recorded empty set keeps it from being removed.
+        // The recorded empty set wins over whatever the previous Tags resolve to now, so a key that
+        // deployment never wrote is not removed.
         provisioner.provision(r, props(untagged), ctx("sg-1", props("""
                 {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
                  "Tags": [{"Key": "external", "Value": "x"}]}
@@ -547,14 +545,8 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            return node == null ? null : JsonNodes.asText(node);
-        });
-        when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
-                event -> {}, priorProperties);
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack",
+                priorPhysicalId, event -> {}, priorProperties);
     }
 
     private JsonNode props(String json) throws Exception {
