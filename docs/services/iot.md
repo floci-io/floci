@@ -188,6 +188,7 @@ Status: control plane only.
 - Only a published or deprecated version can be a package's default version. The default version cannot be deleted, and a package cannot be deleted while it has versions.
 - `ListPackageVersions` lists the newest version first. `DeletePackageVersion` on a package that does not exist is refused with `ValidationException`; a missing version of an existing package, and `DeletePackage` on a missing package, succeed.
 - Packages and package versions take tags.
+- With IAM enforcement on, each catalog call is checked as its `iot:` action on `*`: IoT resource ARNs are not read yet, so a statement limited to a package ARN does not match.
 - Requests must be signed for `iot`: an unsigned request, or one signed for another service, on `/packages` or `/package-configuration` is left to S3, so buckets of those names keep working.
 
 Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
