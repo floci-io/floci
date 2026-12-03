@@ -11,6 +11,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -89,7 +90,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 return;
             }
         }
-        JsonNode options = props == null ? null : props.get("DestinationOptions");
+        JsonNode options = destinationOptionsBlock(props, ctx);
         FlowLog fl = flowLogService.createFlowLog(ctx.region(),
                 ctx.resolveOptional(props, "ResourceId"),
                 ctx.resolveOptional(props, "ResourceType"),
@@ -103,8 +104,8 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                         ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
                         : DEFAULT_MAX_AGGREGATION_INTERVAL,
                 ctx.resolveOptional(options, "FileFormat"),
-                FlowLogService.booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
-                FlowLogService.booleanOrNull(ctx.resolveOptional(options, "PerHourPartition")));
+                ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
+                ctx.resolveOptionalBoolean(options, "PerHourPartition"));
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
         r.getAttributes().put("Id", flowLogId);
@@ -213,12 +214,12 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         // Only an s3 log stored before its options were kept has none to compare, so any template
         // reuses it. A non-s3 log stores none unless sent, so its absence is a real default.
         if (!"s3".equals(existing.getLogDestinationType()) || existing.getDestinationFileFormat() != null) {
-            JsonNode options = props == null ? null : props.get("DestinationOptions");
+            JsonNode options = destinationOptionsBlock(props, ctx);
             rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
                             existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
                     destinationOptions(ctx.resolveOptional(options, "FileFormat"),
-                            FlowLogService.booleanOrNull(ctx.resolveOptional(options, "HiveCompatiblePartitions")),
-                            FlowLogService.booleanOrNull(ctx.resolveOptional(options, "PerHourPartition"))));
+                            ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
+                            ctx.resolveOptionalBoolean(options, "PerHourPartition")));
         }
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
                 ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
@@ -227,6 +228,15 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
+    }
+
+    /** The DestinationOptions block, resolved whole first because an intrinsic such as Fn::If can supply it. */
+    private static JsonNode destinationOptionsBlock(JsonNode props, ProvisionContext ctx) {
+        JsonNode block = ctx.engine().resolvePropertyShape(props == null ? null : props.get("DestinationOptions"));
+        if (block != null && !block.isNull() && !block.isMissingNode()) {
+            CfnPropertyTypes.requireType("DestinationOptions", block, JsonNodeType.OBJECT);
+        }
+        return block;
     }
 
     /** The three options with createFlowLog's defaults applied, so omitted and default compare equal. */

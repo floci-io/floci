@@ -215,6 +215,52 @@ class Ec2FlowLogCfnProvisionerTest {
                 e.getMessage());
     }
 
+    /** A block an intrinsic selects whole has to be resolved before its members are read. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"Fn::Select\": [0, [{\"FileFormat\": \"parquet\", \"PerHourPartition\": true}]]}",
+        "{\"Fn::If\": [\"Unset\", {\"Ref\": \"AWS::NoValue\"}, {\"FileFormat\": \"parquet\", \"PerHourPartition\": true}]}"
+    })
+    void destinationOptionsSelectedWholeByAnIntrinsicAreRead(String options) {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.set("DestinationOptions", ProvisionContexts.json(options));
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+        provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null));
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(600), eq("parquet"), isNull(), eq(true));
+
+        StackResource reused = resource();
+        reused.setPhysicalId("fl-0abc");
+        FlowLog existing = parquetLog();
+        existing.setPerHourPartition(true);
+        provisioner.provision(reused, props, ProvisionContexts.standalone("fl-0abc", props));
+        assertEquals("fl-0abc", reused.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HiveCompatiblePartitions", "PerHourPartition"})
+    void aDestinationOptionThatIsNotABooleanIsRefused(String name) {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.putObject("DestinationOptions").put(name, "yes");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Value of property " + name + " must be a boolean.", e.getMessage());
+        verifyNoInteractions(flowLogs);
+    }
+
+    @Test
+    void aDestinationOptionsBlockThatIsNotAnObjectIsRefused() {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123").put("DestinationOptions", "parquet");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(flowLogs);
+    }
+
     @Test
     void droppingDestinationOptionsFromAParquetLogReportsAnUnsupportedReplacement() {
         StackResource r = resource();

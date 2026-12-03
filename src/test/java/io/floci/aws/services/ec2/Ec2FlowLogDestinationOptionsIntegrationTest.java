@@ -5,6 +5,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -84,6 +86,18 @@ class Ec2FlowLogDestinationOptionsIntegrationTest {
             .body(ITEM + ".fileFormat", equalTo("plain-text"))
             .body(ITEM + ".hiveCompatiblePartitions", equalTo("false"))
             .body(ITEM + ".perHourPartition", equalTo("false"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HiveCompatiblePartitions", "PerHourPartition"})
+    void aDestinationOptionThatIsNotABooleanIsRefused(String name) {
+        ec2("CreateFlowLogs",
+                "ResourceId.1", vpc(),
+                "LogDestinationType", "s3",
+                "LogDestination", "arn:aws:s3:::flow-logs-bucket",
+                "DestinationOptions." + name, "yes")
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));
     }
 
     /** The provider reads an absent element as "no block", which its diff suppression accepts. */

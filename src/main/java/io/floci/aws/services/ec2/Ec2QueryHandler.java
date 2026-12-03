@@ -2255,8 +2255,10 @@ public class Ec2QueryHandler {
         String logFormat = p.getFirst("LogFormat");
         int maxAgg = parseIntParam(p, "MaxAggregationInterval", 600);
         String fileFormat = p.getFirst("DestinationOptions.FileFormat");
-        String hive = p.getFirst("DestinationOptions.HiveCompatiblePartitions");
-        String perHour = p.getFirst("DestinationOptions.PerHourPartition");
+        Boolean hive = parseOptionalBoolean(p.getFirst("DestinationOptions.HiveCompatiblePartitions"),
+                "DestinationOptions.HiveCompatiblePartitions");
+        Boolean perHour = parseOptionalBoolean(p.getFirst("DestinationOptions.PerHourPartition"),
+                "DestinationOptions.PerHourPartition");
 
         if (resourceIds.isEmpty()) {
             // Some SDKs send ResourceIds.member.N — fall back to that prefix.
@@ -2274,8 +2276,7 @@ public class Ec2QueryHandler {
         for (String resourceId : resourceIds) {
             FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
                     logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
-                    fileFormat, FlowLogService.booleanOrNull(hive),
-                    FlowLogService.booleanOrNull(perHour));
+                    fileFormat, hive, perHour);
             if (!flowLogTags.isEmpty()) {
                 service.createTags(region, List.of(fl.getFlowLogId()), flowLogTags);
             }
