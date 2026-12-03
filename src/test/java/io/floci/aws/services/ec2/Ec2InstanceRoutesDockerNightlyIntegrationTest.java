@@ -151,10 +151,16 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 guarded.stdout().trim());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
-        // Failing closed drops the routes through a gateway, and keeps and sets blackholes, which only drop traffic.
+        // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets
+        // no new one, which unchecked could cover Floci's addresses.
+        ContainerExec.Result blackholeSet = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+                new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
+                new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), FLOCI), 60);
+        assertEquals(0, blackholeSet.exitCode(), blackholeSet.summary());
         ContainerExec.Result unresolved = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
-                new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), List.of("nothing.invalid")), 60);
+                new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped"),
+                new VpcRoutes.Entry("10.94.0.0/16", null, "i-stopped")), List.of("nothing.invalid")), 60);
         assertEquals(3, unresolved.exitCode(), unresolved.summary());
         assertEquals("blackhole 10.95.0.0/16", flociRoutes(namespaceOwner));
     }

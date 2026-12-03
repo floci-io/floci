@@ -263,10 +263,9 @@ class Ec2InstanceRoutesTest {
         assertEquals("""
                 status=0
                 floci=''
-                echo 'an address of Floci is not a host name: only blackholes programmed' >&2
+                echo 'an address of Floci is not a host name: none programmed, blackholes kept' >&2
                 ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || ip \
                 route del "$type" proto 252; done
-                ip route replace blackhole 10.95.0.0/16 proto 252
                 exit 3
                 """, Ec2InstanceRoutes.script(List.of(
                 new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
@@ -326,21 +325,19 @@ class Ec2InstanceRoutesTest {
                 floci=''
                 addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve floci.test, where the instance reaches Floci: only blackholes programmed' \
+                  echo 'could not resolve floci.test, where the instance reaches Floci: none programmed, blackholes kept' \
                 >&2
                   ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
                 ip route del "$type" proto 252; done
-                  ip route replace blackhole 192.0.2.7/32 proto 252
                   exit 3
                 fi
                 floci="$floci $addresses"
                 addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve 10.0.9.9, where the instance reaches Floci: only blackholes programmed' \
+                  echo 'could not resolve 10.0.9.9, where the instance reaches Floci: none programmed, blackholes kept' \
                 >&2
                   ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
                 ip route del "$type" proto 252; done
-                  ip route replace blackhole 192.0.2.7/32 proto 252
                   exit 3
                 fi
                 floci="$floci $addresses"
