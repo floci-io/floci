@@ -810,8 +810,13 @@ class ApplicationAutoScalingIntegrationTest {
                 assertTrue(refused.apply("scale-up/weekday", b -> b.schedule("cron(0 6 * * ? *)"))
                         .startsWith("1 validation error detected: Value 'scale-up/weekday' at 'scheduledActionName' "
                                 + "failed to satisfy constraint: Member must satisfy regular expression pattern: "));
-                assertTrue(refused.apply("a", b -> b.schedule("rate(" + "1".repeat(100_000) + " minutes)"))
-                        .startsWith("1 validation error detected: Value at 'schedule'"));
+                String tooLong = "rate(" + "1".repeat(1595) + " minutes)";
+                assertTrue(refused.apply("a", b -> b.schedule(tooLong))
+                        .endsWith("at 'schedule' failed to satisfy constraint: Member must have length less than or equal to 1600"));
+                // 1,400 characters is within AWS's 1600 cap, so it reaches the month-name check, which refuses FEBX.
+                String longMonths = "cron(0 6 * " + "JAN,".repeat(350) + "FEBX ? *)";
+                assertTrue(refused.apply("a", b -> b.schedule(longMonths)).startsWith(
+                        "Invalid schedule expression. Details: Invalid CRON expression: error at position 6, "));
                 assertTrue(client.describeScheduledActions(b -> b.serviceNamespace("dynamodb").resourceId(resource)
                         .scalableDimension(read)).scheduledActions().isEmpty());
                 assertEquals("No scalable target registered for service namespace: dynamodb, resource ID: " + resource

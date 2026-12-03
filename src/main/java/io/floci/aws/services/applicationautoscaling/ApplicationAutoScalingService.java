@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -386,15 +387,12 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         if (name == null) {
             throw new AwsException("ValidationException", "Invalid ScheduledActionName.", 400);
         }
-        if (name.length() > 256) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + name
-                    + "' at 'scheduledActionName' failed to satisfy constraint: "
-                    + "Member must have length less than or equal to 256", 400);
+        String violation = SmithyValidationErrors.lengthOutOfRange("scheduledActionName", name, 0, 256);
+        if (violation == null && !name.matches(NAME_PATTERN)) {
+            violation = SmithyValidationErrors.pattern("scheduledActionName", name, NAME_PATTERN);
         }
-        if (!name.matches(NAME_PATTERN)) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + name
-                    + "' at 'scheduledActionName' failed to satisfy constraint: "
-                    + "Member must satisfy regular expression pattern: " + NAME_PATTERN, 400);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
         }
     }
 
@@ -421,20 +419,22 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private static final String[] CRON_FIELD_NAMES =
             {"Minutes", "Hours", "Day_of_Month", "Month", "Day_of_Week", "Year"};
     // ponytail: per-field character classes, not a full Quartz grammar (no range or step arithmetic checks).
-    private static final String MONTHS = "JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC";
-    private static final String DAYS = "SUN|MON|TUE|WED|THU|FRI|SAT";
+    private static final Set<String> MONTHS = Set.of("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
+    private static final Set<String> DAYS = Set.of("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT", "L");
+    private static final Pattern LETTER_RUN = Pattern.compile("[A-Za-z]+");
     private static final Pattern[] CRON_FIELDS = {
             Pattern.compile("[0-9,\\-*/]+"), Pattern.compile("[0-9,\\-*/]+"), Pattern.compile("[0-9,\\-*/?LW]+"),
-            Pattern.compile("([0-9,\\-*/]|" + MONTHS + ")+", Pattern.CASE_INSENSITIVE),
-            Pattern.compile("([0-9,\\-*/?L#]|" + DAYS + ")+", Pattern.CASE_INSENSITIVE),
+            // Letters are a class here, and the names are checked per run in namesValid: an alternation
+            // under + makes Java's matcher recurse once per character.
+            Pattern.compile("[0-9,\\-*/A-Za-z]+"), Pattern.compile("[0-9,\\-*/?#A-Za-z]+"),
             Pattern.compile("[0-9,\\-*/]+")};
     private static final Pattern RATE = Pattern.compile("rate\\(\\s*(\\d+)\\s+(minutes?|hours?|days?)\\s*\\)");
 
     private static void validateScheduleSyntax(String schedule) {
-        // AWS caps Schedule at 1024 characters; checking first keeps the repeated-group patterns off huge input.
-        if (schedule.length() > 1024) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value at 'schedule' failed to "
-                    + "satisfy constraint: Member must have length less than or equal to 1024", 400);
+        // AWS caps Schedule at 1600 characters (not 1024); checking first keeps the patterns off huge input.
+        String tooLong = SmithyValidationErrors.lengthOutOfRange("schedule", schedule, 1, 1600);
+        if (tooLong != null) {
+            throw SmithyValidationErrors.validationException(tooLong);
         }
         if (schedule.startsWith("at(")) {
             if (!schedule.matches("at\\(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\)")) {
@@ -463,7 +463,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                         + "' after the Year field, " + CRON_LAYOUT);
             }
             boolean noSpecificValue = field.equals("?") && (index == 2 || index == 4);
-            if (!noSpecificValue && !CRON_FIELDS[index].matcher(field).matches() || field.equals("?") && !noSpecificValue) {
+            if (!noSpecificValue && !(CRON_FIELDS[index].matcher(field).matches() && namesValid(index, field))
+                    || field.equals("?") && !noSpecificValue) {
                 throw cronError(token.start(), "Illegal characters for this position: '"
                         + field.toUpperCase(Locale.ROOT) + "'");
             }
@@ -473,6 +474,21 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             throw cronError(body.length(), "Unexpected end of expression, the " + CRON_FIELD_NAMES[index]
                     + " field is missing, " + CRON_LAYOUT);
         }
+    }
+
+    /** Month (3) and day-of-week (4) fields may hold names; every letter run must be one. */
+    private static boolean namesValid(int index, String field) {
+        if (index != 3 && index != 4) {
+            return true;
+        }
+        Set<String> names = index == 3 ? MONTHS : DAYS;
+        Matcher run = LETTER_RUN.matcher(field);
+        while (run.find()) {
+            if (!names.contains(run.group().toUpperCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static AwsException cronError(int position, String detail) {
