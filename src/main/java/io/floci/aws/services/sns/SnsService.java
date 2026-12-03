@@ -88,6 +88,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -728,12 +729,17 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public boolean topicExists(String topicArn, String region) {
+        return findTopic(topicArn, region).isPresent();
+    }
+
+    /** The topic in the account its ARN names, which for a Publish is not necessarily the caller's. */
+    private Optional<Topic> findTopic(String topicArn, String region) {
         if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
             String accountId = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
             return aware.getForAccountMigratingLegacy(accountId, topicKey(region, topicArn),
-                    topic -> topicArn.equals(topic.getTopicArn())).isPresent();
+                    topic -> topicArn.equals(topic.getTopicArn()));
         }
-        return topicStore.get(topicKey(region, topicArn)).isPresent();
+        return topicStore.get(topicKey(region, topicArn));
     }
 
     public Map<String, String> getTopicAttributes(String topicArn, String region) {
@@ -1245,10 +1251,29 @@ public class SnsService implements Resettable, ResourceProvider {
                     400);
         }
 
-        String topicStoreKey = topicKey(region, effectiveArn);
-        Topic topic = topicStore.get(topicStoreKey)
+        Topic topic = findTopic(effectiveArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return asTopicOwner(effectiveArn, () -> publishToTopic(topic, effectiveArn, payloadSize, message, subject,
+                messageStructure, messageAttributes, messageGroupId, messageDeduplicationId, region));
+    }
 
+    /**
+     * Runs a publish's fan-out as the account that owns the topic. A Publish may name another
+     * account's topic, and the delivery that follows is made on the owner's behalf, so every
+     * account-scoped lookup it makes (subscriptions, queues) must see the owner, not the caller.
+     */
+    private <T> T asTopicOwner(String topicArn, Supplier<T> fanOut) {
+        String owner = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
+        if (owner == null || owner.equals(regionResolver.getAccountId())) {
+            return fanOut.get();
+        }
+        return RequestScopes.callAs(owner, fanOut);
+    }
+
+    private String publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
+                                  String subject, String messageStructure,
+                                  Map<String, MessageAttributeValue> messageAttributes,
+                                  String messageGroupId, String messageDeduplicationId, String region) {
         requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
 
         validateTopicMessageStructure(message, messageStructure);
@@ -1709,10 +1734,13 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
-        String topicStoreKey = topicKey(region, topicArn);
-        Topic topic = topicStore.get(topicStoreKey)
+        Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));
+    }
 
+    private BatchPublishResult publishBatchToTopic(Topic topic, String topicArn, List<Map<String, Object>> entries,
+                                                   String region) {
         int batchSize = 0;
         for (Map<String, Object> entry : entries) {
             String message = (String) entry.get("Message");
