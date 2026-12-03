@@ -141,6 +141,13 @@ class IotDeviceManagementIntegrationTest {
     }
 
     @Test
+    void aPageSizeThatIsNotANumberIsAnInvalidRequest() {
+        given().header("Authorization", auth("111100000305", "iot"))
+        .when().get("/job-templates?maxResults=abc")
+        .then().statusCode(400).header("x-amzn-ErrorType", equalTo("InvalidRequestException"));
+    }
+
+    @Test
     void s3BucketsNamedLikeTheNewPathsAreNotShadowed() {
         String s3 = auth("111100000304", "s3");
         for (String bucket : List.of("job-templates", "dynamic-thing-groups")) {
