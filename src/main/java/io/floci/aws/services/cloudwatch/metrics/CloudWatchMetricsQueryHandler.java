@@ -19,6 +19,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.OTelEnrichment;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
@@ -57,14 +58,17 @@ public class CloudWatchMetricsQueryHandler {
     private CloudWatchMetricsService metricsService;
     private final CloudWatchDashboardsService dashboardsService;
     private final CloudWatchMetricStreamsService metricStreamsService;
+    private final OTelEnrichmentService otelEnrichment;
 
     @Inject
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
-                                         CloudWatchMetricStreamsService metricStreamsService) {
+                                         CloudWatchMetricStreamsService metricStreamsService,
+                                         OTelEnrichmentService otelEnrichment) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
+        this.otelEnrichment = otelEnrichment;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -96,6 +100,10 @@ public class CloudWatchMetricsQueryHandler {
             case "DeleteMetricStream" -> handleDeleteMetricStream(params, region);
             case "StartMetricStreams" -> handleStartMetricStreams(params, region);
             case "StopMetricStreams" -> handleStopMetricStreams(params, region);
+            case "GetOTelEnrichment" -> handleGetOTelEnrichment(region);
+            case "StartOTelEnrichment" -> handleStartOTelEnrichment(params, region);
+            case "UpdateOTelEnrichment" -> handleUpdateOTelEnrichment(params, region);
+            case "StopOTelEnrichment" -> handleStopOTelEnrichment(region);
             default -> AwsQueryResponse.error("UnsupportedOperation",
                     "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400);
         };
@@ -646,6 +654,47 @@ public class CloudWatchMetricsQueryHandler {
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("StopMetricStreams", null)).build();
     }
 
+    private Response handleGetOTelEnrichment(String region) {
+        // A stopped enrichment answers its status alone: AWS omits the rest while it is stopped.
+        XmlBuilder xml = otelEnrichment.get(region)
+                .map(running -> otelEnrichmentXml(new XmlBuilder().elem("Status", "Running"), running))
+                .orElseGet(() -> new XmlBuilder().elem("Status", "Stopped"));
+        return Response.ok(AwsQueryResponse.envelope("GetOTelEnrichment", AwsNamespaces.CW, xml.build())).build();
+    }
+
+    private Response handleStartOTelEnrichment(MultivaluedMap<String, String> params, String region) {
+        OTelEnrichment started = otelEnrichment.start(region, parseStreamFilters(params, "IncludeFilters"),
+                parseStreamFilters(params, "ExcludeFilters"), optionalBoolean(params, "EnableTagEnrichment"));
+        return Response.ok(AwsQueryResponse.envelope("StartOTelEnrichment", AwsNamespaces.CW,
+                otelEnrichmentXml(new XmlBuilder(), started).build())).build();
+    }
+
+    private Response handleUpdateOTelEnrichment(MultivaluedMap<String, String> params, String region) {
+        OTelEnrichment updated = otelEnrichment.update(region, parseStreamFilters(params, "IncludeFilters"),
+                parseStreamFilters(params, "ExcludeFilters"), optionalBoolean(params, "EnableTagEnrichment"));
+        return Response.ok(AwsQueryResponse.envelope("UpdateOTelEnrichment", AwsNamespaces.CW,
+                otelEnrichmentXml(new XmlBuilder(), updated).build())).build();
+    }
+
+    private Response handleStopOTelEnrichment(String region) {
+        otelEnrichment.stop(region);
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("StopOTelEnrichment", AwsNamespaces.CW)).build();
+    }
+
+    /** The members a running enrichment answers with, an empty filter list being left out as AWS omits it. */
+    private XmlBuilder otelEnrichmentXml(XmlBuilder xml, OTelEnrichment enrichment) {
+        appendStreamFilters(xml, "IncludeFilters", enrichment.includeFilters());
+        appendStreamFilters(xml, "ExcludeFilters", enrichment.excludeFilters());
+        return xml.elem("CreatedAt", DateTimeFormatter.ISO_INSTANT.format(enrichment.createdAt()))
+                .elem("UpdatedAt", DateTimeFormatter.ISO_INSTANT.format(enrichment.updatedAt()))
+                .elem("EnableTagEnrichment", enrichment.enableTagEnrichment());
+    }
+
+    private static Boolean optionalBoolean(MultivaluedMap<String, String> params, String member) {
+        String value = params.getFirst(member);
+        return value == null ? null : Boolean.parseBoolean(value);
+    }
+
     private List<String> parseNames(MultivaluedMap<String, String> params) {
         List<String> names = new ArrayList<>();
         for (int i = 1; ; i++) {
@@ -658,17 +707,21 @@ public class CloudWatchMetricsQueryHandler {
         return names;
     }
 
+    /**
+     * The filters of a metric stream or of OTel enrichment. A character in a name that XML 1.0 cannot carry, which
+     * nothing refuses, is written as U+FFFD so the response stays well-formed.
+     */
     private void appendStreamFilters(XmlBuilder xml, String element, List<MetricStreamFilter> filters) {
         if (filters.isEmpty()) {
             return;
         }
         xml.start(element);
         for (MetricStreamFilter filter : filters) {
-            xml.start("member").elem("Namespace", filter.getNamespace());
+            xml.start("member").elem("Namespace", XmlBuilder.cleaned(filter.getNamespace()));
             if (!filter.getMetricNames().isEmpty()) {
                 xml.start("MetricNames");
                 for (String metricName : filter.getMetricNames()) {
-                    xml.elem("member", metricName);
+                    xml.elem("member", XmlBuilder.cleaned(metricName));
                 }
                 xml.end("MetricNames");
             }
@@ -700,14 +753,16 @@ public class CloudWatchMetricsQueryHandler {
         xml.end("StatisticsConfigurations");
     }
 
+    /**
+     * The filters a list carries, up to the first member carrying neither a namespace nor a metric name. A member
+     * naming metrics without a namespace is a filter all the same, its namespace null, so the operation refuses it
+     * rather than the list reading as empty.
+     */
     private List<MetricStreamFilter> parseStreamFilters(MultivaluedMap<String, String> params, String prefix) {
         List<MetricStreamFilter> filters = new ArrayList<>();
         for (int i = 1; ; i++) {
             String base = prefix + ".member." + i;
             String namespace = params.getFirst(base + ".Namespace");
-            if (namespace == null) {
-                break;
-            }
             List<String> metricNames = new ArrayList<>();
             for (int j = 1; ; j++) {
                 String metricName = params.getFirst(base + ".MetricNames.member." + j);
@@ -715,6 +770,9 @@ public class CloudWatchMetricsQueryHandler {
                     break;
                 }
                 metricNames.add(metricName);
+            }
+            if (namespace == null && metricNames.isEmpty()) {
+                break;
             }
             filters.add(new MetricStreamFilter(namespace, metricNames));
         }
