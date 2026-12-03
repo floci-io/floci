@@ -93,6 +93,7 @@ public class NativeDynamoDbJsonHandler {
     private final boolean randomizeOrder;
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final Object importLock = new Object();
+    private final Object exportLock = new Object();
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
@@ -4374,12 +4375,22 @@ public class NativeDynamoDbJsonHandler {
                 ? new DynamoDbService.IncrementalExportRequest(timestampOrNull(spec, "ExportFromTime"),
                         timestampOrNull(spec, "ExportToTime"), spec.path("ExportViewType").stringValue(null))
                 : null;
-        ExportDescription desc =
-                dynamoDbService.exportTable(params, timestampOrNull(request, "ExportTime"), incremental, region);
-
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ExportDescription", objectMapper.valueToTree(desc));
+        response.set("ExportDescription", objectMapper.valueToTree(
+                findOrStartExport(params, timestampOrNull(request, "ExportTime"), incremental, region)));
         return Response.ok(response).build();
+    }
+
+    /** Held across the ClientToken lookup and the export start so identical concurrent requests share one export. */
+    private ExportDescription findOrStartExport(Map<String, Object> params, Instant exportTime,
+                                                DynamoDbService.IncrementalExportRequest incremental, String region) {
+        synchronized (exportLock) {
+            ExportDescription existing = dynamoDbService.findExportByClientToken(params, exportTime, incremental);
+            if (existing != null) {
+                return existing;
+            }
+            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+        }
     }
 
     private Response handleDescribeExport(JsonNode request, String region) {

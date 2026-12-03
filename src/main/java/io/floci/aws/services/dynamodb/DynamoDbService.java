@@ -5491,6 +5491,49 @@ public class DynamoDbService {
     /** The IncrementalExportSpecification of a request. A member it leaves out is null. */
     public record IncrementalExportRequest(Instant from, Instant to, String viewType) {}
 
+    /**
+     * Returns the export already started with this request's ClientToken, or null when the
+     * request has no token or the token is new. As on AWS, reusing a token with other
+     * parameters is an ExportConflictException. Unlike AWS, a token never expires.
+     */
+    public ExportDescription findExportByClientToken(Map<String, Object> request, Instant exportTime,
+                                                     IncrementalExportRequest incremental) {
+        if (!(request.get("ClientToken") instanceof String clientToken) || exportStore == null) {
+            return null;
+        }
+        ExportDescription existing = exportStore.scan(k -> true).stream()
+                .filter(d -> inRequestRegion(d.getExportArn()))
+                .filter(d -> clientToken.equals(d.getClientToken()))
+                .findFirst()
+                .orElse(null);
+        if (existing != null && !sameExportParameters(existing, request, exportTime, incremental)) {
+            throw new AwsException("ExportConflictException",
+                    "There was a conflict when writing to the specified S3 bucket. This can occur when "
+                    + "the current export conflicts with a previous export request that had the same client token.", 400);
+        }
+        return existing;
+    }
+
+    /** An omitted ExportTime means "now" on a retry too, so only an explicit one is compared. */
+    private static boolean sameExportParameters(ExportDescription existing, Map<String, Object> request,
+                                                Instant exportTime, IncrementalExportRequest incremental) {
+        return Objects.equals(existing.getTableArn(), request.get("TableArn"))
+                && Objects.equals(existing.getS3Bucket(), request.get("S3Bucket"))
+                && Objects.equals(existing.getS3Prefix(), request.get("S3Prefix"))
+                && Objects.equals(existing.getS3BucketOwner(), request.get("S3BucketOwner"))
+                && Objects.equals(existing.getExportFormat(), orDefault(request.get("ExportFormat"), "DYNAMODB_JSON"))
+                && Objects.equals(orDefault(existing.getExportType(), "FULL_EXPORT"),
+                        orDefault(request.get("ExportType"), "FULL_EXPORT"))
+                && Objects.equals(existing.getS3SseAlgorithm(), orDefault(request.get("S3SseAlgorithm"), "AES256"))
+                && (exportTime == null || (existing.getExportTime() != null
+                        && existing.getExportTime().compareTo(epochSeconds(exportTime)) == 0))
+                && (incremental == null) == (existing.getIncrementalExportSpecification() == null);
+    }
+
+    private static Object orDefault(Object value, String fallback) {
+        return value != null ? value : fallback;
+    }
+
     /** As on AWS, an ExportTime after LatestRestorableDateTime is accepted up to now. */
     public ExportDescription exportTable(Map<String, Object> request, Instant exportTime,
                                          IncrementalExportRequest incremental, String region) {
