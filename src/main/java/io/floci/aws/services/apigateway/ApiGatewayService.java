@@ -456,15 +456,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    /** An endpoint configuration of {@code type}: a PRIVATE API needs a VPC endpoint, the other types take none. */
+    /** An endpoint configuration of {@code type}: only PRIVATE APIs can associate VPC endpoints. */
     private static EndpointConfiguration endpointConfigurationOf(EndpointType type, List<String> vpcEndpointIds) {
         EndpointConfiguration endpointConfiguration = new EndpointConfiguration();
         endpointConfiguration.setTypes(new ArrayList<>(List.of(type)));
         if (EndpointType.PRIVATE.equals(type)) {
-            if (vpcEndpointIds.isEmpty()) {
-                throw new AwsException("BadRequestException",
-                        "At least one vpcEndpointId is required for PRIVATE APIs.", 400);
-            }
             endpointConfiguration.setVpcEndpointIds(new ArrayList<>(vpcEndpointIds));
         }
         return endpointConfiguration;
