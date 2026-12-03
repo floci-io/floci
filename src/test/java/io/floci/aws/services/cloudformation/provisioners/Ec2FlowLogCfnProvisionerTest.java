@@ -238,6 +238,30 @@ class Ec2FlowLogCfnProvisionerTest {
         assertEquals("fl-0abc", reused.getPhysicalId());
     }
 
+    @Test
+    void destinationOptionsAnIntrinsicOmitsTakeTheDefaults() {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.set("DestinationOptions", ProvisionContexts.json(
+                "{\"Fn::If\": [\"Unset\", {\"FileFormat\": \"parquet\"}, {\"Ref\": \"AWS::NoValue\"}]}"));
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+        provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null));
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(600), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    void aDestinationOptionsIntrinsicThatYieldsAStringIsRefused() {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.set("DestinationOptions", ProvisionContexts.json("{\"Ref\": \"AWS::Region\"}"));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null)));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(flowLogs);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HiveCompatiblePartitions", "PerHourPartition"})
     void aDestinationOptionThatIsNotABooleanIsRefused(String name) {

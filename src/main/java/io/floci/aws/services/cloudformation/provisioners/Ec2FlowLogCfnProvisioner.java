@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
@@ -234,6 +235,10 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     private static JsonNode destinationOptionsBlock(JsonNode props, ProvisionContext ctx) {
         JsonNode block = ctx.engine().resolvePropertyShape(props == null ? null : props.get("DestinationOptions"));
         if (block != null && !block.isNull() && !block.isMissingNode()) {
+            // A call left unresolved, such as a Ref to a String parameter, is judged by what it yields.
+            if (CloudFormationTemplateEngine.callsIntrinsic(block)) {
+                block = ctx.engine().resolveNode(block);
+            }
             CfnPropertyTypes.requireType("DestinationOptions", block, JsonNodeType.OBJECT);
         }
         return block;
