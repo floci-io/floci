@@ -24,6 +24,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
 /** Commands Floci execs into the backing registry, such as the lifecycle sweep's manifest listing, must not outlive it. */
@@ -71,11 +72,14 @@ class EcrRegistryExecReapingDockerIntegrationTest {
 
             // busybox timeout leaves its watchdog running for up to a second after the command; the
             // watchdog is what exits as a zombie, so count once none is left running.
-            ContainerExec.Result zombies = ContainerExec.run(dockerClient, registry, new String[] {"sh", "-c",
+            ContainerExec.Result processes = ContainerExec.run(dockerClient, registry, new String[] {"sh", "-c",
                     "for i in $(seq 50); do ps -o stat=,comm= | grep -q '^[^Z].*timeout' || break; sleep 0.2; done;"
-                            + " ps -o stat= | grep -c '^Z' || true"}, 20);
+                            + " ps -o stat=,comm="}, 20);
 
-            assertEquals("0", zombies.stdout().trim(), zombies.summary());
+            assertEquals(0, processes.exitCode(), processes.summary());
+            assertTrue(processes.stdout().contains("registry"), processes.summary());
+            assertEquals(0, processes.stdout().lines().filter(line -> line.startsWith("Z")).count(),
+                    processes.summary());
         } finally {
             manager.shutdown();
         }
