@@ -83,7 +83,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -102,6 +101,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedOrTerminated;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -2033,7 +2033,8 @@ class EksServiceTest {
             assertTrue(stopping.await(10, TimeUnit.SECONDS));
             exiting.start();
 
-            assertEquals(Thread.State.BLOCKED, awaitBlockedOrTerminated(exiting, "the exit waits for the delete"));
+            assertEquals(Thread.State.BLOCKED,
+                    awaitBlockedOrTerminated(exiting, Duration.ofSeconds(5), "the exit waits for the delete"));
         } finally {
             release.countDown();
             deleter.join(10_000);
@@ -2147,7 +2148,8 @@ class EksServiceTest {
             Cluster swapping = invocation.getArgument(0);
             swapping.setContainerId(null);
             deleter.start();
-            deleterDuringSwap.set(awaitBlockedOrTerminated(deleter, "the delete during the swap"));
+            deleterDuringSwap.set(awaitBlockedOrTerminated(deleter, Duration.ofSeconds(5),
+                    "the delete during the swap"));
             swapping.setContainerId("replacement-container");
             return true;
         });
@@ -2202,7 +2204,8 @@ class EksServiceTest {
         doAnswer(invocation -> {
             deleter.start();
             assertEquals(Thread.State.BLOCKED,
-                    awaitBlockedOrTerminated(deleter, "the delete during launch-template node group storage"));
+                    awaitBlockedOrTerminated(deleter, Duration.ofSeconds(5),
+                            "the delete during launch-template node group storage"));
             return null;
         }).when(autoScaling).createEksManagedGroup(anyString(), anyString(), anyInt(), anyInt(), anyInt(), any(), any());
         doAnswer(invocation -> {
@@ -2260,7 +2263,7 @@ class EksServiceTest {
         first.start();
         assertTrue(firstStopping.await(5, TimeUnit.SECONDS));
         second.start();
-        Thread.State secondWhileFirstRuns = awaitBlockedOrTerminated(second, "the second delete");
+        Thread.State secondWhileFirstRuns = awaitBlockedOrTerminated(second, Duration.ofSeconds(5), "the second delete");
         releaseFirst.countDown();
         first.join(5000);
         second.join(5000);
@@ -2284,12 +2287,6 @@ class EksServiceTest {
                 error.set(e);
             }
         });
-    }
-
-    // BLOCKED on any monitor counts; the assertions after it show the wait was on the capacity lock.
-    private static Thread.State awaitBlockedOrTerminated(Thread thread, String what) {
-        return ThreadStates.awaitState(thread, EnumSet.of(Thread.State.BLOCKED, Thread.State.TERMINATED),
-                Duration.ofSeconds(5), what);
     }
 
     @Test
