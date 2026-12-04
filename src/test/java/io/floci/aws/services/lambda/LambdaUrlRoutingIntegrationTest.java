@@ -105,6 +105,17 @@ class LambdaUrlRoutingIntegrationTest {
     }
 
     @Test
+    void optionsWithoutCorsConfigurationForwardsPayload() throws Exception {
+        Response response = given().urlEncodingEnabled(false).header("Host", HOST)
+                .contentType("text/plain").body("probe payload")
+                .when().request("OPTIONS", "/chats?" + RAW_QUERY);
+
+        JsonNode event = assertEvent(response, "/chats", "OPTIONS");
+        assertEquals("probe payload", event.path("body").asString());
+        assertEquals(false, event.path("isBase64Encoded").asBoolean());
+    }
+
+    @Test
     void pathStyleOptionsWithoutCorsConfigurationInvokesFunction() throws Exception {
         Response response = given().urlEncodingEnabled(false)
                 .when().request("OPTIONS", "/lambda-url/" + URL_ID + "/chats?" + RAW_QUERY);
@@ -168,8 +179,40 @@ class LambdaUrlRoutingIntegrationTest {
 
         assertEquals(200, response.statusCode());
         assertNull(response.getHeader("Access-Control-Allow-Origin"));
+        assertEquals("Origin", response.getHeader("Vary"));
         verify(lambdaService, never()).invokeArn(eq(FUNCTION_ARN), any(byte[].class),
                 eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void configuredCorsVariesCachedResponsesByOrigin() {
+        configureCors();
+        function.getUrlConfig().getCors().setAllowOrigins(new String[] {
+                "https://web.example.test", "https://other.example.test"});
+
+        Response first = given().urlEncodingEnabled(false).header("Host", HOST)
+                .header("Origin", "https://web.example.test")
+                .when().get("/chats");
+        Response second = given().urlEncodingEnabled(false).header("Host", HOST)
+                .header("Origin", "https://other.example.test")
+                .when().get("/chats");
+
+        assertEquals("https://web.example.test", first.getHeader("Access-Control-Allow-Origin"));
+        assertEquals("https://other.example.test", second.getHeader("Access-Control-Allow-Origin"));
+        assertEquals("Origin", first.getHeader("Vary"));
+        assertEquals("Origin", second.getHeader("Vary"));
+    }
+
+    @Test
+    void configuredCorsVariesResponseWithoutOrigin() {
+        configureCors();
+
+        Response response = given().urlEncodingEnabled(false).header("Host", HOST)
+                .when().get("/chats");
+
+        assertEquals(200, response.statusCode());
+        assertNull(response.getHeader("Access-Control-Allow-Origin"));
+        assertEquals("Origin", response.getHeader("Vary"));
     }
 
     @Test

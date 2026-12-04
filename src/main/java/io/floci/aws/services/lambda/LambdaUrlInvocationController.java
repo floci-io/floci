@@ -117,8 +117,8 @@ public class LambdaUrlInvocationController {
     @OPTIONS
     @Path("/{proxy: .*}")
     public Response handleOptions(@PathParam("urlId") String urlId, @PathParam("proxy") String proxy,
-                                  @Context HttpHeaders headers, @Context UriInfo uriInfo) {
-        return invoke("OPTIONS", urlId, proxy, headers, uriInfo, null);
+                                  @Context HttpHeaders headers, @Context UriInfo uriInfo, byte[] body) {
+        return invoke("OPTIONS", urlId, proxy, headers, uriInfo, body);
     }
 
     private Response invoke(String method, String urlId, String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
@@ -178,18 +178,27 @@ public class LambdaUrlInvocationController {
         if (cors == null) {
             return response;
         }
+        Response.ResponseBuilder builder = Response.fromResponse(response);
+        boolean variesByOrigin = response.getStringHeaders().entrySet().stream()
+                .filter(entry -> "Vary".equalsIgnoreCase(entry.getKey()))
+                .flatMap(entry -> entry.getValue().stream())
+                .flatMap(value -> Arrays.stream(value.split(",")))
+                .map(String::trim)
+                .anyMatch(value -> "Origin".equalsIgnoreCase(value) || "*".equals(value));
+        if (!variesByOrigin) {
+            builder.header("Vary", "Origin");
+        }
         String origin = requestHeaders.getHeaderString("Origin");
         String[] allowedOrigins = cors.getAllowOrigins();
         if (origin == null || allowedOrigins == null) {
-            return response;
+            return builder.build();
         }
         boolean wildcard = List.of(allowedOrigins).contains("*");
         if (!wildcard && Arrays.stream(allowedOrigins).noneMatch(origin::equalsIgnoreCase)) {
-            return response;
+            return builder.build();
         }
 
-        Response.ResponseBuilder builder = Response.fromResponse(response)
-                .header("Access-Control-Allow-Origin", wildcard ? "*" : origin);
+        builder.header("Access-Control-Allow-Origin", wildcard ? "*" : origin);
         if (cors.getAllowMethods() != null && cors.getAllowMethods().length > 0) {
             builder.header("Access-Control-Allow-Methods", String.join(", ", cors.getAllowMethods()));
         }

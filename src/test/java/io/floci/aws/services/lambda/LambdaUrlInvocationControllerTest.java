@@ -87,7 +87,8 @@ class LambdaUrlInvocationControllerTest {
         InvokeResult invokeResult = new InvokeResult();
         invokeResult.setStatusCode(200);
         invokeResult.setPayload(("{\"statusCode\":200,\"headers\":{"
-                + "\"Access-Control-Allow-Origin\":\"https://function.example.test\"},\"body\":\"ok\"}")
+                + "\"Access-Control-Allow-Origin\":\"https://function.example.test\","
+                + "\"Vary\":\"Accept-Encoding\"},\"body\":\"ok\"}")
                 .getBytes(StandardCharsets.UTF_8));
         when(lambdaService.invokeArn(eq(aliasArn), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(invokeResult);
@@ -112,6 +113,9 @@ class LambdaUrlInvocationControllerTest {
         assertEquals(2, allowOrigins.size());
         assertTrue(allowOrigins.contains("https://function.example.test"));
         assertTrue(allowOrigins.contains("https://web.example.test"));
+        List<String> vary = response.getStringHeaders().get("Vary");
+        assertTrue(vary.contains("Accept-Encoding"));
+        assertTrue(vary.contains("Origin"));
         assertEquals(accountId, requestContext.getAccountId());
         assertEquals(region, requestContext.getRegion());
         ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
