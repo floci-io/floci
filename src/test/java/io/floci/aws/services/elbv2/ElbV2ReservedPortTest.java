@@ -265,7 +265,7 @@ class ElbV2ReservedPortTest {
             assertEquals(expected, route.resolve(443, "www.example.test", true));
             assertEquals(expected, route.resolve(443, "api.example.test", true));
             assertEquals(new ServerNameTarget(50443, fixture.listener.getListenerArn(), true),
-                    route.resolve(443, "s3.amazonaws.com", true),
+                    route.resolve(443, "unclaimed.example.test", true),
                     "an unclaimed name falls back to the only listener serving the port");
             assertNull(route.resolve(8443, "lb-1.elb.example.test", true));
 

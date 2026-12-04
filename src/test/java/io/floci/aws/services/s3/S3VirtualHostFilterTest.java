@@ -44,11 +44,22 @@ class S3VirtualHostFilterTest {
             S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty());
 
     @Test
-    void claimsOnlyNamesTheVirtualHostsS3Routes() {
+    void claimsEveryHostnameS3CanRoute() {
         S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), Path.of("target/s3-claims"), true);
 
         assertTrue(service.claims("tasks.localhost"));
         assertTrue(service.claims("tasks.s3.us-east-1.localhost"));
+        assertTrue(service.claims("s3.localhost"));
+        assertTrue(service.claims("s3.us-east-1.localhost"));
+        assertTrue(service.claims("s3.amazonaws.com"));
+        assertTrue(service.claims("s3.us-east-1.amazonaws.com"));
+        assertTrue(service.claims("s3-accelerate.amazonaws.com"));
+        assertFalse(service.claims("s3-control.amazonaws.com"));
+        assertFalse(service.claims("tasks.example.com"));
+
+        service.createBucket("tasks", "us-east-1");
+        assertTrue(service.claims("tasks.example.com"), "a signed S3 request can use the existing-bucket custom-host route");
+        service.deleteBucket("tasks");
         assertFalse(service.claims("tasks.example.com"));
     }
 

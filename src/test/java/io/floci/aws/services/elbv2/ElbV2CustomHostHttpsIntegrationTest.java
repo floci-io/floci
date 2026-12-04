@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -34,6 +35,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -276,17 +278,22 @@ class ElbV2CustomHostHttpsIntegrationTest {
     }
 
     @Test
-    void bucketNameDoesNotBlockAnUnrelatedCustomNameFallback() throws Exception {
-        boolean existed = s3Service.bucketExists("tasks");
-        if (!existed) {
-            s3Service.createBucket("tasks", "us-east-1");
-        }
+    void signedS3CustomNameStaysWithFlociWhileUnregisteredNameFallsBack() throws Exception {
+        String bucket = "data-" + Long.toString(System.nanoTime(), 36);
+        String host = bucket + ".example.com";
+        s3Service.createBucket(bucket, "us-east-1");
         try {
+            s3Service.putObject(bucket, "object", "s3-object".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+            Map<String, String> signedHeaders = S3RequestSigner.signedAs("test", "test")
+                    .headersFor("GET", URI.create("https://" + host + "/object"), new byte[0]);
+
+            HttpResult response = request(host, host, "/object", signedHeaders);
+            assertEquals(200, response.statusCode(), response.raw());
+            assertEquals("s3-object", response.body(), response.raw());
             assertRoutes(200, "frontend", request(OTHER_HOST, OTHER_HOST, "/"));
         } finally {
-            if (!existed) {
-                s3Service.deleteBucket("tasks");
-            }
+            s3Service.deleteObject(bucket, "object");
+            s3Service.deleteBucket(bucket);
         }
     }
 
@@ -396,10 +403,17 @@ class ElbV2CustomHostHttpsIntegrationTest {
     }
 
     private HttpResult request(String serverName, String host, String path) throws Exception {
+        return request(serverName, host, path, Map.of());
+    }
+
+    private HttpResult request(String serverName, String host, String path, Map<String, String> headers) throws Exception {
         try (SSLSocket socket = connect(serverName)) {
             OutputStream out = socket.getOutputStream();
-            out.write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n")
-                    .getBytes(StandardCharsets.US_ASCII));
+            StringBuilder request = new StringBuilder("GET ").append(path).append(" HTTP/1.1\r\nHost: ")
+                    .append(host).append("\r\n");
+            headers.forEach((name, value) -> request.append(name).append(": ").append(value).append("\r\n"));
+            request.append("Connection: close\r\n\r\n");
+            out.write(request.toString().getBytes(StandardCharsets.US_ASCII));
             out.flush();
             String raw = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             int statusCode = Integer.parseInt(raw.substring(9, 12));
