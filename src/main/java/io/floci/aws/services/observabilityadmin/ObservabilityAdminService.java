@@ -88,6 +88,12 @@ public class ObservabilityAdminService implements Resettable {
         return enrichments.get(region).map(TelemetryEnrichment::running).orElse(false);
     }
 
+    /** Whether the feature runs in {@code region} of {@code accountId}, for a reader outside any request. */
+    public boolean telemetryEnrichmentRunning(String accountId, String region) {
+        return AccountAwareStorageBackend.getInAccount(enrichments, accountId, region)
+                .map(TelemetryEnrichment::running).orElse(false);
+    }
+
     @Override
     public void clear() {
         enrichments.clear();

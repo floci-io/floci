@@ -2489,9 +2489,18 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    /** One active queue's AWS/SQS metrics for one publication. */
+    /**
+     * One active queue's AWS/SQS metrics for one publication, with the queue's tags, a map TagQueue and UntagQueue
+     * replace rather than change.
+     */
     record QueueMetrics(String accountId, String region, String queueName, boolean fifo,
-                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity) {
+                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity,
+                        Map<String, String> tags) {
+
+        /** The queue's ARN. */
+        String queueArn() {
+            return AwsArnUtils.Arn.of("sqs", region, accountId, queueName).toString();
+        }
     }
 
     /**
@@ -2518,7 +2527,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 return;
             }
             metrics.add(new QueueMetrics(accountFromQueueUrl(queueUrl), storageKey.substring(0, separator),
-                    queue.getQueueName(), queue.isFifo(), gauges, activity));
+                    queue.getQueueName(), queue.isFifo(), gauges, activity, queue.getTags()));
         });
         return metrics;
     }
