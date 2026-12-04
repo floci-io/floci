@@ -1110,9 +1110,13 @@ public class SnsService implements Resettable, ResourceProvider {
         if (subscriber.equals(topicOwner)) {
             return;
         }
+        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(endpoint);
+        // A queue of another account is subscribed pending its owner's confirmation; the other
+        // ARN-addressed endpoints cannot confirm, so they stay refused.
         boolean endpointForeign = protocol != null && endpoint != null
                 && ARN_ENDPOINT_PROTOCOLS.contains(protocol)
-                && !subscriber.equals(endpointAccount(endpoint));
+                && (endpointOwner == null
+                    || (!subscriber.equals(endpointOwner) && !"sqs".equals(protocol)));
         String deadLetterArn = deadLetterTargetArn(
                 attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY), topicArn);
         boolean deadLetterForeign = deadLetterArn != null
@@ -1160,6 +1164,9 @@ public class SnsService implements Resettable, ResourceProvider {
             requireLargePayloadProtocol(protocol);
         }
 
+        String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
+        boolean foreignQueue = "sqs".equals(protocol) && endpoint != null
+                && !subscriber.equals(topicOwner) && !subscriber.equals(endpointAccount(endpoint));
         Subscription subscription;
         synchronized (this) {
             if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
@@ -1178,7 +1185,7 @@ public class SnsService implements Resettable, ResourceProvider {
             subscription.setAccountId(regionResolver.getAccountId());
             if (attributes != null) subscription.getAttributes().putAll(attributes);
 
-            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol)) {
+            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
                 String token = UUID.randomUUID().toString().replace("-", "")
                         + UUID.randomUUID().toString().replace("-", "");
                 subscription.getAttributes().put("PendingConfirmation", "true");
@@ -1197,6 +1204,9 @@ public class SnsService implements Resettable, ResourceProvider {
 
         if (("http".equals(protocol) || "https".equals(protocol)) && endpoint != null) {
             sendSubscriptionConfirmation(subscription, topicArn, region);
+        }
+        if (foreignQueue) {
+            sendQueueSubscriptionConfirmation(subscription, topicArn, region);
         }
 
         return new SubscriptionCreation(subscription, true);
@@ -3241,6 +3251,33 @@ public class SnsService implements Resettable, ResourceProvider {
             postScreenedAsync(request, subscription.getEndpoint(), "Sent SubscriptionConfirmation");
         } catch (Exception e) {
             LOG.warnv("Failed to send SubscriptionConfirmation to {0}: {1}", subscription.getEndpoint(), e.getMessage());
+        }
+    }
+
+    /** The queue's owner confirms the subscription from the message it receives, as with an HTTP endpoint. */
+    private void sendQueueSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
+        if (sqsService == null) {
+            return;
+        }
+        try {
+            String token = subscription.getAttributes().get("ConfirmationToken");
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("Type", "SubscriptionConfirmation");
+            node.put("MessageId", UUID.randomUUID().toString());
+            node.put("TopicArn", topicArn);
+            node.put("Timestamp", MESSAGE_TIMESTAMP.format(Instant.now()));
+            node.put("Message", "You have chosen to subscribe to the topic " + topicArn
+                    + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
+            node.put("SubscribeURL", baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn
+                    + "&Token=" + token);
+            node.put("Token", token);
+            messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
+                    "SigningCertURL");
+            sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), objectMapper.writeValueAsString(node),
+                    null, null, null, Map.of(), null, ServicePrincipals.of("sns"), region);
+        } catch (RuntimeException e) {
+            LOG.warnv("Failed to send SubscriptionConfirmation to queue {0}: {1}",
+                    subscription.getEndpoint(), e.getMessage());
         }
     }
 

@@ -30,6 +30,15 @@ class SnsCrossAccountSubscribeIntegrationTest {
     private static final String SUBSCRIBER = "730000000022";
     private static final String OTHER_TENANT = "730000000023";
 
+    private static String createQueue(SqsClient sqs, String name) {
+        return sqs.createQueue(r -> r.queueName(name)).queueUrl();
+    }
+
+    private static String queueArn(SqsClient sqs, String queueUrl) {
+        return sqs.getQueueAttributes(r -> r.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN))
+                .attributes().get(QueueAttributeName.QUEUE_ARN);
+    }
+
     @Test
     void anotherAccountCanSubscribeItsQueueToATopicAndReceiveWhatTheOwnerPublishes() {
         try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
@@ -37,9 +46,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
              SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String topicArn = ownerSns.createTopic(r -> r.name("xacct-sub-" + suffix)).topicArn();
-            String queueUrl = subscriberSqs.createQueue(r -> r.queueName("xacct-sub-" + suffix)).queueUrl();
-            String queueArn = subscriberSqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
-                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String queueUrl = createQueue(subscriberSqs, "xacct-sub-" + suffix);
+            String queueArn = queueArn(subscriberSqs, queueUrl);
 
             String subscriptionArn = subscriberSns.subscribe(r -> r.topicArn(topicArn).protocol("sqs")
                     .endpoint(queueArn).attributes(Map.of("RawMessageDelivery", "true"))).subscriptionArn();
@@ -60,9 +68,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
              SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String topicArn = ownerSns.createTopic(r -> r.name("xacct-owner-" + suffix)).topicArn();
-            String queueUrl = subscriberSqs.createQueue(r -> r.queueName("xacct-owner-" + suffix)).queueUrl();
-            String queueArn = subscriberSqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
-                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String queueUrl = createQueue(subscriberSqs, "xacct-owner-" + suffix);
+            String queueArn = queueArn(subscriberSqs, queueUrl);
 
             subscriberSns.subscribe(r -> r.topicArn(topicArn).protocol("sqs").endpoint(queueArn));
 
@@ -72,43 +79,61 @@ class SnsCrossAccountSubscribeIntegrationTest {
     }
 
     @Test
-    void anotherTenantsQueueCannotBeNamedAsTheEndpointOfASubscriptionToAForeignTopic() {
+    void anotherTenantsQueueIsSubscribedPendingItsOwnersConfirmation() throws Exception {
         try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
              SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
-             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1);
-             SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
+             SnsClient tenantSns = AwsTestClients.create(SnsClient.builder(), OTHER_TENANT, Region.US_EAST_1);
+             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1)) {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String topicArn = ownerSns.createTopic(r -> r.name("xacct-aim-" + suffix)).topicArn();
-            String subscriberQueueUrl = subscriberSqs.createQueue(r -> r.queueName("xacct-own-" + suffix)).queueUrl();
-            String subscriberQueueArn = subscriberSqs.getQueueAttributes(r -> r.queueUrl(subscriberQueueUrl)
-                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
-            String tenantQueueUrl = tenantSqs.createQueue(r -> r.queueName("xacct-aim-" + suffix)).queueUrl();
-            String tenantQueueArn = tenantSqs.getQueueAttributes(r -> r.queueUrl(tenantQueueUrl)
-                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String tenantQueueUrl = createQueue(tenantSqs, "xacct-aim-" + suffix);
+            String tenantQueueArn = queueArn(tenantSqs, tenantQueueUrl);
 
-            SnsException refused = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
-                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(tenantQueueArn)));
+            String subscriptionArn = subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(tenantQueueArn)).subscriptionArn();
 
-            assertEquals(403, refused.statusCode());
-            SnsException refusedByUrl = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
-                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(tenantQueueUrl)));
-            assertEquals(403, refusedByUrl.statusCode());
-            SnsException refusedTruncated = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
-                    r -> r.topicArn(topicArn).protocol("sqs").endpoint("arn:aws:sqs")));
-            assertEquals(403, refusedTruncated.statusCode());
-            SnsException refusedDeadLetter = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
+            assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
+                    .attributes().get("PendingConfirmation"));
+            ownerSns.publish(r -> r.topicArn(topicArn).message("before-confirmation"));
+            List<Message> received = tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl)
+                    .maxNumberOfMessages(10).waitTimeSeconds(2)).messages();
+            assertEquals(1, received.size());
+            ObjectMapper mapper = new ObjectMapper();
+            assertEquals("SubscriptionConfirmation", mapper.readTree(received.get(0).body()).path("Type").asString());
+            String token = mapper.readTree(received.get(0).body()).path("Token").asString();
+
+            tenantSns.confirmSubscription(r -> r.topicArn(topicArn).token(token));
+            ownerSns.publish(r -> r.topicArn(topicArn).message("after-confirmation"));
+
+            List<String> delivered = tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl)
+                    .maxNumberOfMessages(10).waitTimeSeconds(2)).messages().stream()
+                    .map(m -> mapper.readTree(m.body()).path("Message").asString()).toList();
+            assertEquals(List.of("after-confirmation"), delivered);
+        }
+    }
+
+    @Test
+    void aSubscriptionToAForeignTopicCannotNameAnotherAccountsLambdaOrDeadLetterQueueOrAMalformedEndpoint() {
+        try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
+             SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
+             SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String topicArn = ownerSns.createTopic(r -> r.name("xacct-refuse-" + suffix)).topicArn();
+            String subscriberQueueArn = queueArn(subscriberSqs, createQueue(subscriberSqs, "xacct-own-" + suffix));
+            String foreignQueueArn = "arn:aws:sqs:us-east-1:" + OTHER_TENANT + ":elsewhere";
+            String redrive = "{\"deadLetterTargetArn\":\"" + foreignQueueArn + "\"}";
+
+            assertEquals(403, assertThrows(SnsException.class, () -> subscriberSns.subscribe(r -> r.topicArn(topicArn)
+                    .protocol("lambda").endpoint("arn:aws:lambda:us-east-1:" + OTHER_TENANT + ":function:f")))
+                    .statusCode());
+            assertEquals(403, assertThrows(SnsException.class, () -> subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint("arn:aws:sqs"))).statusCode());
+            assertEquals(403, assertThrows(SnsException.class, () -> subscriberSns.subscribe(
                     r -> r.topicArn(topicArn).protocol("sqs").endpoint(subscriberQueueArn)
-                            .attributes(Map.of("RedrivePolicy",
-                                    "{\"deadLetterTargetArn\":\"" + tenantQueueArn + "\"}"))));
-            assertEquals(403, refusedDeadLetter.statusCode());
-            SnsException refusedHttpDeadLetter = assertThrows(SnsException.class, () -> subscriberSns.subscribe(
+                            .attributes(Map.of("RedrivePolicy", redrive)))).statusCode());
+            assertEquals(403, assertThrows(SnsException.class, () -> subscriberSns.subscribe(
                     r -> r.topicArn(topicArn).protocol("http").endpoint("http://127.0.0.1:9/hook")
-                            .attributes(Map.of("RedrivePolicy",
-                                    "{\"deadLetterTargetArn\":\"" + tenantQueueArn + "\"}"))));
-            assertEquals(403, refusedHttpDeadLetter.statusCode());
-            ownerSns.publish(r -> r.topicArn(topicArn).message("must-not-arrive"));
-            assertEquals(0, tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl).waitTimeSeconds(1))
-                    .messages().size());
+                            .attributes(Map.of("RedrivePolicy", redrive)))).statusCode());
         }
     }
 
@@ -153,9 +178,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
              SqsClient subscriberSqs = AwsTestClients.create(SqsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
             String suffix = UUID.randomUUID().toString().substring(0, 8);
             String topicArn = ownerSns.createTopic(r -> r.name("xacct-manage-" + suffix)).topicArn();
-            String queueUrl = subscriberSqs.createQueue(r -> r.queueName("xacct-manage-" + suffix)).queueUrl();
-            String queueArn = subscriberSqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
-                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String queueUrl = createQueue(subscriberSqs, "xacct-manage-" + suffix);
+            String queueArn = queueArn(subscriberSqs, queueUrl);
             String subscriptionArn = subscriberSns.subscribe(
                     r -> r.topicArn(topicArn).protocol("sqs").endpoint(queueArn)).subscriptionArn();
 
