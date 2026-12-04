@@ -111,6 +111,17 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   left in `additionalEventData.objectRetentionInfo`: `retentionInfo` (`retainUntilMode`, `retainUntilTime`,
   `lastModifiedTime`, in epoch milliseconds) for a retention call, `legalHoldInfo` (`isUnderLegalHold`,
   `lastModifiedTime`) for a legal hold call and for a retention a call sets on an object under one.
+  `requestParameters` carries `bucketName`, `Host`, `key` and the request's query parameters (`"versionId": "..."`,
+  `"list-type": "2"`, a sub-resource with an empty value, `"tagging": ""`), without a presigned URL's `X-Amz-*`
+  signature. A write that succeeded carries in `responseElements` the response headers that name the version it
+  left, removed or copied and the encryption it applied (`x-amz-version-id`, `x-amz-delete-marker`,
+  `x-amz-copy-source-version-id`, `x-amz-server-side-encryption`, `x-amz-server-side-encryption-aws-kms-key-id`,
+  `x-amz-server-side-encryption-customer-algorithm`), for `PutObject`, `CopyObject`, `DeleteObject`, the object
+  tagging writes and the multipart upload calls: a delete that left a delete marker is
+  `{"x-amz-delete-marker": "true", "x-amz-version-id": "<the marker's>"}`, the removal of a version
+  `{"x-amz-version-id": "<that version's>"}`. A retention or legal hold set on a version the request names carries
+  that version as `x-amz-version-id`. `responseElements` is `null` for a read, a failed call, and a write that
+  answered none of those headers, such as a delete in an unversioned bucket.
 - **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket` and
   the bucket configuration operations the guide lists (versioning, lifecycle, Object Lock, policy, tagging, ACL,
   CORS, encryption, public access block, ownership controls, logging, notification, replication, website, request

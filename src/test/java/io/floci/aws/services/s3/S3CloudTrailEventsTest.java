@@ -7,6 +7,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -113,5 +115,42 @@ class S3CloudTrailEventsTest {
                 equalTo("FULL_CONTROL"));
         assertThat(S3CloudTrailEvents.xmlBody("{\"Version\":\"2012-10-17\"}".getBytes(StandardCharsets.UTF_8)),
                 nullValue());
+    }
+
+    @Test
+    void aWriteRecordsTheVersionAndEncryptionHeadersItAnsweredWithAndNoOther() {
+        Map<String, String> headers = Map.of("x-amz-version-id", "v2", "x-amz-delete-marker", "true",
+                "x-amz-server-side-encryption", "AES256", "ETag", "\"etag\"", "x-amz-storage-class", "STANDARD");
+        ObjectNode delete = S3CloudTrailEvents.responseElements("DeleteObject", headers::get, Map.of());
+        assertThat(delete.properties().stream().map(Map.Entry::getKey).sorted().toList(),
+                equalTo(List.of("x-amz-delete-marker", "x-amz-server-side-encryption", "x-amz-version-id")));
+        assertThat(delete.path("x-amz-delete-marker").asString(), equalTo("true"));
+        assertThat(S3CloudTrailEvents.responseElements("DeleteObject", name -> null, Map.of()), nullValue());
+    }
+
+    @Test
+    void aReadOrAWriteThatAnswersNoVersionRecordsNoResponseElements() {
+        Map<String, String> headers = Map.of("x-amz-version-id", "v2", "x-amz-server-side-encryption", "AES256");
+        for (String read : List.of("GetObject", "HeadObject", "GetObjectTagging", "ListObjects")) {
+            assertThat(S3CloudTrailEvents.responseElements(read, headers::get, Map.of("versionId", "v2")),
+                    nullValue());
+        }
+        assertThat(S3CloudTrailEvents.responseElements("PutObjectAcl", headers::get, Map.of()), nullValue());
+    }
+
+    @Test
+    void anObjectLockWriteRecordsTheVersionItsRequestNamed() {
+        ObjectNode named = S3CloudTrailEvents.responseElements("PutObjectLockRetention", name -> null,
+                Map.of("retention", "", "versionId", "v1"));
+        assertThat(named.path("x-amz-version-id").asString(), equalTo("v1"));
+        assertThat(S3CloudTrailEvents.responseElements("PutObjectLockLegalHold", name -> null,
+                Map.of("legal-hold", "")), nullValue());
+    }
+
+    @Test
+    void theQueryParametersAreRecordedWithoutAPresignedUrlsSignature() {
+        Map<String, String> query = S3CloudTrailEvents.recordedQueryParameters(Map.of("versionId", List.of("v1"),
+                "acl", List.of(""), "X-Amz-Signature", List.of("sig"), "x-amz-credential", List.of("cred")));
+        assertThat(query, equalTo(Map.of("versionId", "v1", "acl", "")));
     }
 }

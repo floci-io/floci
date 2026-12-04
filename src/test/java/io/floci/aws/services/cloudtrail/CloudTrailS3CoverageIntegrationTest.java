@@ -27,6 +27,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * The S3 operations the S3 User Guide lists as CloudTrail events reach a trail's log files under
@@ -107,8 +108,9 @@ class CloudTrailS3CoverageIntegrationTest {
         String logs = startTrail(suffix, bucket);
         given().body("a").when().put("/" + bucket + "/a.txt").then().statusCode(200);
         given().body("b").when().put("/" + bucket + "/b.txt").then().statusCode(200);
-        given().header("x-amz-copy-source", "/" + bucket + "/a.txt")
-                .when().put("/" + bucket + "/c.txt").then().statusCode(200);
+        String copyEncryption = given().header("x-amz-copy-source", "/" + bucket + "/a.txt")
+                .when().put("/" + bucket + "/c.txt").then().statusCode(200)
+                .extract().header("x-amz-server-side-encryption");
         given().body("<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>")
                 .when().put("/" + bucket + "/a.txt?tagging").then().statusCode(200);
         given().when().head("/" + bucket).then().statusCode(200);
@@ -117,9 +119,10 @@ class CloudTrailS3CoverageIntegrationTest {
                 .then().statusCode(200).extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
         String etag = given().body("part").when().put("/" + bucket + "/big.bin?partNumber=1&uploadId=" + uploadId)
                 .then().statusCode(200).extract().header("ETag");
-        given().body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + etag
-                        + "</ETag></Part></CompleteMultipartUpload>")
-                .when().post("/" + bucket + "/big.bin?uploadId=" + uploadId).then().statusCode(200);
+        String completeEncryption = given().body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"
+                        + etag + "</ETag></Part></CompleteMultipartUpload>")
+                .when().post("/" + bucket + "/big.bin?uploadId=" + uploadId).then().statusCode(200)
+                .extract().header("x-amz-server-side-encryption");
         given().body("<Delete><Object><Key>a.txt</Key></Object><Object><Key>b.txt</Key></Object></Delete>")
                 .when().post("/" + bucket + "?delete").then().statusCode(200);
 
@@ -138,6 +141,15 @@ class CloudTrailS3CoverageIntegrationTest {
                 .map(record -> record.path("requestParameters").path("key").asString()).toList();
         assertThat(deleted, containsInAnyOrder("a.txt", "b.txt"));
         assertThat(records.get(5).path("readOnly").asBoolean(), equalTo(true));
+        assertThat(copyEncryption, not(nullValue()));
+        assertThat(records.get(2).path("responseElements").path("x-amz-server-side-encryption").asString(),
+                equalTo(copyEncryption));
+        assertThat(records.get(8).path("responseElements").path("x-amz-server-side-encryption").asString(),
+                equalTo(completeEncryption));
+        assertThat(records.get(8).path("requestParameters").path("uploadId").asString(), equalTo(uploadId));
+        assertThat(records.get(7).path("requestParameters").path("partNumber").asString(), equalTo("1"));
+        assertThat(records.get(4).path("responseElements").isNull(), equalTo(true));
+        assertThat(batch.path("responseElements").isNull(), equalTo(true));
     }
 
     @Test
@@ -175,6 +187,89 @@ class CloudTrailS3CoverageIntegrationTest {
         assertThat(records.get(4).path("readOnly").asBoolean(), equalTo(true));
         assertThat(records.stream().filter(record -> "PutObjectRetention".equals(record.path("eventName").asString()))
                 .toList(), empty());
+    }
+
+    @Test
+    void objectWritesRecordTheVersionTheyLeaveAndEveryCallItsQueryParameters() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-versions-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        given().body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        String logs = startTrail(suffix, bucket);
+        String first = given().body("one").when().put("/" + bucket + "/doc.txt")
+                .then().statusCode(200).extract().header("x-amz-version-id");
+        String encryption = given().when().head("/" + bucket + "/doc.txt?versionId=" + first)
+                .then().statusCode(200).extract().header("x-amz-server-side-encryption");
+        given().when().get("/" + bucket + "/doc.txt?versionId=" + first).then().statusCode(200);
+        given().body("<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>")
+                .when().put("/" + bucket + "/doc.txt?tagging&versionId=" + first).then().statusCode(200);
+        String marker = given().when().delete("/" + bucket + "/doc.txt")
+                .then().statusCode(204).extract().header("x-amz-version-id");
+        given().when().delete("/" + bucket + "/doc.txt?versionId=" + first).then().statusCode(204);
+        given().when().get("/" + bucket + "?list-type=2&prefix=doc").then().statusCode(200);
+        given().when().get("/" + bucket + "/missing.txt").then().statusCode(404);
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("PutObject", "HeadObject", "GetObject", "PutObjectTagging",
+                "DeleteObject", "DeleteObject", "ListObjects", "GetObject"));
+        JsonNode put = records.get(0).path("responseElements");
+        assertThat(put.path("x-amz-version-id").asString(), equalTo(first));
+        assertThat(put.path("x-amz-server-side-encryption").asString(""),
+                equalTo(encryption == null ? "" : encryption));
+        for (JsonNode read : records.subList(1, 3)) {
+            assertThat(read.path("requestParameters").path("versionId").asString(), equalTo(first));
+            assertThat(read.path("responseElements").isNull(), equalTo(true));
+        }
+        assertThat(records.get(3).path("requestParameters").path("versionId").asString(), equalTo(first));
+        assertThat(records.get(3).path("requestParameters").has("tagging"), equalTo(true));
+        assertThat(records.get(3).path("responseElements").path("x-amz-version-id").asString(), equalTo(first));
+        JsonNode deleteMarker = records.get(4).path("responseElements");
+        assertThat(deleteMarker.path("x-amz-delete-marker").asString(), equalTo("true"));
+        assertThat(deleteMarker.path("x-amz-version-id").asString(), equalTo(marker));
+        JsonNode versionDelete = records.get(5);
+        assertThat(versionDelete.path("requestParameters").path("versionId").asString(), equalTo(first));
+        assertThat(versionDelete.path("responseElements").path("x-amz-version-id").asString(), equalTo(first));
+        assertThat(versionDelete.path("responseElements").has("x-amz-delete-marker"), equalTo(false));
+        JsonNode list = records.get(6).path("requestParameters");
+        assertThat(list.path("list-type").asString(), equalTo("2"));
+        assertThat(list.path("prefix").asString(), equalTo("doc"));
+        assertThat(records.get(7).path("errorCode").asString(), equalTo("NoSuchKey"));
+        assertThat(records.get(7).path("responseElements").isNull(), equalTo(true));
+    }
+
+    @Test
+    void anUnversionedWriteRecordsNoVersionAndALegalHoldTheVersionItNamed() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-plain-" + suffix;
+        String locked = "ct-s3-held-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        given().header("x-amz-bucket-object-lock-enabled", "true")
+                .when().put("/" + locked).then().statusCode(200);
+        removeBucketAfterTest(locked);
+        String logs = startTrail(suffix, bucket);
+        given().body("x").when().put("/" + bucket + "/plain.txt").then().statusCode(200);
+        given().when().delete("/" + bucket + "/plain.txt").then().statusCode(204);
+        List<JsonNode> plain = records(logs, bucket);
+        assertThat(names(plain), contains("PutObject", "DeleteObject"));
+        assertThat(plain.get(0).path("responseElements").has("x-amz-version-id"), equalTo(false));
+        assertThat(plain.get(1).path("responseElements").isNull(), equalTo(true));
+
+        cloudTrail("PutEventSelectors", "{\"TrailName\":\"ct-s3-" + suffix + "\",\"EventSelectors\":[{"
+                + "\"ReadWriteType\":\"All\",\"IncludeManagementEvents\":true,\"DataResources\":[{\"Type\":"
+                + "\"AWS::S3::Object\",\"Values\":[\"arn:aws:s3:::" + locked + "/\"]}]}]}");
+        String version = given().body("x").when().put("/" + locked + "/held.txt")
+                .then().statusCode(200).extract().header("x-amz-version-id");
+        given().body("<LegalHold><Status>ON</Status></LegalHold>")
+                .when().put("/" + locked + "/held.txt?legal-hold&versionId=" + version).then().statusCode(200);
+        given().body("<LegalHold><Status>OFF</Status></LegalHold>")
+                .when().put("/" + locked + "/held.txt?legal-hold").then().statusCode(200);
+        List<JsonNode> held = records(logs, locked);
+        assertThat(names(held), contains("PutObject", "PutObjectLockLegalHold", "PutObjectLockLegalHold"));
+        assertThat(held.get(1).path("requestParameters").path("versionId").asString(), equalTo(version));
+        assertThat(held.get(1).path("responseElements").path("x-amz-version-id").asString(), equalTo(version));
     }
 
     private String startTrail(String suffix, String bucket) {

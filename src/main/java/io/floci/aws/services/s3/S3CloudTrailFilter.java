@@ -198,6 +198,8 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
         cloudTrail.emitS3DataEvent(dataEvent(region, event.name(), bucket, key, accessKeyId, sourceIp, userAgent,
                 errorCode, errorMessage).queryParameters(query).bytesIn(bytesIn).bytesOut(bytesOut)
                 .objectRetentionInfo(errorCode == null ? objectRetentionInfo(event.name(), bucket, key, query) : null)
+                .responseElements(errorCode == null
+                        ? S3CloudTrailEvents.responseElements(event.name(), response::getHeaderString, query) : null)
                 .build());
         if ("DeleteObjects".equals(event.name()) && errorCode == null && entity != null) {
             // "the event record for an Amazon S3 DeleteObjects data event includes both the DeleteObjects event

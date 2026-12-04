@@ -2,7 +2,6 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
-import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -19,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -109,6 +109,23 @@ public final class S3CloudTrailEvents {
     private static final Set<String> TEXT_MEMBERS = Set.of("Key", "Value", "Prefix", "ID", "Suffix");
     private static final Pattern INTEGER = Pattern.compile("-?\\d+");
     private static final String PRESIGNED_PREFIX = "X-Amz-";
+    private static final String VERSION_ID = "x-amz-version-id";
+
+    /**
+     * The response headers S3 records in a data event's {@code responseElements}: the version a write
+     * left or removed, the source version a copy read, and the encryption it applied. Records captured
+     * from S3 in 2026 carry these and no other header (no {@code ETag}, checksum or storage class).
+     */
+    private static final List<String> RECORDED_RESPONSE_HEADERS = List.of(VERSION_ID, "x-amz-delete-marker",
+            "x-amz-copy-source-version-id", "x-amz-server-side-encryption",
+            "x-amz-server-side-encryption-aws-kms-key-id", "x-amz-server-side-encryption-customer-algorithm");
+    /** The writes whose records carry those headers, as S3 answered them. */
+    private static final Set<String> RESPONSE_HEADER_EVENTS = Set.of("PutObject", "CopyObject", "DeleteObject",
+            "PutObjectTagging", "DeleteObjectTagging", "CreateMultipartUpload", "UploadPart", "UploadPartCopy",
+            "CompleteMultipartUpload");
+    /** The Object Lock writes whose records carry, as {@code x-amz-version-id}, the version the request named. */
+    private static final Set<String> NAMED_VERSION_EVENTS = Set.of("PutObjectLockRetention",
+            "PutObjectLockLegalHold");
 
     private S3CloudTrailEvents() {
     }
@@ -245,7 +262,7 @@ public final class S3CloudTrailEvents {
      * A request's query parameters as its record carries them in {@code requestParameters}, a
      * sub-resource with an empty value, without the signature a presigned URL carries in them.
      */
-    public static Map<String, String> recordedQueryParameters(MultivaluedMap<String, String> parameters) {
+    public static Map<String, String> recordedQueryParameters(Map<String, ? extends List<String>> parameters) {
         Map<String, String> query = new TreeMap<>();
         parameters.forEach((name, values) -> {
             if (!name.regionMatches(true, 0, PRESIGNED_PREFIX, 0, PRESIGNED_PREFIX.length())) {
@@ -253,6 +270,36 @@ public final class S3CloudTrailEvents {
             }
         });
         return query;
+    }
+
+    /**
+     * The {@code responseElements} of a data event S3 completed: for a write that leaves, removes or
+     * copies a version, the response headers above it answered with
+     * ({@code {"x-amz-delete-marker": "true", "x-amz-version-id": "..."}} for a delete that left a
+     * marker); for a retention or legal hold set on a version the request named, that version. Null
+     * for any other event, as for a read, whose {@code responseElements} CloudTrail leaves out, and for
+     * a write that answered none of them, as a delete in an unversioned bucket.
+     *
+     * @param responseHeaders a response header's value by name, null for one the response lacks
+     * @param query           the request's query parameters, as {@link #recordedQueryParameters} records them
+     */
+    public static ObjectNode responseElements(String eventName, Function<String, String> responseHeaders,
+                                              Map<String, String> query) {
+        ObjectNode elements = MAPPER.createObjectNode();
+        if (RESPONSE_HEADER_EVENTS.contains(eventName)) {
+            for (String header : RECORDED_RESPONSE_HEADERS) {
+                String value = responseHeaders.apply(header);
+                if (value != null) {
+                    elements.put(header, value);
+                }
+            }
+        } else if (NAMED_VERSION_EVENTS.contains(eventName)) {
+            String version = query.get("versionId");
+            if (version != null && !version.isEmpty()) {
+                elements.put(VERSION_ID, version);
+            }
+        }
+        return elements.isEmpty() ? null : elements;
     }
 
     /**

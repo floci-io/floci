@@ -1128,7 +1128,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (in.key() != null) reqParams.put("key", in.key());
         in.queryParameters().forEach(reqParams::put);
         record.set("requestParameters", reqParams);
-        record.set("responseElements", mapper.nullNode());
+        record.set("responseElements", in.responseElements() == null
+                ? mapper.nullNode() : in.responseElements().deepCopy());
 
         ObjectNode addl = s3AdditionalEventData(in.bytesIn(), in.bytesOut());
         if (in.objectRetentionInfo() != null) {
@@ -1443,7 +1444,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             String errorMessage,
             long eventTimeMillis,
             Map<String, String> queryParameters,
-            ObjectNode objectRetentionInfo) {
+            ObjectNode objectRetentionInfo,
+            ObjectNode responseElements) {
 
         public S3EventInput {
             queryParameters = queryParameters == null ? Map.of() : Map.copyOf(queryParameters);
@@ -1466,6 +1468,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             private long eventTimeMillis;
             private Map<String, String> queryParameters;
             private ObjectNode objectRetentionInfo;
+            private ObjectNode responseElements;
 
             public Builder region(String v) { this.region = v; return this; }
             public Builder eventName(String v) { this.eventName = v; return this; }
@@ -1483,11 +1486,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public Builder queryParameters(Map<String, String> v) { this.queryParameters = v; return this; }
             /** The retention and legal hold an Object Lock call left, carried in {@code additionalEventData}. */
             public Builder objectRetentionInfo(ObjectNode v) { this.objectRetentionInfo = v; return this; }
+            /** What S3 answered that the record carries in {@code responseElements}; null for none. */
+            public Builder responseElements(ObjectNode v) { this.responseElements = v; return this; }
 
             public S3EventInput build() {
                 return new S3EventInput(region, eventName, bucketName, key, accessKeyId,
                         sourceIp, userAgent, bytesIn, bytesOut,
-                        errorCode, errorMessage, eventTimeMillis, queryParameters, objectRetentionInfo);
+                        errorCode, errorMessage, eventTimeMillis, queryParameters, objectRetentionInfo,
+                        responseElements);
             }
         }
     }
