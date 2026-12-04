@@ -10261,7 +10261,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Read-only IMDS view, scoped to the registered instance's account and current attachments. */
     Map<String, Map<String, String>> networkMetadata(Instance registered) {
-        String account = registered.getOwnerId();
+        String account = accountOrDefault(registered.getOwnerId());
         String region = registered.getRegion();
         if (account == null || region == null) {
             return Map.of();

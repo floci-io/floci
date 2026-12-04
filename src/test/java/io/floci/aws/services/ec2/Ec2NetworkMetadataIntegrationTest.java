@@ -3,10 +3,12 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
@@ -33,6 +35,42 @@ class Ec2NetworkMetadataIntegrationTest {
     URI endpoint;
     @Inject
     Ec2Service service;
+
+    @Inject
+    EmulatorConfig config;
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Test
+    void legacyInstanceWithoutOwnerUsesTheDefaultAccount() throws Exception {
+        String account = config.defaultAccountId();
+        Ec2Client client = AwsTestClients.create(Ec2Client.builder(), account, REGION, endpoint);
+        cleanup.register(client::close);
+        String vpc = client.createVpc(r -> r.cidrBlock("10.96.0.0/16")).vpc().vpcId();
+        cleanup.register(() -> client.deleteVpc(r -> r.vpcId(vpc)));
+        String subnet = client.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.96.1.0/24")
+                .availabilityZone("eu-west-1a")).subnet().subnetId();
+        cleanup.register(() -> client.deleteSubnet(r -> r.subnetId(subnet)));
+        String id = client.runInstances(r -> r.imageId("ami-test").instanceType("t3.micro")
+                .minCount(1).maxCount(1).subnetId(subnet)).instances().getFirst().instanceId();
+        cleanup.register(() -> client.terminateInstances(r -> r.instanceIds(id)));
+        Instance instance = service.findInstanceForAccount(account, REGION.id(), id).orElseThrow();
+        cleanup.register(() -> instance.setOwnerId(account));
+        instance.setOwnerId(null);
+        String mac = instance.getNetworkInterfaces().getFirst().getMacAddress();
+        try (Ec2MetadataTestFixture fixture = new Ec2MetadataTestFixture().withEc2(service)) {
+            fixture.start(null, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), instance);
+            String token = fixture.putToken("60").body();
+            assertEquals(200, fixture.get(PREFIX, token).statusCode());
+            assertEquals(mac + "/", fixture.get(PREFIX, token).body());
+            String path = PREFIX + "/" + mac;
+            assertEquals(instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId(),
+                    fixture.get(path + "/interface-id", token).body());
+            assertEquals(account, fixture.get(path + "/owner-id", token).body());
+            assertEquals("10.96.1.0/24", fixture.get(path + "/subnet-ipv4-cidr-block", token).body());
+            assertEquals("10.96.0.0/16", fixture.get(path + "/vpc-ipv4-cidr-block", token).body());
+        }
+    }
 
     @Test
     void sdkAttachmentsDriveTokenProtectedMetadataAndDetachRemovesIt() throws Exception {
