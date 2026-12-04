@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Keeps the classes bound for floci-core free of AWS service code.
@@ -64,16 +63,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * which each emulator configures with its key format, so the AWS scoping classes remain AWS code and
  * stay where their callers already import them from.
  *
- * <p><b>Flipping to the end state.</b> Today the guard runs in report mode: the allowlist is the
- * report of what is left to untangle. Each untangling change removes its lines (the stale-entry
- * check forces it). Once the allowlist is empty, set {@link #ALLOWLIST_MUST_BE_EMPTY} to
- * {@code true}, which turns any line added back to the allowlist into a failure. To check how far
- * off that is before flipping, run with {@code -Dfloci.core-boundary.strict=true}.
+ * <p><b>Enforced.</b> The guard started in report mode, with an allowlist recording the references
+ * still to untangle, and each untangling change removed its lines (the stale-entry check forced
+ * it). The allowlist is now empty and must stay empty, so a core-bound class that references
+ * service code fails the build, and adding a line back to the allowlist fails too. Give the class
+ * a seam instead (a hook, a contributor or an interface the service implements).
  */
 class CoreBoundImportGuardTest {
-
-    /** The end-state switch; see the class documentation. */
-    static final boolean ALLOWLIST_MUST_BE_EMPTY = false;
 
     private static final Path SOURCES = Path.of("src/main/java");
     private static final Path CORE_BOUND = Path.of("src/test/resources/core-boundary/core-bound.txt");
@@ -141,8 +137,6 @@ class CoreBoundImportGuardTest {
 
     @Test
     void allowlistIsEmptyOnceTheBoundaryIsEnforced() {
-        assumeTrue(ALLOWLIST_MUST_BE_EMPTY || Boolean.getBoolean("floci.core-boundary.strict"),
-                "report mode: the allowlist still lists references to untangle");
         Map<String, Integer> entries = allowlist();
         assertTrue(entries.isEmpty(), "The core boundary is enforced, so " + ALLOWLIST
                 + " must be empty, but it lists " + entries.size() + " references:\n  "
