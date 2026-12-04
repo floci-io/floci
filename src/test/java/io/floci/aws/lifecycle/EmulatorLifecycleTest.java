@@ -87,6 +87,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsStartupHook;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
@@ -122,13 +123,14 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.logging.Handler;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -2062,34 +2064,11 @@ class EmulatorLifecycleTest {
      * logs from this thread, as {@code "log <LEVEL> <message>"}, between the steps the mocks record.
      */
     private static void recordLifecycleLog(List<String> calls, Runnable action) {
-        Logger logger = Logger.getLogger(EmulatorLifecycle.class.getName());
-        Thread caller = Thread.currentThread();
-        Level originalLevel = logger.getLevel();
-        Handler handler = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                if (Thread.currentThread() == caller && record.getLevel().intValue() >= Level.INFO.intValue()) {
-                    calls.add("log " + record.getLevel().getName() + " " + LogCapture.formatted(record));
-                }
+        LogCapture.listenFromThisThread(EmulatorLifecycle.class, record -> {
+            if (record.getLevel().intValue() >= Level.INFO.intValue()) {
+                calls.add("log " + record.getLevel().getName() + " " + LogCapture.formatted(record));
             }
-
-            @Override
-            public void flush() {
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        handler.setLevel(Level.ALL);
-        logger.addHandler(handler);
-        try {
-            logger.setLevel(Level.ALL);
-            action.run();
-        } finally {
-            logger.removeHandler(handler);
-            logger.setLevel(originalLevel);
-        }
+        }, action);
     }
 
     private static HttpStartedHook recordingHttpStartedHook(String name, int order, List<String> calls) {
@@ -2248,18 +2227,24 @@ class EmulatorLifecycleTest {
         doAnswer(record(calls, "EKS restore")).when(eksService).restorePersistedRuntime();
         emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
 
-        Thread imds = Thread.ofVirtual().start(() -> {
+        AtomicReference<Throwable> httpStartFailure = new AtomicReference<>();
+        Thread httpStart = Thread.ofVirtual().start(() -> {
             try {
-                Thread.sleep(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
+            } catch (Throwable t) {
+                httpStartFailure.set(t);
             }
-            calls.add("IMDS listening");
-            imdsStarted.complete(null);
         });
-        emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
-        imds.join(5000);
+        Thread.State state = ThreadStates.awaitState(httpStart, ThreadStates.PARKED_OR_DONE, Duration.ofSeconds(5),
+                "the post-HTTP hooks to wait on the IMDS start");
+        assertNotEquals(Thread.State.TERMINATED, state, "the post-HTTP hooks finished without waiting for IMDS");
+        assertEquals(List.of(), calls, "the EKS restore ran before the IMDS server listened");
 
+        calls.add("IMDS listening");
+        imdsStarted.complete(null);
+        assertTrue(httpStart.join(Duration.ofSeconds(5)), "the post-HTTP hooks did not finish once IMDS listened");
+
+        assertNull(httpStartFailure.get());
         assertEquals(List.of("IMDS listening", "EKS restore"), calls);
     }
 
