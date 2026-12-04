@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 @Provider
 @PreMatching
@@ -662,7 +663,12 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
      * bucket that already exists in Floci.
      */
     static String extractBucketFromExisting(String host, S3Service s3Service) {
-        if (host == null || s3Service == null) {
+        return extractBucketFromNames(host, s3Service == null ? null : s3Service::bucketExists);
+    }
+
+    /** As {@link #extractBucketFromExisting}, but resolved against a pre-published name set. */
+    static String extractBucketFromNames(String host, Predicate<String> bucketExists) {
+        if (host == null || bucketExists == null) {
             return null;
         }
         String hostname = stripPort(host);
@@ -672,7 +678,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
         for (int i = labels.length - 1; i >= 1; i--) {
             String candidate = String.join(".", Arrays.copyOfRange(labels, 0, i));
-            if (s3Service.bucketExists(candidate)) {
+            if (bucketExists.test(candidate)) {
                 return candidate;
             }
         }

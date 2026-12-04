@@ -25,6 +25,7 @@ import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.tls.ServerNameClaimSource;
+import io.floci.aws.core.common.tls.ServerNameSnapshot;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -253,6 +254,8 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
     }
 
     private final StorageBackend<String, Bucket> bucketStore;
+    /** Existing bucket names across every account, published for the TLS proxy event loop. */
+    private final ServerNameSnapshot claimedBucketNames = new ServerNameSnapshot();
     private final StorageBackend<String, S3Object> objectStore;
     private final StorageBackend<String, ObjectAnnotation> annotationStore;
     private final Path dataRoot;
@@ -572,6 +575,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
             }
             deleteMultipartFiles();
         }
+        refreshClaimedBucketNames();
     }
 
     /**
@@ -584,10 +588,22 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         VirtualHostSettings settings = virtualHostSettings;
         return S3VirtualHostFilter.isBareS3EndpointHost(hostname, settings.baseHostname(), settings.serviceHostSuffixes())
                 || S3VirtualHostFilter.extractBucket(hostname, settings.baseHostname(), settings.serviceHostSuffixes()) != null
-                || S3VirtualHostFilter.extractBucketFromExisting(hostname, this) != null;
+                || S3VirtualHostFilter.extractBucketFromNames(hostname, claimedBucketNames::claims) != null;
+    }
+
+    /** Rebuilds the immutable bucket-name snapshot after a create/delete or a store restore. */
+    private synchronized void refreshClaimedBucketNames() {
+        Set<String> names = new HashSet<>();
+        if (bucketStore instanceof AccountAwareStorageBackend<?> aware) {
+            aware.forEachKeyInAllAccounts((account, key) -> names.add(key));
+        } else {
+            names.addAll(bucketStore.keys());
+        }
+        claimedBucketNames.replace(names, List.of());
     }
 
     public void clear() {
+        claimedBucketNames.clear();
         memoryDataStore.clear();
         memoryAnnotationStore.clear();
         memoryMultipartStore.clear();
@@ -733,6 +749,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
             bucket.setTags(new HashMap<>(tags));
         }
         bucketStore.put(bucketName, bucket);
+        refreshClaimedBucketNames();
         LOG.infov("Created bucket: {0} in region: {1}", bucketName, region);
         return bucket;
     }
@@ -790,6 +807,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         }
 
         bucketStore.delete(bucketName);
+        refreshClaimedBucketNames();
         deleteAllAnnotationsForBucket(bucketName);
         if (inMemory) {
             String prefix = ownerId() + "/" + bucketName + "/";
