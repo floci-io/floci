@@ -11,29 +11,29 @@ import java.util.stream.Collectors;
  */
 public final class ServerNameSnapshot {
 
-    private volatile Set<String> exactHostnames = Set.of();
-    private volatile Set<String> wildcardSuffixes = Set.of();
+    private record State(Set<String> exactHostnames, Set<String> wildcardSuffixes) { }
+
+    private volatile State state = new State(Set.of(), Set.of());
 
     public void replace(Collection<String> exact, Collection<String> wildcardSuffixes) {
-        exactHostnames = lowerCopy(exact);
-        this.wildcardSuffixes = lowerCopy(wildcardSuffixes);
+        state = new State(lowerCopy(exact), lowerCopy(wildcardSuffixes));
     }
 
     public void clear() {
-        exactHostnames = Set.of();
-        wildcardSuffixes = Set.of();
+        state = new State(Set.of(), Set.of());
     }
 
     public boolean claims(String hostname) {
         if (hostname == null) {
             return false;
         }
+        State snapshot = state;
         String name = hostname.toLowerCase(Locale.ROOT);
-        if (exactHostnames.contains(name)) {
+        if (snapshot.exactHostnames().contains(name)) {
             return true;
         }
         int firstDot = name.indexOf('.');
-        return firstDot > 0 && wildcardSuffixes.contains(name.substring(firstDot));
+        return firstDot > 0 && snapshot.wildcardSuffixes().contains(name.substring(firstDot));
     }
 
     private static Set<String> lowerCopy(Collection<String> hostnames) {
