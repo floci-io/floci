@@ -424,8 +424,16 @@ container whenever one is due:
   node's network.
 
 The files are read with `cat`, so a backend image with none, as a shell-less one can be, emits no
-metric read from them. `system.network.io.rate`, `system.network.packet.rate` and
-`system.network.bandwidth.limit` are not emitted yet.
+metric read from them.
+
+`system.network.io.rate` and `system.network.packet.rate` are exponential histograms, as on AWS: "The
+interface is sampled once a second, and each datapoint is the distribution of those per-second rates".
+Each running node's container is sampled through its Docker stats stream, which sends a sample about
+once a second, and each sample and the one before it give the bytes and packets per second each way,
+summed over the interfaces Docker reports for the container. A data point has delta temporality and
+covers the time since the metric's previous one, at most 120 rates each way; read it with
+`histogram_quantile`, `histogram_count` or `histogram_sum`. `system.network.bandwidth.limit` is not
+emitted yet.
 
 ## Snapshots
 

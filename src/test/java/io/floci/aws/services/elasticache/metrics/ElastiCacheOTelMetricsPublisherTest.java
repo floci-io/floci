@@ -1,8 +1,11 @@
 package io.floci.aws.services.elasticache.metrics;
 
+import com.github.dockerjava.api.model.Statistics;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.cloudwatch.metrics.VendedOtlpMetrics;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics;
+import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Histogram;
 import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration.ResourceMetricSelection;
 import io.floci.aws.services.elasticache.ElastiCacheService;
@@ -19,11 +22,13 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +64,7 @@ class ElastiCacheOTelMetricsPublisherTest {
     private static final EngineNode SECOND = new EngineNode("carts-0002-001", "carts-0002", "127.0.0.1", 16380,
             "carts-0002-001", "container-2");
     private static final NodeHost HOST = new NodeHost(3, 512L << 20, 0, 4096, 40, 8192, 60);
+    private static final long MINUTE_NANOS = Instant.parse("2026-12-04T10:00:00Z").toEpochMilli() * 1_000_000L;
 
     private final ElastiCacheService elastiCache = mock(ElastiCacheService.class);
     private final ElastiCacheProxyManager proxies = mock(ElastiCacheProxyManager.class);
@@ -72,6 +78,12 @@ class ElastiCacheOTelMetricsPublisherTest {
         return new ValkeyNodeReader.Reading(ValkeyInfo.parse(INFO), Map.of());
     };
     private final List<String> hostReads = new ArrayList<>();
+    private final Map<String, Consumer<Statistics>> statsStreams = new LinkedHashMap<>();
+    private final NodeNetworkRates networkRates = new NodeNetworkRates((containerId, onSample, onEnd) -> {
+        statsStreams.put(containerId, onSample);
+        return () -> {
+        };
+    });
     private ElastiCacheOTelMetricsPublisher.HostReader hostReader = (node, processId) -> {
         hostReads.add(node.containerId() + " " + processId);
         return HOST;
@@ -176,7 +188,56 @@ class ElastiCacheOTelMetricsPublisherTest {
         publisher().publish(MINUTE);
 
         assertTrue(reads.isEmpty());
+        assertTrue(statsStreams.isEmpty(), "nor is its network sampled");
         verify(otlp, never()).publish(anyString(), anyString(), any());
+    }
+
+    @Test
+    void everyRunningNodesNetworkIsSampledFromItsContainerWhateverIsDue() {
+        running("valkey", PRIMARY, SECOND);
+
+        publisher().publish(QUARTER);
+
+        assertEquals(Set.of("container-1", "container-2"), statsStreams.keySet());
+    }
+
+    @Test
+    void aRateDataPointIsTheDistributionOfTheRatesSampledSinceThePreviousOne() {
+        running("valkey", PRIMARY);
+        ElastiCacheOTelMetricsPublisher publisher = publisher();
+        publisher.publish(MINUTE);
+        statsStreams.get("container-1").accept(sample(1, 0));
+        statsStreams.get("container-1").accept(sample(2, 300));
+
+        publisher.publish(MINUTE.plusSeconds(60));
+
+        OtlpResourceMetrics.Point receive = metric(emittedEach(2).get(1).getFirst(), "system.network.io.rate")
+                .points().getFirst();
+        assertEquals(Map.of("network.io.direction", "receive", "valkey.role", "primary"), receive.attributes());
+        assertEquals(MINUTE_NANOS, receive.startTimeUnixNano(), "from the previous data point, on the minute before");
+        assertEquals(Histogram.of(List.of(300.0)), receive.histogram());
+    }
+
+    @Test
+    void aQuarterThatSelectsNoRateMetricLeavesItsRatesToItsNextDataPoint() {
+        running("valkey", PRIMARY);
+        configured(List.of(new ResourceMetricSelection(List.of("valkey.clients.tracking"))));
+        ElastiCacheOTelMetricsPublisher publisher = publisher();
+        publisher.publish(MINUTE);
+        Consumer<Statistics> stream = statsStreams.get("container-1");
+        stream.accept(sample(1, 0));
+        stream.accept(sample(2, 300));
+        publisher.publish(QUARTER);
+        stream.accept(sample(3, 500));
+
+        publisher.publish(MINUTE.plusSeconds(60));
+
+        List<List<OtlpResourceMetrics>> requests = emittedEach(3);
+        assertFalse(names(requests.get(1).getFirst()).contains("system.network.io.rate"));
+        OtlpResourceMetrics.Point receive = metric(requests.get(2).getFirst(), "system.network.io.rate")
+                .points().getFirst();
+        assertEquals(MINUTE_NANOS, receive.startTimeUnixNano());
+        assertEquals(Histogram.of(List.of(300.0, 200.0)), receive.histogram());
     }
 
     @Test
@@ -240,7 +301,7 @@ class ElastiCacheOTelMetricsPublisherTest {
     private ElastiCacheOTelMetricsPublisher publisher() {
         return new ElastiCacheOTelMetricsPublisher(elastiCache, proxies, configurations, otlp, true,
                 (node, credentials) -> reader.read(node, credentials),
-                (node, processId) -> hostReader.read(node, processId), Clock.systemUTC(),
+                (node, processId) -> hostReader.read(node, processId), networkRates, Clock.systemUTC(),
                 mock(ScheduledExecutorService.class));
     }
 
@@ -265,6 +326,25 @@ class ElastiCacheOTelMetricsPublisherTest {
     private static Set<String> names(OtlpResourceMetrics metrics) {
         return metrics.scopes().stream().flatMap(scope -> scope.metrics().stream())
                 .map(OtlpResourceMetrics.Metric::name).collect(Collectors.toSet());
+    }
+
+    private static OtlpResourceMetrics.Metric metric(OtlpResourceMetrics metrics, String name) {
+        return metrics.scopes().stream().flatMap(scope -> scope.metrics().stream())
+                .filter(metric -> metric.name().equals(name)).findFirst().orElseThrow();
+    }
+
+    private static Statistics sample(long second, long receivedBytes) {
+        return JacksonConfig.jsonMapperBuilder().build().readValue("""
+                {"read": "%s", "networks": {"eth0": {"rx_bytes": %d, "tx_bytes": 0, "rx_packets": 0,
+                 "tx_packets": 0}}}""".formatted(Instant.parse("2026-12-04T10:00:00Z").plusSeconds(second),
+                receivedBytes), Statistics.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<List<OtlpResourceMetrics>> emittedEach(int requests) {
+        ArgumentCaptor<List<OtlpResourceMetrics>> request = ArgumentCaptor.forClass(List.class);
+        verify(otlp, times(requests)).publish(eq(ACCOUNT), eq(REGION), request.capture());
+        return request.getAllValues();
     }
 
     private List<OtlpResourceMetrics> emitted() {

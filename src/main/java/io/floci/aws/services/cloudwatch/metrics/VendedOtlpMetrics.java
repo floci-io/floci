@@ -19,11 +19,13 @@ import static io.floci.aws.services.cloudwatch.metrics.OtlpDescriptors.keyValue;
  * attribute among them reads as an AWS resource tag.
  *
  * <p>A counter is a monotonic sum and an up-down counter a sum that is not, both with cumulative temporality, as the
- * OpenTelemetry data model gives these instruments.
+ * OpenTelemetry data model gives these instruments. An exponential histogram has delta temporality, each data point
+ * the distribution of the values sampled over its own interval.
  */
 @ApplicationScoped
 public class VendedOtlpMetrics {
 
+    private static final int DELTA = 1;
     private static final int CUMULATIVE = 2;
 
     private final OtlpMetricsService otlpMetrics;
@@ -72,6 +74,9 @@ public class VendedOtlpMetrics {
     }
 
     private static DynamicMessage metric(OtlpResourceMetrics.Metric metric) {
+        if (metric.instrument() == OtlpResourceMetrics.Instrument.EXPONENTIAL_HISTOGRAM) {
+            return exponentialHistogram(metric);
+        }
         boolean gauge = metric.instrument() == OtlpResourceMetrics.Instrument.GAUGE;
         DynamicMessage.Builder data = DynamicMessage.newBuilder((gauge ? OtlpDescriptors.GAUGE_FIELD
                 : OtlpDescriptors.SUM_FIELD).getMessageType());
@@ -101,6 +106,40 @@ public class VendedOtlpMetrics {
     }
 
     /** Adds each of {@code attributes}, in key order, to the {@code field} of {@code builder}. */
+    private static DynamicMessage exponentialHistogram(OtlpResourceMetrics.Metric metric) {
+        DynamicMessage.Builder data = DynamicMessage.newBuilder(
+                OtlpDescriptors.EXPONENTIAL_HISTOGRAM_FIELD.getMessageType());
+        for (OtlpResourceMetrics.Point point : metric.points()) {
+            OtlpResourceMetrics.Histogram histogram = point.histogram();
+            DynamicMessage.Builder positive = DynamicMessage.newBuilder(
+                    OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET.getContainingType())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET, histogram.offset());
+            for (Long count : histogram.bucketCounts()) {
+                positive.addRepeatedField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS, count);
+            }
+            DynamicMessage.Builder built = attributes(DynamicMessage.newBuilder(
+                            OtlpDescriptors.EXP_HISTOGRAM_POINT_TIME_UNIX_NANO.getContainingType())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO, point.startTimeUnixNano())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_TIME_UNIX_NANO, point.timeUnixNano())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_COUNT, histogram.count())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SUM, histogram.sum())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SCALE, histogram.scale())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_ZERO_COUNT, histogram.zeroCount())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_POSITIVE, positive.build())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_MIN, histogram.min())
+                    .setField(OtlpDescriptors.EXP_HISTOGRAM_POINT_MAX, histogram.max()),
+                    OtlpDescriptors.EXP_HISTOGRAM_POINT_ATTRIBUTES, point.attributes());
+            data.addRepeatedField(OtlpDescriptors.EXPONENTIAL_HISTOGRAM_DATA_POINTS, built.build());
+        }
+        data.setField(OtlpDescriptors.EXP_HISTOGRAM_TEMPORALITY,
+                OtlpDescriptors.EXP_HISTOGRAM_TEMPORALITY.getEnumType().findValueByNumber(DELTA));
+        return DynamicMessage.newBuilder(OtlpDescriptors.METRICS_LIST.getMessageType())
+                .setField(OtlpDescriptors.METRIC_NAME, metric.name())
+                .setField(OtlpDescriptors.METRIC_UNIT, metric.unit())
+                .setField(OtlpDescriptors.EXPONENTIAL_HISTOGRAM_FIELD, data.build())
+                .build();
+    }
+
     private static DynamicMessage.Builder attributes(DynamicMessage.Builder builder, FieldDescriptor field,
                                                      Map<String, String> attributes) {
         attributes.entrySet().stream().sorted(Map.Entry.comparingByKey())

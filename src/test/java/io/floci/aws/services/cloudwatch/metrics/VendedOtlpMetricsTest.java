@@ -4,6 +4,7 @@ import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics;
+import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Histogram;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Instrument;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Metric;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Point;
@@ -94,6 +95,33 @@ class VendedOtlpMetricsTest {
                 .getRepeatedField(OtlpDescriptors.GAUGE_DATA_POINTS, 0);
         assertEquals(0L, point.getField(OtlpDescriptors.NUMBER_POINT_START_TIME_UNIX_NANO));
         assertEquals(1.5, point.getField(OtlpDescriptors.NUMBER_POINT_AS_DOUBLE));
+    }
+
+    @Test
+    void anExponentialHistogramIsADeltaDistributionOverItsInterval() {
+        long intervalStart = NANOS - 60_000_000_000L;
+        Histogram histogram = new Histogram(4, 1000, 100, 400, 3, 1, 53, List.of(1L, 0L, 2L));
+        DynamicMessage metric = onlyMetric(publish(resource(new Metric("system.network.io.rate", "By/s",
+                Instrument.EXPONENTIAL_HISTOGRAM, List.of(new Point(Map.of("network.io.direction", "receive"),
+                        intervalStart, NANOS, 0, histogram))))));
+
+        DynamicMessage data = (DynamicMessage) metric.getField(OtlpDescriptors.EXPONENTIAL_HISTOGRAM_FIELD);
+        assertEquals("By/s", metric.getField(OtlpDescriptors.METRIC_UNIT));
+        assertEquals(1, ((EnumValueDescriptor) data.getField(OtlpDescriptors.EXP_HISTOGRAM_TEMPORALITY)).getNumber(),
+                "delta");
+        DynamicMessage point = (DynamicMessage) data.getRepeatedField(
+                OtlpDescriptors.EXPONENTIAL_HISTOGRAM_DATA_POINTS, 0);
+        assertEquals(intervalStart, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO));
+        assertEquals(NANOS, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_TIME_UNIX_NANO));
+        assertEquals(4L, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_COUNT));
+        assertEquals(1000.0, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SUM));
+        assertEquals(100.0, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_MIN));
+        assertEquals(400.0, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_MAX));
+        assertEquals(3, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_SCALE));
+        assertEquals(1L, point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_ZERO_COUNT));
+        DynamicMessage positive = (DynamicMessage) point.getField(OtlpDescriptors.EXP_HISTOGRAM_POINT_POSITIVE);
+        assertEquals(53, positive.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_OFFSET));
+        assertEquals(List.of(1L, 0L, 2L), positive.getField(OtlpDescriptors.EXP_HISTOGRAM_BUCKETS_COUNTS));
     }
 
     @Test

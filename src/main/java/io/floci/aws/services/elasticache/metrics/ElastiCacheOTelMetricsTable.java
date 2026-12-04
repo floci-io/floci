@@ -27,15 +27,15 @@ final class ElastiCacheOTelMetricsTable {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Map<String, Instrument> INSTRUMENTS = Map.of("Counter", Instrument.COUNTER,
-            "UpDownCounter", Instrument.UP_DOWN_COUNTER, "Gauge", Instrument.GAUGE);
-    private static final String HISTOGRAM = "ExponentialHistogram";
+            "UpDownCounter", Instrument.UP_DOWN_COUNTER, "Gauge", Instrument.GAUGE,
+            "ExponentialHistogram", Instrument.EXPONENTIAL_HISTOGRAM);
 
     /**
      * A metric: its name, whether it is vended ("Emitted automatically") rather than detailed only ("Emitted only
-     * while the metric is selected in a resource metrics configuration"), the instrument it is emitted as (null for an
-     * exponential histogram), its unit, the INFO field it is collected from (null where the page gives none), the
-     * names of its additional attributes, and the value the page fixes for any of them, as {@code system.memory.usage}
-     * is documented with {@code system.memory.state} {@code free}.
+     * while the metric is selected in a resource metrics configuration"), the instrument it is emitted as, its unit,
+     * the INFO field it is collected from (null where the page gives none), the names of its additional attributes,
+     * and the value the page fixes for any of them, as {@code system.memory.usage} is documented with
+     * {@code system.memory.state} {@code free}.
      */
     record Row(String metric, boolean vended, Instrument instrument, String unit, String infoField,
                List<String> attributes, Map<String, String> fixedValues) {
@@ -67,7 +67,7 @@ final class ElastiCacheOTelMetricsTable {
         List<Row> rows = new ArrayList<>();
         for (JsonNode metric : root.path("metrics")) {
             String type = JsonNodes.asText(metric.path("type"));
-            if (!INSTRUMENTS.containsKey(type) && !HISTOGRAM.equals(type)) {
+            if (!INSTRUMENTS.containsKey(type)) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + metric.path("metric") + " the type "
                         + type + ", which is not an OpenTelemetry instrument");
             }

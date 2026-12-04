@@ -1,13 +1,17 @@
 package io.floci.aws.services.elasticache.metrics;
 
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics;
+import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Histogram;
+import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Instrument;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Metric;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Point;
 import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics.Scope;
 import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetricsTable.Row;
 import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetricsTable.Table;
+import io.floci.aws.services.elasticache.metrics.NodeNetworkRates.Rates;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -23,8 +27,8 @@ import java.util.regex.Pattern;
  * each metric is collected from". "The {@code system.*} and {@code process.*} metrics are reported by the operating
  * system: {@code system.*} metrics describe the host as a whole, and {@code process.*} metrics describe the Valkey
  * process specifically": they are read from the kernel's own files ({@link NodeHost}), but for the main thread's CPU
- * time, which the server reports in {@code INFO} as the kernel gives it. The network rates and bandwidth limit are not
- * emitted.
+ * time, which the server reports in {@code INFO} as the kernel gives it, and the network rates, sampled once a second
+ * ({@link NodeNetworkRates}). The bandwidth limit is not emitted.
  *
  * <p>A vended metric is emitted "at 60-second granularity" and a metric a resource metrics configuration selects at
  * 15-second granularity, a selected vended metric included: "Selecting a metric that is already vended raises its
@@ -35,9 +39,11 @@ import java.util.regex.Pattern;
  * Floci keeps no Availability Zone for a node, so {@code cloud.availability_zone_id} is left out.
  *
  * <p>A counter or up-down counter is a cumulative sum, "accumulated over the lifetime of the node", so it starts when
- * the server did: {@code uptime_in_seconds} before the reading. A row whose INFO field ends in a placeholder,
- * {@code cmdstat_<command>: calls}, is read from every property of that prefix, the placeholder becoming the value of
- * the row's first additional attribute and, after the colon, the field of the property's own fields the value is.
+ * the server did: {@code uptime_in_seconds} before the reading. An exponential histogram's data point is the
+ * distribution of the rates sampled over its own interval, from the metric's previous data point. A row whose INFO
+ * field ends in a placeholder, {@code cmdstat_<command>: calls}, is read from every property of that prefix, the
+ * placeholder becoming the value of the row's first additional attribute and, after the colon, the field of the
+ * property's own fields the value is.
  */
 final class ElastiCacheOTelMetrics {
 
@@ -104,18 +110,34 @@ final class ElastiCacheOTelMetrics {
      * or, when {@code vendedDue}, a vended one.
      */
     static boolean hostFilesDue(Table table, Set<String> selected, boolean vendedDue) {
-        return table.rows().stream().anyMatch(row -> READ_FROM_FILES.contains(row.metric())
-                && (selected.contains(row.metric()) || row.vended() && vendedDue));
+        return !due(table, READ_FROM_FILES, selected, vendedDue).isEmpty();
+    }
+
+    /** Those of {@code metrics} that are due: {@code selected}, or, when {@code vendedDue}, vended. */
+    static Set<String> due(Table table, Set<String> metrics, Set<String> selected, boolean vendedDue) {
+        Set<String> due = new HashSet<>();
+        for (Row row : table.rows()) {
+            if (metrics.contains(row.metric()) && tier(row, selected, vendedDue) != null) {
+                due.add(row.metric());
+            }
+        }
+        return due;
+    }
+
+    /** The tier a row is emitted in: detailed when selected, vended when vended and due, and null for neither. */
+    private static String tier(Row row, Set<String> selected, boolean vendedDue) {
+        return selected.contains(row.metric()) ? DETAILED : row.vended() && vendedDue ? VENDED : null;
     }
 
     /**
-     * The metrics {@code node} emits at {@code timeUnixNano}, read from {@code info} and {@code host}, null when its
-     * host could not be read: those {@code selected}, as detailed, and, when {@code vendedDue}, the vended ones not
-     * selected; null when there are none. {@code commands} classifies each command the server reports by its
-     * {@code cmdstat_} name.
+     * The metrics {@code node} emits at {@code timeUnixNano}, read from {@code info}, from {@code host}, null when its
+     * host could not be read, and from the network {@code rates} drained for each rate metric due: those
+     * {@code selected}, as detailed, and, when {@code vendedDue}, the vended ones not selected; null when there are
+     * none. {@code commands} classifies each command the server reports by its {@code cmdstat_} name.
      */
     static OtlpResourceMetrics metrics(Table table, Node node, ValkeyInfo info, Map<String, CommandClass> commands,
-                                       NodeHost host, Set<String> selected, boolean vendedDue, long timeUnixNano) {
+                                       NodeHost host, Map<String, Rates> rates, Set<String> selected,
+                                       boolean vendedDue, long timeUnixNano) {
         long startUnixNano = timeUnixNano - parseLong(info.field("uptime_in_seconds")) * NANOS_PER_SECOND;
         String role = info.field("role");
         Map<String, String> roleAttribute = "master".equals(role) ? Map.of(ROLE, "primary")
@@ -123,18 +145,24 @@ final class ElastiCacheOTelMetrics {
         boolean threaded = "1".equals(info.field("io_threads_active"));
         Map<String, List<Metric>> tiers = new LinkedHashMap<>();
         for (Row row : table.rows()) {
-            String tier = selected.contains(row.metric()) ? DETAILED : row.vended() && vendedDue ? VENDED : null;
-            if (tier == null || row.instrument() == null || row.metric().startsWith(THREADED_PREFIX) && !threaded) {
+            String tier = tier(row, selected, vendedDue);
+            if (tier == null || row.metric().startsWith(THREADED_PREFIX) && !threaded) {
                 continue;
             }
-            List<Sample> samples = row.metric().startsWith(ENGINE_PREFIX) ? samples(table, row, info, commands)
-                    : isHost(row.metric()) ? hostSamples(table, row, info, host) : List.of();
             List<Point> points = new ArrayList<>();
-            for (Sample sample : samples) {
-                Map<String, String> attributes = new LinkedHashMap<>(row.fixedValues());
-                attributes.putAll(sample.attributes());
-                attributes.putAll(roleAttribute);
-                points.add(new Point(attributes, startUnixNano, timeUnixNano, sample.value()));
+            if (row.instrument() == Instrument.EXPONENTIAL_HISTOGRAM) {
+                Rates sampled = rates.get(row.metric());
+                if (sampled != null) {
+                    addRates(points, row, roleAttribute, sampled, "receive", sampled.received(), timeUnixNano);
+                    addRates(points, row, roleAttribute, sampled, "transmit", sampled.transmitted(), timeUnixNano);
+                }
+            } else {
+                List<Sample> samples = row.metric().startsWith(ENGINE_PREFIX) ? samples(table, row, info, commands)
+                        : isHost(row.metric()) ? hostSamples(table, row, info, host) : List.of();
+                for (Sample sample : samples) {
+                    points.add(new Point(attributes(row, sample.attributes(), roleAttribute), startUnixNano,
+                            timeUnixNano, sample.value()));
+                }
             }
             if (!points.isEmpty()) {
                 tiers.computeIfAbsent(tier, ignored -> new ArrayList<>())
@@ -148,6 +176,23 @@ final class ElastiCacheOTelMetrics {
         tiers.forEach((tier, metrics) -> scopes.add(new Scope(table.scopeName(), table.scopeVersion(),
                 Map.of("cloudwatch.solution", tier), metrics)));
         return new OtlpResourceMetrics(resource(node), scopes);
+    }
+
+    /** A row's fixed values, then a point's own attributes, then the node's role. */
+    private static Map<String, String> attributes(Row row, Map<String, String> own, Map<String, String> role) {
+        Map<String, String> attributes = new LinkedHashMap<>(row.fixedValues());
+        attributes.putAll(own);
+        attributes.putAll(role);
+        return attributes;
+    }
+
+    /** The distribution of the rates sampled in {@code direction} over the interval, none when there are none. */
+    private static void addRates(List<Point> points, Row row, Map<String, String> role, Rates sampled,
+                                 String direction, List<Double> values, long timeUnixNano) {
+        if (!values.isEmpty()) {
+            points.add(new Point(attributes(row, Map.of(DIRECTION, direction), role), sampled.startUnixNano(),
+                    timeUnixNano, 0, Histogram.of(values)));
+        }
     }
 
     private static Map<String, String> resource(Node node) {
