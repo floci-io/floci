@@ -120,6 +120,8 @@ AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored 
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
 AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
 AWS::Cognito::UserPoolGroup	Description	clear
 AWS::Cognito::UserPoolGroup	GroupName	create-only	a drop gives the group a generated name, so the group is replaced
 AWS::Cognito::UserPoolGroup	Precedence	keep:the update skips a null, so the stored value stays

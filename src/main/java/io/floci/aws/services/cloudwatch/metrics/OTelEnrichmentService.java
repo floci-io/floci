@@ -88,6 +88,20 @@ public class OTelEnrichmentService implements Resettable {
     }
 
     /**
+     * Starts enrichment in {@code region} as {@link #start} does while it is stopped, and answers empty, changing
+     * nothing, while it runs. The check and the start hold one lock, so of two callers creating the one enrichment at
+     * once only one gets it.
+     */
+    public synchronized Optional<OTelEnrichment> startIfStopped(String region, List<MetricStreamFilter> includeFilters,
+                                                                List<MetricStreamFilter> excludeFilters,
+                                                                Boolean enableTagEnrichment) {
+        if (enrichments.get(region).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(start(region, includeFilters, excludeFilters, enableTagEnrichment));
+    }
+
+    /**
      * Replaces the filters of the enrichment running in {@code region}, both lists as a pair: "a request that
      * specifies only IncludeFilters also clears the stored ExcludeFilters". A {@code null} tag setting keeps the
      * stored one. Enrichment that is not running answers {@code ResourceNotFoundException}, whether it was stopped or

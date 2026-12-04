@@ -61,6 +61,19 @@ public class ObservabilityAdminService implements Resettable {
     }
 
     /**
+     * Starts the feature in {@code region} as {@link #startTelemetryEnrichment} does while it is not running, and
+     * answers false, changing nothing, while it runs. The check and the start hold one lock, so of two callers creating
+     * the one feature at once only one gets it.
+     */
+    public synchronized boolean startTelemetryEnrichmentIfStopped(String region) {
+        if (telemetryEnrichmentRunning(region)) {
+            return false;
+        }
+        startTelemetryEnrichment(region);
+        return true;
+    }
+
+    /**
      * Stops the feature in {@code region}. Stopping a feature that is stopped, or was never started, changes nothing:
      * the operation models no error for either, and a never-started feature still reads as never started.
      */

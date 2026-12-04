@@ -53,6 +53,16 @@ class ObservabilityAdminServiceTest {
     }
 
     @Test
+    void startIfStoppedStartsOnlyAFeatureThatIsNotRunning() {
+        assertTrue(service.startTelemetryEnrichmentIfStopped(REGION));
+        assertFalse(service.startTelemetryEnrichmentIfStopped(REGION));
+        assertTrue(service.telemetryEnrichmentRunning(REGION));
+
+        service.stopTelemetryEnrichment(REGION);
+        assertTrue(service.startTelemetryEnrichmentIfStopped(REGION));
+    }
+
+    @Test
     void stopKeepsTheViewForTheNextStart() {
         service.startTelemetryEnrichment(REGION);
 

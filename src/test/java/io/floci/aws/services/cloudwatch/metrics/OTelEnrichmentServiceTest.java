@@ -103,6 +103,19 @@ class OTelEnrichmentServiceTest {
     }
 
     @Test
+    void startIfStoppedStartsOnlyEnrichmentThatIsStopped() {
+        OTelEnrichment started = service.startIfStopped(REGION, List.of(filter("AWS/EC2")), null, null).orElseThrow();
+        now = now.plus(Duration.ofMinutes(1));
+
+        assertTrue(service.startIfStopped(REGION, List.of(filter("AWS/Lambda")), null, null).isEmpty());
+        assertEquals(started, service.get(REGION).orElseThrow());
+
+        service.stop(REGION);
+        assertEquals(List.of("AWS/Lambda"), namespaces(service.startIfStopped(REGION, List.of(filter("AWS/Lambda")),
+                null, null).orElseThrow().includeFilters()));
+    }
+
+    @Test
     void anUpdateReplacesBothListsAndKeepsTheTagSettingItOmits() {
         OTelEnrichment started = service.start(REGION, List.of(filter("AWS/EC2")), List.of(filter("AWS/EBS")), false);
         now = now.plus(Duration.ofMinutes(1));

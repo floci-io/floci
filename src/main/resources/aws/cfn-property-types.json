@@ -2,11 +2,12 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-11-21",
+    "retrieved": "2026-12-04",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
+    "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
@@ -25,6 +26,7 @@
     "AWS::Events::Rule": "AWS::Events::Rule",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
+    "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination"
   },
   "shapes": {
@@ -108,6 +110,51 @@
         "HttpTokens": "String",
         "HttpEndpoint": "String"
       }
+    },
+    "AWS::CloudWatch::OTelEnrichment": {
+      "type": "structure",
+      "members": {
+        "AccountId": "String",
+        "Status": "AWS::CloudWatch::OTelEnrichment/Status",
+        "IncludeFilters": "AWS::CloudWatch::OTelEnrichment.IncludeFilters",
+        "ExcludeFilters": "AWS::CloudWatch::OTelEnrichment.ExcludeFilters"
+      }
+    },
+    "AWS::CloudWatch::OTelEnrichment.ExcludeFilters": {
+      "type": "list",
+      "member": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector"
+    },
+    "AWS::CloudWatch::OTelEnrichment.IncludeFilters": {
+      "type": "list",
+      "member": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector"
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector": {
+      "type": "structure",
+      "members": {
+        "Namespace": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.Namespace",
+        "MetricNames": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames"
+      },
+      "required": [
+        "Namespace"
+      ]
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames": {
+      "type": "list",
+      "member": "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames[]"
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.MetricNames[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::CloudWatch::OTelEnrichment/OTelEnrichmentMetricSelector.Namespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^:].*$"
+    },
+    "AWS::CloudWatch::OTelEnrichment/Status": {
+      "type": "string"
     },
     "AWS::DSQL::Cluster": {
       "type": "structure",
@@ -201,6 +248,7 @@
         "MetadataOptions": "AWS::EC2::Instance/MetadataOptions",
         "InstanceId": "String",
         "CpuOptions": "AWS::EC2::Instance.CpuOptions",
+        "AvailabilityZoneId": "String",
         "AvailabilityZone": "String",
         "PrivateDnsNameOptions": "AWS::EC2::Instance/PrivateDnsNameOptions",
         "HostId": "String",
@@ -342,6 +390,7 @@
         "VolumeType": "String",
         "KmsKeyId": "String",
         "Encrypted": "Boolean",
+        "Throughput": "Integer",
         "Iops": "Integer",
         "VolumeSize": "Integer",
         "DeleteOnTermination": "Boolean"
@@ -4450,6 +4499,22 @@
         "S3Bucket",
         "S3Key"
       ]
+    },
+    "AWS::ObservabilityAdmin::TelemetryEnrichment": {
+      "type": "structure",
+      "members": {
+        "Scope": "AWS::ObservabilityAdmin::TelemetryEnrichment/Scope",
+        "Status": "AWS::ObservabilityAdmin::TelemetryEnrichment/Status"
+      },
+      "required": [
+        "Scope"
+      ]
+    },
+    "AWS::ObservabilityAdmin::TelemetryEnrichment/Scope": {
+      "type": "string"
+    },
+    "AWS::ObservabilityAdmin::TelemetryEnrichment/Status": {
+      "type": "string"
     },
     "AWS::SES::ConfigurationSetEventDestination": {
       "type": "structure",
