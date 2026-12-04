@@ -12,20 +12,15 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
-import io.floci.aws.testing.TestImages;
+import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-
-import java.util.Optional;
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.when;
 
 /** Commands Floci execs into the backing registry, such as the lifecycle sweep's manifest listing, must not outlive it. */
 @QuarkusTest
@@ -54,12 +49,14 @@ class EcrRegistryExecReapingDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for the ECR registry exec test");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
+                "Docker daemon must be available for the ECR registry exec test");
     }
 
     @Test
     void manifestListingsLeaveNoZombieInTheRegistry() {
-        EmulatorConfig config = config(freePort());
+        int port = new PortAllocator(dockerClient).allocate(15900, 16099);
+        EmulatorConfig config = EcrRegistryTestConfig.memoryRegistry("ecrreap", port, port);
         EcrRegistryManager manager = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
                 containerDetector, networkResolver, new HostBlindPortAllocator(), config, regionResolver);
         try {
@@ -82,36 +79,6 @@ class EcrRegistryExecReapingDockerIntegrationTest {
                     processes.summary());
         } finally {
             manager.shutdown();
-        }
-    }
-
-    private static EmulatorConfig config(int port) {
-        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
-        when(config.docker().resourceNamespace())
-                .thenReturn(Optional.of("ecrreap" + UUID.randomUUID().toString().substring(0, 8)));
-        // Empty host-persistent-path selects a named volume, which memory mode removes on shutdown.
-        when(config.storage().hostPersistentPath()).thenReturn("");
-        when(config.storage().mode()).thenReturn("memory");
-        when(config.services().ecr().enabled()).thenReturn(true);
-        when(config.services().ecr().registryContainerName()).thenReturn("ecr-registry");
-        when(config.services().ecr().registryImage()).thenReturn(TestImages.REGISTRY);
-        when(config.services().ecr().registryBasePort()).thenReturn(port);
-        when(config.services().ecr().registryMaxPort()).thenReturn(port);
-        when(config.services().ecr().dockerNetwork()).thenReturn(Optional.empty());
-        return config;
-    }
-
-    private int freePort() {
-        return new PortAllocator(dockerClient).allocate(15900, 16099);
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception ignored) {
-            // The assumption in requireDocker reports Docker as unavailable.
-            return false;
         }
     }
 }
