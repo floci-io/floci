@@ -36,6 +36,7 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Route 53 Resolver: DNS Firewall (managed + custom domain lists), resolver
@@ -255,8 +256,9 @@ public class Route53ResolverService {
      * as the AWS-managed domain lists derive theirs from region plus name.
      *
      * <p>A missing {@code ResourceId} is refused with {@link #VALIDATION}, which is what the DNS
-     * Firewall family models, and a VPC EC2 does not know is refused by the same visibility check
-     * the DNSSEC configuration reads use.</p>
+     * Firewall family models. A VPC EC2 does not know is refused as not found rather than with the
+     * {@code AccessDeniedException} the DNSSEC configuration reads answer there: AWS records this
+     * read naming the VPC it cannot find, so the two families do not share a refusal.</p>
      *
      * @see <a href="https://docs.aws.amazon.com/Route53/latest/APIReference/API_GetFirewallConfig.html">GetFirewallConfig</a>
      */
@@ -264,7 +266,7 @@ public class Route53ResolverService {
         if (resourceId == null || resourceId.isBlank()) {
             throw new AwsException(VALIDATION, "ResourceId is required", 400);
         }
-        Vpc vpc = requireVpcAccess(resourceId, region);
+        Vpc vpc = requireFirewallVpc(resourceId, region);
         ObjectNode config = objectMapper.createObjectNode();
         config.put("Id", "rslvr-fc-" + deterministicHex(region + "|" + resourceId, 16));
         config.put("ResourceId", resourceId);
@@ -662,7 +664,7 @@ public class Route53ResolverService {
         String validation = requireText(request, "Validation", INVALID_PARAMETER);
         requireEnum(validation, "Validation", List.of("ENABLE", "DISABLE", "USE_LOCAL_RESOURCE_SETTING"),
                 INVALID_PARAMETER);
-        requireVpcAccess(resourceId, region);
+        requireDnssecVpc(resourceId, region);
         String key = region + "::" + resourceId;
         ObjectNode config = dnssecConfigStore.get(key).map(ObjectNode::deepCopy)
                 .orElseGet(() -> newDnssecConfig(resourceId, accountId));
@@ -681,7 +683,7 @@ public class Route53ResolverService {
         if (resourceId == null || resourceId.isBlank()) {
             throw new AwsException(INVALID_PARAMETER, "ResourceId is required", 400);
         }
-        Vpc vpc = requireVpcAccess(resourceId, region);
+        Vpc vpc = requireDnssecVpc(resourceId, region);
         return dnssecConfigStore.get(region + "::" + resourceId)
                 .orElseGet(() -> {
                     if (vpc == null) {
@@ -711,13 +713,28 @@ public class Route53ResolverService {
                 "ResolverDnssecConfigs", ArrayNode::add);
     }
 
-    private Vpc requireVpcAccess(String resourceId, String region) {
+    private Vpc requireDnssecVpc(String resourceId, String region) {
+        return findVisibleVpc(resourceId, region, () -> new AwsException("AccessDeniedException",
+                "Unable to access VPC: " + resourceId, 400));
+    }
+
+    private Vpc requireFirewallVpc(String resourceId, String region) {
+        return findVisibleVpc(resourceId, region, () -> new AwsException("ResourceNotFoundException",
+                "Firewall configuration not found for VPC: " + resourceId, 400));
+    }
+
+    /**
+     * The VPC {@code resourceId}, as the caller's region can see it; a VPC EC2 does not know is
+     * refused with {@code notVisible}, which each family names with the error AWS answers there.
+     * The {@code null} this returns when no EC2 service is wired is the fallback the VPC-scoped
+     * reads use for the owner id, not a missing VPC.
+     */
+    private Vpc findVisibleVpc(String resourceId, String region, Supplier<AwsException> notVisible) {
         if (ec2Service == null) {
             return null;
         }
         return ec2Service.describeVpcs(region, List.of(resourceId), Map.of()).stream()
-                .findFirst().orElseThrow(() -> new AwsException("AccessDeniedException",
-                        "Unable to access VPC: " + resourceId, 400));
+                .findFirst().orElseThrow(notVisible);
     }
 
     private ObjectNode newDnssecConfig(String resourceId, String accountId) {
