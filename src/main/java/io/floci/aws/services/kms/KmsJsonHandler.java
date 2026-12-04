@@ -661,9 +661,6 @@ public class KmsJsonHandler {
         int days = JsonNodes.asInt(request.path("PendingWindowInDays"), 30);
         service.scheduleKeyDeletion(keyId, days, region);
 
-        // The API Reference's response: the key's ARN, its DeletionDate, its KeyState and the
-        // PendingWindowInDays the deletion waits
-        // (https://docs.aws.amazon.com/kms/latest/APIReference/API_ScheduleKeyDeletion.html).
         KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", key.getArn());
