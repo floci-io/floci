@@ -42,6 +42,8 @@ final class IotServiceTestSupport {
     final AccountAwareStorageBackend<Set<String>> policyAttachments = AccountAwareStorageBackend.inMemory(ACCOUNT);
     final AccountAwareStorageBackend<Set<String>> thingPrincipals = AccountAwareStorageBackend.inMemory(ACCOUNT);
     final IotService service;
+    /** What the service evaluates dynamic thing groups with; a test that uses them sets it. */
+    IotFleetIndexingService fleetIndexing;
 
     IotServiceTestSupport(String region, FlociCertificateAuthority certificateAuthority) {
         this(region, certificateAuthority, true);
@@ -80,6 +82,6 @@ final class IotServiceTestSupport {
                 mock(FirehoseService.class),
                 mock(CloudWatchLogsService.class),
                 certificateAuthority,
-                new IamPolicyEvaluator(objectMapper), null);
+                new IamPolicyEvaluator(objectMapper), () -> fleetIndexing);
     }
 }

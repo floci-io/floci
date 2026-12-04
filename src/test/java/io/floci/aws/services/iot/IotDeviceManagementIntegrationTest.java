@@ -1,10 +1,11 @@
 package io.floci.aws.services.iot;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.iot.model.ConflictException;
@@ -21,7 +22,6 @@ import software.amazon.awssdk.services.iot.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iot.model.ThingIndexingMode;
 import software.amazon.awssdk.services.iot.model.VersionConflictException;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -35,9 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** Dynamic thing groups and job templates, driven by the AWS SDK. Each test uses its own account. */
 @QuarkusTest
 class IotDeviceManagementIntegrationTest {
-
-    @TestHTTPResource
-    URI endpoint;
 
     @Test
     void dynamicGroupMembersFollowItsQuery() {
@@ -147,6 +144,29 @@ class IotDeviceManagementIntegrationTest {
         .then().statusCode(400).header("x-amzn-ErrorType", equalTo("InvalidRequestException"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"timeoutConfig\": \"soon\"",
+            "\"timeoutConfig\": {\"inProgressTimeoutInMinutes\": \"30\"}",
+            "\"abortConfig\": {\"criteriaList\": {}}",
+            "\"jobExecutionsRolloutConfig\": {\"exponentialRate\": {\"incrementFactor\": \"2\"}}",
+            "\"jobExecutionsRetryConfig\": {\"criteriaList\": [\"FAILED\"]}",
+            "\"maintenanceWindows\": [{\"startTime\": 5}]",
+            "\"destinationPackageVersions\": [1]",
+            "\"presignedUrlConfig\": []"
+    })
+    void aWronglyShapedTemplateSettingIsRefused(String setting) {
+        String iot = auth("111100000306", "iot");
+        given().header("Authorization", iot).contentType("application/json")
+                .body("{\"description\": \"shaped\", \"document\": \"{}\", " + setting + "}")
+        .when().put("/job-templates/misshapen")
+        .then().statusCode(400).header("x-amzn-ErrorType", equalTo("SerializationException"));
+
+        given().header("Authorization", iot)
+        .when().get("/job-templates/misshapen")
+        .then().statusCode(404);
+    }
+
     @Test
     void s3BucketsNamedLikeTheNewPathsAreNotShadowed() {
         String s3 = auth("111100000304", "s3");
@@ -175,9 +195,7 @@ class IotDeviceManagementIntegrationTest {
         return iot.listThingsInThingGroup(r -> r.thingGroupName(group)).things();
     }
 
-    private IotClient client(String account) {
-        return IotClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+    private static IotClient client(String account) {
+        return AwsTestClients.create(IotClient.builder(), account, Region.US_EAST_1, Apache5HttpClient.builder());
     }
 }

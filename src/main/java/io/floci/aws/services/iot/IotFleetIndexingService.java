@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -146,14 +147,20 @@ public class IotFleetIndexingService {
         }
         // Checked in either mode and never stored: AWS derives the group's managed fields from its mode.
         requireKnownManagedFields(groupManagedFields, THING_GROUP_MANAGED_FIELDS, groupPrefix);
-        if (thing != null && "OFF".equals(thing.thingIndexingMode()) && iotService.hasDynamicThingGroups(region)) {
-            throw invalid("Thing indexing cannot be disabled while dynamic thing groups exist");
-        }
-        synchronized (lock) {
-            IotIndexingConfiguration current = getIndexingConfiguration(region);
-            store.put(key(region), new IotIndexingConfiguration(thing == null ? current.thing() : thing,
-                    groupMode == null ? current.thingGroupIndexingMode() : groupMode));
-        }
+        ThingIndexing updatedThing = thing;
+        // Held across the dynamic group check and the write, so no group is created in between.
+        iotService.withThingGroupWritesHeld(() -> {
+            if (updatedThing != null && "OFF".equals(updatedThing.thingIndexingMode())
+                    && iotService.hasDynamicThingGroups(region)) {
+                throw invalid("Thing indexing cannot be disabled while dynamic thing groups exist");
+            }
+            synchronized (lock) {
+                IotIndexingConfiguration current = getIndexingConfiguration(region);
+                store.put(key(region), new IotIndexingConfiguration(
+                        updatedThing == null ? current.thing() : updatedThing,
+                        groupMode == null ? current.thingGroupIndexingMode() : groupMode));
+            }
+        });
     }
 
     /** The stored configuration, or the OFF one AWS reports before the first update. */
@@ -269,17 +276,20 @@ public class IotFleetIndexingService {
         Map<String, List<String>> thingGroupNames = thingGroupNames(region);
         return iotService.listThings(region).stream()
                 .filter(thing -> afterCursor(thing.getThingName(), after))
-                .map(thing -> {
-                    String thingName = thing.getThingName();
-                    ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
-                    if (connectivityIndexed) {
-                        document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
-                                .map(state -> connectivity(state, thingName))
-                                .orElseGet(() -> JsonNodeFactory.instance.objectNode()
-                                        .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
-                    }
-                    return document;
-                });
+                .map(thing -> thingDocument(thing, thingGroupNames, connectivityIndexed, accountId, region));
+    }
+
+    private ObjectNode thingDocument(Thing thing, Map<String, List<String>> thingGroupNames,
+                                     boolean connectivityIndexed, String accountId, String region) {
+        String thingName = thing.getThingName();
+        ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
+        if (connectivityIndexed) {
+            document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
+                    .map(state -> connectivity(state, thingName))
+                    .orElseGet(() -> JsonNodeFactory.instance.objectNode()
+                            .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
+        }
+        return document;
     }
 
     /**
@@ -335,20 +345,37 @@ public class IotFleetIndexingService {
      */
     Set<String> thingsMatching(String queryString, String accountId, String region) {
         ThingIndexing indexing = getIndexingConfiguration(region).thing();
+        return currentQuery(queryString, indexing)
+                .map(query -> thingDocuments(accountId, region, indexing, null)
+                        .filter(query)
+                        .map(document -> JsonNodes.asText(document.path("thingName")))
+                        .collect(Collectors.toCollection(TreeSet::new)))
+                .orElseGet(TreeSet::new);
+    }
+
+    /** The dynamic groups among {@code groups} whose query matches the thing, whose document is built once. */
+    List<IotThingGroup> groupsMatching(Thing thing, List<IotThingGroup> groups, String accountId, String region) {
+        ThingIndexing indexing = getIndexingConfiguration(region).thing();
+        ObjectNode document = thingDocument(thing, thingGroupNames(region),
+                "STATUS".equals(indexing.thingConnectivityIndexingMode()), accountId, region);
+        return groups.stream()
+                .filter(group -> currentQuery(group.getQueryString(), indexing)
+                        .filter(query -> query.test(document))
+                        .isPresent())
+                .toList();
+    }
+
+    /** A saved dynamic group query, empty when the indexing configuration no longer supports it. */
+    private static Optional<Predicate<JsonNode>> currentQuery(String queryString, ThingIndexing indexing) {
         if (thingsSchema(indexing) == null) {
-            return Set.of();
+            return Optional.empty();
         }
-        Predicate<JsonNode> query;
         try {
-            query = IotFleetIndexQuery.parse(queryString, indexing);
+            return Optional.of(IotFleetIndexQuery.parse(queryString, indexing));
         } catch (AwsException expected) {
             // The query was valid when the group was saved: indexing it needs has since been turned off.
-            return Set.of();
+            return Optional.empty();
         }
-        return thingDocuments(accountId, region, indexing, null)
-                .filter(query)
-                .map(document -> JsonNodes.asText(document.path("thingName")))
-                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     private static void requireQueryVersion(String queryVersion) {
