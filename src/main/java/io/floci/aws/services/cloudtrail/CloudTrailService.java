@@ -1190,14 +1190,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             switch (caller.principalType()) {
                 case IamService.CallerArns.TYPE_ACCOUNT -> {
                     rootIdentity(identity, callerAccount, accessKeyId);
-                    sessionContext(identity, caller, null);
+                    sessionContext(identity, caller, origin, null);
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_USER -> {
                     principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
                             accessKeyId);
                     identity.put("userName", caller.userName());
-                    sessionContext(identity, caller, null);
+                    sessionContext(identity, caller, origin, null);
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_ASSUMED_ROLE -> {
@@ -1210,7 +1210,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     issuer.put("arn", caller.principalArn());
                     issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
                     issuer.put("userName", caller.principalArn().substring(caller.principalArn().lastIndexOf('/') + 1));
-                    ObjectNode sessionContext = sessionContext(identity, caller, issuer);
+                    ObjectNode sessionContext = sessionContext(identity, caller, origin, issuer);
                     if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
                         ObjectNode federation = sessionContext.putObject("webIdFederationData");
                         federation.put("federatedProvider", origin.webIdentityProvider());
@@ -1221,7 +1221,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 case IamService.CallerArns.TYPE_FEDERATED_USER -> {
                     principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
                             accessKeyId);
-                    sessionContext(identity, caller, origin == null ? null : federationIssuer(origin));
+                    sessionContext(identity, caller, origin, origin == null ? null : federationIssuer(origin));
                     return identity;
                 }
                 default -> {
@@ -1295,9 +1295,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * {@code attributes}, and the source identity it was minted with, which "in service API events
      * ... is found in the sessionContext block". {@code mfaAuthenticated} is "true if the root user or
      * IAM user who used their credentials for the request also authenticated with an MFA device;
-     * otherwise, false".
+     * otherwise, false", which a role session assumed with MFA is too: "If the IAM user assumes an IAM
+     * role, CloudTrail will also log mfaAuthenticated: true in the sessionContext attributes for
+     * actions performed using the assumed role"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa_configure-api-require.html).
+     * An instance's role credentials name the metadata service version that delivered them in
+     * {@code ec2RoleDelivery}: "The value is 1.0 if the credentials were provided by Amazon EC2
+     * Instance Metadata Service Version 1 (IMDSv1). The value is 2.0 if the credentials were provided
+     * using the new IMDS scheme."
      */
-    private ObjectNode sessionContext(ObjectNode identity, IamService.CallerArns caller, ObjectNode issuer) {
+    private ObjectNode sessionContext(ObjectNode identity, IamService.CallerArns caller,
+                                      IamService.SessionOrigin origin, ObjectNode issuer) {
         if (caller.tokenIssueTime() == null && issuer == null) {
             return null;
         }
@@ -1310,11 +1318,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             attributes.put("creationDate", DateTimeFormatter.ISO_INSTANT.format(
                     caller.tokenIssueTime().truncatedTo(ChronoUnit.SECONDS)));
         }
-        attributes.put("mfaAuthenticated",
-                String.valueOf(caller.sessionMfa() != null && caller.sessionMfa().present()));
+        attributes.put("mfaAuthenticated", String.valueOf(caller.sessionMfa() != null && caller.sessionMfa().present()
+                || origin != null && origin.assumedWithMfa()));
         String sourceIdentity = caller.carriedKeys().get(SOURCE_IDENTITY_KEY);
         if (sourceIdentity != null) {
             sessionContext.put("sourceIdentity", sourceIdentity);
+        }
+        if (origin != null && origin.ec2RoleDelivery() != null) {
+            sessionContext.put("ec2RoleDelivery", origin.ec2RoleDelivery());
         }
         return sessionContext;
     }

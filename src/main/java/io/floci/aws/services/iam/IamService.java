@@ -5439,24 +5439,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records that the role session {@code sessionAccessKeyId} was assumed by a caller who
+     * authenticated with an MFA device ({@link SessionCredential#isAssumedWithMfa}).
+     */
+    public void recordAssumedWithMfa(String sessionAccessKeyId) {
+        if (sessionAccessKeyId == null) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setAssumedWithMfa(true);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
      * Where the session behind {@code accessKeyId} came from, for a record that describes it: the
      * identity whose key minted it, for a {@code GetFederationToken} or {@code GetSessionToken}
-     * session, and the identity provider of a web identity session. Empty for a long-term key and
-     * for a session that has expired.
+     * session, the identity provider of a web identity session, whether a role session was assumed
+     * with MFA, and the metadata service version that delivered an instance's role credentials.
+     * Empty for a long-term key and for a session that has expired.
      */
     public Optional<SessionOrigin> findSessionOrigin(String accessKeyId) {
         return currentSession(accessKeyId).map(session -> new SessionOrigin(session.getIssuerArn(),
                 issuedByRoot(session) ? AwsArnUtils.parse(session.getIssuerArn()).accountId()
                         : issuingUser(session).map(IamUser::getUserId).orElse(null),
-                session.getWebIdentityProvider()));
+                session.getWebIdentityProvider(), session.isAssumedWithMfa(), session.getEc2RoleDelivery()));
     }
 
     /**
      * A session's origin ({@link #findSessionOrigin}). {@code issuerArn} and {@code issuerId} are the
      * root's or the user's ARN and ID, the root's ID being its account's, and null for a session no
-     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened.
+     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened;
+     * {@code assumedWithMfa} is {@link SessionCredential#isAssumedWithMfa}; {@code ec2RoleDelivery}
+     * is null for a session no instance metadata service delivered.
      */
-    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider) {
+    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider,
+                                boolean assumedWithMfa, String ec2RoleDelivery) {
     }
 
     /**

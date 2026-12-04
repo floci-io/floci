@@ -82,8 +82,13 @@ types it:
   `sessionContext.sessionIssuer`.
 
 Temporary credentials carry a `sessionContext` with the session's `attributes`: `creationDate`, when they were
-issued, and `mfaAuthenticated`, `true` for a `GetSessionToken` session opened with an MFA code. A session opened with a source
-identity names it in `sessionContext.sourceIdentity`. A long-term key carries no `sessionContext`.
+issued, and `mfaAuthenticated`, `true` for a `GetSessionToken` session opened with an MFA code and for a role session
+assumed by a caller who authenticated with an MFA device (an `AssumeRole` with `SerialNumber` and `TokenCode`, or signed
+with such a `GetSessionToken` session). The role session's own requests still publish `aws:MultiFactorAuthPresent` as
+`false`: "CloudTrail logging is separate from what IAM requires when API calls are made with the assumed role's
+credentials". A session opened with a source identity names it in `sessionContext.sourceIdentity`. An EC2 instance's role
+credentials name the IMDS version that delivered them in `sessionContext.ec2RoleDelivery`, `1.0` for IMDSv1 and `2.0` for
+IMDSv2. A long-term key carries no `sessionContext`.
 
 A request IAM enforcement refuses names the same caller in its `errorMessage`.
 
