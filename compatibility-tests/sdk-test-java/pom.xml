@@ -267,6 +267,10 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>neptune</artifactId>
         </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>docdb</artifactId>
+        </dependency>
         <!-- DMS management client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
