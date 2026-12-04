@@ -1139,8 +1139,11 @@ public class SnsService implements Resettable, ResourceProvider {
             if (path == null) {
                 return null;
             }
-            String[] segments = path.split("/");
-            return segments.length >= 2 ? segments[segments.length - 2] : null;
+            // The account is the first path segment, as SQS itself reads a queue URL.
+            String trimmed = path.startsWith("/") ? path.substring(1) : path;
+            int slash = trimmed.indexOf('/');
+            String candidate = slash > 0 ? trimmed.substring(0, slash) : trimmed;
+            return candidate.matches("\\d{12}") ? candidate : null;
         } catch (IllegalArgumentException ignored) {
             // an endpoint that is neither an ARN nor a URI names no account, so it is refused
             return null;
@@ -1819,6 +1822,9 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
                                              String attributeValue, String region) {
+        if (attributeName == null || attributeName.isBlank()) {
+            throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
+        }
         if (READ_ONLY_SUBSCRIPTION_ATTRIBUTES.contains(attributeName)) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: AttributeName " + attributeName + " cannot be set.", 400);
