@@ -567,6 +567,8 @@ floci:
       enabled: true
     kinesisvideo:
       enabled: true
+    observabilityadmin:
+      enabled: true
     account:
       enabled: true
     controlcatalog:

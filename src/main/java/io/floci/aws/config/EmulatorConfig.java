@@ -927,6 +927,7 @@ public interface EmulatorConfig {
         SsoOidcServiceConfig ssooidc();
         Macie2ServiceConfig macie2();
         KinesisVideoServiceConfig kinesisvideo();
+        ObservabilityAdminServiceConfig observabilityadmin();
         AccountServiceConfig account();
         AccessAnalyzerServiceConfig accessanalyzer();
         IdentityStoreServiceConfig identitystore();
@@ -1081,6 +1082,11 @@ public interface EmulatorConfig {
     }
 
     interface KinesisVideoServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface ObservabilityAdminServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

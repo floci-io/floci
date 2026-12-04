@@ -3266,6 +3266,22 @@ role each passes:
   `RegisterJobDefinition` passes the `jobRoleArn`, `taskRoleArn` and `executionRoleArn` of each container and ECS task
   to `ecs-tasks.amazonaws.com`. `SubmitServiceJob`, which Floci does not serve, names its role inside the SageMaker
   request it queues, a string the table does not read.
+- **CloudWatch Observability Admin:** `CreateConnector` passes `RoleArn` to `observabilityadmin.amazonaws.com` and
+  `CreateS3TableIntegration` its `RoleArn` to `logs.amazonaws.com`, the one service the Service Reference passes each
+  one's role to. The reference passes `CreateDatasetIntegration`'s and `UpdateDatasetIntegration`'s `RoleArn` to
+  `logs.amazonaws.com` and `test.logs.amazonaws.com` without saying which, and a telemetry pipeline's request names its
+  roles in no member of its own, so a vendored source, `tools/aws/sources/observabilityadmin-roles.json`, written by
+  `tools/aws/fetch_observabilityadmin_roles.py` from the CloudWatch user guide and the Observability Admin API
+  reference, gives both. A dataset integration's role is one "that CloudWatch Logs assumes on your behalf", its trust
+  policy naming `logs.amazonaws.com`. `CreateTelemetryPipeline` and `UpdateTelemetryPipeline` pass "any roles
+  referenced in the pipeline configuration", the YAML of `Configuration.Body`: its source's `aws.sts_role_arn` and
+  each Secrets Manager extension secret's `sts_role_arn`. Each goes to the service the trust policy of the source type's
+  source role names, `logs.amazonaws.com` for `cloudwatch_logs` and
+  `telemetry-pipelines.observabilityadmin.amazonaws.com` for `s3` and the third-party sources, and to
+  `logs.amazonaws.com` as well when the configuration has a `lookup` processor or a sink routing on `when`: "For
+  third-party pipelines that use a lookup processor or conditional routing, also allow logs.amazonaws.com in
+  iam:PassedToService". A `cloudwatch_metrics` source has no source role. All are read from the table below; Floci
+  serves none of these operations yet, so they are checked from the start once it does.
 - **CloudFormation:** `CreateStack`, `UpdateStack`, `DeleteStack`, `CreateChangeSet` and
   `ContinueUpdateRollback` pass `RoleARN` to `cloudformation.amazonaws.com` when the request names
   one. `CreateStackSet` and `UpdateStackSet` pass `AdministrationRoleARN`, or, for a self-managed

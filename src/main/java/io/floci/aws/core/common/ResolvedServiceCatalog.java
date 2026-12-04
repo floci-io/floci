@@ -75,6 +75,7 @@ import io.floci.aws.services.marketplace.MarketplaceReportingController;
 import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
+import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
 import io.floci.aws.services.opensearch.OpenSearchController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
@@ -604,6 +605,11 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "kinesisvideo", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("kinesisvideo"), Set.of(),
                         Set.of(KinesisVideoController.class)),
+                descriptor("observabilityadmin", "observabilityadmin",
+                        config.services().observabilityadmin().enabled(), true, "observabilityadmin",
+                        config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("observabilityadmin"), Set.of(),
+                        Set.of(ObservabilityAdminController.class)),
                 descriptor("account", "account", config.services().account().enabled(), true,
                         "account", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("account"), Set.of(), Set.of(AccountController.class)),
