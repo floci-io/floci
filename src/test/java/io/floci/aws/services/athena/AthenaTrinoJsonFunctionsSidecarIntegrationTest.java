@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.athena.TrinoSidecarQueries.row;
+import static io.floci.aws.services.athena.TrinoSidecarQueries.types;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -30,13 +32,9 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
         SidecarContainersProfile.requireDocker();
     }
 
-    private Map<String, Object> row(String trinoSql) {
-        return duck.query(TrinoSqlCompatibility.translate(trinoSql), TrinoSqlCompatibility.FUNCTION_MACROS).getFirst();
-    }
-
     @Test
     void jsonExtractScalarReturnsScalarsAsTextAndNullForAnythingElse() {
-        Map<String, Object> row = row("SELECT json_extract_scalar('{\"a\":\"x\"}', '$.a') AS s, "
+        Map<String, Object> row = row(duck, "SELECT json_extract_scalar('{\"a\":\"x\"}', '$.a') AS s, "
                 + "json_extract_scalar('{\"a\":2}', '$.a') AS n, json_extract_scalar('{\"a\":true}', '$.a') AS b, "
                 + "json_extract_scalar('{\"a\":{\"b\":1}}', '$.a') AS o, json_extract_scalar('{\"a\":[1]}', '$.a') AS arr, "
                 + "json_extract_scalar('{\"a\":null}', '$.a') AS nul, json_extract_scalar('{\"a\":1}', '$.b') AS missing, "
@@ -54,7 +52,7 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
 
     @Test
     void jsonParseFormatSizeAndScalarCheckAnswerAsTrinoDoes() {
-        Map<String, Object> row = row("SELECT json_format(json_parse('{ \"a\" : [1, 2] }')) AS f, "
+        Map<String, Object> row = row(duck, "SELECT json_format(json_parse('{ \"a\" : [1, 2] }')) AS f, "
                 + "json_size('{\"x\":[1,2,3]}', '$.x') AS arr, json_size('{\"x\":{\"a\":1}}', '$.x') AS obj, "
                 + "json_size('{\"x\":1}', '$.x') AS scalar, is_json_scalar('1') AS yes, is_json_scalar('[1]') AS no, "
                 + "json_array_length('[1,2,3]') AS len, json_extract_scalar(json_extract('{\"a\":{\"b\":\"c\"}}', '$.a'), '$.b') AS e");
@@ -71,7 +69,7 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
 
     @Test
     void jsonSizeIsNullForANullArgumentOrAMissingPathAndZeroForAJsonNull() {
-        Map<String, Object> row = row("SELECT json_size(NULL, '$.x') AS null_json, json_size('{\"x\":1}', NULL) AS null_path, "
+        Map<String, Object> row = row(duck, "SELECT json_size(NULL, '$.x') AS null_json, json_size('{\"x\":1}', NULL) AS null_path, "
                 + "json_size('{\"x\":1}', '$.y') AS missing, json_size('{\"x\":null}', '$.x') AS json_null");
 
         assertNull(row.get("null_json"));
@@ -82,7 +80,7 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
 
     @Test
     void aBracketedMemberNameCanHoldAnEscapedQuoteOrASlash() {
-        Map<String, Object> row = row("SELECT json_extract_scalar('{\"a\\\"b\":7}', '$[\"a\\\"b\"]') AS quote, "
+        Map<String, Object> row = row(duck, "SELECT json_extract_scalar('{\"a\\\"b\":7}', '$[\"a\\\"b\"]') AS quote, "
                 + "json_extract_scalar('{\"a/b\":{\"c~d\":8}}', '$[\"a/b\"][\"c~d\"]') AS slash");
 
         assertEquals("7", row.get("quote"));
@@ -101,7 +99,7 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
 
     @Test
     void aCastToAnUnnamedRowTypeRuns() {
-        Map<String, Object> row = row("SELECT typeof(CAST(ROW(1, 'x') AS ROW(BIGINT, VARCHAR))) AS t");
+        Map<String, Object> row = row(duck, "SELECT typeof(CAST(ROW(1, 'x') AS ROW(BIGINT, VARCHAR))) AS t");
 
         assertEquals("STRUCT(field0 BIGINT, field1 VARCHAR)", row.get("t"));
     }
@@ -119,13 +117,10 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
 
     @Test
     void jsonResultColumnsAreTypedAsAthenaTypesThem() {
-        List<String> types = duck.query("DESCRIBE " + TrinoSqlCompatibility.translate(
-                        "SELECT json_parse('[1]') AS p, json_extract_scalar('{\"a\":1}', '$.a') AS s, "
-                                + "json_array_length('[1]') AS n, json_size('[1]', '$') AS z, "
-                                + "CAST(json_parse('[1]') AS ARRAY<JSON>) AS a"), TrinoSqlCompatibility.FUNCTION_MACROS)
-                .stream()
-                .map(column -> AthenaService.athenaType(String.valueOf(column.get("column_type"))))
-                .toList();
+        List<String> types = types(duck,
+                "SELECT json_parse('[1]') AS p, json_extract_scalar('{\"a\":1}', '$.a') AS s, "
+                        + "json_array_length('[1]') AS n, json_size('[1]', '$') AS z, "
+                        + "CAST(json_parse('[1]') AS ARRAY<JSON>) AS a");
 
         assertEquals(List.of("json", "varchar", "bigint", "bigint", "array"), types);
     }
