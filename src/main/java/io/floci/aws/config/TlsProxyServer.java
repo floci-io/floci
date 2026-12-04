@@ -3,7 +3,6 @@ package io.floci.aws.config;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.dns.DnsSuffixSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
@@ -61,8 +60,7 @@ import java.util.function.IntPredicate;
  *
  * <p>While a load balancer HTTPS listener is served behind that extra port, a ClientHello there whose SNI
  * server name the listener claims goes to it instead, without terminating TLS: see
- * {@link #routeServerNames}. Floci's endpoint names and connections without SNI keep the Floci route
- * above, and a sole listener's fallback never takes a name registered for Floci's own Host-header data planes.
+ * {@link #routeServerNames}. Floci's endpoint names, no SNI, and unclaimed names keep the Floci route above.
  *
  * <p>Both listen on the configured {@code quarkus.http.host}, not the loopback pin
  * {@link TlsConfigSource} applies to Quarkus itself, and a non-loopback host needs the same consent
@@ -118,7 +116,6 @@ public class TlsProxyServer {
     private final ClientHelloDeadline clientHelloDeadline;
     private final TlsHostnameContributor.ConfigLookup configLookup;
     private final Iterable<DnsSuffixSource> suffixSources;
-    private final Iterable<ServerNameClaimSource> serverNameClaimSources;
 
     /** Picks the local port that serves a TLS server name arriving on a proxy port. */
     @FunctionalInterface
@@ -130,11 +127,7 @@ public class TlsProxyServer {
         ServerNameTarget resolve(int listenPort, String serverName, boolean allowAliases);
     }
 
-    public record ServerNameTarget(int port, String routeId, boolean soleListenerFallback) {
-        public ServerNameTarget(int port, String routeId) {
-            this(port, routeId, false);
-        }
-    }
+    public record ServerNameTarget(int port, String routeId) {}
 
     /** The route a loopback connection was pinned to from its ClientHello, and the client it was accepted from. */
     public record PinnedRoute(String routeId, SocketAddress client) {}
@@ -182,12 +175,11 @@ public class TlsProxyServer {
     }
 
     @Inject
-    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, Instance<DnsSuffixSource> suffixSources,
-                          Instance<ServerNameClaimSource> serverNameClaimSources) {
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, Instance<DnsSuffixSource> suffixSources) {
         this(vertx, config, NetworkExposureGuard.publicHost(mpConfig), HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT,
                 ClientHelloDeadline.after(vertx, CLIENT_HELLO_TIMEOUT_MILLIS),
                 key -> mpConfig.getOptionalValue(key, String.class).filter(value -> !value.isBlank()),
-                suffixSources, serverNameClaimSources);
+                suffixSources);
     }
 
     /** Visible for testing: lets tests point the proxy at backends on non-default ports. */
@@ -210,17 +202,6 @@ public class TlsProxyServer {
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
                    ClientHelloDeadline clientHelloDeadline, TlsHostnameContributor.ConfigLookup configLookup,
                    Iterable<DnsSuffixSource> suffixSources) {
-        this(vertx, config, host, httpBackendPort, httpsBackendPort, clientHelloDeadline, configLookup,
-                suffixSources, List.of());
-    }
-
-    /**
-     * Visible for testing: {@code serverNameClaimSources} are the Floci data planes whose registered
-     * custom hostnames must stay on Floci's own HTTPS backend.
-     */
-    TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
-                   ClientHelloDeadline clientHelloDeadline, TlsHostnameContributor.ConfigLookup configLookup,
-                   Iterable<DnsSuffixSource> suffixSources, Iterable<ServerNameClaimSource> serverNameClaimSources) {
         this.vertx = vertx;
         this.config = config;
         this.host = host;
@@ -229,7 +210,6 @@ public class TlsProxyServer {
         this.clientHelloDeadline = clientHelloDeadline;
         this.configLookup = configLookup;
         this.suffixSources = suffixSources;
-        this.serverNameClaimSources = serverNameClaimSources;
         startIfTlsEnabled();
     }
 
@@ -426,28 +406,11 @@ public class TlsProxyServer {
         }
         boolean allowAliases = endpointSuffixes.stream().noneMatch(suffix -> DomainNames.isWithin(serverName, suffix));
         try {
-            ServerNameTarget target = route.resolve(listenPort, serverName, allowAliases);
-            return target != null && target.soleListenerFallback() && flociClaimsServerName(serverName) ? null : target;
+            return route.resolve(listenPort, serverName, allowAliases);
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "TLS proxy: routing server name {0} failed; Floci serves it", serverName);
             return null;
         }
-    }
-
-    /** Whether another Floci data plane has registered {@code serverName} for Host-header routing. */
-    private boolean flociClaimsServerName(String serverName) {
-        for (ServerNameClaimSource source : serverNameClaimSources) {
-            try {
-                if (source.claims(serverName)) {
-                    return true;
-                }
-            } catch (RuntimeException failure) {
-                LOG.warnv(failure, "TLS proxy: checking Floci's server-name claims for {0} failed; Floci serves it",
-                        serverName);
-                return true;
-            }
-        }
-        return false;
     }
 
     private void pipeToBackend(NetSocket frontSocket, Buffer buffer, int port, ServerNameTarget target) {

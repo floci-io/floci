@@ -18,8 +18,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
-import io.floci.aws.core.common.tls.ServerNameSnapshot;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -104,7 +102,7 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class ApiGatewayService implements ResourceProvider, Resettable, PassedRoleLookup, ServerNameClaimSource {
+public class ApiGatewayService implements ResourceProvider, Resettable, PassedRoleLookup {
 
     /** The only partition where API Gateway offers edge-optimized APIs and custom domain names. */
     private static final Set<String> EDGE_OPTIMIZED_PARTITIONS = Set.of("aws");
@@ -145,8 +143,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private final StorageBackend<String, VpcLink> vpcLinkStore;
     private final StorageBackend<String, Account> accountStore;
     private final AccountAwareStorageBackend<CustomDomain> domainStore;
-    /** Custom-domain hostnames published for the TLS proxy event loop. */
-    private final ServerNameSnapshot claimedHostnames = new ServerNameSnapshot();
     private final AccountAwareStorageBackend<BasePathMapping> basePathMappingStore;
     /**
      * Guards every change to a custom domain or a base path mapping. The stores hand out live
@@ -278,7 +274,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         // Every metered call writes a count, so under persistent mode the store is journaled.
         this.usageStore = storageFactory.create("apigateway", "apigateway-usage.json",
                 new TypeReference<Map<String, Long>>() {}, WriteProfile.APPEND_HEAVY);
-        refreshClaimedHostnames();
     }
 
     // ──────────────────────────── Account ────────────────────────────
@@ -2299,7 +2294,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /** Storage is wiped before this runs; the in-memory token buckets go with it. */
     @Override
     public void clear() {
-        claimedHostnames.clear();
         synchronized (usageLock) {
             throttleBuckets.clear();
         }
@@ -3008,7 +3002,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         "The domain name you provided already exists.", 400);
             }
             domainStore.put(domainKey(region, domainName), domain);
-            refreshClaimedHostnames();
         }
         // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
         certificateManager.ensureHost(domainName);
@@ -3081,7 +3074,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         synchronized (domainNameLock) {
             getDomainName(region, domainName);
             domainStore.delete(domainKey(region, domainName));
-            refreshClaimedHostnames();
             // Delete associated mappings
             String prefix = region + "::" + domainName + "::";
             basePathMappingStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(basePathMappingStore::delete);
@@ -3802,22 +3794,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     // ──────────────────────────── Custom Domain Resolution ────────────────────────────
-
-    /** Whether an API Gateway custom domain, or its generated regional hostname, is this name. */
-    @Override
-    public boolean claims(String hostname) {
-        return claimedHostnames.claims(hostname);
-    }
-
-    /** Rebuilds the immutable claim snapshot after a custom-domain write or a store restore. */
-    private synchronized void refreshClaimedHostnames() {
-        Set<String> names = new HashSet<>();
-        for (CustomDomain domain : domainStore.scanAllAccounts()) {
-            names.add(domain.getDomainName());
-            names.add(domain.getRegionalDomainName());
-        }
-        claimedHostnames.replace(names, List.of());
-    }
 
     public record CustomDomainRoute(String accountId, String region, String domainName) {}
 

@@ -1,7 +1,6 @@
 package io.floci.aws.config;
 
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
@@ -201,34 +200,6 @@ class TlsProxyServerTest {
             assertEquals("PLAIN", roundTrip(awsHttpsPort, new byte[]{(byte) 'G'}));
             assertEquals("TLS", roundTrip(publicPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()),
                     "the public port never routes by server name");
-        } finally {
-            closeBackend(albBackend);
-        }
-    }
-
-    @Test
-    @Timeout(20)
-    void awsHttpsPort_aRegisteredFlociServerNameStaysWithFloci() throws Exception {
-        httpsBackend = startMarkerBackend("TLS");
-        NetServer albBackend = startMarkerBackend("ALB");
-        try {
-            int[] ports = FreePorts.anyInterfacePorts(2);
-            int awsHttpsPort = ports[1];
-            ServerNameClaimSource registered = "registered.example.test"::equals;
-            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
-                    4510, httpsBackend.actualPort(), TlsProxyServer.ClientHelloDeadline.after(vertx, 5_000),
-                    key -> Optional.empty(), List.of(), List.of(registered));
-            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> {
-                if (port != awsHttpsPort) {
-                    return null;
-                }
-                boolean fallback = !"explicit.example.test".equals(name);
-                return new ServerNameTarget(albBackend.actualPort(), "listener", fallback);
-            });
-
-            assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("registered.example.test").getBytes()));
-            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("unregistered.example.test").getBytes()));
-            assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("explicit.example.test").getBytes()));
         } finally {
             closeBackend(albBackend);
         }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
@@ -24,8 +23,6 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
-import io.floci.aws.core.common.tls.ServerNameSnapshot;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -119,7 +116,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class S3Service implements Resettable, ResourceProvider, ServerNameClaimSource {
+public class S3Service implements Resettable, ResourceProvider {
     private static final int MAX_LIST_BUCKETS = 10000;
 
     private String ownerId() {
@@ -237,25 +234,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
     ) {
     }
 
-    private record VirtualHostSettings(String baseHostname, Set<String> serviceHostSuffixes) {
-        static VirtualHostSettings defaults() {
-            return new VirtualHostSettings(
-                    S3VirtualHostFilter.extractHostnameFromUrl("http://localhost:4566"),
-                    S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty()));
-        }
-
-        static VirtualHostSettings from(EmulatorConfig config) {
-            Optional<String> configuredHostname = config.hostname();
-            return new VirtualHostSettings(
-                    configuredHostname.orElseGet(() -> S3VirtualHostFilter.extractHostnameFromUrl(config.baseUrl())),
-                    S3VirtualHostFilter.buildServiceHostSuffixes(configuredHostname,
-                            LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes())));
-        }
-    }
-
     private final StorageBackend<String, Bucket> bucketStore;
-    /** Existing bucket names across every account, published for the TLS proxy event loop. */
-    private final ServerNameSnapshot claimedBucketNames = new ServerNameSnapshot();
     private final StorageBackend<String, S3Object> objectStore;
     private final StorageBackend<String, ObjectAnnotation> annotationStore;
     private final Path dataRoot;
@@ -382,7 +361,6 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
     private final IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
-    private final VirtualHostSettings virtualHostSettings;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -414,8 +392,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
                 config.effectiveBaseUrl(), objectMapper,
                 config.services().s3().enforceAuth(), config.services().iam().enforcementEnabled(), iamService,
                 config.services().s3().globalBucketNamespace(), clock,
-                config.services().s3().restoreCompletionDelaySeconds(),
-                VirtualHostSettings.from(config)
+                config.services().s3().restoreCompletionDelaySeconds()
         );
     }
 
@@ -448,7 +425,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
                 null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false,
-                clock, restoreCompletionDelaySeconds, VirtualHostSettings.defaults());
+                clock, restoreCompletionDelaySeconds);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -526,7 +503,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
                 dataRoot, inMemory, sqsService, snsService, lambdaService, lambdaServiceProvider,
                 lambdaInvoker, eventBridgeService, s3UpdatedEvent, regionResolver, baseUrl,
                 objectMapper, enforceAuth, enforceIam, iamService, globalBucketNamespace,
-                Clock.systemUTC(), 0, VirtualHostSettings.defaults());
+                Clock.systemUTC(), 0);
     }
 
     private S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -541,8 +518,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
                       Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
                       RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
                       boolean enforceAuth, boolean enforceIam, IamService iamService,
-                      boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds,
-                      VirtualHostSettings virtualHostSettings) {
+                      boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds) {
         this.bucketStore = bucketStore;
         this.objectStore = objectStore;
         this.annotationStore = annotationStore;
@@ -566,7 +542,6 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         this.policyEvaluator = new IamPolicyEvaluator(objectMapper);
         this.clock = clock;
         this.restoreCompletionDelaySeconds = Math.max(0, restoreCompletionDelaySeconds);
-        this.virtualHostSettings = virtualHostSettings;
         if (!inMemory) {
             try {
                 Files.createDirectories(dataRoot);
@@ -575,35 +550,9 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
             }
             deleteMultipartFiles();
         }
-        refreshClaimedBucketNames();
-    }
-
-    /**
-     * Whether S3 can route this hostname. SNI cannot see the later request's SigV4 credential, so
-     * this is the host-level union of the virtual-host forms, bare service endpoints, and custom
-     * names whose leading labels identify an existing bucket for a signed S3 request.
-     */
-    @Override
-    public boolean claims(String hostname) {
-        VirtualHostSettings settings = virtualHostSettings;
-        return S3VirtualHostFilter.isBareS3EndpointHost(hostname, settings.baseHostname(), settings.serviceHostSuffixes())
-                || S3VirtualHostFilter.extractBucket(hostname, settings.baseHostname(), settings.serviceHostSuffixes()) != null
-                || S3VirtualHostFilter.extractBucketFromNames(hostname, claimedBucketNames::claims) != null;
-    }
-
-    /** Rebuilds the immutable bucket-name snapshot after a create/delete or a store restore. */
-    private synchronized void refreshClaimedBucketNames() {
-        Set<String> names = new HashSet<>();
-        if (bucketStore instanceof AccountAwareStorageBackend<?> aware) {
-            aware.forEachKeyInAllAccounts((account, key) -> names.add(key));
-        } else {
-            names.addAll(bucketStore.keys());
-        }
-        claimedBucketNames.replace(names, List.of());
     }
 
     public void clear() {
-        claimedBucketNames.clear();
         memoryDataStore.clear();
         memoryAnnotationStore.clear();
         memoryMultipartStore.clear();
@@ -749,7 +698,6 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
             bucket.setTags(new HashMap<>(tags));
         }
         bucketStore.put(bucketName, bucket);
-        refreshClaimedBucketNames();
         LOG.infov("Created bucket: {0} in region: {1}", bucketName, region);
         return bucket;
     }
@@ -807,7 +755,6 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         }
 
         bucketStore.delete(bucketName);
-        refreshClaimedBucketNames();
         deleteAllAnnotationsForBucket(bucketName);
         if (inMemory) {
             String prefix = ownerId() + "/" + bucketName + "/";

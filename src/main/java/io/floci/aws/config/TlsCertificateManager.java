@@ -4,10 +4,8 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
-import io.quarkus.runtime.Startup;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -49,8 +47,7 @@ import java.util.regex.Pattern;
  * name to every client trusting the Floci CA.
  */
 @ApplicationScoped
-@Startup
-public class TlsCertificateManager implements Resettable, ServerNameClaimSource {
+public class TlsCertificateManager implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(TlsCertificateManager.class);
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
@@ -72,8 +69,6 @@ public class TlsCertificateManager implements Resettable, ServerNameClaimSource 
     private final Object lock = new Object();
 
     private Set<String> knownHostnames = Set.of();
-    /** Immutable snapshot for the TLS proxy's event loop; updated only after the listener serves a leaf. */
-    private volatile Set<String> servedHostnames = Set.of();
     private List<String> configuredHostnames = List.of();
     private Set<String> learnedHostnames = new LinkedHashSet<>();
     private KeyPair keyPair;
@@ -89,21 +84,6 @@ public class TlsCertificateManager implements Resettable, ServerNameClaimSource 
         this.ca = ca;
         this.registry = registry;
         this.certificateUpdated = certificateUpdated;
-        loadInitialServedHostnames();
-    }
-
-    private void loadInitialServedHostnames() {
-        if (!config.tls().enabled()) {
-            return;
-        }
-        if (managesServerCertificate()) {
-            synchronized (lock) {
-                loadOnce();
-            }
-            return;
-        }
-        Set<String> hostnames = readUserProvidedHostnames();
-        servedHostnames = hostnames == null ? Set.of() : hostnames;
     }
 
     /**
@@ -156,19 +136,13 @@ public class TlsCertificateManager implements Resettable, ServerNameClaimSource 
                 return loadOnce() && covers(knownHostnames, name);
             }
         }
-        Set<String> hostnames = readUserProvidedHostnames();
-        if (hostnames == null) {
+        String certPath = config.tls().certPath().orElse("");
+        try {
+            return covers(sansOf(Pem.parseCertificate(Files.readString(Path.of(certPath)))), name);
+        } catch (Exception e) {
+            LOG.warnv("TLS: could not read the certificate {0} to check it names {1}: {2}", certPath, name, e.getMessage());
             return false;
         }
-        servedHostnames = hostnames;
-        return covers(hostnames, name);
-    }
-
-    /** Whether Floci's served certificate names {@code hostname}, from the published snapshot. */
-    @Override
-    public boolean claims(String hostname) {
-        String name = normalize(hostname);
-        return name != null && config.tls().enabled() && covers(servedHostnames, name);
     }
 
     /** Every SAN on the served leaf, configured and learned, lower-cased. Empty when not managed. */
@@ -241,7 +215,6 @@ public class TlsCertificateManager implements Resettable, ServerNameClaimSource 
             sans.stream().filter(n -> !configuredLower.contains(n)).forEach(learnedHostnames::add);
 
             knownHostnames = Set.copyOf(sans);
-            servedHostnames = knownHostnames;
             loaded = true;
             return true;
         } catch (Exception e) {
@@ -272,17 +245,6 @@ public class TlsCertificateManager implements Resettable, ServerNameClaimSource 
         reloadServer();
         listenerBehindFiles = false;
         knownHostnames = sansOf(Pem.parseCertificate(issued.certificatePem()));
-        servedHostnames = knownHostnames;
-    }
-
-    private Set<String> readUserProvidedHostnames() {
-        String certPath = config.tls().certPath().orElse("");
-        try {
-            return Set.copyOf(sansOf(Pem.parseCertificate(Files.readString(Path.of(certPath)))));
-        } catch (Exception e) {
-            LOG.warnv("TLS: could not read the certificate {0} to snapshot its hostnames: {1}", certPath, e.getMessage());
-            return null;
-        }
     }
 
     /** Re-reads the files into the registry and swaps the listener; throws when either did not happen. */

@@ -7,11 +7,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
-import io.floci.aws.core.common.tls.ServerNameSnapshot;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -69,7 +66,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class CloudFrontService implements ServerCertificateReferenceProvider, ServerNameClaimSource, Resettable {
+public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /** The file CloudFront's tags are stored in, by resource ARN, which IAM's tag lookup also reads. */
     static final String TAGS_FILE = "cloudfront-tags.json";
@@ -170,8 +167,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
     private static final String MANAGED_POLICY_ETAG = "E23ZP02F085DFQ";
 
     private final AccountAwareStorageBackend<Distribution> distStore;
-    /** Hostnames distributions own, published outside the TLS proxy event loop. */
-    private final ServerNameSnapshot claimedHostnames = new ServerNameSnapshot();
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
@@ -263,7 +258,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
         this.configuredDomainSuffix = config.services().cloudfront().domainSuffix().orElse(null);
         this.localDeliverySuffixes = localDeliverySuffixes(config);
         this.lambdaOriginHost = lambdaOriginHost(config);
-        refreshClaimedHostnames();
     }
 
     // ── Distributions ─────────────────────────────────────────────────────────
@@ -292,7 +286,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
                 tagStore.put(dist.getArn(), tags);
             }
             distStore.put(id, dist);
-            refreshClaimedHostnames();
             ensureDefaultConnectionGroupForTenantOnly(dist.getConfig());
             return dist;
         });
@@ -328,7 +321,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
             updated.setEtag(UUID.randomUUID().toString());
             updated.setTags(existing.getTags());
             distStore.put(id, updated);
-            refreshClaimedHostnames();
             ensureDefaultConnectionGroupForTenantOnly(updated.getConfig());
             return updated;
         });
@@ -755,7 +747,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
                     "The distribution you are trying to delete has not been disabled.", 409);
         }
         distStore.delete(id);
-        refreshClaimedHostnames();
         invalidationStore.delete(id);
         tagStore.delete(existing.getArn());
         tagStore.delete("distribution/" + id);
@@ -770,7 +761,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
     public synchronized void removeDistribution(String id) {
         Distribution existing = distStore.get(id).orElse(null);
         distStore.delete(id);
-        refreshClaimedHostnames();
         invalidationStore.delete(id);
         if (existing != null) {
             tagStore.delete(existing.getArn());
@@ -823,7 +813,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
                 candidate.setEtag(UUID.randomUUID().toString());
                 candidate.setLastModifiedTime(Instant.now());
                 distStore.put(candidate.getId(), candidate);
-                refreshClaimedHostnames();
             }
         }
 
@@ -839,46 +828,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider, Se
         dist.setEtag(UUID.randomUUID().toString());
         dist.setLastModifiedTime(Instant.now());
         distStore.put(targetDistributionId, dist);
-        refreshClaimedHostnames();
     }
 
     public boolean hasDistributions() {
         return !distStore.isEmptyInAllAccounts();
-    }
-
-    /** Storage is wiped before this runs, so the published hostname claims go with it. */
-    @Override
-    public void clear() {
-        claimedHostnames.clear();
-    }
-
-    /** Whether a distribution serves this host, including aliases and wildcard aliases. */
-    @Override
-    public boolean claims(String hostname) {
-        return claimedHostnames.claims(hostname);
-    }
-
-    /** Rebuilds the immutable claim snapshot after a distribution write or a store restore. */
-    private synchronized void refreshClaimedHostnames() {
-        Set<String> exact = new HashSet<>();
-        Set<String> wildcardSuffixes = new HashSet<>();
-        for (Distribution distribution : distStore.scanAllAccounts()) {
-            exact.add(distribution.getDomainName());
-            for (String suffix : localDeliverySuffixes) {
-                exact.add(distribution.getId() + suffix);
-            }
-            if (distribution.getConfig() == null || distribution.getConfig().getAliases() == null) {
-                continue;
-            }
-            for (String alias : distribution.getConfig().getAliases()) {
-                if (alias != null && alias.startsWith("*.")) {
-                    wildcardSuffixes.add(alias.substring(1));
-                } else {
-                    exact.add(alias);
-                }
-            }
-        }
-        claimedHostnames.replace(exact, wildcardSuffixes);
     }
 
     /**

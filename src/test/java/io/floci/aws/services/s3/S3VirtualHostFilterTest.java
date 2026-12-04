@@ -1,9 +1,6 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
-import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -19,7 +16,6 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
-import java.nio.file.Path;
 import java.util.Optional;
 import java.util.Set;
 
@@ -29,12 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -47,41 +40,6 @@ class S3VirtualHostFilterTest {
      */
     private static final Set<String> DEFAULT_SUFFIXES =
             S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty());
-
-    @Test
-    void claimsEveryHostnameS3CanRoute() {
-        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), Path.of("target/s3-claims"), true);
-
-        assertTrue(service.claims("tasks.localhost"));
-        assertTrue(service.claims("tasks.s3.us-east-1.localhost"));
-        assertTrue(service.claims("s3.localhost"));
-        assertTrue(service.claims("s3.us-east-1.localhost"));
-        assertTrue(service.claims("s3.amazonaws.com"));
-        assertTrue(service.claims("s3.us-east-1.amazonaws.com"));
-        assertTrue(service.claims("s3-accelerate.amazonaws.com"));
-        assertFalse(service.claims("s3-control.amazonaws.com"));
-        assertFalse(service.claims("tasks.example.com"));
-
-        service.createBucket("tasks", "us-east-1");
-        assertTrue(service.claims("tasks.example.com"), "a signed S3 request can use the existing-bucket custom-host route");
-        service.deleteBucket("tasks");
-        assertFalse(service.claims("tasks.example.com"));
-    }
-
-
-    @Test
-    void claimsCrossAccountBucketFromPublishedSnapshotWithoutStoreAccess() {
-        AccountAwareStorageBackend<Bucket> backing = AccountAwareStorageBackend.inMemory("000000000000");
-        backing.putForAccount("111111111111", "reports", new Bucket("reports"));
-        AccountAwareStorageBackend<Bucket> bucketStore = spy(backing);
-        S3Service service = new S3Service(bucketStore, new InMemoryStorage<>(), Path.of("target/s3-cross-account-claims"), true);
-
-        clearInvocations(bucketStore);
-        assertTrue(service.claims("reports.bcorp.test"));
-        assertTrue(service.claims("reports.example.com"));
-        assertFalse(service.claims("other.example.com"));
-        verifyNoInteractions(bucketStore);
-    }
 
     // --- extractBucket with baseHostname ---
 

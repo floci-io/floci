@@ -417,33 +417,6 @@ class CloudFrontServiceTest {
         assertEquals(Map.of(), service.listTagsForResource(dist.getArn()));
     }
 
-
-    @Test
-    void claimsTrackPublishedDistributionHostnames() {
-        CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
-        Distribution distribution = new Distribution();
-        DistributionConfig config = new DistributionConfig();
-        config.setAliases(List.of("www.example.com", "*.assets.example.com"));
-        distribution.setConfig(config);
-
-        Distribution created = service.createDistribution(distribution, Map.of());
-
-        assertTrue(service.claims(created.getDomainName()));
-        assertTrue(service.claims(created.getId() + ".cloudfront.localhost"));
-        assertTrue(service.claims("www.example.com"));
-        assertTrue(service.claims("images.assets.example.com"));
-        assertFalse(service.claims("assets.example.com"));
-        assertFalse(service.claims("deep.images.assets.example.com"));
-
-        Distribution update = new Distribution();
-        update.setConfig(new DistributionConfig());
-        service.updateDistribution(created.getId(), created.getEtag(), update);
-
-        assertTrue(service.claims(created.getDomainName()));
-        assertFalse(service.claims("www.example.com"));
-        assertFalse(service.claims("images.assets.example.com"));
-    }
-
     @Test
     void createDistributionUsesDefaultDomainSuffix() {
         CloudFrontService service = serviceWithDomainSuffix(null);
