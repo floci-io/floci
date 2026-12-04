@@ -17,7 +17,6 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -31,7 +30,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.testutil.FreePorts.assertAddressAvailable;
+import static io.floci.aws.testutil.FreePorts.assertPortAvailable;
+import static io.floci.aws.testutil.FreePorts.assertPortUnavailable;
+import static io.floci.aws.testutil.FreePorts.bindReusable;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -551,31 +553,5 @@ class RdsProxyManagerTest {
                 "cleanupFailedStart", String.class, RdsAuthProxy.class, Throwable.class);
         method.setAccessible(true);
         method.invoke(manager, key, candidate, failure);
-    }
-
-    private static void assertPortAvailable(int port) {
-        assertAddressAvailable(new InetSocketAddress(port));
-    }
-
-    private static void assertAddressAvailable(SocketAddress address) {
-        await("release of RDS proxy listener " + address)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
-                .ignoreException(BindException.class)
-                .untilAsserted(() -> probeAddress(address));
-    }
-
-    private static void assertPortUnavailable(int port) {
-        assertThrows(BindException.class, () -> probeAddress(new InetSocketAddress(port)));
-    }
-
-    private static void probeAddress(SocketAddress address) throws IOException {
-        try (ServerSocket probe = new ServerSocket()) {
-            bindReusable(probe, address);
-        }
-    }
-
-    private static void bindReusable(ServerSocket socket, SocketAddress address) throws IOException {
-        socket.setReuseAddress(true);
-        socket.bind(address);
     }
 }

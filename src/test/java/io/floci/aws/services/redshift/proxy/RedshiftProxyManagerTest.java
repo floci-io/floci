@@ -13,16 +13,14 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.net.BindException;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.time.Duration;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.testutil.FreePorts.assertPortAvailable;
+import static io.floci.aws.testutil.FreePorts.assertPortUnavailable;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -353,23 +351,5 @@ class RedshiftProxyManagerTest {
 
     private static List<String> iamRoleArns(RedshiftAuthProxy proxy) {
         return proxy.roleConfiguration().iamRoleArns();
-    }
-
-    private static void assertPortAvailable(int port) {
-        await("release of Redshift proxy port " + port)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
-                .ignoreException(BindException.class)
-                .untilAsserted(() -> probePort(port));
-    }
-
-    private static void assertPortUnavailable(int port) {
-        assertThrows(BindException.class, () -> probePort(port));
-    }
-
-    private static void probePort(int port) throws IOException {
-        try (ServerSocket probe = new ServerSocket()) {
-            probe.setReuseAddress(true);
-            probe.bind(new InetSocketAddress(port));
-        }
     }
 }
