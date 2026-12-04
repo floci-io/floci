@@ -3,6 +3,7 @@ package io.floci.aws.services.acm;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.bouncycastle.asn1.ASN1Primitive;
@@ -72,7 +73,7 @@ public class CertificateGenerator extends TlsCertificateGenerator {
         return generateCaCertificate(commonName, Instant.now().plus(3650, ChronoUnit.DAYS));
     }
 
-    /** {@link TlsCertificateGenerator#generateIssuedCertificate(String, List, io.floci.aws.core.common.tls.TlsKeyAlgorithm, KeyPair, Issuer, LeafUsage)} for an ACM key algorithm. */
+    /** {@link TlsCertificateGenerator#generateIssuedCertificate(String, List, TlsKeyAlgorithm, KeyPair, Issuer, LeafUsage)} for an ACM key algorithm. */
     public GeneratedCertificate generateIssuedCertificate(String domainName, List<String> sans,
                                                           KeyAlgorithm keyAlgorithm, KeyPair subjectKeyPair,
                                                           Issuer issuer, LeafUsage usage) {
