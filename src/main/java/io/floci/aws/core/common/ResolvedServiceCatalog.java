@@ -52,6 +52,7 @@ import io.floci.aws.services.emrcontainers.EmrContainersController;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.fis.FisController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
+import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
@@ -772,7 +773,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "s3tables", storageMode(config.storage().services().s3tables().mode(), config.storage().mode()),
                         config.storage().services().s3tables().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("s3tables"), Set.of(), Set.of(S3TablesController.class)),
+                        Set.of(), Set.of("s3tables"), Set.of(),
+                        Set.of(S3TablesController.class, S3TablesIcebergController.class)),
                 descriptor("iot", "iot", config.services().iot().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

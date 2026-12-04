@@ -9,6 +9,7 @@ import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +22,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -133,5 +136,33 @@ class GlueIcebergCatalogTest {
         assertEquals("NoSuchNamespaceException", gone.type());
         String written = writtenMetadataKey();
         verify(s3).deleteObject("lake-bucket", written);
+    }
+
+    @Test
+    void aRequestWithNoBodyIsABadRequest() {
+        for (Executable operation : new Executable[] {
+                () -> catalog.createNamespace(":", null),
+                () -> catalog.updateNamespaceProperties(":", "lake", null),
+                () -> catalog.createTable(":", "lake", null),
+                () -> catalog.commitTable(":", "lake", "events", null)}) {
+            IcebergRestException refused = assertThrows(IcebergRestException.class, operation);
+
+            assertEquals(400, refused.code());
+            assertEquals("BadRequestException", refused.type());
+        }
+    }
+
+    @Test
+    void aStoreThatRefusesCommitCreatesAnswersTheRefusalForATableItDoesNotHold() throws Exception {
+        IcebergCatalogStore store = Mockito.mock(IcebergCatalogStore.class);
+        when(store.table("lake", "events")).thenReturn(Optional.empty());
+
+        IcebergRestException refused = assertThrows(IcebergRestException.class, () -> catalog.commitTable(store,
+                "single-level only", "create it first", "lake", "events", mapper.readTree(CREATE_COMMIT)));
+
+        assertEquals(400, refused.code());
+        assertEquals("create it first", refused.getMessage());
+        verify(store, never()).locationForNewTable(any(), any(), any());
+        verify(store, never()).create(any(), any(), any(), any(), any());
     }
 }
