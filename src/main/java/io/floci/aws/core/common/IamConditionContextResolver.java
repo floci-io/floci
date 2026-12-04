@@ -555,12 +555,12 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The tagging action the generated tag-on-create table gives {@code operation} for the tags its request passes
-     * ({@code sts:TagSession} for an AssumeRole), or null for an operation it gives none.
+     * The tagging actions the generated tag-on-create table gives {@code operation} for the tags its request passes,
+     * every one of which it needs ({@code sts:TagSession} for an AssumeRole), or none for an operation it gives none.
      */
-    public static String taggingAction(String operation) {
+    public static List<String> taggingActions(String operation) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? null : entry.tagging();
+        return entry == null ? List.of() : entry.tagging();
     }
 
     /**

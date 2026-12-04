@@ -27,7 +27,7 @@ class TagOnCreateTest {
         for (String operation : List.of("CreateLandingZone", "EnableControl", "EnableBaseline")) {
             Tagging tagging = TagOnCreate.of("controltower:" + operation, json(
                     "{\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
-            assertEquals("controltower:TagResource", tagging.action());
+            assertEquals(List.of("controltower:TagResource"), tagging.actions());
             assertEquals(List.of(set(Map.of("team", "blue"))), tagging.sets());
             assertTrue(tagging.requestTags());
             assertFalse(tagging.createAction());
@@ -152,7 +152,8 @@ class TagOnCreateTest {
     void sqsTagsAreReadAsTheJsonProtocolsMapAndTheQueryProtocolsTagParameters() {
         Tagging json = TagOnCreate.of("sqs:CreateQueue", json("{\"QueueName\":\"q\",\"tags\":{\"team\":\"blue\"}}"))
                 .orElseThrow();
-        assertEquals(new Tagging("sqs:TagQueue", List.of(set(Map.of("team", "blue"))), List.of(), false, true), json);
+        assertEquals(new Tagging(List.of("sqs:TagQueue"), List.of(set(Map.of("team", "blue"))), List.of(), false, true,
+                false), json);
         assertEquals(json, TagOnCreate.of("sqs:CreateQueue",
                 form("Action=CreateQueue&QueueName=q&Tag.1.Key=team&Tag.1.Value=blue")).orElseThrow());
     }
@@ -169,10 +170,11 @@ class TagOnCreateTest {
                 + "&TagSpecification.2.Tag.1.Key=team&TagSpecification.2.Tag.1.Value=blue"
                 + "&TagSpecifications.1.ResourceType=instance&TagSpecifications.1.Tag.1.Key=env"
                 + "&TagSpecifications.1.Tag.1.Value=dev")).orElseThrow();
-        assertEquals(new Tagging("ec2:CreateTags", List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
-                new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true), tagging);
-        Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagging.sets().getFirst(),
-                "ec2:RunInstances");
+        assertEquals(new Tagging(List.of("ec2:CreateTags"),
+                List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
+                        new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true, false), tagging);
+        Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, "ec2:CreateTags",
+                tagging.sets().getFirst(), "ec2:RunInstances");
         assertEquals(List.of("RunInstances"), context.get("ec2:CreateAction"));
         assertEquals(List.of("red"), context.get("aws:RequestTag/team"));
         assertEquals(List.of("team", "env"), context.get("aws:TagKeys"));
@@ -190,15 +192,29 @@ class TagOnCreateTest {
     /** A tag specification's tags are checked on the resource it names, its name not known yet. */
     @Test
     void aSpecificationsTagsGoToTheResourceOfItsTypeAndOtherTagsToTheOperationsResources() {
-        List<String> checked = List.of("*");
-        assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/*"), TagOnCreate.resources("ec2:RunInstances",
-                new TagSet("instance", Map.of()), "aws", "us-east-1", "000000000000", checked));
-        assertEquals(List.of("arn:aws-cn:ec2:cn-north-1::image/*"), TagOnCreate.resources("ec2:CreateImage",
-                new TagSet("image", Map.of()), "aws-cn", "cn-north-1", "000000000000", checked));
-        assertEquals(checked, TagOnCreate.resources("ec2:RunInstances", new TagSet("no-such-type", Map.of()),
+        List<String> checked = List.of("arn:aws:sns:us-east-1:000000000000:t");
+        Tagging tagging = new Tagging(List.of("ec2:CreateTags"), List.of(), List.of(), true, true, false);
+        assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/*"), TagOnCreate.resources(tagging,
+                "ec2:RunInstances", new TagSet("instance", Map.of()), "aws", "us-east-1", "000000000000", checked));
+        assertEquals(List.of("arn:aws-cn:ec2:cn-north-1::image/*"), TagOnCreate.resources(tagging,
+                "ec2:CreateImage", new TagSet("image", Map.of()), "aws-cn", "cn-north-1", "000000000000", checked));
+        assertEquals(checked, TagOnCreate.resources(tagging, "ec2:RunInstances",
+                new TagSet("no-such-type", Map.of()), "aws", "us-east-1", "000000000000", checked));
+        assertEquals(checked, TagOnCreate.resources(tagging, "sns:CreateTopic", new TagSet(null, Map.of()),
                 "aws", "us-east-1", "000000000000", checked));
-        assertEquals(checked, TagOnCreate.resources("sns:CreateTopic", new TagSet(null, Map.of()),
-                "aws", "us-east-1", "000000000000", checked));
+    }
+
+    /**
+     * A create whose tagging actions AWS grants on any resource has its tags checked on {@code *}, not on what it is
+     * created in: the Aurora User Guide grants a data group's two "on *".
+     */
+    @Test
+    void tagsWhoseTaggingActionsAwsGrantsOnAnyResourceAreCheckedOnAny() {
+        Tagging tagging = TagOnCreate.of("rds:CreateDataGroup", form("Action=CreateDataGroup&DBClusterIdentifier=c"
+                + "&DataGroupName=g&Tags.Tag.1.Key=team&Tags.Tag.1.Value=blue")).orElseThrow();
+        assertTrue(tagging.anyResource());
+        assertEquals(List.of("*"), TagOnCreate.resources(tagging, "rds:CreateDataGroup", tagging.sets().getFirst(),
+                "aws", "us-east-1", "000000000000", List.of("arn:aws:rds:us-east-1:000000000000:cluster:c")));
     }
 
     /**
@@ -246,10 +262,10 @@ class TagOnCreateTest {
         byte[] body = JacksonConfig.cborMapper().writeValueAsBytes(Map.of("AlarmName", "a",
                 "Tags", List.of(Map.of("Key", "team", "Value", "blue"))));
         Tagging tagging = TagOnCreate.of("cloudwatch:PutMetricAlarm", request("application/cbor", body)).orElseThrow();
-        assertEquals(new Tagging("cloudwatch:TagResource", List.of(set(Map.of("team", "blue"))), List.of(), false, true),
-                tagging);
-        assertFalse(TagOnCreate.conditionContext(tagging, tagging.sets().getFirst(), "cloudwatch:PutMetricAlarm")
-                .keySet().stream().anyMatch(key -> key.endsWith(":CreateAction")));
+        assertEquals(new Tagging(List.of("cloudwatch:TagResource"), List.of(set(Map.of("team", "blue"))), List.of(),
+                false, true, false), tagging);
+        assertFalse(TagOnCreate.conditionContext(tagging, "cloudwatch:TagResource", tagging.sets().getFirst(),
+                "cloudwatch:PutMetricAlarm").keySet().stream().anyMatch(key -> key.endsWith(":CreateAction")));
     }
 
     @Test
@@ -265,7 +281,7 @@ class TagOnCreateTest {
         assertTrue(quote.requestTags());
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(quote));
-        assertEquals("ec2:CreateTags", quote.action());
+        assertEquals(List.of("ec2:CreateTags"), quote.actions());
         // RDS lists aws:RequestTag for neither ModifyDBInstance nor its resources, only for the tagging action.
         assertFalse(TagOnCreate.of("rds:ModifyDBInstance", form("Action=ModifyDBInstance&DBInstanceIdentifier=d"
                 + "&TagSpecifications.item.1.ResourceType=auto-backup&TagSpecifications.item.1.Tags.Tag.1.Key=team"
