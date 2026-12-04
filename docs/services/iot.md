@@ -214,8 +214,8 @@ Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot
 
 - In the `AWS-IoT` namespace a command needs a `payload` or a `payloadTemplate`.
 - `StartCommandExecution` targets a registered thing or an MQTT client ARN. Every declared mandatory parameter needs a value in the request or a default. A deprecated command cannot be started.
-- **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT`. `DeleteCommandExecution` removes a timed out execution.
-- `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
+- **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT`. As AWS deletes only an execution its device ended, `DeleteCommandExecution` refuses every stored one.
+- `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is deprecated and `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
 - `ListCommandExecutions` reads `startedTimeFilter` against the creation time.
 - Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
 

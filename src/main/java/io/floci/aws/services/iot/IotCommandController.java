@@ -23,15 +23,16 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * REST-JSON routes for AWS IoT commands and command executions, on the paths the AWS SDKs use.
- * {@link IotCommandRouteFilter} moves requests signed for IoT under this controller's internal prefix.
+ * {@link IotPackageRouteFilter} moves requests signed for IoT under this controller's internal prefix.
  */
-@Path(IotCommandRouteFilter.INTERNAL_PREFIX)
+@Path(IotPackageRouteFilter.INTERNAL_PREFIX)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotCommandController {
@@ -116,10 +117,14 @@ public class IotCommandController {
      */
     @POST
     @Path("/command-executions")
-    public Response commandExecutions(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
+    public Response commandExecutions(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                      @QueryParam("maxResults") String maxResults,
                                       @QueryParam("nextToken") String nextToken, String body) {
         String region = regionResolver.resolveRegion(headers);
+        // Read from either place a signature can be, as the route filter reads it.
         boolean start = SigV4CredentialScope.serviceName(headers.getHeaderString(HttpHeaders.AUTHORIZATION))
+                .or(() -> SigV4CredentialScope.serviceNameFromCredential(
+                        uriInfo.getQueryParameters().getFirst("X-Amz-Credential")))
                 .filter(JOBS_DATA_SCOPE::equals)
                 .isPresent();
         if (start) {
