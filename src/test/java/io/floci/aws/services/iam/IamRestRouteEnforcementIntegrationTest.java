@@ -2476,6 +2476,63 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * An Amazon MQ route is checked on the broker its path names by its id alone, whose whole ARN MQ gives, as a
+     * broker's ARN also carries the name it was created with ({@code broker:<name>:<id>}): with no grant a
+     * broker's read is refused, a grant on one broker's ARN reads it and refuses another, a deny on one broker's ARN
+     * refuses it and leaves another, an {@code aws:ResourceTag} condition reads the tags MQ holds on a broker, and a
+     * create carrying tags needs {@code mq:CreateTags} on the broker of the name it gives.
+     */
+    @Test
+    void anAmazonMqRouteIsCheckedOnTheBrokerItsPathNames() {
+        String user = user("route-mq");
+        ExtractableResponse<Response> data = mqBroker("route-mq-data-" + suffix(), "data");
+        ExtractableResponse<Response> web = mqBroker("route-mq-web-" + suffix(), "web");
+        String dataId = data.path("brokerId");
+        String dataArn = data.path("brokerArn");
+        String webId = web.path("brokerId");
+        String action = "mq:DescribeBroker";
+
+        refused(as(user, "mq").get("/v1/brokers/{id}", dataId).then(), action);
+        policy(user, allow(action, dataArn));
+        as(user, "mq").get("/v1/brokers/{id}", dataId).then().statusCode(200);
+        refused(as(user, "mq").get("/v1/brokers/{id}", webId).then(), action);
+
+        policy(user, allow(action, "*") + "," + deny(action, dataArn));
+        refused(as(user, "mq").get("/v1/brokers/{id}", dataId).then(), action);
+        as(user, "mq").get("/v1/brokers/{id}", webId).then().statusCode(200);
+
+        policy(user, onTeam("Allow", action, "data"));
+        as(user, "mq").get("/v1/brokers/{id}", dataId).then().statusCode(200);
+        refused(as(user, "mq").get("/v1/brokers/{id}", webId).then(), action);
+
+        String name = "route-mq-made-" + suffix();
+        policy(user, allow("mq:CreateBroker", "*"));
+        refused(as(user, "mq").body(mqBrokerBody(name, "data")).post("/v1/brokers").then(), "mq:CreateTags");
+        policy(user, allow("mq:CreateBroker", "*") + ","
+                + allow("mq:CreateTags", "arn:aws:mq:us-east-1:" + ACCOUNT + ":broker:" + name + ":*"));
+        String made = as(user, "mq").body(mqBrokerBody(name, "data")).post("/v1/brokers").then().statusCode(200)
+                .extract().path("brokerId");
+        cleanup.register(() -> adminOf("mq").delete("/v1/brokers/{id}", made));
+    }
+
+    /** Creates an Amazon MQ broker tagged with the team as the admin, removed afterwards, and returns its answer. */
+    private ExtractableResponse<Response> mqBroker(String name, String team) {
+        ExtractableResponse<Response> broker = adminOf("mq").body(mqBrokerBody(name, team)).post("/v1/brokers")
+                .then().statusCode(200).extract();
+        String id = broker.path("brokerId");
+        cleanup.register(() -> adminOf("mq").delete("/v1/brokers/{id}", id));
+        return broker;
+    }
+
+    /** The body of a create of a RabbitMQ broker of the name, tagged with the team. */
+    private static String mqBrokerBody(String name, String team) {
+        return "{\"brokerName\":\"" + name + "\",\"engineType\":\"RABBITMQ\",\"deploymentMode\":\"SINGLE_INSTANCE\","
+                + "\"hostInstanceType\":\"mq.t3.micro\",\"publiclyAccessible\":false,"
+                + "\"users\":[{\"username\":\"admin\",\"password\":\"AdminPass123\"}],"
+                + "\"tags\":{\"team\":\"" + team + "\"}}";
+    }
+
+    /**
      * An MWAA route is checked on the environment its path names, read by the generated table: with no grant the read
      * is refused, a grant on one environment reads it and refuses another, and an {@code aws:ResourceTag} condition
      * reads the tags MWAA holds on it.

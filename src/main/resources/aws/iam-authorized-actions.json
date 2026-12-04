@@ -1337,6 +1337,14 @@
       "UpdateRevealConfiguration",
       "UpdateSensitivityInspectionTemplate"
     ],
+    "mq": [
+      "CreateBroker",
+      "CreateConfiguration",
+      "DescribeBrokerEngineTypes",
+      "DescribeBrokerInstanceOptions",
+      "ListBrokers",
+      "ListConfigurations"
+    ],
     "oam": [
       "CreateSink",
       "ListLinks",

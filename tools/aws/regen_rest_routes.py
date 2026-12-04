@@ -106,6 +106,7 @@ MODELS: dict[str, str] = {
     "lambda-microvms": "lambda",
     "lambda-web": "lambda",
     "macie2": "macie2",
+    "mq": "mq",
     "mwaa": "airflow",
     "oam": "oam",
     "observabilityadmin": "observabilityadmin",

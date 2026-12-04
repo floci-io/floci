@@ -108,7 +108,7 @@ NAMESPACES = (
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
     "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kafka", "kinesis",
     "kinesisanalytics", "lambda", "macie2",
-    "logs", "observabilityadmin", "pipes",
+    "logs", "mq", "observabilityadmin", "pipes",
     "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
     "transcribe", "transfer", "translate", "wafv2",
@@ -125,7 +125,6 @@ NOT_COVERED = {
           "KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an "
           "operation's members from the clients the reference lists for the namespace's role-passing operations",
     "iot": "REST routes no rule maps yet",
-    "mq": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
 }
 

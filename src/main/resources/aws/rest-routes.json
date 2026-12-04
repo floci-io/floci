@@ -2975,6 +2975,37 @@
         "UpdateSensitivityInspectionTemplate": {"method": "PUT", "requestUri": "/templates/sensitivity-inspections/{id}"}
       }
     },
+    "mq": {
+      "credentialScope": "mq",
+      "apiVersion": "2017-11-27",
+      "operations": {
+        "CreateBroker": {"method": "POST", "requestUri": "/v1/brokers"},
+        "CreateConfiguration": {"method": "POST", "requestUri": "/v1/configurations"},
+        "CreateTags": {"method": "POST", "requestUri": "/v1/tags/{resource-arn}"},
+        "CreateUser": {"method": "POST", "requestUri": "/v1/brokers/{broker-id}/users/{username}"},
+        "DeleteBroker": {"method": "DELETE", "requestUri": "/v1/brokers/{broker-id}"},
+        "DeleteConfiguration": {"method": "DELETE", "requestUri": "/v1/configurations/{configuration-id}"},
+        "DeleteTags": {"method": "DELETE", "requestUri": "/v1/tags/{resource-arn}"},
+        "DeleteUser": {"method": "DELETE", "requestUri": "/v1/brokers/{broker-id}/users/{username}"},
+        "DescribeBroker": {"method": "GET", "requestUri": "/v1/brokers/{broker-id}"},
+        "DescribeBrokerEngineTypes": {"method": "GET", "requestUri": "/v1/broker-engine-types"},
+        "DescribeBrokerInstanceOptions": {"method": "GET", "requestUri": "/v1/broker-instance-options"},
+        "DescribeConfiguration": {"method": "GET", "requestUri": "/v1/configurations/{configuration-id}"},
+        "DescribeConfigurationRevision": {"method": "GET", "requestUri": "/v1/configurations/{configuration-id}/revisions/{configuration-revision}"},
+        "DescribeSharedResources": {"method": "GET", "requestUri": "/v1/brokers/{broker-id}/shared-resources"},
+        "DescribeUser": {"method": "GET", "requestUri": "/v1/brokers/{broker-id}/users/{username}"},
+        "ListBrokers": {"method": "GET", "requestUri": "/v1/brokers"},
+        "ListConfigurationRevisions": {"method": "GET", "requestUri": "/v1/configurations/{configuration-id}/revisions"},
+        "ListConfigurations": {"method": "GET", "requestUri": "/v1/configurations"},
+        "ListTags": {"method": "GET", "requestUri": "/v1/tags/{resource-arn}"},
+        "ListUsers": {"method": "GET", "requestUri": "/v1/brokers/{broker-id}/users"},
+        "Promote": {"method": "POST", "requestUri": "/v1/brokers/{broker-id}/promote"},
+        "RebootBroker": {"method": "POST", "requestUri": "/v1/brokers/{broker-id}/reboot"},
+        "UpdateBroker": {"method": "PUT", "requestUri": "/v1/brokers/{broker-id}"},
+        "UpdateConfiguration": {"method": "PUT", "requestUri": "/v1/configurations/{configuration-id}"},
+        "UpdateUser": {"method": "PUT", "requestUri": "/v1/brokers/{broker-id}/users/{username}"}
+      }
+    },
     "mwaa": {
       "credentialScope": "airflow",
       "apiVersion": "2020-07-01",

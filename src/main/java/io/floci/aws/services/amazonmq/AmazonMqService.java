@@ -28,9 +28,11 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -47,6 +49,8 @@ public class AmazonMqService implements ResourceProvider {
     private static final String DEFAULT_ENGINE_VERSION = "3.13";
     private static final String DEPLOYMENT_SINGLE_INSTANCE = "SINGLE_INSTANCE";
     private static final String KEY_SEPARATOR = "::";
+    /** The start of a broker's ARN resource, {@code broker:<name>:<id>}. */
+    private static final String BROKER_RESOURCE = "broker:";
 
     /** Brokers by {@code region::brokerId}, in their owner's account partition: brokers are Regional. */
     private final AccountAwareStorageBackend<Broker> storage;
@@ -145,7 +149,7 @@ public class AmazonMqService implements ResourceProvider {
 
             String brokerId = "b-" + UUID.randomUUID();
             String brokerArn = AwsArnUtils.Arn.of("mq", region, accountId,
-                    "broker:" + name + ":" + brokerId).toString();
+                    BROKER_RESOURCE + name + ":" + brokerId).toString();
             String engineVersion = (params.engineVersion() == null || params.engineVersion().isBlank())
                     ? DEFAULT_ENGINE_VERSION : params.engineVersion();
 
@@ -210,6 +214,37 @@ public class AmazonMqService implements ResourceProvider {
     public List<Broker> listBrokers() {
         String prefix = regionResolver.getRegion() + KEY_SEPARATOR;
         return storage.scan(key -> key.startsWith(prefix));
+    }
+
+    /**
+     * The ARN of the calling account's broker of the id in the Region, read where it is stored without moving it; empty
+     * when the account has none there.
+     */
+    public Optional<String> brokerArn(String region, String brokerId) {
+        return AccountAwareStorageBackend.readInAccount(storage, regionResolver.getAccountId(),
+                brokerKey(region, brokerId)).map(Broker::getBrokerArn);
+    }
+
+    /**
+     * The tags Amazon MQ holds on the broker an ARN names, read in the account and Region the ARN names by the id it
+     * ends in ({@code broker:<name>:<id>}) and matched on the whole ARN, so an ARN giving another broker's name, or
+     * another partition, names none; empty for any other resource.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "mq")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(BROKER_RESOURCE)) {
+            return Map.of();
+        }
+        String brokerId = parsed.resource().substring(parsed.resource().lastIndexOf(':') + 1);
+        return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
+                        brokerKey(parsed.region(), brokerId))
+                .filter(broker -> arn.equals(broker.getBrokerArn()))
+                .map(Broker::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     @Override
