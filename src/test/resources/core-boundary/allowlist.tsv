@@ -8,8 +8,6 @@ io.floci.aws.config.TlsCertificateManager	io.floci.aws.services.acm.model.KeyAlg
 io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.CertificateGenerator
 io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.model.KeyAlgorithm
 io.floci.aws.config.TlsProxyServer	services().iot()
-io.floci.aws.lifecycle.EmulatorInfoController	io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector
-io.floci.aws.lifecycle.EmulatorInfoController	services().ui()
 io.floci.aws.lifecycle.EmulatorLifecycle	Ec2ServiceConfig
 io.floci.aws.lifecycle.EmulatorLifecycle	EksServiceConfig
 io.floci.aws.lifecycle.EmulatorLifecycle	EmrServiceConfig

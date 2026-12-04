@@ -51,6 +51,7 @@ io.floci.aws.lifecycle.InitLifecycleState
 io.floci.aws.lifecycle.EmulatorLifecycle
 io.floci.aws.lifecycle.HealthController
 io.floci.aws.lifecycle.EmulatorInfoController
+io.floci.aws.lifecycle.InfoContributor
 io.floci.aws.lifecycle.ControlPlaneNotFoundFilter
 io.floci.aws.lifecycle.inithook.*
 
