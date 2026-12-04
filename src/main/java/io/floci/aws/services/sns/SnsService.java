@@ -1109,6 +1109,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
                                              Map<String, String> attributes) {
+        requireDeadLetterQueueOf(subscriber, attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY));
         String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
         if (subscriber.equals(topicOwner)) {
             return;
@@ -1120,13 +1121,18 @@ public class SnsService implements Resettable, ResourceProvider {
                 && ARN_ENDPOINT_PROTOCOLS.contains(protocol)
                 && (endpointOwner == null
                     || (!subscriber.equals(endpointOwner) && !"sqs".equals(protocol)));
-        String deadLetterArn = deadLetterTargetArn(
-                attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY), topicArn);
-        boolean deadLetterForeign = deadLetterArn != null
-                && !subscriber.equals(AwsArnUtils.parse(deadLetterArn).accountId());
-        if (endpointForeign || deadLetterForeign) {
+        if (endpointForeign) {
             throw new AwsException("AuthorizationError",
                     "Not authorized to subscribe an endpoint of another account to this topic.", 403);
+        }
+    }
+
+    /** A dead-letter queue is written to without its owner's consent, so it must be the subscription owner's own. */
+    private void requireDeadLetterQueueOf(String owner, String redrivePolicy) {
+        String deadLetterArn = deadLetterTargetArn(redrivePolicy, "subscription");
+        if (deadLetterArn != null && !owner.equals(AwsArnUtils.parse(deadLetterArn).accountId())) {
+            throw new AwsException("AuthorizationError",
+                    "Not authorized to use a dead-letter queue of another account.", 403);
         }
     }
 
@@ -1811,8 +1817,11 @@ public class SnsService implements Resettable, ResourceProvider {
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
         if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
-            requireEndpointOfSubscriber(null, null, regionResolver.getAccountId(), subscriptionArn,
-                    Map.of(SUBSCRIPTION_REDRIVE_POLICY, attributeValue == null ? "" : attributeValue));
+            String caller = regionResolver.getAccountId();
+            String owner = RequestScopes.callAs(AwsArnUtils.accountOrDefault(subscriptionArn, caller),
+                    () -> subscriptionStore.get(subKey(region, subscriptionArn)).map(Subscription::getOwner)
+                            .orElse(caller));
+            requireDeadLetterQueueOf(owner == null ? caller : owner, attributeValue);
         }
         asSubscriptionHolder(subscriptionArn, region, () -> {
             updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);

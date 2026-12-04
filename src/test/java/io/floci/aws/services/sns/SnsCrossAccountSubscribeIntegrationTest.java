@@ -224,4 +224,24 @@ class SnsCrossAccountSubscribeIntegrationTest {
                     .path("Type").asString());
         }
     }
+
+    @Test
+    void aTopicOwnerCannotDeadLetterIntoAnotherAccountsQueueEitherOnSubscribeOrOnUpdate() {
+        try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
+             SqsClient ownerSqs = AwsTestClients.create(SqsClient.builder(), TOPIC_OWNER, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String topicArn = ownerSns.createTopic(r -> r.name("xacct-dlq-" + suffix)).topicArn();
+            String ownQueueArn = queueArn(ownerSqs, createQueue(ownerSqs, "xacct-dlq-own-" + suffix));
+            String redrive = "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:" + OTHER_TENANT + ":victim\"}";
+
+            assertEquals(403, assertThrows(SnsException.class, () -> ownerSns.subscribe(r -> r.topicArn(topicArn)
+                    .protocol("sqs").endpoint(ownQueueArn).attributes(Map.of("RedrivePolicy", redrive))))
+                    .statusCode());
+            String subscriptionArn = ownerSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(ownQueueArn)).subscriptionArn();
+            assertEquals(403, assertThrows(SnsException.class, () -> ownerSns.setSubscriptionAttributes(
+                    r -> r.subscriptionArn(subscriptionArn).attributeName("RedrivePolicy").attributeValue(redrive)))
+                    .statusCode());
+        }
+    }
 }
