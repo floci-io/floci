@@ -9,47 +9,33 @@ import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
-import io.floci.aws.services.amazonmq.container.RabbitMqManager;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
 import io.floci.aws.services.docdb.DocDbService;
-import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
-import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
-import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
-import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
-import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
-import io.floci.aws.services.floci.ui.FlociUiManager;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsV2Service;
-import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.lambda.DynamoDbStreamsEventSourcePoller;
 import io.floci.aws.services.lambda.KinesisEventSourcePoller;
 import io.floci.aws.services.lambda.SqsEventSourcePoller;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.memorydb.MemoryDbService;
-import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
-import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.neptune.NeptuneService;
-import io.floci.aws.services.neptune.container.NeptuneContainerManager;
-import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
-import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.integration.RdsIntegrationLoader;
 import io.floci.aws.services.rds.integration.RdsIntegrationReplicator;
-import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -68,9 +54,12 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 @ApplicationScoped
 public class EmulatorLifecycle {
@@ -98,22 +87,10 @@ public class EmulatorLifecycle {
     private final IamService iamService;
     private final ElastiCacheService elastiCacheService;
     private final ElastiCacheMemcachedService elastiCacheMemcachedService;
-    private final ElastiCacheContainerManager elastiCacheContainerManager;
-    private final ElastiCacheMemcachedContainerManager elastiCacheMemcachedContainerManager;
-    private final ElastiCacheProxyManager elastiCacheProxyManager;
-    private final RdsContainerManager rdsContainerManager;
-    private final RdsProxyManager rdsProxyManager;
-    private final MemoryDbContainerManager memoryDbContainerManager;
-    private final MemoryDbProxyManager memoryDbProxyManager;
     private final MemoryDbService memoryDbService;
-    private final DocDbContainerManager docDbContainerManager;
     private final DocDbService docDbService;
-    private final NeptuneContainerManager neptuneContainerManager;
-    private final NeptuneProxyManager neptuneProxyManager;
     private final NeptuneService neptuneService;
-    private final RabbitMqManager rabbitMqManager;
     private final AmazonMqService amazonMqService;
-    private final FlinkContainerManager flinkContainerManager;
     private final KinesisAnalyticsV2Service kinesisAnalyticsService;
     private final OpenSearchService openSearchService;
     private final MwaaService mwaaService;
@@ -130,13 +107,12 @@ public class EmulatorLifecycle {
     private final PipesService pipesService;
     private final Ec2MetadataServer ec2MetadataServer;
     private final EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
-    private final EcrRegistryManager ecrRegistryManager;
-    private final FlociUiManager flociUiManager;
     private final InitLifecycleState initLifecycleState;
     private final SchemaCreationWorker schemaCreationWorker;
     private final StepFunctionsService stepFunctionsService;
     private final DurableExecutionService durableExecutionService;
     private final Instance<ContainerTeardown> containerTeardowns;
+    private final Instance<ShutdownHook> shutdownHooks;
     private final PersistentPathValidator persistentPathValidator;
     private final EksService eksService;
     private final CodeArtifactService codeArtifactService;
@@ -154,22 +130,10 @@ public class EmulatorLifecycle {
                              IamService iamService,
                              ElastiCacheService elastiCacheService,
                              ElastiCacheMemcachedService elastiCacheMemcachedService,
-                             ElastiCacheContainerManager elastiCacheContainerManager,
-                             ElastiCacheMemcachedContainerManager elastiCacheMemcachedContainerManager,
-                             ElastiCacheProxyManager elastiCacheProxyManager,
-                             RdsContainerManager rdsContainerManager,
-                             RdsProxyManager rdsProxyManager,
-                             MemoryDbContainerManager memoryDbContainerManager,
-                             MemoryDbProxyManager memoryDbProxyManager,
                              MemoryDbService memoryDbService,
-                             DocDbContainerManager docDbContainerManager,
                              DocDbService docDbService,
-                             NeptuneContainerManager neptuneContainerManager,
-                             NeptuneProxyManager neptuneProxyManager,
                              NeptuneService neptuneService,
-                             RabbitMqManager rabbitMqManager,
                              AmazonMqService amazonMqService,
-                             FlinkContainerManager flinkContainerManager,
                              KinesisAnalyticsV2Service kinesisAnalyticsService,
                              OpenSearchService openSearchService,
                              MwaaService mwaaService,
@@ -186,13 +150,12 @@ public class EmulatorLifecycle {
                              PipesService pipesService,
                              Ec2MetadataServer ec2MetadataServer,
                              EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer,
-                             EcrRegistryManager ecrRegistryManager,
-                             FlociUiManager flociUiManager,
                              InitLifecycleState initLifecycleState,
                              SchemaCreationWorker schemaCreationWorker,
                              StepFunctionsService stepFunctionsService,
                              DurableExecutionService durableExecutionService,
                              Instance<ContainerTeardown> containerTeardowns,
+                             Instance<ShutdownHook> shutdownHooks,
                              PersistentPathValidator persistentPathValidator,
                              DynamoDbRuntime dynamoDbRuntime,
                              RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer,
@@ -207,22 +170,10 @@ public class EmulatorLifecycle {
         this.iamService = iamService;
         this.elastiCacheService = elastiCacheService;
         this.elastiCacheMemcachedService = elastiCacheMemcachedService;
-        this.elastiCacheContainerManager = elastiCacheContainerManager;
-        this.elastiCacheMemcachedContainerManager = elastiCacheMemcachedContainerManager;
-        this.elastiCacheProxyManager = elastiCacheProxyManager;
-        this.rdsContainerManager = rdsContainerManager;
-        this.rdsProxyManager = rdsProxyManager;
-        this.memoryDbContainerManager = memoryDbContainerManager;
-        this.memoryDbProxyManager = memoryDbProxyManager;
         this.memoryDbService = memoryDbService;
-        this.docDbContainerManager = docDbContainerManager;
         this.docDbService = docDbService;
-        this.neptuneContainerManager = neptuneContainerManager;
-        this.neptuneProxyManager = neptuneProxyManager;
         this.neptuneService = neptuneService;
-        this.rabbitMqManager = rabbitMqManager;
         this.amazonMqService = amazonMqService;
-        this.flinkContainerManager = flinkContainerManager;
         this.kinesisAnalyticsService = kinesisAnalyticsService;
         this.openSearchService = openSearchService;
         this.mwaaService = mwaaService;
@@ -239,13 +190,12 @@ public class EmulatorLifecycle {
         this.pipesService = pipesService;
         this.ec2MetadataServer = ec2MetadataServer;
         this.ecsTaskRoleCredentialsServer = ecsTaskRoleCredentialsServer;
-        this.ecrRegistryManager = ecrRegistryManager;
-        this.flociUiManager = flociUiManager;
         this.initLifecycleState = initLifecycleState;
         this.schemaCreationWorker = schemaCreationWorker;
         this.stepFunctionsService = stepFunctionsService;
         this.durableExecutionService = durableExecutionService;
         this.containerTeardowns = containerTeardowns;
+        this.shutdownHooks = shutdownHooks;
         this.persistentPathValidator = persistentPathValidator;
         this.eksService = eksService;
         this.codeArtifactService = codeArtifactService;
@@ -504,52 +454,70 @@ public class EmulatorLifecycle {
     }
 
     void onStop(@Observes ShutdownEvent ignored) {
-        // Flush persisted state to disk FIRST, before the slow proxy/container teardown below.
-        // Stopping Docker sidecars (RDS/ElastiCache/etc.) can block long enough to exhaust the
-        // SIGTERM grace window and trigger SIGKILL; if the flush ran last it would be skipped and
-        // in-memory (hybrid) data would be lost on an otherwise-graceful shutdown. shutdownAll()
-        // still runs at the end to stop the flush schedulers and capture any shutdown-time writes.
-        // Stream consumers stop first, so the flush holds their final checkpoints.
-        runCleanup("DynamoDB Streams poller", dynamodbStreamsPoller::shutdown);
-        runCleanup("Kinesis poller", kinesisPoller::shutdown);
-        runCleanup("Redshift zero-ETL consumer", redshiftZeroEtlConsumer::shutdown);
-        runCleanup("storage flush", storageFactory::flushAll);
-        ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
-        List<ContainerTeardown> prepared = ContainerTeardowns.prepareAll(containerTeardowns, LOG);
-        runCleanup("RDS instance starts", rdsService::shutdownInstanceStarts);
-        runCleanup("EC2 metadata server", () -> {
+        for (ShutdownStep step : shutdownSteps()) {
+            runCleanup(step.name(), step.action());
+        }
+        LOG.info("=== AWS Local Emulator Stopped ===");
+    }
+
+    /**
+     * Every shutdown step in the order {@link #onStop} runs them: this class's own steps merged with the
+     * {@link ShutdownHook} beans, sorted by {@link ShutdownOrder} value.
+     *
+     * <p>Persisted state is flushed to disk FIRST, before the slow proxy and container teardown. Stopping Docker
+     * sidecars (RDS, ElastiCache and the like) can block long enough to exhaust the SIGTERM grace window and trigger
+     * SIGKILL; if the flush ran last it would be skipped and in-memory (hybrid) data would be lost on an otherwise
+     * graceful shutdown. The storage shutdown still runs at the end to stop the flush schedulers and capture any
+     * shutdown-time writes. Stream consumers stop before the flush, so it holds their final checkpoints.
+     */
+    List<ShutdownStep> shutdownSteps() {
+        AtomicReference<List<ContainerTeardown>> prepared = new AtomicReference<>(List.of());
+        List<ShutdownStep> steps = new ArrayList<>();
+        steps.add(new ShutdownStep(ShutdownOrder.STREAM_CONSUMERS + 10, "DynamoDB Streams poller",
+                dynamodbStreamsPoller::shutdown));
+        steps.add(new ShutdownStep(ShutdownOrder.STREAM_CONSUMERS + 20, "Kinesis poller", kinesisPoller::shutdown));
+        steps.add(new ShutdownStep(ShutdownOrder.STREAM_CONSUMERS + 30, "Redshift zero-ETL consumer",
+                redshiftZeroEtlConsumer::shutdown));
+        steps.add(new ShutdownStep(ShutdownOrder.STORAGE_FLUSH, "storage flush", storageFactory::flushAll));
+        steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN_PREPARE, "container teardown preparation", () -> {
+            ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
+            prepared.set(ContainerTeardowns.prepareAll(containerTeardowns, LOG));
+        }));
+        steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 10, "RDS instance starts", rdsService::shutdownInstanceStarts));
+        steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 20, "EC2 metadata server", () -> {
             if (isMetadataServerNeeded()) {
                 ec2MetadataServer.stop();
             }
-        });
-        runCleanup("ECS task-role credentials server", () -> {
+        }));
+        steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 30, "ECS task-role credentials server", () -> {
             // A CodeBuild build starts it on its need whether or not ECS's setting is on.
             if (config.services().ecs().taskRoleCredentials().enabled() || ecsTaskRoleCredentialsServer.isRunning()) {
                 ecsTaskRoleCredentialsServer.stop();
             }
-        });
-        runCleanup("ElastiCache proxy", elastiCacheProxyManager::stopAll);
-        runCleanup("RDS proxy", rdsProxyManager::stopAll);
-        runCleanup("MemoryDB proxy", memoryDbProxyManager::stopAll);
-        runCleanup("Neptune proxy", neptuneProxyManager::stopAll);
-        runCleanup("ElastiCache container", elastiCacheContainerManager::stopAll);
-        runCleanup("ElastiCache Memcached container", elastiCacheMemcachedContainerManager::stopAll);
-        runCleanup("RDS container", rdsContainerManager::stopAll);
-        runCleanup("MemoryDB container", memoryDbContainerManager::stopAll);
-        runCleanup("DocDB container", docDbContainerManager::stopAll);
-        runCleanup("Neptune container", neptuneContainerManager::stopAll);
-        runCleanup("RabbitMQ", rabbitMqManager::stopAll);
-        runCleanup("Flink", flinkContainerManager::stopAll);
-        runCleanup("ECR registry", ecrRegistryManager::shutdown);
-        runCleanup("Floci UI", flociUiManager::shutdown);
+        }));
         // Centralized teardown for process-bound containers (Lambda warm pool, ECS tasks,
-        // EC2 instances, in-flight build/job containers). Runs before shutdownAll() so any
+        // EC2 instances, in-flight build/job containers). Runs before the storage shutdown so any
         // state written while stopping is captured by the final flush.
-        ContainerTeardowns.stopPrepared(prepared, LOG);
-        runCleanup("DynamoDB backend", dynamoDbRuntime::stop);
-        runCleanup("storage shutdown", storageFactory::shutdownAll);
+        steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN, "container teardown",
+                () -> ContainerTeardowns.stopPrepared(prepared.get(), LOG)));
+        steps.add(new ShutdownStep(ShutdownOrder.BACKENDS + 10, "DynamoDB backend", dynamoDbRuntime::stop));
+        steps.add(new ShutdownStep(ShutdownOrder.STORAGE_SHUTDOWN, "storage shutdown", storageFactory::shutdownAll));
 
-        LOG.info("=== AWS Local Emulator Stopped ===");
+        for (ShutdownHook hook : shutdownHooks) {
+            // Read once here: the order and name of a bean that cannot be created are unknown, so it is skipped.
+            try {
+                steps.add(new ShutdownStep(hook.shutdownOrder(), hook.shutdownHookName(), hook::onShutdown));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Shutdown cleanup failed for {0}; continuing with the remaining steps",
+                        hook.getClass().getSimpleName());
+            }
+        }
+        steps.sort(Comparator.comparingInt(ShutdownStep::order).thenComparing(ShutdownStep::name));
+        return steps;
+    }
+
+    /** One shutdown step: where it runs, the name its failure is logged under, and what it does. */
+    record ShutdownStep(int order, String name, Runnable action) {
     }
 
     private void runCleanup(String resource, Runnable cleanup) {

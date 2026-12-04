@@ -1,5 +1,7 @@
 package io.floci.aws.services.memorydb.proxy;
 
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
@@ -10,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Registry of all active MemoryDB auth proxies. One proxy instance per cluster.
  */
 @ApplicationScoped
-public class MemoryDbProxyManager {
+public class MemoryDbProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(MemoryDbProxyManager.class);
 
@@ -36,6 +38,21 @@ public class MemoryDbProxyManager {
             proxy.stop();
             LOG.infov("Stopped proxy for cluster {0}", clusterName);
         }
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "MemoryDB proxy";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_PROXIES + 30;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

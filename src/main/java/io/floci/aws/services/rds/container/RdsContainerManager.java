@@ -20,6 +20,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -65,7 +67,7 @@ import java.util.regex.Pattern;
  * v2 cluster with MinCapacity 0 knows when it is idle enough to pause and when to resume.
  */
 @ApplicationScoped
-public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointResolver, Resettable {
+public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointResolver, Resettable, ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(RdsContainerManager.class);
     private static final Pattern SAFE_STORAGE_COMPONENT = Pattern.compile("[A-Za-z0-9._-]+");
@@ -677,6 +679,21 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             return null;
         }
         return activeContainers.get(runtimeId);
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "RDS container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 30;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

@@ -68,17 +68,22 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Answers;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -92,6 +97,35 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class EmulatorLifecycleTest {
+
+    /** Every shutdown step, in the order onStop ran them before the services registered their own hooks. */
+    private static final List<String> SHUTDOWN_ORDER = List.of(
+            "DynamoDB Streams poller",
+            "Kinesis poller",
+            "Redshift zero-ETL consumer",
+            "storage flush",
+            "container teardown: beginShutdown",
+            "container teardown: beginTeardown",
+            "RDS instance starts",
+            "EC2 metadata server",
+            "ECS task-role credentials server",
+            "ElastiCache proxy",
+            "RDS proxy",
+            "MemoryDB proxy",
+            "Neptune proxy",
+            "ElastiCache container",
+            "ElastiCache Memcached container",
+            "RDS container",
+            "MemoryDB container",
+            "DocDB container",
+            "Neptune container",
+            "RabbitMQ",
+            "Flink",
+            "ECR registry",
+            "Floci UI",
+            "container teardown: stopManagedContainers",
+            "DynamoDB backend",
+            "storage shutdown");
 
     @Mock private StorageFactory storageFactory;
     @Mock private ServiceRegistry serviceRegistry;
@@ -110,22 +144,10 @@ class EmulatorLifecycleTest {
     @Mock private EmulatorConfig.ElastiCacheServiceConfig elastiCacheServiceConfig;
     @Mock private ElastiCacheService elastiCacheService;
     @Mock private ElastiCacheMemcachedService elastiCacheMemcachedService;
-    @Mock private ElastiCacheContainerManager elastiCacheContainerManager;
-    @Mock private ElastiCacheMemcachedContainerManager elastiCacheMemcachedContainerManager;
-    @Mock private ElastiCacheProxyManager elastiCacheProxyManager;
-    @Mock private RdsContainerManager rdsContainerManager;
-    @Mock private RdsProxyManager rdsProxyManager;
-    @Mock private MemoryDbContainerManager memoryDbContainerManager;
-    @Mock private MemoryDbProxyManager memoryDbProxyManager;
     @Mock private MemoryDbService memoryDbService;
     @Mock private EmulatorConfig.MemoryDbServiceConfig memoryDbServiceConfig;
-    @Mock private DocDbContainerManager docDbContainerManager;
-    @Mock private NeptuneContainerManager neptuneContainerManager;
-    @Mock private NeptuneProxyManager neptuneProxyManager;
     @Mock private NeptuneService neptuneService;
     @Mock private EmulatorConfig.NeptuneServiceConfig neptuneServiceConfig;
-    @Mock private RabbitMqManager rabbitMqManager;
-    @Mock private FlinkContainerManager flinkContainerManager;
     @Mock private RdsService rdsService;
     @Mock private TimestreamInfluxDbService timestreamInfluxDbService;
     @Mock private EmulatorConfig.TimestreamInfluxDbServiceConfig timestreamInfluxDbServiceConfig;
@@ -154,8 +176,6 @@ class EmulatorLifecycleTest {
     @Mock private PipesService pipesService;
     @Mock private Ec2MetadataServer ec2MetadataServer;
     @Mock private EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
-    @Mock private EcrRegistryManager ecrRegistryManager;
-    @Mock private FlociUiManager flociUiManager;
     @Mock private InitLifecycleState initLifecycleState;
     @Mock private PersistentPathValidator persistentPathValidator;
     @Mock private EmulatorConfig.TlsConfig tlsConfig;
@@ -164,6 +184,22 @@ class EmulatorLifecycleTest {
     @Mock private StepFunctionsService stepFunctionsService;
     @Mock private DurableExecutionService durableExecutionService;
     @Mock private Instance<ContainerTeardown> containerTeardowns;
+    @Mock private Instance<ShutdownHook> shutdownHooks;
+    // The services' shutdown hooks, with their real hook methods: what they stop is all a mock.
+    private ElastiCacheProxyManager elastiCacheProxyManager;
+    private RdsProxyManager rdsProxyManager;
+    private MemoryDbProxyManager memoryDbProxyManager;
+    private NeptuneProxyManager neptuneProxyManager;
+    private ElastiCacheContainerManager elastiCacheContainerManager;
+    private ElastiCacheMemcachedContainerManager elastiCacheMemcachedContainerManager;
+    private RdsContainerManager rdsContainerManager;
+    private MemoryDbContainerManager memoryDbContainerManager;
+    private DocDbContainerManager docDbContainerManager;
+    private NeptuneContainerManager neptuneContainerManager;
+    private RabbitMqManager rabbitMqManager;
+    private FlinkContainerManager flinkContainerManager;
+    private EcrRegistryManager ecrRegistryManager;
+    private FlociUiManager flociUiManager;
     @Mock private DynamoDbRuntime dynamoDbRuntime;
     @Mock private RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer;
     @Mock private RdsIntegrationLoader rdsIntegrationLoader;
@@ -215,21 +251,36 @@ class EmulatorLifecycleTest {
         Mockito.lenient().when(tlsConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(config.port()).thenReturn(4566);
 
+        elastiCacheProxyManager = hookMock(ElastiCacheProxyManager.class);
+        rdsProxyManager = hookMock(RdsProxyManager.class);
+        memoryDbProxyManager = hookMock(MemoryDbProxyManager.class);
+        neptuneProxyManager = hookMock(NeptuneProxyManager.class);
+        elastiCacheContainerManager = hookMock(ElastiCacheContainerManager.class);
+        elastiCacheMemcachedContainerManager = hookMock(ElastiCacheMemcachedContainerManager.class);
+        rdsContainerManager = hookMock(RdsContainerManager.class);
+        memoryDbContainerManager = hookMock(MemoryDbContainerManager.class);
+        docDbContainerManager = hookMock(DocDbContainerManager.class);
+        neptuneContainerManager = hookMock(NeptuneContainerManager.class);
+        rabbitMqManager = hookMock(RabbitMqManager.class);
+        flinkContainerManager = hookMock(FlinkContainerManager.class);
+        ecrRegistryManager = hookMock(EcrRegistryManager.class);
+        flociUiManager = hookMock(FlociUiManager.class);
+        // Listed backwards: the lifecycle orders them itself, whatever order CDI lists them in.
+        List<ShutdownHook> hooks = allShutdownHooks().reversed();
+        Mockito.lenient().when(shutdownHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
+
         emulatorLifecycle = new EmulatorLifecycle(
                 storageFactory, serviceRegistry, config,
                 iamService, elastiCacheService, elastiCacheMemcachedService,
-                elastiCacheContainerManager, elastiCacheMemcachedContainerManager,
-                elastiCacheProxyManager, rdsContainerManager, rdsProxyManager,
-                memoryDbContainerManager, memoryDbProxyManager, memoryDbService,
-                docDbContainerManager, docDbService, neptuneContainerManager, neptuneProxyManager, neptuneService,
-                rabbitMqManager, amazonMqService, flinkContainerManager, kinesisAnalyticsService,
+                memoryDbService, docDbService, neptuneService,
+                amazonMqService, kinesisAnalyticsService,
                 openSearchService, mwaaService,
                 sageMakerService, rdsService, timestreamInfluxDbService,
                 elbV2Service, elbClassicService, ecsService,
                 initializationHooksRunner, sqsPoller, kinesisPoller, dynamodbStreamsPoller,
-                pipesService, ec2MetadataServer, ecsTaskRoleCredentialsServer, ecrRegistryManager, flociUiManager, initLifecycleState,
+                pipesService, ec2MetadataServer, ecsTaskRoleCredentialsServer, initLifecycleState,
                 schemaCreationWorker, stepFunctionsService, durableExecutionService, containerTeardowns,
-                persistentPathValidator,
+                shutdownHooks, persistentPathValidator,
                 dynamoDbRuntime, redshiftZeroEtlConsumer, eksService, codeArtifactService,
                 cloudWatchMetricsService, rdsIntegrationLoader, rdsIntegrationReplicator);
         Mockito.lenient().when(containerTeardowns.iterator())
@@ -272,6 +323,129 @@ class EmulatorLifecycleTest {
         order.verify(first).beginTeardown();
         order.verify(second).beginTeardown();
         order.verify(first).stopManagedContainers();
+    }
+
+    /** The shutdown hooks of the services that register one, in the order they stop today. */
+    private List<ShutdownHook> allShutdownHooks() {
+        return List.of(elastiCacheProxyManager, rdsProxyManager, memoryDbProxyManager, neptuneProxyManager,
+                elastiCacheContainerManager, elastiCacheMemcachedContainerManager, rdsContainerManager,
+                memoryDbContainerManager, docDbContainerManager, neptuneContainerManager, rabbitMqManager,
+                flinkContainerManager, ecrRegistryManager, flociUiManager);
+    }
+
+    /**
+     * A mock of a service's bean that runs its real {@link ShutdownHook} methods, so its name, its order and the
+     * method its hook calls are the production ones, while every other method, including what the hook calls, is
+     * a plain mock method.
+     */
+    private static <T extends ShutdownHook> T hookMock(Class<T> type) {
+        Set<String> hookMethods = Set.of("shutdownHookName", "shutdownOrder", "onShutdown");
+        return Mockito.mock(type, invocation ->
+                invocation.getMethod().getParameterCount() == 0 && hookMethods.contains(invocation.getMethod().getName())
+                        ? invocation.callRealMethod()
+                        : Answers.RETURNS_DEFAULTS.answer(invocation));
+    }
+
+    /** Records each shutdown step's call in {@code calls}, under the name of the step in {@link #SHUTDOWN_ORDER}. */
+    private ContainerTeardown recordShutdownSteps(List<String> calls) {
+        Mockito.lenient().when(ec2ServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(ec2ServiceConfig.mock()).thenReturn(false);
+        Mockito.lenient().when(ecsTaskRoleCredentialsConfig.enabled()).thenReturn(true);
+        ContainerTeardown teardown = Mockito.mock(ContainerTeardown.class);
+        Mockito.lenient().when(containerTeardowns.iterator()).thenAnswer(ignored -> List.of(teardown).iterator());
+        Mockito.lenient().doAnswer(record(calls, "DynamoDB Streams poller")).when(dynamodbStreamsPoller).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "Kinesis poller")).when(kinesisPoller).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "Redshift zero-ETL consumer")).when(redshiftZeroEtlConsumer).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "storage flush")).when(storageFactory).flushAll();
+        Mockito.lenient().doAnswer(record(calls, "container teardown: beginShutdown")).when(teardown).beginShutdown();
+        Mockito.lenient().doAnswer(record(calls, "container teardown: beginTeardown")).when(teardown).beginTeardown();
+        Mockito.lenient().doAnswer(record(calls, "RDS instance starts")).when(rdsService).shutdownInstanceStarts();
+        Mockito.lenient().doAnswer(record(calls, "EC2 metadata server")).when(ec2MetadataServer).stop();
+        Mockito.lenient().doAnswer(record(calls, "ECS task-role credentials server")).when(ecsTaskRoleCredentialsServer).stop();
+        Mockito.lenient().doAnswer(record(calls, "ElastiCache proxy")).when(elastiCacheProxyManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "RDS proxy")).when(rdsProxyManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "MemoryDB proxy")).when(memoryDbProxyManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "Neptune proxy")).when(neptuneProxyManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "ElastiCache container")).when(elastiCacheContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "ElastiCache Memcached container"))
+                .when(elastiCacheMemcachedContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "RDS container")).when(rdsContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "MemoryDB container")).when(memoryDbContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "DocDB container")).when(docDbContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "Neptune container")).when(neptuneContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "RabbitMQ")).when(rabbitMqManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "Flink")).when(flinkContainerManager).stopAll();
+        Mockito.lenient().doAnswer(record(calls, "ECR registry")).when(ecrRegistryManager).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "Floci UI")).when(flociUiManager).shutdown();
+        Mockito.lenient().doAnswer(record(calls, "container teardown: stopManagedContainers"))
+                .when(teardown).stopManagedContainers();
+        Mockito.lenient().doAnswer(record(calls, "DynamoDB backend")).when(dynamoDbRuntime).stop();
+        Mockito.lenient().doAnswer(record(calls, "storage shutdown")).when(storageFactory).shutdownAll();
+        return teardown;
+    }
+
+    private static Answer<Void> record(List<String> calls, String step) {
+        return ignored -> {
+            calls.add(step);
+            return null;
+        };
+    }
+
+    @Test
+    void runsTheServicesShutdownHooksAndItsOwnStepsInTheirFixedOrder() {
+        List<String> calls = new ArrayList<>();
+        recordShutdownSteps(calls);
+
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        assertEquals(SHUTDOWN_ORDER, calls);
+    }
+
+    @Test
+    void ordersTheShutdownHooksTheSameWhateverOrderCdiListsThemIn() {
+        List<String> calls = new ArrayList<>();
+        recordShutdownSteps(calls);
+        List<ShutdownHook> shuffled = new ArrayList<>(allShutdownHooks());
+        Collections.shuffle(shuffled, new Random(42));
+        when(shutdownHooks.iterator()).thenAnswer(ignored -> shuffled.iterator());
+
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        assertEquals(SHUTDOWN_ORDER, calls);
+    }
+
+    @Test
+    void aFailingShutdownHookIsLoggedAndTheRemainingStepsStillRun() {
+        List<String> calls = new ArrayList<>();
+        recordShutdownSteps(calls);
+        doThrow(new IllegalStateException("proxy failed")).when(rdsProxyManager).stopAll();
+        doThrow(new IllegalStateException("registry failed")).when(ecrRegistryManager).shutdown();
+
+        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStop(new ShutdownEvent()));
+
+        List<String> expected = new ArrayList<>(SHUTDOWN_ORDER);
+        expected.removeAll(List.of("RDS proxy", "ECR registry"));
+        assertEquals(expected, calls);
+        assertTrue(messages.contains("Shutdown cleanup failed for RDS proxy; continuing with the remaining steps"),
+                () -> "Missing the RDS proxy failure in " + messages);
+        assertTrue(messages.contains("Shutdown cleanup failed for ECR registry; continuing with the remaining steps"),
+                () -> "Missing the ECR registry failure in " + messages);
+    }
+
+    @Test
+    void aShutdownHookThatCannotBeCreatedIsSkippedAndTheRemainingStepsStillRun() {
+        List<String> calls = new ArrayList<>();
+        recordShutdownSteps(calls);
+        ShutdownHook broken = Mockito.mock(ShutdownHook.class);
+        when(broken.shutdownOrder()).thenThrow(new IllegalStateException("bean creation failed"));
+        List<ShutdownHook> hooks = new ArrayList<>(allShutdownHooks());
+        hooks.add(3, broken);
+        when(shutdownHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
+
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        assertEquals(SHUTDOWN_ORDER, calls);
+        verify(broken, never()).onShutdown();
     }
 
     private void stubStorageConfig() {

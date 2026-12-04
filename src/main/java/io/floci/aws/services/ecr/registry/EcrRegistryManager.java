@@ -24,6 +24,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -59,7 +61,7 @@ import java.util.regex.Pattern;
  * {@link #ensureStarted()} manages the registry container.
  */
 @ApplicationScoped
-public class EcrRegistryManager {
+public class EcrRegistryManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(EcrRegistryManager.class);
     private static final int CONTAINER_INTERNAL_PORT = 5000;
@@ -909,6 +911,21 @@ public class EcrRegistryManager {
             throw new RuntimeException(what + " failed: " + output);
         }
         return output.toString();
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ECR registry";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SHARED_CONTAINERS + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        shutdown();
     }
 
     /** Stops the container if {@code keepRunningOnShutdown=false}. Called from EmulatorLifecycle hooks. */
