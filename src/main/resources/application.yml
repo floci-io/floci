@@ -117,6 +117,9 @@ quarkus:
         - META-INF/services/java.sql.Driver
         # OpenAPIParser discovers the Swagger 2.0 converter through ServiceLoader.
         - META-INF/services/io.swagger.v3.parser.core.extensions.SwaggerParserExtension
+        # TlsHostnameContributor.discover() finds the names services add to the server
+        # certificate through ServiceLoader, before CDI starts.
+        - META-INF/services/io.floci.aws.core.common.tls.TlsHostnameContributor
         - com/mysql/cj/util/TimeZoneMapping.properties
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
@@ -161,6 +164,7 @@ quarkus:
       - --initialize-at-run-time=com.github.dockerjava.transport.NamedPipeSocket$Kernel32
       - --initialize-at-run-time=io.floci.aws.services.acm.AcmService
       - --initialize-at-run-time=io.floci.aws.services.acm.CertificateGenerator
+      - --initialize-at-run-time=io.floci.aws.core.common.tls.TlsCertificateGenerator
       - --initialize-at-run-time=io.floci.aws.config.TlsConfigSource
       - --initialize-at-run-time=io.floci.aws.services.cognito.CognitoSrpHelper
       - --initialize-at-run-time=io.floci.aws.core.common.Totp
@@ -435,6 +439,10 @@ floci:
     # connection before failing, for both pools. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.connectionRequestTimeoutSeconds: a value set here WINS over the annotation.
     connection-request-timeout-seconds: 30
+    # FLOCI_DOCKER_CONNECT_TIMEOUT: how long opening a connection to the Docker daemon may take before
+    # the call fails, for every pool, as a duration (30s, 500ms, 1m). Keep in step with the @WithDefault
+    # on EmulatorConfig.DockerConfig.connectTimeout: a value set here WINS over the annotation.
+    connect-timeout: 30s
     # FLOCI_DOCKER_API_TIMEOUT_SECONDS: how long a Docker call waits for the daemon's response before
     # failing; long-lived streams (waits, followed logs, exec output, pulls) are exempt. It bounds the
     # whole call: a request that is safe to repeat is not retried past it. Keep in step with
@@ -893,6 +901,7 @@ floci:
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
+      vpc-route-programming: true  # program each instance's subnet routes to instances and ENIs into its namespace
       # Sweep EC2 containers left on the daemon by a previous run that died mid-launch or
       # mid-terminate (SIGKILL, OOM, docker kill), which no surviving record refers to.
       # Scoped to this deployment's own containers; stopped instances are never swept.
@@ -1239,6 +1248,8 @@ floci:
     macie2:
       enabled: true
     kinesisvideo:
+      enabled: true
+    observabilityadmin:
       enabled: true
     account:
       enabled: true

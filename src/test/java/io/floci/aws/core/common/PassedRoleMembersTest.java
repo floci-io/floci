@@ -194,8 +194,16 @@ class PassedRoleMembersTest {
     }
 
     private static PassedRole expected(Member member) {
+        if (member.pipeline() != null) {
+            return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
+        }
         return new PassedRole(member.byName() && !member.instanceProfile() ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /** The source type a pipeline configuration is built with: the first the table gives a service. */
+    private static String pipelineSource(Member member) {
+        return member.pipeline().sources().keySet().stream().sorted().findFirst().orElseThrow();
     }
 
     private static JsonNode body(Member member) {
@@ -203,6 +211,17 @@ class PassedRoleMembersTest {
     }
 
     private static JsonNode body(Member member, String value) {
+        if (member.pipeline() != null) {
+            // A pipeline configuration whose source names the role at the first of its parameters naming one.
+            ObjectNode configuration = MAPPER.createObjectNode();
+            ObjectNode at = configuration.putObject("pipeline").putObject("source").putObject(pipelineSource(member));
+            List<Step> parameter = member.pipeline().sourceRoles().getFirst();
+            for (Step step : parameter.subList(0, parameter.size() - 1)) {
+                at = at.putObject(step.name());
+            }
+            at.put(parameter.getLast().name(), value);
+            value = configuration.toString();
+        }
         if (member.openApi() != null) {
             // An OpenAPI definition whose one operation's first role-naming extension names the role.
             Map.Entry<String, String> extension = member.openApi().operation().entrySet().iterator().next();

@@ -12,6 +12,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -84,6 +85,27 @@ public final class ThreadStates {
      */
     public static Thread.State awaitParkedOrDone(Thread thread) {
         return awaitState(thread, PARKED_OR_DONE, Duration.ofSeconds(10), "the thread");
+    }
+
+    /** Returns the observed state so a caller can distinguish monitor contention from a worker that exited. */
+    public static Thread.State awaitBlockedOrTerminated(Thread thread, Duration timeout, String what) {
+        return awaitState(thread, EnumSet.of(Thread.State.BLOCKED, Thread.State.TERMINATED), timeout, what);
+    }
+
+    /** Waits for a worker to block entering a monitor in the given method. Keep the monitor held until this returns. */
+    public static void awaitBlockedIn(Thread worker, Class<?> declaringClass, String method, Duration timeout) {
+        String location = declaringClass.getName() + "." + method;
+        await(worker.getName() + " blocked in " + location)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
+                .failFast("worker finished before blocking in " + location, () -> !worker.isAlive())
+                .until(() -> {
+                    if (worker.getState() != Thread.State.BLOCKED) {
+                        return false;
+                    }
+                    StackTraceElement[] stack = worker.getStackTrace();
+                    return stack.length > 0 && stack[0].getClassName().equals(declaringClass.getName())
+                            && stack[0].getMethodName().equals(method);
+                });
     }
 
     /**

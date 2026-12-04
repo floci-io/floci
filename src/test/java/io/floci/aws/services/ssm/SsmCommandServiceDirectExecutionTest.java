@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedIn;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -286,7 +287,7 @@ class SsmCommandServiceDirectExecutionTest {
             // InProgress) must go through immediately, or sendCommand itself would never return.
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
@@ -315,13 +316,12 @@ class SsmCommandServiceDirectExecutionTest {
         });
         cancelThread.start();
 
-        // Give cancelCommand every chance to (wrongly) proceed if the lock weren't shared.
-        Thread.sleep(200);
-        assertFalse(cancelReturned.get(),
-                "cancelCommand must block while the rollup holds the command's lock, not race past it");
-
-        releaseRollup.countDown();
-        cancelThread.join(5000);
+        try {
+            awaitBlockedIn(cancelThread, SsmCommandService.class, "cancelCommand", Duration.ofSeconds(5));
+        } finally {
+            releaseRollup.countDown();
+            cancelThread.join(5000);
+        }
         assertTrue(cancelReturned.get(), "cancelCommand should complete once the rollup releases the lock");
 
         Command finalCommand = service.listCommands(command.getCommandId(), null, "us-west-2").getFirst();
@@ -360,7 +360,7 @@ class SsmCommandServiceDirectExecutionTest {
             Command value = invocation.getArgument(1);
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
@@ -392,14 +392,12 @@ class SsmCommandServiceDirectExecutionTest {
         });
         listThread.start();
 
-        // Give ListCommands every chance to (wrongly) proceed if the read weren't guarded by the
-        // same lock.
-        Thread.sleep(200);
-        assertFalse(listReturned.get(),
-                "ListCommands must block while the rollup holds the command's lock, not observe a torn read");
-
-        releaseRollup.countDown();
-        listThread.join(5000);
+        try {
+            awaitBlockedIn(listThread, SsmJsonHandler.class, "commandToNode", Duration.ofSeconds(5));
+        } finally {
+            releaseRollup.countDown();
+            listThread.join(5000);
+        }
         assertTrue(listReturned.get(), "ListCommands should complete once the rollup releases the lock");
     }
 

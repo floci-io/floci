@@ -70,12 +70,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.scanInAccount;
 
 @ApplicationScoped
 public class EventBridgeService implements ResourceProvider, StoredResourceArns {
@@ -1324,7 +1324,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
             String eventId = UUID.randomUUID().toString();
             String rulePrefix = ruleKeyPrefix(region, effectiveBus);
-            List<Rule> candidateRules = accountScan(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
+            List<Rule> candidateRules = scanInAccount(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
 
             for (Rule rule : candidateRules) {
                 if (!effectiveBus.equals(rule.getEventBusName()) || rule.getState() != RuleState.ENABLED) {
@@ -2668,7 +2668,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String busArn = bus.getArn();
         String archivePrefix = "archive:" + region + ":";
-        List<Archive> candidates = accountScan(archiveStore, accountId, k ->
+        List<Archive> candidates = scanInAccount(archiveStore, accountId, k ->
                 k.startsWith(archivePrefix)
                         && getInAccount(archiveStore, accountId, k).map(a ->
                         a.getState() == ArchiveState.ENABLED
@@ -2867,14 +2867,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 }
             );
         }
-    }
-
-    private <V> List<V> accountScan(StorageBackend<String, V> store, String accountId,
-                                    Predicate<String> filter) {
-        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
-            return aware.scanForAccount(accountId, filter);
-        }
-        return store.scan(filter);
     }
 
     // ─── Resource Explorer 2 ───────────────────────────────────────────────────

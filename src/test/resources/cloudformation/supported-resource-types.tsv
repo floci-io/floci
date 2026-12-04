@@ -64,6 +64,7 @@ AWS::CloudTrail::Trail	CloudTrailCfnProvisioner
 AWS::CloudWatch::Alarm	CloudWatchCfnProvisioner
 AWS::CloudWatch::CompositeAlarm	CloudWatchCompositeAlarmCfnProvisioner
 AWS::CloudWatch::Dashboard	CloudWatchDashboardCfnProvisioner
+AWS::CloudWatch::OTelEnrichment	CloudWatchOTelEnrichmentCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
@@ -175,6 +176,7 @@ AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
 AWS::Logs::LogGroup	LogsCfnProvisioner
 AWS::Logs::LogStream	LogsLogStreamCfnProvisioner
 AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
+AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner
 AWS::Organizations::Organization	OrganizationsCfnProvisioner
 AWS::Organizations::OrganizationalUnit	OrganizationsCfnProvisioner

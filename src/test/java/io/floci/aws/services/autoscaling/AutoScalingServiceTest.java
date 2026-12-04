@@ -1329,12 +1329,12 @@ class AutoScalingServiceTest {
                 new AutoScalingService.TrafficSourceIdentifier("arn:aws:elasticloadbalancing:...:tg/ex", "elbv2")));
 
         assertEquals(Map.of("arn:aws:elasticloadbalancing:...:tg/ex", "elbv2"),
-                service.describeTrafficSources(REGION, "test-asg", null));
+                service.describeTrafficSources(REGION, "test-asg", null, null, null));
 
         service.detachTrafficSources(REGION, "test-asg", List.of(
                 new AutoScalingService.TrafficSourceIdentifier("arn:aws:elasticloadbalancing:...:tg/ex", null)));
 
-        assertEquals(Map.of(), service.describeTrafficSources(REGION, "test-asg", null));
+        assertEquals(Map.of(), service.describeTrafficSources(REGION, "test-asg", null, null, null));
     }
 
     @Test
@@ -1344,7 +1344,7 @@ class AutoScalingServiceTest {
                 new AutoScalingService.TrafficSourceIdentifier("arn:lattice-source", "vpc-lattice")));
 
         assertEquals(Map.of("arn:elbv2-source", "elbv2"),
-                service.describeTrafficSources(REGION, "test-asg", "elbv2"));
+                service.describeTrafficSources(REGION, "test-asg", "elbv2", null, null));
     }
 
     @Test

@@ -1052,8 +1052,8 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeLoadBalancers(MultivaluedMap<String, String> p, String region) {
         String name = p.getFirst("AutoScalingGroupName");
-        List<String> lbNames = service.describeAutoScalingGroups(region, List.of(name))
-                .stream().findFirst().map(AutoScalingGroup::getLoadBalancerNames).orElse(List.of());
+        List<String> lbNames = service.describeLoadBalancers(region, name,
+                nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeLoadBalancersResponse", NS)
                   .start("DescribeLoadBalancersResult")
@@ -1943,7 +1943,8 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeTrafficSources(MultivaluedMap<String, String> p, String region) {
         Map<String, String> sources = service.describeTrafficSources(region,
-                p.getFirst("AutoScalingGroupName"), p.getFirst("TrafficSourceType"));
+                p.getFirst("AutoScalingGroupName"), p.getFirst("TrafficSourceType"),
+                nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTrafficSourcesResponse", NS)
                   .start("DescribeTrafficSourcesResult")

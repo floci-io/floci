@@ -2,10 +2,13 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.docker.DockerHostOverride;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithConverter;
 import io.smallrye.config.WithDefault;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -927,6 +930,7 @@ public interface EmulatorConfig {
         SsoOidcServiceConfig ssooidc();
         Macie2ServiceConfig macie2();
         KinesisVideoServiceConfig kinesisvideo();
+        ObservabilityAdminServiceConfig observabilityadmin();
         AccountServiceConfig account();
         AccessAnalyzerServiceConfig accessanalyzer();
         IdentityStoreServiceConfig identitystore();
@@ -1081,6 +1085,11 @@ public interface EmulatorConfig {
     }
 
     interface KinesisVideoServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface ObservabilityAdminServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }
@@ -4111,6 +4120,14 @@ public interface EmulatorConfig {
         boolean awsFaithfulPrivateIp();
 
         /**
+         * When true, each running instance gets the routes of its subnet's route table whose target is an instance
+         * or a network interface, programmed in its network namespace, at launch, when it starts again, and when
+         * the table or the subnet's association changes.
+         */
+        @WithDefault("true")
+        boolean vpcRouteProgramming();
+
+        /**
          * Whether an EC2 instance's Docker container IP is routable from the machines that
          * consume Floci's API responses (Terraform, Terratest, your shell). When true,
          * DescribeInstances / DescribeAddresses report the container IP, so the address they
@@ -4813,6 +4830,17 @@ public interface EmulatorConfig {
          */
         @WithDefault("30")
         int connectionRequestTimeoutSeconds();
+
+        /**
+         * How long opening a new connection to the Docker daemon may take before the call fails, for
+         * every Docker connection pool (the control-plane, streaming and archive stat pools), as a
+         * duration such as {@code 30s} or {@code 500ms}. It bounds only the connect, not the call: a
+         * stream that is open stays open. Quarkus's converter reads the {@code 30s} form; it is named
+         * here so a plain SmallRye config built from this mapping (in tests) reads it the same way.
+         */
+        @WithDefault("30s")
+        @WithConverter(DurationConverter.class)
+        Duration connectTimeout();
 
         /**
          * How long a Docker call waits for the daemon's response before it fails, in seconds, for

@@ -123,6 +123,7 @@ public class DynamoDbService {
 
     private final StorageBackend<String, TableDefinition> tableStore;
     private final StripedLocks tableControlLocks = new StripedLocks(256);
+    private final StripedLocks exportTokenLocks = new StripedLocks(256);
     private final StorageBackend<String, Map<String, JsonNode>> itemStore;
     private final StorageBackend<String, ExportDescription> exportStore;
     private final StorageBackend<String, ImportTableDescription> importStore;
@@ -1060,6 +1061,11 @@ public class DynamoDbService {
     Object tableControlLock(String tableName, String region) {
         String storageKey = regionKey(region, canonicalTableName(region, tableName));
         return tableControlLocks.lockFor(scopedItemsKey(storageKey));
+    }
+
+    /** Serializes the ClientToken lookup and the export start for the same account, Region and token. */
+    Object exportTokenLock(String clientToken, String region) {
+        return exportTokenLocks.lockFor(scopedItemsKey(regionKey(region, clientToken)));
     }
 
     public void deleteTable(String tableName, String region) {
@@ -5491,6 +5497,77 @@ public class DynamoDbService {
     /** The IncrementalExportSpecification of a request. A member it leaves out is null. */
     public record IncrementalExportRequest(Instant from, Instant to, String viewType) {}
 
+    /**
+     * Returns the export already started with this request's ClientToken, or null when the
+     * request has no token or the token is new. As on AWS, reusing a token with other
+     * parameters is an ExportConflictException. Unlike AWS, a token never expires.
+     */
+    public ExportDescription findExportByClientToken(Map<String, Object> request, Instant exportTime,
+                                                     IncrementalExportRequest incremental) {
+        if (!(request.get("ClientToken") instanceof String clientToken) || exportStore == null) {
+            return null;
+        }
+        ExportDescription existing = exportStore.scan(k -> true).stream()
+                .filter(d -> inRequestRegion(d.getExportArn()))
+                .filter(d -> clientToken.equals(d.getClientToken()))
+                .findFirst()
+                .orElse(null);
+        if (existing != null && !sameExportParameters(existing, request, exportTime, incremental, regionResolver.getRegion())) {
+            throw new AwsException("ExportConflictException",
+                    "Export conflict: Duplicate request detected with conflicting parameters", 400);
+        }
+        return existing;
+    }
+
+    /**
+     * An omitted ExportTime or ExportToTime means "now" on a retry too, so only an explicit one is
+     * compared. An incremental export ignores ExportTime, so its retry does not compare it. An omitted
+     * ExportViewType is NEW_AND_OLD_IMAGES, as exportTable stores it.
+     */
+    private static boolean sameExportParameters(ExportDescription existing, Map<String, Object> request,
+                                                Instant exportTime, IncrementalExportRequest incremental,
+                                                String region) {
+        return sameTable(existing.getTableArn(), request.get("TableArn"), region)
+                && Objects.equals(existing.getS3Bucket(), request.get("S3Bucket"))
+                && Objects.equals(existing.getS3Prefix(), request.get("S3Prefix"))
+                && Objects.equals(existing.getS3BucketOwner(), request.get("S3BucketOwner"))
+                && Objects.equals(existing.getExportFormat(), orDefault(request.get("ExportFormat"), "DYNAMODB_JSON"))
+                && Objects.equals(orDefault(existing.getExportType(), "FULL_EXPORT"),
+                        orDefault(request.get("ExportType"), "FULL_EXPORT"))
+                && Objects.equals(existing.getS3SseAlgorithm(), orDefault(request.get("S3SseAlgorithm"), "AES256"))
+                && Objects.equals(existing.getS3SseKmsKeyId(), request.get("S3SseKmsKeyId"))
+                && (exportTime == null || incremental != null || sameTime(existing.getExportTime(), exportTime))
+                && sameIncrementalExport(existing.getIncrementalExportSpecification(), incremental);
+    }
+
+    /**
+     * exportTable resolves TableArn by table name, from a name or any ARN of the table, and stores the
+     * table's own ARN. A retry therefore compares the resolved name, not the text of TableArn.
+     */
+    private static boolean sameTable(String exportedTableArn, Object requestedTable, String region) {
+        return requestedTable instanceof String table
+                && DynamoDbTableNames.resolve(exportedTableArn)
+                        .equals(DynamoDbTableNames.resolveWithRegion(table, region).name());
+    }
+
+    private static boolean sameIncrementalExport(IncrementalExportSpecification existing,
+                                                 IncrementalExportRequest incremental) {
+        if (existing == null || incremental == null) {
+            return existing == null && incremental == null;
+        }
+        return sameTime(existing.getExportFromTime(), incremental.from())
+                && (incremental.to() == null || sameTime(existing.getExportToTime(), incremental.to()))
+                && Objects.equals(existing.getExportViewType(), orDefault(incremental.viewType(), "NEW_AND_OLD_IMAGES"));
+    }
+
+    private static boolean sameTime(BigDecimal stored, Instant requested) {
+        return stored != null && requested != null && stored.compareTo(epochSeconds(requested)) == 0;
+    }
+
+    private static Object orDefault(Object value, String fallback) {
+        return value != null ? value : fallback;
+    }
+
     /** As on AWS, an ExportTime after LatestRestorableDateTime is accepted up to now. */
     public ExportDescription exportTable(Map<String, Object> request, Instant exportTime,
                                          IncrementalExportRequest incremental, String region) {
@@ -5501,6 +5578,7 @@ public class DynamoDbService {
         String exportType = (String) request.get("ExportType");
         String clientToken = request.containsKey("ClientToken") ? (String) request.get("ClientToken") : null;
         String s3SseAlgorithm = request.containsKey("S3SseAlgorithm") ? (String) request.get("S3SseAlgorithm") : null;
+        String s3SseKmsKeyId = request.containsKey("S3SseKmsKeyId") ? (String) request.get("S3SseKmsKeyId") : null;
         String s3BucketOwner = request.containsKey("S3BucketOwner") ? (String) request.get("S3BucketOwner") : null;
 
         List<String> violations = new ArrayList<>();
@@ -5605,6 +5683,7 @@ public class DynamoDbService {
         desc.setStartTime(epochSeconds(startTime));
         desc.setClientToken(clientToken);
         desc.setS3SseAlgorithm(s3SseAlgorithm != null ? s3SseAlgorithm : "AES256");
+        desc.setS3SseKmsKeyId(s3SseKmsKeyId);
         desc.setS3BucketOwner(s3BucketOwner);
 
         if (exportStore != null) {
@@ -5772,7 +5851,7 @@ public class DynamoDbService {
         root.put("s3Bucket", desc.getS3Bucket());
         root.put("s3Prefix", desc.getS3Prefix());
         root.put("s3SseAlgorithm", desc.getS3SseAlgorithm());
-        root.putNull("s3SseKmsKeyId");
+        root.put("s3SseKmsKeyId", desc.getS3SseKmsKeyId());
         root.put("manifestFilesS3Key", manifestFilesKey);
         root.put("billedSizeBytes", desc.getBilledSizeBytes());
         root.put("itemCount", desc.getItemCount());

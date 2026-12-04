@@ -78,12 +78,17 @@ class LambdaUrlInvocationControllerTest {
         alias.setFunctionName("account-function");
         alias.setName("live");
         alias.setAliasArn(aliasArn);
+        LambdaUrlConfig aliasUrlConfig = new LambdaUrlConfig();
+        aliasUrlConfig.setCors(corsForOrigin("https://web.example.test"));
+        alias.setUrlConfig(aliasUrlConfig);
 
         LambdaService lambdaService = mock(LambdaService.class);
         when(lambdaService.getTargetByUrlId("url-id")).thenReturn(alias);
         InvokeResult invokeResult = new InvokeResult();
         invokeResult.setStatusCode(200);
-        invokeResult.setPayload("{\"statusCode\":200,\"body\":\"ok\"}"
+        invokeResult.setPayload(("{\"statusCode\":200,\"headers\":{"
+                + "\"Access-Control-Allow-Origin\":\"https://function.example.test\","
+                + "\"Vary\":\"Accept-Encoding\"},\"body\":\"ok\"}")
                 .getBytes(StandardCharsets.UTF_8));
         when(lambdaService.invokeArn(eq(aliasArn), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(invokeResult);
@@ -96,6 +101,7 @@ class LambdaUrlInvocationControllerTest {
 
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
+        when(headers.getHeaderString("Origin")).thenReturn("https://web.example.test");
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/lambda-url/url-id/"));
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
@@ -103,6 +109,13 @@ class LambdaUrlInvocationControllerTest {
         Response response = controller.handleGet("url-id", "", headers, uriInfo);
 
         assertEquals(200, response.getStatus());
+        List<Object> allowOrigins = response.getHeaders().get("Access-Control-Allow-Origin");
+        assertEquals(2, allowOrigins.size());
+        assertTrue(allowOrigins.contains("https://function.example.test"));
+        assertTrue(allowOrigins.contains("https://web.example.test"));
+        List<String> vary = response.getStringHeaders().get("Vary");
+        assertTrue(vary.contains("Accept-Encoding"));
+        assertTrue(vary.contains("Origin"));
         assertEquals(accountId, requestContext.getAccountId());
         assertEquals(region, requestContext.getRegion());
         ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
@@ -393,6 +406,19 @@ class LambdaUrlInvocationControllerTest {
     }
 
     @Test
+    void responseStreamUrlAddsConfiguredCorsHeaders() throws Exception {
+        Response response = invokeResponseStreamUrl(listener -> {
+            listener.onStart("text/plain");
+            listener.onChunk(bytes("streamed response"));
+            return streamedResult();
+        }, corsForOrigin("https://web.example.test"), "https://web.example.test");
+
+        assertEquals(200, response.getStatus());
+        assertEquals("https://web.example.test", response.getHeaderString("Access-Control-Allow-Origin"));
+        assertEquals("streamed response", body(response));
+    }
+
+    @Test
     void responseStreamUrlAnswersBeforeTheFunctionFinishes() throws Exception {
         CountDownLatch finish = new CountDownLatch(1);
         Response response = invokeResponseStreamUrl(listener -> {
@@ -448,8 +474,13 @@ class LambdaUrlInvocationControllerTest {
     }
 
     private Response invokeResponseStreamUrl(StreamingFunction function) {
+        return invokeResponseStreamUrl(function, null, null);
+    }
+
+    private Response invokeResponseStreamUrl(StreamingFunction function, LambdaUrlConfig.Cors cors, String origin) {
         LambdaUrlConfig urlConfig = new LambdaUrlConfig();
         urlConfig.setInvokeMode("RESPONSE_STREAM");
+        urlConfig.setCors(cors);
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("my-function");
         fn.setFunctionArn(FUNCTION_ARN);
@@ -461,8 +492,18 @@ class LambdaUrlInvocationControllerTest {
         when(lambdaService.invokeArnStreaming(eq(FUNCTION_ARN), any(byte[].class), any(ResponseStreamListener.class)))
                 .thenAnswer(invocation -> function.run(invocation.getArgument(2)));
 
-        return newController(lambdaService).handleGet("url-id", "", headersWith(null),
+        HttpHeaders headers = headersWith(null);
+        if (origin != null) {
+            when(headers.getHeaderString("Origin")).thenReturn(origin);
+        }
+        return newController(lambdaService).handleGet("url-id", "", headers,
                 uriInfoFor("http://localhost/lambda-url/url-id/"));
+    }
+
+    private static LambdaUrlConfig.Cors corsForOrigin(String origin) {
+        LambdaUrlConfig.Cors cors = new LambdaUrlConfig.Cors();
+        cors.setAllowOrigins(new String[] {origin});
+        return cors;
     }
 
     private static InvokeResult streamedResult() {

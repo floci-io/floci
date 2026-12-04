@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -80,17 +81,17 @@ class Route53ResolverIntegrationTest {
         String vpc = ec2Ok("CreateVpc", "CidrBlock", "10.82.0.0/16")
                 .extract().path("CreateVpcResponse.vpc.vpcId");
         try {
-            String id = dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            String id = resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200)
                     .body("ResolverDNSSECConfig.ResourceId", equalTo(vpc))
                     .body("ResolverDNSSECConfig.OwnerId", notNullValue())
                     .body("ResolverDNSSECConfig.ValidationStatus", equalTo("DISABLED"))
                     .extract().path("ResolverDNSSECConfig.Id");
             assertTrue(id.startsWith("rdsc-"));
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200).body("ResolverDNSSECConfig.Id", equalTo(id));
 
-            dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+            resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                     + "\",\"Validation\":\"ENABLE\"}")
                 .statusCode(200)
                 .body("ResolverDNSSECConfig.Id", equalTo(id))
@@ -98,47 +99,105 @@ class Route53ResolverIntegrationTest {
                 .body("ResolverDNSSECConfig.OwnerId", notNullValue())
                 .body("ResolverDNSSECConfig.ValidationStatus", equalTo("ENABLED"));
 
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200).body("ResolverDNSSECConfig.Id", equalTo(id));
-            dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+            resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                     + "\",\"Validation\":\"USE_LOCAL_RESOURCE_SETTING\"}")
                     .statusCode(200)
                     .body("ResolverDNSSECConfig.Id", equalTo(id))
                     .body("ResolverDNSSECConfig.ValidationStatus", equalTo("USE_LOCAL_RESOURCE_SETTING"));
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200).body("ResolverDNSSECConfig.ValidationStatus",
                             equalTo("USE_LOCAL_RESOURCE_SETTING"));
-            dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+            resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                     + "\",\"Validation\":\"DISABLE\"}")
                     .statusCode(200)
                     .body("ResolverDNSSECConfig.Id", equalTo(id))
                     .body("ResolverDNSSECConfig.ValidationStatus", equalTo("DISABLED"));
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200).body("ResolverDNSSECConfig.ValidationStatus", equalTo("DISABLED"));
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}",
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}",
                     AUTH_HEADER.replace("us-east-1", "us-west-2")).statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"));
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}",
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}",
                     AUTH_HEADER.replace("AKID", "000000000077")).statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"));
         } finally {
             ec2Ok("DeleteVpc", "VpcId", vpc);
         }
-        dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+        resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
-        dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+        resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                 + "\",\"Validation\":\"ENABLE\"}")
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
     @Test
     void updateResolverDnssecConfig_requiresExistingVpcAndValidValidation() {
-        dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"vpc-missing\",\"Validation\":\"ENABLE\"}")
+        resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"vpc-missing\",\"Validation\":\"ENABLE\"}")
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
-        dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"vpc-missing\",\"Validation\":\"INVALID\"}")
+        resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"vpc-missing\",\"Validation\":\"INVALID\"}")
                 .statusCode(400).body("__type", equalTo("InvalidParameterException"));
-        dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"vpc-missing\"}")
+        resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"vpc-missing\"}")
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    // ── GetFirewallConfig ─────────────────────────────────────────────────────
+    //
+    // Every VPC has a DNS Firewall configuration before anyone creates one: AWS models no create
+    // for it, so the failure mode simply reads as its default until UpdateFirewallConfig, which is
+    // not modelled here, would change it.
+
+    @Test
+    void getFirewallConfig_returnsTheDefaultConfigurationForAVpc() {
+        String vpc = ec2Ok("CreateVpc", "CidrBlock", "10.84.0.0/16")
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        try {
+            String id = resolver("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+                    .statusCode(200)
+                    .body("FirewallConfig.ResourceId", equalTo(vpc))
+                    .body("FirewallConfig.OwnerId", notNullValue())
+                    .body("FirewallConfig.FirewallFailOpen", equalTo("DISABLED"))
+                    .extract().path("FirewallConfig.Id");
+            assertTrue(id.startsWith("rslvr-fc-"));
+            resolver("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+                    .statusCode(200).body("FirewallConfig.Id", equalTo(id));
+            resolver("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}",
+                    AUTH_HEADER.replace("us-east-1", "us-west-2")).statusCode(400)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+        } finally {
+            ec2Ok("DeleteVpc", "VpcId", vpc);
+        }
+        resolver("GetFirewallConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+                .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void getFirewallConfig_rejectsAMissingResourceIdAndAnUnknownVpc() {
+        resolver("GetFirewallConfig", "{}")
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        resolver("GetFirewallConfig", "{\"ResourceId\":\"  \"}")
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        resolver("GetFirewallConfig", "{\"ResourceId\":\"vpc-missing\"}")
+                .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void getFirewallConfig_idsDifferPerVpc() {
+        String first = ec2Ok("CreateVpc", "CidrBlock", "10.85.0.0/16")
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        String second = ec2Ok("CreateVpc", "CidrBlock", "10.86.0.0/16")
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        try {
+            String firstId = resolver("GetFirewallConfig", "{\"ResourceId\":\"" + first + "\"}")
+                    .statusCode(200).extract().path("FirewallConfig.Id");
+            String secondId = resolver("GetFirewallConfig", "{\"ResourceId\":\"" + second + "\"}")
+                    .statusCode(200).extract().path("FirewallConfig.Id");
+            assertNotEquals(firstId, secondId, "each VPC gets its own firewall configuration id");
+        } finally {
+            ec2Ok("DeleteVpc", "VpcId", first);
+            ec2Ok("DeleteVpc", "VpcId", second);
+        }
     }
 
     @Test
@@ -146,12 +205,12 @@ class Route53ResolverIntegrationTest {
         String vpc = ec2Ok("CreateVpc", "CidrBlock", "10.82.0.0/16")
                 .extract().path("CreateVpcResponse.vpc.vpcId");
         try {
-            dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+            resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                     + "\",\"Validation\":\"ENABLE\"}").statusCode(200);
-            String id = dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            String id = resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200).extract().path("ResolverDNSSECConfig.Id");
 
-            dnssec("ListResolverDnssecConfigs", "{}")
+            resolver("ListResolverDnssecConfigs", "{}")
                 .statusCode(200)
                 .body("ResolverDnssecConfigs.ResourceId", hasItems(vpc))
                 .body("ResolverDnssecConfigs.findAll { it.ResourceId == '%s' }"
@@ -165,15 +224,15 @@ class Route53ResolverIntegrationTest {
                 .body("ResolverDnssecConfigs.size()", equalTo(1))
                 .body("ResolverDnssecConfigs[0].ResourceId", equalTo(vpc));
 
-            String nextToken = dnssec("ListResolverDnssecConfigs", "{\"MaxResults\":1}")
+            String nextToken = resolver("ListResolverDnssecConfigs", "{\"MaxResults\":1}")
                     .statusCode(200)
                     .body("ResolverDnssecConfigs.size()", lessThanOrEqualTo(1))
                     .extract().path("NextToken");
             if (nextToken != null) {
-                dnssec("ListResolverDnssecConfigs", "{\"NextToken\":\"" + nextToken + "\"}")
+                resolver("ListResolverDnssecConfigs", "{\"NextToken\":\"" + nextToken + "\"}")
                         .statusCode(200);
             }
-            dnssec("ListResolverDnssecConfigs", "{\"NextToken\":\"no-such-token\"}")
+            resolver("ListResolverDnssecConfigs", "{\"NextToken\":\"no-such-token\"}")
                     .statusCode(400).body("__type", equalTo("InvalidNextTokenException"));
         } finally {
             ec2Ok("DeleteVpc", "VpcId", vpc);
@@ -185,15 +244,15 @@ class Route53ResolverIntegrationTest {
         String vpc = ec2Ok("CreateVpc", "CidrBlock", "10.83.0.0/16")
                 .extract().path("CreateVpcResponse.vpc.vpcId");
         try {
-            dnssec("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
+            resolver("GetResolverDnssecConfig", "{\"ResourceId\":\"" + vpc + "\"}")
                     .statusCode(200).body("ResolverDNSSECConfig.ValidationStatus", equalTo("DISABLED"));
             dnssecConfigsOf(vpc).body("ResolverDnssecConfigs.size()", equalTo(0));
 
-            dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+            resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                     + "\",\"Validation\":\"ENABLE\"}").statusCode(200);
             dnssecConfigsOf(vpc).body("ResolverDnssecConfigs.size()", equalTo(1));
 
-            dnssec("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
+            resolver("UpdateResolverDnssecConfig", "{\"ResourceId\":\"" + vpc
                     + "\",\"Validation\":\"DISABLE\"}").statusCode(200);
             dnssecConfigsOf(vpc).body("ResolverDnssecConfigs.size()", equalTo(0));
         } finally {
@@ -202,15 +261,15 @@ class Route53ResolverIntegrationTest {
     }
 
     private static ValidatableResponse dnssecConfigsOf(String vpc) {
-        return dnssec("ListResolverDnssecConfigs", "{\"Filters\":[{\"Name\":\"ResourceId\","
+        return resolver("ListResolverDnssecConfigs", "{\"Filters\":[{\"Name\":\"ResourceId\","
                 + "\"Values\":[\"" + vpc + "\"]}]}").statusCode(200);
     }
 
-    private static ValidatableResponse dnssec(String action, String body) {
-        return dnssec(action, body, AUTH_HEADER);
+    private static ValidatableResponse resolver(String action, String body) {
+        return resolver(action, body, AUTH_HEADER);
     }
 
-    private static ValidatableResponse dnssec(String action, String body, String authorization) {
+    private static ValidatableResponse resolver(String action, String body, String authorization) {
         return Route53ResolverRequests.call(action, body, authorization);
     }
 

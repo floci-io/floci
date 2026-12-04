@@ -367,12 +367,12 @@ def test_tag_request_shape_drift_fails_instead_of_silently_dropping_context(muta
         regen_iam_condition_keys.request_tag_entry("iam:ApplyLabels", "aws:RequestTag/${TagKey}", model)
 
 
-def test_vendored_request_tags_cover_all_sixteen_tagging_actions():
+def test_vendored_request_tags_cover_all_twenty_tagging_actions():
     document = json.loads(OUTPUT.read_text())
     assert {e["action"] for e in document["requestTags"]} == {
         "iam:" + verb + resource for verb in ("Tag", "Untag") for resource in (
             "InstanceProfile", "MFADevice", "OpenIDConnectProvider", "Policy", "Role",
-            "SAMLProvider", "ServerCertificate", "User")}
+            "SAMLProvider", "ServerCertificate", "User", "WorkloadIdentityProvider", "WorkloadIdentityTemplate")}
 
 
 def test_check_rejects_hand_edited_tag_fields(tmp_path, monkeypatch):

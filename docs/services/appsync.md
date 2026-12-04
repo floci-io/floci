@@ -39,7 +39,7 @@ targets and HTTP URLs that use a literal private or loopback address.
 |---|---|
 | `StartSchemaCreation` | Start schema creation: validates and parses SDL via the GraphQL sidecar (invalid SDL returns 400) |
 | `GetSchemaCreationStatus` | Get schema creation status |
-| `GetIntrospectionSchema` | Get the introspection schema |
+| `GetIntrospectionSchema` | Get the schema; `format=SDL` returns the SDL as the raw response body (the `JSON` format is not emulated) |
 
 ### Data Sources
 

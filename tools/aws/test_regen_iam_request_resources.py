@@ -1568,7 +1568,8 @@ def test_the_vendored_file_is_well_formed():
                    and "endpoint" in json.dumps(entry) for resource in entry["resources"])
     # A state machine's version or alias is checked on the state machine; a Lambda function's is checked qualified.
     assert document["unqualified"] == {"ssm": ["parameter"], "states": ["statemachine"]}
-    assert document["integerVariables"] == {"lambda": {"layerVersion": ["LayerVersion"]}}
+    assert document["integerVariables"] == {"connect": {"customer-managed-view-version": ["ViewVersion"]},
+                                             "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.
     assert "lambda" in document["namespaces"]
@@ -3764,6 +3765,38 @@ def test_each_permission_source_is_verified_against_the_pages_its_own_fetcher_re
     assert r.verify_sources(sources, {"first": Fetcher("kept"), "second": Fetcher("changed")}) == [
         "https://second and the pages they link to no longer give what second.json holds for second: run "
         "fetch_second.py"]
+
+
+# --------------------------------------------------------------------------- #
+# PERMISSION_SOURCES: the vendored RDS cluster group table
+# --------------------------------------------------------------------------- #
+
+def test_an_action_a_vendored_table_authorizes_against_any_resource_alone_is_checked_on_any():
+    rows = [{"actions": ["svc:CreateThing"], "authorizedAgainst": "* (the thing doesn't exist yet)", "on": "*"},
+            {"actions": ["svc:DeleteThing"], "authorizedAgainst": "The thing (thing)"}]
+    named = [{"type": "thing", "fill": {"ThingId": "ThingIdentifier"}}]
+    assert r.authorized_against_resources("svc:CreateThing", named, rows) == []
+    assert r.authorized_against_resources("svc:DeleteThing", named, rows) == named
+    assert r.authorized_against_resources("svc:DescribeThings", named, rows) == named
+
+
+def test_a_vendored_table_naming_an_action_the_reference_lacks_or_no_operation_is_checked_as_fails(isolated, tmp_path):
+    path = tmp_path / "svc-permissions.json"
+    path.write_text(json.dumps({"authorizedAgainst": [{"actions": ["svc:CreateThing"], "authorizedAgainst": "*",
+                                                       "on": "*"}]}), encoding="utf-8")
+    isolated.setattr(r, "PERMISSION_SOURCES", {"svc": path})
+    documents = [{"Name": "svc", "Actions": [{"Name": "CreateThing"}]}]
+    r.check_authorized_against(documents, {"svc:CreateThing": {"action": "svc:CreateThing"}})
+    with pytest.raises(ValueError, match="authorizes svc:CreateThing against \\*, which no operation the file reads"):
+        r.check_authorized_against(documents, {})
+    with pytest.raises(ValueError, match="names svc:CreateThing, which the Service Reference does not list"):
+        r.check_authorized_against([{"Name": "svc", "Actions": []}], {"svc:CreateThing": {"action": "svc:CreateThing"}})
+
+
+def test_a_cluster_group_s_create_is_checked_on_any_resource_as_the_aurora_user_guide_has_it():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert operations["rds:CreateDBClusterGroup"]["resources"] == []
+    assert operations["rds:DeleteDBClusterGroup"]["resources"] != []
 
 
 # --------------------------------------------------------------------------- #

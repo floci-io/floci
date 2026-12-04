@@ -1,5 +1,7 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * One proxy instance per replication group.
  */
 @ApplicationScoped
-public class ElastiCacheProxyManager {
+public class ElastiCacheProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheProxyManager.class);
 
@@ -70,6 +72,21 @@ public class ElastiCacheProxyManager {
         if (proxy != null) {
             proxy.refreshUser(username);
         }
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ElastiCache proxy";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_PROXIES + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

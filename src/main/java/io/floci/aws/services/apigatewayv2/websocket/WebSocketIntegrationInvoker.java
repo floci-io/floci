@@ -8,15 +8,15 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
+import io.floci.aws.services.apigateway.StageVariables;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -45,13 +45,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Resolves and invokes integration targets for WebSocket routes.
@@ -65,8 +62,6 @@ public class WebSocketIntegrationInvoker {
     /**
      * Regex pattern matching ${stageVariables.variableName} references in URIs.
      */
-    private static final Pattern STAGE_VAR_PATTERN =
-            Pattern.compile("\\$\\{stageVariables\\.([^}]+)}");
     private static final String APPLICATION_JSON = "application/json";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String HTTP_SCHEME = "http";
@@ -78,17 +73,17 @@ public class WebSocketIntegrationInvoker {
     private final VtlTemplateEngine vtlEngine;
     private final HttpClient httpClient;
     private final AddressResolver addressResolver;
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final RegionResolver regionResolver;
     private final StoredResourceArns sqsResources;
 
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config, ServiceCallAuthorizer serviceCallAuthorizer,
+                                       EmulatorConfig config, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
                                        RegionResolver regionResolver, SqsStoredResourceArns sqsResources) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), serviceCallAuthorizer, regionResolver, sqsResources);
+                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, regionResolver, sqsResources);
     }
 
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -105,7 +100,7 @@ public class WebSocketIntegrationInvoker {
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                         ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                         AddressResolver addressResolver, SSLContext sslContext,
-                                        ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver,
                                         StoredResourceArns sqsResources) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
@@ -113,7 +108,7 @@ public class WebSocketIntegrationInvoker {
         this.vtlEngine = vtlEngine;
         this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.integrationAuthorizer = integrationAuthorizer;
         this.regionResolver = regionResolver;
         this.sqsResources = sqsResources;
     }
@@ -323,8 +318,8 @@ public class WebSocketIntegrationInvoker {
             params.putSingle("QueueUrl", target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
         }
 
-        if (!apiGatewayMayCallSqs(integration, params, target.region(), apiRegion, routeKey, eventJson)) {
-            throw new AwsException("AccessDeniedException", "The queue policy does not allow API Gateway to call "
+        if (!apiGatewayMayCallSqs(integration, params, target.region(), apiRegion, routeKey, eventJson, stageVariables)) {
+            throw new AwsException("AccessDeniedException", "API Gateway is not allowed to call "
                     + params.getFirst("Action") + " for integration " + integration.getIntegrationId(), 403);
         }
 
@@ -339,19 +334,18 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Whether the queue policy lets API Gateway make this call. The source ARN names the API, the stage and
-     * the route. What the call acts on comes from the request-resource table, as for the same request made
-     * directly: each action an operation's parts take on what they name, or the operation's action on each
-     * resource it names, or on {@code *} when it names none. An integration with {@code credentialsArn} calls
-     * as that role instead, so the queue policy is not consulted for it. A request without an {@code Action} is
-     * left for the dispatch to refuse.
+     * Whether API Gateway may make this call. The source ARN names the API, the stage and the route. What the
+     * call acts on comes from the request-resource table, as for the same request made directly: each action an
+     * operation's parts take on what they name, or the operation's action on each resource it names, or on
+     * {@code *} when it names none. An integration with {@code credentialsArn} calls as that role; one without
+     * is decided by the queue policy alone. A request without an {@code Action} is left for the dispatch to
+     * refuse.
      */
     private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
                                          String queueRegion, String apiRegion, String routeKey,
-                                         String eventJson) {
+                                         String eventJson, Map<String, String> stageVariables) {
         String action = params.getFirst("Action");
-        if (serviceCallAuthorizer == null || action == null || action.isBlank()
-                || (integration.getCredentialsArn() != null && !integration.getCredentialsArn().isBlank())) {
+        if (integrationAuthorizer == null || action == null || action.isBlank()) {
             return true;
         }
         JsonNode context;
@@ -363,9 +357,10 @@ public class WebSocketIntegrationInvoker {
         String account = regionResolver.getAccountId();
         String sourceArn = AwsArnUtils.Arn.of("execute-api", apiRegion, account, JsonNodes.asText(context.path("apiId"))
                 + "/" + JsonNodes.asText(context.path("stage")) + "/" + routeKey).toString();
+        String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
         for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
-            if (serviceCallAuthorizer.authorize("apigateway", check.getKey(), check.getValue(), sourceArn,
-                    account) != Decision.ALLOW) {
+            if (!integrationAuthorizer.mayCall(credentials, check.getKey(), check.getValue(), queueRegion, sourceArn,
+                    account)) {
                 return false;
             }
         }
@@ -725,24 +720,6 @@ public class WebSocketIntegrationInvoker {
      * @return the URI with all stage variable references substituted
      */
     String substituteStageVariables(String uri, Map<String, String> stageVariables) {
-        if (uri == null) {
-            return null;
-        }
-        if (stageVariables == null) {
-            stageVariables = Collections.emptyMap();
-        }
-
-        Matcher matcher = STAGE_VAR_PATTERN.matcher(uri);
-        StringBuilder result = new StringBuilder();
-        Map<String, String> vars = stageVariables;
-
-        while (matcher.find()) {
-            String variableName = matcher.group(1);
-            String replacement = vars.getOrDefault(variableName, "");
-            matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
-        }
-        matcher.appendTail(result);
-
-        return result.toString();
+        return StageVariables.substitute(uri, stageVariables);
     }
 }

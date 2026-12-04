@@ -115,6 +115,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
@@ -413,6 +414,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final List<VpcRouteTableListener> routeTableListeners = new CopyOnWriteArrayList<>();
     private jakarta.enterprise.inject.Instance<Ec2InstanceLaunchListener> instanceLaunchListenersInstance;
     private final List<Ec2InstanceLaunchListener> instanceLaunchListeners = new CopyOnWriteArrayList<>();
+    /** Programs each instance's subnet routes; null on the hand-built constructors without a container manager. */
+    private Ec2InstanceRoutes instanceRoutes;
     // Fully qualified to tell the CDI Instance from the EC2 model Instance. Only the CDI constructor
     // receives it; null on the hand-built constructors, which reads as "nothing else uses a subnet".
     private jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders;
@@ -1338,6 +1341,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (containerManager != null) {
             containerManager.setPersister(persister);
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
+            instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
+                    () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
+            containerManager.setNamespaceListener(instanceRoutes);
+            addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
         if (config.services().ec2().mock()) {
@@ -1468,6 +1475,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             putForOwner(instances, entry, instance);
             LOG.infov("EC2 instance {0} left pending by a previous run is now {1}", instance.getInstanceId(),
                     instance.getState().getName());
+            settledInstanceRoutes(instance);
         } else if ("running".equals(state) && hasContainer && !containerRegistered) {
             if (!containerManager.containerStopped(instance)) {
                 return true;
@@ -1497,6 +1505,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             instance.setState(InstanceState.stopped());
             putForOwner(instances, entry, instance);
             LOG.infov("EC2 instance {0} left stopping by a previous run is now stopped", instance.getInstanceId());
+            settledInstanceRoutes(instance);
         }
         return true;
     }
@@ -1510,6 +1519,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         detachAttachedVolumesOnTermination(region, instance);
         releaseStandaloneInterfacesOnTermination(region, instance);
         putForOwner(instances, entry, instance);
+        forgetInstanceRoutes(instance);
         synchronized (capacityReservationLock) {
             reconcileCapacityMembership(region);
         }
@@ -1531,6 +1541,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.stopForShutdown(instance);
             instance.setState(InstanceState.stopped());
             putForOwner(instances, entry, instance);
+            forgetInstanceRoutes(instance);
             return false;
         }
         if (!containerManager.restoreMetadataRegistration(instance)) {
@@ -1543,6 +1554,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (portForwardManager != null) {
             portForwardManager.restore(instance);
             portForwardManager.reconcile(instance, desiredPublishedPorts(instance.getRegion(), instance));
+        }
+        // Its namespace may be new (a restarted firewall helper) or hold routes from before Floci restarted.
+        if (instanceRoutes != null) {
+            instanceRoutes.restored(instance);
         }
         return true;
     }
@@ -1934,6 +1949,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             capacityGroupInstanceIds.clear();
         }
         seededAccountRegions.clear();
+        if (instanceRoutes != null) {
+            instanceRoutes.clear();
+        }
         seedDefaultRegionIfEnabled();
     }
 
@@ -6122,6 +6140,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             detachAttachedVolumesOnTermination(region, inst);
             releaseStandaloneInterfacesOnTermination(region, inst);
             instances.put(key(region, id), inst);
+            forgetInstanceRoutes(inst);
             synchronized (capacityReservationLock) {
                 reconcileCapacityMembership(region);
             }
@@ -10255,6 +10274,53 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return findExternalInstance(safeAccount, null, instanceId).orElse(null);
     }
 
+    private void forgetInstanceRoutes(Instance instance) {
+        if (instanceRoutes != null) {
+            instanceRoutes.namespaceGone(instance);
+        }
+    }
+
+    /** An instance a previous run left pending or stopping, now settled: running, as restored, or stopped. */
+    private void settledInstanceRoutes(Instance instance) {
+        if (instanceRoutes == null) {
+            return;
+        }
+        if ("running".equals(instance.getState().getName())) {
+            instanceRoutes.restored(instance);
+        } else {
+            instanceRoutes.namespaceGone(instance);
+        }
+    }
+
+    private void instanceRoutesOfVpcChanged(String accountId, String region, String vpcId) {
+        if (instanceRoutes != null) {
+            instanceRoutes.vpcChanged(accountId, region, vpcId);
+        }
+    }
+
+    @PreDestroy
+    void stopInstanceRoutes() {
+        if (instanceRoutes != null) {
+            instanceRoutes.close();
+        }
+    }
+
+    /** The running instances of {@code accountId} (any, when null) in {@code region} whose VPC is {@code vpcId}. */
+    public List<Instance> runningInstancesInVpc(String accountId, String region, String vpcId) {
+        if (vpcId == null) {
+            return List.of();
+        }
+        String prefix = region + "::";
+        List<Instance> accountInstances = accountId != null && instances instanceof AccountAwareStorageBackend<Instance> aware
+                ? aware.scanForAccount(accountId, k -> k.startsWith(prefix))
+                : instances.scan(k -> k.startsWith(prefix));
+        return accountInstances.stream()
+                .filter(i -> accountId == null || accountId.equals(i.getOwnerId()) || i.getOwnerId() == null)
+                .filter(i -> vpcId.equals(i.getVpcId()))
+                .filter(i -> i.getState() != null && "running".equals(i.getState().getName()))
+                .toList();
+    }
+
     public boolean isInstanceContainerRunning(String instanceId) {
         return isInstanceContainerRunning(callerAccountId(), instanceId);
     }
@@ -12834,6 +12900,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (resourceId.startsWith("lt-")) {
             return "launch-template";
+        }
+        // Before vpce-, which an endpoint service id also starts with.
+        if (resourceId.startsWith("vpce-svc-")) {
+            return "vpc-endpoint-service";
         }
         if (resourceId.startsWith("vpce-")) {
             return "vpc-endpoint";
@@ -18609,6 +18679,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setAttachTime(attachment.getAttachTime());
         inst.getNetworkInterfaces().add(attached);
         storeInstance(region, inst);
+        // A route to this interface now goes through the instance.
+        instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
         return attachment;
     }
 
@@ -18659,6 +18731,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setStatus("available");
         networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
         detachFromInstance(region, detached.getInstanceId(), ni.getNetworkInterfaceId());
+        // A route to this interface goes nowhere now, as AWS blackholes it.
+        instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
         return detached;
     }
 

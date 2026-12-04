@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_paginators.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "GetAccountAuthorizationDetails": {
@@ -413,6 +413,61 @@
         "VirtualMFADevices"
       ],
       "defaultItems": 100
+    },
+    "ListWorkloadIdentityProviderOutboundSigners": {
+      "paginator": true,
+      "inputToken": "Marker",
+      "outputToken": "Marker",
+      "limitKey": "MaxItems",
+      "moreResults": "IsTruncated",
+      "resultKeys": [
+        "OutboundSigners"
+      ],
+      "defaultItems": 100
+    },
+    "ListWorkloadIdentityProviderTags": {
+      "paginator": true,
+      "inputToken": "Marker",
+      "outputToken": "Marker",
+      "limitKey": "MaxItems",
+      "moreResults": "IsTruncated",
+      "resultKeys": [
+        "Tags"
+      ],
+      "defaultItems": null
+    },
+    "ListWorkloadIdentityProviders": {
+      "paginator": true,
+      "inputToken": "Marker",
+      "outputToken": "Marker",
+      "limitKey": "MaxItems",
+      "moreResults": "IsTruncated",
+      "resultKeys": [
+        "WorkloadIdentityProviders"
+      ],
+      "defaultItems": null
+    },
+    "ListWorkloadIdentityTemplateTags": {
+      "paginator": true,
+      "inputToken": "Marker",
+      "outputToken": "Marker",
+      "limitKey": "MaxItems",
+      "moreResults": "IsTruncated",
+      "resultKeys": [
+        "Tags"
+      ],
+      "defaultItems": null
+    },
+    "ListWorkloadIdentityTemplates": {
+      "paginator": true,
+      "inputToken": "Marker",
+      "outputToken": "Marker",
+      "limitKey": "MaxItems",
+      "moreResults": "IsTruncated",
+      "resultKeys": [
+        "WorkloadIdentityTemplates"
+      ],
+      "defaultItems": null
     },
     "SimulateCustomPolicy": {
       "paginator": true,

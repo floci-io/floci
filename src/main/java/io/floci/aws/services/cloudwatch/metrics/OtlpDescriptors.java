@@ -47,6 +47,7 @@ final class OtlpDescriptors {
     static final FieldDescriptor HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor EXPONENTIAL_HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor SUMMARY_DATA_POINTS;
+    static final FieldDescriptor SUM_TEMPORALITY;
 
     static final FieldDescriptor NUMBER_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_ATTRIBUTES;
@@ -167,6 +168,7 @@ final class OtlpDescriptors {
             EXPONENTIAL_HISTOGRAM_DATA_POINTS =
                     metricsFile.findMessageTypeByName("ExponentialHistogram").findFieldByName("data_points");
             SUMMARY_DATA_POINTS = metricsFile.findMessageTypeByName("Summary").findFieldByName("data_points");
+            SUM_TEMPORALITY = metricsFile.findMessageTypeByName("Sum").findFieldByName("aggregation_temporality");
 
             NUMBER_POINT_TIME_UNIX_NANO = numberPointDesc.findFieldByName("time_unix_nano");
             NUMBER_POINT_ATTRIBUTES = numberPointDesc.findFieldByName("attributes");

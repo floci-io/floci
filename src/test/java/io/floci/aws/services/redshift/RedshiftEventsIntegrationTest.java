@@ -21,14 +21,11 @@ import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -151,24 +148,24 @@ class RedshiftEventsIntegrationTest {
             try {
                 createGroup(redshift, name);
                 try {
-                    AtomicReference<Message> received = new AtomicReference<>();
-                    await().atMost(Duration.ofSeconds(10)).until(() -> {
-                        List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queue)
-                                .maxNumberOfMessages(1).waitTimeSeconds(0)).messages();
-                        if (messages.isEmpty()) {
-                            return false;
-                        }
-                        received.set(messages.getFirst());
-                        return true;
-                    });
-                    assertTrue(received.get().body().contains("REDSHIFT-EVENT-1003"));
-                    assertTrue(received.get().body().contains(name));
-                    sqs.deleteMessage(request -> request.queueUrl(queue).receiptHandle(received.get().receiptHandle()));
+                    List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queue)
+                            .waitTimeSeconds(10)).messages();
+                    assertEquals(1, messages.size());
+                    Message created = messages.getFirst();
+                    assertTrue(created.body().contains("REDSHIFT-EVENT-1003"));
+                    assertTrue(created.body().contains(name));
+                    sqs.deleteMessage(request -> request.queueUrl(queue).receiptHandle(created.receiptHandle()));
 
                     redshift.modifyEventSubscription(request -> request.subscriptionName(name).enabled(false));
                     redshift.modifyClusterParameterGroup(request -> request.parameterGroupName(name)
                             .parameters(Parameter.builder().parameterName("statement_timeout").parameterValue("5001").build()));
-                    assertTrue(sqs.receiveMessage(request -> request.queueUrl(queue).waitTimeSeconds(1)).messages().isEmpty());
+                    List<Event> events = redshift.describeEvents(request -> request.sourceIdentifier(name)
+                            .sourceType(SOURCE_TYPE)).events();
+                    assertTrue(events.stream().anyMatch(event -> "REDSHIFT-EVENT-1005".equals(event.eventId())),
+                            "the parameter group update should still appear in event history");
+                    // Floci delivers matching SQS notifications before the parameter group update returns.
+                    assertTrue(sqs.receiveMessage(request -> request.queueUrl(queue).waitTimeSeconds(0)).messages().isEmpty(),
+                            "the disabled subscription should leave the queue empty");
                 } finally {
                     redshift.deleteClusterParameterGroup(request -> request.parameterGroupName(name));
                 }

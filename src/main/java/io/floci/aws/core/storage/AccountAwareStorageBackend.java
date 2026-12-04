@@ -99,6 +99,18 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
     }
 
     /**
+     * The values in {@code accountId} whose key {@code keyFilter} accepts; the scanning counterpart of
+     * {@link #getInAccount}, with the same fallback to {@link StorageBackend#scan}.
+     */
+    public static <V> List<V> scanInAccount(StorageBackend<String, V> store, String accountId,
+                                            Predicate<String> keyFilter) {
+        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
+            return aware.scanForAccount(accountId, keyFilter);
+        }
+        return store.scan(keyFilter);
+    }
+
+    /**
      * Every account's entries whose key {@code keyFilter} accepts, for a caller outside any request (a background
      * worker, a cross-account index). A store that is not account-aware holds a single account's entries, which are
      * reported as {@code defaultAccountId}'s.

@@ -25,6 +25,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -103,6 +104,8 @@ public class CloudWatchMetricsService implements Resettable {
     private final StorageBackend<String, AlarmHistoryItem> historyStore;
     private final RegionResolver regionResolver;
     private final AlarmSnsNotifier alarmSnsNotifier;
+    /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
+    private final VendedMetricsEnrichment vendedEnrichment;
     private long lastHistorySequence;
     private Instant nextHistoryPrune = Instant.MIN;
     /** How many contributor history items each alarm has, by its ARN, guarded by this service's monitor. */
@@ -112,9 +115,14 @@ public class CloudWatchMetricsService implements Resettable {
         this(storageFactory, regionResolver, null);
     }
 
-    @Inject
     public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                     AlarmSnsNotifier alarmSnsNotifier) {
+        this(storageFactory, regionResolver, alarmSnsNotifier, null);
+    }
+
+    @Inject
+    public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                    AlarmSnsNotifier alarmSnsNotifier, VendedMetricsEnrichment vendedEnrichment) {
         // Services publish into this store every minute, SQS for every active queue, so under
         // persistent mode it is journaled rather than rewritten in full on every datum.
         this.metricStore = storageFactory.create("cloudwatchmetrics", "cwmetrics.json",
@@ -125,6 +133,7 @@ public class CloudWatchMetricsService implements Resettable {
                 new TypeReference<Map<String, AlarmHistoryItem>>() {}, WriteProfile.APPEND_HEAVY);
         this.regionResolver = regionResolver;
         this.alarmSnsNotifier = alarmSnsNotifier;
+        this.vendedEnrichment = vendedEnrichment;
     }
 
     CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
@@ -148,6 +157,7 @@ public class CloudWatchMetricsService implements Resettable {
         this.historyStore = historyStore;
         this.regionResolver = regionResolver;
         this.alarmSnsNotifier = alarmSnsNotifier;
+        this.vendedEnrichment = null;
         // A store handed in directly has nothing left to load.
         buildMetricKeyIndex();
     }
@@ -220,6 +230,18 @@ public class CloudWatchMetricsService implements Resettable {
     }
 
     /**
+     * Stores the datums a service vends in {@code accountId}'s partition, as {@link #putMetricDataForAccount} does,
+     * for the resource they measure, and has OTel enrichment republish them while it runs there.
+     */
+    public void putVendedMetricData(String accountId, String namespace, List<MetricDatum> datums, String region,
+                                    VendedResource resource) {
+        putMetricDataForAccount(accountId, namespace, datums, region);
+        if (vendedEnrichment != null && resource != null) {
+            vendedEnrichment.enrich(accountId, region, namespace, datums, resource);
+        }
+    }
+
+    /**
      * Internal scalar publication, not an AWS PutMetricData operation. The publisher supplies a
      * canonical account, an explicit event timestamp (including epoch zero), and a stable ID for
      * this one contribution. Retrying a partially/ambiguously committed write replaces the same
@@ -228,6 +250,15 @@ public class CloudWatchMetricsService implements Resettable {
      */
     public void publishMetricForAccount(String accountId, String namespace, MetricDatum datum,
                                         String region, String publicationId) {
+        publishMetricForAccount(accountId, namespace, datum, region, publicationId, null);
+    }
+
+    /**
+     * As {@link #publishMetricForAccount(String, String, MetricDatum, String, String)}, for a datum a service vends
+     * for {@code resource}, which OTel enrichment republishes while it runs in the account's Region.
+     */
+    public void publishMetricForAccount(String accountId, String namespace, MetricDatum datum,
+                                        String region, String publicationId, VendedResource resource) {
         if (accountId == null || accountId.isBlank() || publicationId == null || publicationId.isBlank()) {
             throw new IllegalArgumentException("Internal publication requires an explicit account and publication ID");
         }
@@ -243,6 +274,9 @@ public class CloudWatchMetricsService implements Resettable {
         sample.setMinimum(datum.getValue());
         sample.setMaximum(datum.getValue());
         storeDatum(accountId, namespace, sample, region, "publication-" + publicationId);
+        if (vendedEnrichment != null && resource != null) {
+            vendedEnrichment.enrich(accountId, region, namespace, List.of(sample), resource);
+        }
     }
 
     private void storeDatum(String accountId, String namespace, MetricDatum datum, String region, String id) {

@@ -69,8 +69,8 @@ class CloudWatchPromQlAlarmTest {
         service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(), regions,
                 new AlarmSnsNotifier(sns, MAPPER));
         json = new CloudWatchMetricsJsonHandler(service, new CloudWatchDashboardsService(new InMemoryStorage<>(),
-                regions), new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regions), MAPPER);
-        query = new CloudWatchMetricsQueryHandler(service, null, null);
+                regions), new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regions), MAPPER, null);
+        query = new CloudWatchMetricsQueryHandler(service, null, null, null);
     }
 
     @Test

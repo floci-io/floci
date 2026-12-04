@@ -7,10 +7,11 @@ import java.util.Random;
  * Issuer PIN primitives: the ISO 9564-1 PIN blocks and their decoders.
  *
  * <p>The account field is the 12 right-most PAN digits <em>excluding the check
- * digit</em>. The API takes a primary account number, which carries its own
- * check digit, so the digit is dropped and the twelve right-most of what is
- * left are the field. A PAN of twelve digits leaves eleven, and the field is
- * padded with a zero on the left.
+ * digit</em>. The API takes a primary account number, which may be the whole
+ * PAN or the account field itself. A whole PAN carries its own check digit,
+ * so the digit is dropped and the twelve right-most of what is left are the
+ * field. A twelve-digit account number carries no check digit, so it is the
+ * field itself.
  *
  * <p>Format 4 is the odd one out. It does not use the account field at all:
  * it carries the whole PAN, and it is the only format an AES key can protect.
@@ -30,25 +31,50 @@ public final class PinCrypto {
     /**
      * The 12-digit ISO-0 account field.
      *
-     * <p>The field is the twelve right-most digits of the PAN without its check
-     * digit, so the digit is dropped and the twelve right-most of what is left
-     * are the field. A PAN of twelve digits leaves eleven, and the field is
-     * padded with a zero on the left.
+     * <p>The field is the twelve right-most digits of the account number, and the account
+     * number is the PAN without its check digit, so the digit is dropped and the twelve
+     * right-most of what is left are the field.</p>
+     *
+     * <p>A twelve-digit account number is the field itself. The formats 0 and 3 bind the
+     * PIN to the field, and a caller that holds the field sends it as it is: it carries no
+     * check digit to drop, and dropping one would leave eleven digits, which is not a
+     * field. A caller that holds the field rather than the PAN is therefore read the way
+     * the reference reads it.</p>
      *
      * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
      *         which is fewer than the field holds
      */
     public static String account12(String pan) {
+        String accountNumber = accountNumber(PinBlockFormat.ISO_FORMAT_0, pan);
+        return accountNumber.substring(accountNumber.length() - 12);
+    }
+
+    /**
+     * The account number the request carries.
+     *
+     * <p>The account number is the PAN without its check digit, and the PIN block's
+     * account field is the twelve right-most digits of it. The formats 0 and 3 bind the
+     * PIN to that field, and a caller that holds the field sends it as it is, so a
+     * twelve-digit value is the field and carries no check digit to leave out. The format
+     * 4 binds the PIN to the whole PAN, so the value carries its check digit, and that is
+     * the digit left out.
+     *
+     * <p>Whatever the form, the twelve right-most digits of the account number are the
+     * field and the eleven right-most are the digits of the verification value.
+     *
+     * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
+     *         which is fewer than the account number holds
+     */
+    private static String accountNumber(PinBlockFormat format, String pan) {
         String d = digits(pan);
         if (d.length() < 12) {
             throw new IllegalArgumentException("the account field is twelve digits, and the PAN "
                     + "has fewer");
         }
-        String withoutCheckDigit = d.substring(0, d.length() - 1);
-        if (withoutCheckDigit.length() >= 12) {
-            return withoutCheckDigit.substring(withoutCheckDigit.length() - 12);
+        if (!format.isAes() && d.length() == 12) {
+            return d;
         }
-        return "0" + withoutCheckDigit;
+        return d.substring(0, d.length() - 1);
     }
 
     /**
@@ -346,11 +372,19 @@ public final class PinCrypto {
      *   PVV = decimalize(3DES_EDE(PVK, TSP as an 8-byte block), 4)
      * </pre>
      *
+     * <p>The eleven digits of the transformed security parameter are the eleven right-most
+     * of the account number. The formats 0 and 3 bind the PIN to the account field, so the
+     * value may be that field, and the two forms of the account number give the same
+     * eleven digits and the same value: a party that holds the field and one that holds
+     * the PAN agree on it. The format 4 binds the PIN to the whole PAN, so its value
+     * carries the check digit, and that is the digit left out.
+     *
      * <p>{@code pvkHex} is a double-length (16-byte) key.
      */
-    public static String computePvv(String pan, int pvki, String pin, String pvkHex) {
-        String d = digits(pan);
-        String pan11 = tspDigits(d);
+    public static String computePvv(PinBlockFormat format, String pan, int pvki, String pin,
+                                    String pvkHex) {
+        String accountNumber = accountNumber(format, pan);
+        String pan11 = accountNumber.substring(accountNumber.length() - 11);
         String p4 = digits(pin);
         if (p4.length() != 4) {
             throw new IllegalArgumentException("Visa PVV uses a 4-digit PIN");
@@ -361,19 +395,6 @@ public final class PinCrypto {
         }
         return Decimalize.of(
                 HEX.formatHex(Ciphers.tdes2Encrypt(HEX.parseHex(tsp), HEX.parseHex(pvkHex))), 4);
-    }
-
-    /**
-     * The 11 digits of the TSP: the 11 right-most digits of the account
-     * number, excluding the check digit.
-     *
-     * <p>The API takes a primary account number, which carries its own check
-     * digit, so the digit is dropped and the eleven right-most of what is left
-     * are the TSP's.
-     */
-    private static String tspDigits(String pan) {
-        return pan.substring(0, pan.length() - 1)
-                .substring(pan.length() - 1 - 11);
     }
 
     /** Strip everything that is not a decimal digit. */

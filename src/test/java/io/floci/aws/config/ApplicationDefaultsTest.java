@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -10,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -185,6 +187,25 @@ class ApplicationDefaultsTest {
                 .getAnnotation(WithDefault.class);
         assertNotNull(fallback, "connectionRequestTimeoutSeconds should declare a fallback default");
         assertEquals("30", fallback.value(),
+                "the @WithDefault must match application.yml, which wins over it");
+    }
+
+    // Catches: connect-timeout missing from the shipped application.yml, a value that is not a
+    // duration Quarkus can read, or a default that differs from the 30 seconds the Docker transports
+    // were built with when it was hard-coded.
+    @Test
+    void productionConfigDeclaresTheDockerConnectTimeoutAtItsDefault() throws IOException, NoSuchMethodException {
+        JsonNode connectTimeout = productionConfig()
+                .path("floci").path("docker").path("connect-timeout");
+
+        assertFalse(connectTimeout.isMissingNode(), "connect-timeout should be declared in application.yml");
+        assertEquals(Duration.ofSeconds(30), DurationConverter.parseDuration(connectTimeout.asString()));
+
+        WithDefault fallback = EmulatorConfig.DockerConfig.class
+                .getMethod("connectTimeout")
+                .getAnnotation(WithDefault.class);
+        assertNotNull(fallback, "connectTimeout should declare a fallback default");
+        assertEquals(Duration.ofSeconds(30), DurationConverter.parseDuration(fallback.value()),
                 "the @WithDefault must match application.yml, which wins over it");
     }
 

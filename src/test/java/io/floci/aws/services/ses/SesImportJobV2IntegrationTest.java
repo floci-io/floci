@@ -1,14 +1,12 @@
 package io.floci.aws.services.ses;
 
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import java.util.function.Supplier;
-
+import static io.floci.aws.services.ses.SesJobWaits.awaitImportJob;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -66,7 +64,7 @@ class SesImportJobV2IntegrationTest {
                 .body("JobId", notNullValue())
                 .extract().jsonPath().getString("JobId");
 
-        assertEquals("COMPLETED", pollUntilTerminal(suppressionJobId));
+        assertEquals("COMPLETED", awaitImportJob(AUTH, suppressionJobId));
         given().header("Authorization", AUTH)
         .when().get("/v2/email/import-jobs/" + suppressionJobId).then().statusCode(200)
                 .body("JobId", equalTo(suppressionJobId))
@@ -104,7 +102,7 @@ class SesImportJobV2IntegrationTest {
         .when().post("/v2/email/import-jobs").then().statusCode(200)
                 .extract().jsonPath().getString("JobId");
 
-        assertEquals("COMPLETED", pollUntilTerminal(contactJobId));
+        assertEquals("COMPLETED", awaitImportJob(AUTH, contactJobId));
         given().header("Authorization", AUTH)
         .when().get("/v2/email/import-jobs/" + contactJobId).then().statusCode(200)
                 .body("ImportDestination.ContactListDestination.ContactListName", equalTo(LIST))
@@ -155,7 +153,7 @@ class SesImportJobV2IntegrationTest {
         .when().post("/v2/email/import-jobs").then().statusCode(200)
                 .extract().jsonPath().getString("JobId");
 
-        assertEquals("FAILED", pollUntilTerminal(jobId));
+        assertEquals("FAILED", awaitImportJob(AUTH, jobId));
         given().header("Authorization", AUTH)
         .when().get("/v2/email/import-jobs/" + jobId).then().statusCode(200)
                 .body("FailureInfo.ErrorMessage", containsString("does not exist"))
@@ -241,7 +239,7 @@ class SesImportJobV2IntegrationTest {
         // Reaching COMPLETED under account A also proves the worker's terminal write landed in A's
         // partition: RequestScopes.runAs carries the account onto the worker thread, and without it
         // the write would go to the default account and this poll would never leave PROCESSING.
-        assertEquals("COMPLETED", pollUntilTerminal(jobA, authA));
+        assertEquals("COMPLETED", awaitImportJob(authA, jobA));
 
         given().header("Authorization", authB)
         .when().get("/v2/email/import-jobs/" + jobA).then().statusCode(404)
@@ -285,31 +283,5 @@ class SesImportJobV2IntegrationTest {
     private static void putObject(String key, String content) {
         given().contentType("text/plain").body(content)
         .when().put("/" + BUCKET + "/" + key).then().statusCode(200);
-    }
-
-    private static String pollUntilTerminal(String jobId) {
-        return pollUntilTerminal(jobId, AUTH);
-    }
-
-    private static String pollUntilTerminal(String jobId, String auth) {
-        Supplier<Response> call = () -> given().header("Authorization", auth)
-                .when().get("/v2/email/import-jobs/" + jobId);
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String status = call.get().then().statusCode(200).extract().jsonPath().getString("JobStatus");
-            if ("COMPLETED".equals(status) || "FAILED".equals(status)) {
-                return status;
-            }
-            sleep(100);
-        }
-        return "TIMEOUT";
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }

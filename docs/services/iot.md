@@ -179,6 +179,20 @@ Current limitations:
 - `connectivity.sessionExpiry` and the socket information of `filter.connectivity.includeSocketInformation` are not reported.
 - `managedFields` and `customFields` sent in the thing group configuration are checked (the custom fields for their types only) but not stored: `GetIndexingConfiguration` reports the managed fields the mode selects and no custom fields.
 
+## Software Package Catalog
+
+Status: control plane only.
+
+`CreatePackage`, `GetPackage`, `ListPackages`, `UpdatePackage`, `DeletePackage`, `CreatePackageVersion`, `GetPackageVersion`, `ListPackageVersions`, `UpdatePackageVersion`, `DeletePackageVersion`, `GetPackageConfiguration` and `UpdatePackageConfiguration` are served on the REST-JSON paths the AWS SDKs use. Packages, versions and the configuration are stored per account and Region.
+
+- A new version is `DRAFT`. `UpdatePackageVersion` with `PUBLISH` publishes a draft or deprecated version, and `DEPRECATE` deprecates a published one. `attributes`, `artifact` and `recipe` change only while the version is a draft.
+- Only a published or deprecated version can be a package's default version. The default version cannot be deleted, and a package cannot be deleted while it has versions.
+- `ListPackageVersions` lists the newest version first. `DeletePackageVersion` on a package that does not exist is refused with `ValidationException`; a missing version of an existing package, and `DeletePackage` on a missing package, succeed.
+- Packages and package versions take tags.
+- Requests must be signed for `iot`: an unsigned request, or one signed for another service, on `/packages` or `/package-configuration` is left to S3, so buckets of those names keep working.
+
+Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
+
 ## Logging Options
 
 Status: control plane only.

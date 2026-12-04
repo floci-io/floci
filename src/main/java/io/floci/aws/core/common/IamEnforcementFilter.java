@@ -1131,7 +1131,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * A request that tags what it creates also needs the service's tagging action (see {@link TagOnCreate}),
+     * A request that tags what it creates also needs the service's tagging actions (see {@link TagOnCreate}), each
      * checked as the caller for each set of tags, under any spelling a handler might read: on the resource a
      * tag specification names, else on the resource a create makes, under a parent its action acts on or of the type
      * it is named after where it names others too, else on the resources the operation is checked on, with the set's tags as {@code aws:RequestTag/<key>} and
@@ -1143,19 +1143,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                              String operation, TagOnCreate.Tagging tagging,
                                              String credentialScope, List<String> resources,
                                              String region, String accountId, String akid) {
-        // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
-        List<String> created = RequestResources.created(operation, tagging.action(), ctx,
-                requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
-        List<String> made = created.isEmpty() ? resources : created;
-        for (TagOnCreate.TagSet set : tagging.checked()) {
-            Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, set, operation);
-            if (callerArns != null) {
-                callerArns.putPrincipalKeys(context);
-            }
-            List<String> tagged = TagOnCreate.resources(operation, set, requestPartition(), region, accountId, made);
-            if (abortIfDenied(ctx, caller, principal, tagging.action(), action, credentialScope, tagged,
-                    List.of(context), region, accountId, akid)) {
-                return true;
+        for (String tagAction : tagging.actions()) {
+            // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
+            List<String> created = RequestResources.created(operation, tagAction, ctx,
+                    requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+            List<String> made = created.isEmpty() ? resources : created;
+            for (TagOnCreate.TagSet set : tagging.checked()) {
+                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagAction, set, operation);
+                if (callerArns != null) {
+                    callerArns.putPrincipalKeys(context);
+                }
+                List<String> tagged = TagOnCreate.resources(tagging, operation, set, requestPartition(), region,
+                        accountId, made);
+                if (abortIfDenied(ctx, caller, principal, tagAction, action, credentialScope, tagged,
+                        List.of(context), region, accountId, akid)) {
+                    return true;
+                }
             }
         }
         return false;

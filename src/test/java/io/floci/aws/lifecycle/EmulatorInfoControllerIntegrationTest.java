@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -89,6 +90,19 @@ class EmulatorInfoControllerIntegrationTest {
                 .body("ui.port", equalTo(4500))
                 .body("version", equalTo(FlociVersion.current()))
                 .body("dynamodb_backend", notNullValue());
+    }
+
+    // Catches: the contributed fields (dynamodb_backend, ui) landing elsewhere in the manifest once real CDI
+    // wiring, rather than a test's hand-built list, supplies the contributors.
+    @Test
+    void info_keepsItsFieldOrderWithTheRealContributors() throws Exception {
+        String body = given().when().get("/_floci/info").then().statusCode(200).extract().body().asString();
+
+        List<String> fields = MAPPER.readTree(body).properties().stream().map(Map.Entry::getKey).toList();
+
+        assertEquals(List.of("manifest_version", "console_contract", "cloud", "emulator", "version", "edition",
+                "original_edition", "dynamodb_backend", "endpoint", "health_url", "tls", "services", "defaults",
+                "ui"), fields);
     }
 
     @ParameterizedTest

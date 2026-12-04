@@ -2,6 +2,8 @@ package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -21,7 +23,7 @@ import java.util.function.Predicate;
  * Registry of all active RDS auth proxies. One proxy per DB instance or cluster.
  */
 @ApplicationScoped
-public class RdsProxyManager {
+public class RdsProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(RdsProxyManager.class);
 
@@ -227,6 +229,21 @@ public class RdsProxyManager {
         if (failure instanceof Error error) {
             throw error;
         }
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "RDS proxy";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_PROXIES + 20;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public synchronized void stopAll() {

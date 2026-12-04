@@ -365,6 +365,7 @@ import fetch_ec2_id_examples
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_lambda_layer_permissions
+import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
 import fetch_s3_tag_inheritance
 import fetch_secretsmanager_required_permissions
@@ -398,7 +399,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "datasync", "ec2", "ecr", "ecs", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
               "emr-containers", "emr-serverless", "es", "events",
               "firehose", "fis", "globalaccelerator", "inspector2", "kinesisanalytics", "kinesisvideo", "macie2", "oam",
-              "payment-cryptography", "quicksight", "ram", "rds", "redshift", "redshift-data", "redshift-serverless",
+              "observabilityadmin", "payment-cryptography", "quicksight", "ram", "rds", "redshift", "redshift-data", "redshift-serverless",
               "rekognition", "resource-explorer-2", "route53", "s3tables", "s3vectors", "servicediscovery",
               "servicequotas", "ssm", "sso", "states", "textract", "timestream-influxdb", "translate", "signer", "xray",
               "securityhub", "guardduty", "secretsmanager", "scheduler", "lambda", "cloudformation", "glue",
@@ -406,7 +407,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
               "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
-              "kafka", "airflow", "detective")
+              "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -611,8 +612,12 @@ PATH_SOURCES: dict[str, Path] = {
 # the GetLayerVersion API on the layer version"); tools/aws/fetch_lambda_layer_permissions.py vendors the page and
 # `api_permission_resources` checks that action, where the Service Reference lists it as authorizing an operation
 # (CreateFunction, UpdateFunctionConfiguration), on each value of the request's member holding botocore's ARN shape
-# for the type (`LayerVersionArn`, `Layers`). Each file is written by its own script from the pages, unchanged, and
-# the generator only reads it: nothing about an operation is stated here.
+# for the type (`LayerVersionArn`, `Layers`). The Aurora User Guide's IAM page for database cluster groups gives what
+# each group action is authorized against ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), where the
+# Service Reference lists cluster-group for the create and a group's ARN holds a resource ID its service mints;
+# tools/aws/fetch_rds_cluster_group_permissions.py vendors the page's table and `authorized_against_resources` checks
+# an action its row authorizes against `*` alone there. Each file is written by its own script from the pages,
+# unchanged, and the generator only reads it: nothing about an operation is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 PERMISSION_SOURCES: dict[str, Path] = {
     "codeartifact": REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json",
@@ -623,6 +628,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "sqs": REPO_ROOT / "tools/aws/sources/sqs-redrive-permissions.json",
     "secretsmanager": REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json",
     "lambda": REPO_ROOT / "tools/aws/sources/lambda-layer-permissions.json",
+    "rds": REPO_ROOT / "tools/aws/sources/rds-cluster-group-permissions.json",
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -634,6 +640,7 @@ PERMISSION_FETCHERS = {
     "sqs": fetch_sqs_redrive_permissions,
     "secretsmanager": fetch_secretsmanager_required_permissions,
     "lambda": fetch_lambda_layer_permissions,
+    "rds": fetch_rds_cluster_group_permissions,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -734,12 +741,10 @@ _REST = ("REST: its requests name their resources in the path, which RequestReso
 
 # Namespaces Floci serves whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
-    "app-integrations": _REST,
     "autoscaling": "not read yet: AWS's group and launch configuration ARNs carry an id the service mints, "
                    "`autoScalingGroup:<id>:autoScalingGroupName/<name>`, while Floci mints `autoScalingGroup:<name>`, "
                    "which other services (ECS capacity providers) read back; the mint is fixed first",
     "aws-marketplace": _LATER,
-    "bedrock-agentcore": _REST,
     "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
                 "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
                 "rules do not fill a name from, so nearly every operation's resource would be left open",
@@ -748,7 +753,6 @@ NOT_COVERED: dict[str, str] = {
                   "arn:aws:codedeploy:region:account-id:instance/instance-ID and AWS's GetOnPremisesInstance example "
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
-    "connect": _REST,
     "dlm": _REST,
     "elasticbeanstalk": "not read yet: an environment's ARN carries its application's name, "
                         "`environment/<application>/<name>`, while most of its requests name it by EnvironmentName "
@@ -759,7 +763,6 @@ NOT_COVERED: dict[str, str] = {
     "mq": _REST,
     "network-firewall": _LATER,
     "organizations": _LATER,
-    "rum": _REST,
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "
@@ -3617,6 +3620,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             authorized = set(upstream.get("authorized") or known)
             resources, actions = api_permission_resources(operation, upstream["action"], resources, source, known,
                                                           authorized, models)
+        if source is not None and "authorizedAgainst" in source:
+            resources = authorized_against_resources(upstream["action"], resources, source["authorizedAgainst"])
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         if source is not None and "partiql" in source:
@@ -4337,6 +4342,36 @@ def caller_permission_resources(operation: str, resources: list[dict], rows: lis
                              f"member {member} of its request and no resource the rules read of {kind} fills")
         found.append({**base, "fill": {**base["fill"], own[0]: member}, "action": action})
     return found, {permission["action"]: known[permission["action"]] for permission in row["permissions"]}
+
+
+def authorized_against_resources(checked_as: str, resources: list[dict], rows: list[dict]) -> list[dict]:
+    """The resources of an operation whose action the namespace's vendored table of what each action is authorized
+    against (`authorizedAgainst`) authorizes against `*` alone (`on`), which are then none, so it is checked on `*`, as
+    the Aurora User Guide has "rds:CreateDBClusterGroup * (the group doesn't exist yet)"; the resources as they are for
+    any other action, whose row the rules already read."""
+    if any(row.get("on") == "*" and checked_as in row["actions"] for row in rows):
+        return []
+    return resources
+
+
+def check_authorized_against(documents: list[dict], covered: dict[str, dict]) -> None:
+    """Fails when a namespace's vendored table of what each action is authorized against (`authorizedAgainst`) names
+    an action the Service Reference does not list, or authorizes against `*` alone an action no operation the file
+    reads is checked as."""
+    listed = {f"{document['Name']}:{action['Name']}" for document in documents
+              for action in document.get("Actions", [])}
+    checked = {value["action"] for value in covered.values()}
+    problems = []
+    for namespace in sorted(PERMISSION_SOURCES):
+        source = load_permission_source(namespace)
+        for row in (source or {}).get("authorizedAgainst", []):
+            problems += [f"{PERMISSION_SOURCES[namespace].name} names {action}, which the Service Reference does not "
+                         f"list" for action in row["actions"] if action not in listed]
+            if row.get("on") == "*":
+                problems += [f"{PERMISSION_SOURCES[namespace].name} authorizes {action} against *, which no operation "
+                             f"the file reads is checked as" for action in row["actions"] if action not in checked]
+    if problems:
+        raise ValueError("; ".join(problems))
 
 
 def group_permission_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
@@ -5799,6 +5834,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     suffixes = minted_suffixes(formats, namespaces, data)
     authorized = authorized_by(documents)
     check_forwarded(authorized)
+    check_authorized_against(documents, covered)
     forwarded = forwarded_actions(documents)
     sources = load_statement_sources()
     statement_types = statement_actions(documents, sources)

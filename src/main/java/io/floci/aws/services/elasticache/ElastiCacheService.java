@@ -807,7 +807,7 @@ public class ElastiCacheService implements ResourceProvider {
 
     /**
      * Brings the data plane back up for every group restored from disk. Invoked from
-     * {@code EmulatorLifecycle} after {@code storageFactory.loadAll()}, alongside the other
+     * {@link ElastiCacheStartupHook} after {@code storageFactory.loadAll()}, alongside the other
      * services that restore persisted runtime. Only topology survives a restart — containers,
      * proxies and port reservations are process-local — so each group is re-provisioned from
      * its persisted record, and a group whose data plane cannot come back is reported

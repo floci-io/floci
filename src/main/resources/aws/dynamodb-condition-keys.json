@@ -1,6 +1,6 @@
 {
   "source": "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json",
-  "botocore": "botocore 1.44.14 (local/aws/botocore)",
+  "botocore": "botocore 1.44.18 (local/aws/botocore)",
   "actions": {
     "dynamodb:AssociateTableReplica": [
       "aws:ResourceTag/${TagKey}"

@@ -26,10 +26,12 @@ io.floci.aws.core.common.docker.*
 io.floci.aws.core.common.ContainerTeardown
 io.floci.aws.core.common.ContainerTeardowns
 
-# DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer)
+# DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer). AWS endpoint spoofing is
+# an AWS DnsSuffixSource (io.floci.aws.config.AwsEndpointSpoofingDnsSuffixSource) and stays here.
 io.floci.aws.core.common.dns.*
 
-# TLS (Tier 1 CertificateMetadata; Tier 2)
+# TLS (Tier 1 CertificateMetadata; Tier 2). core.common.tls holds the certificate generator, its key
+# algorithm and the TlsHostnameContributor SPI; the IoT and AWS endpoint-spoofing contributors stay here.
 io.floci.aws.config.CertificateMetadata
 io.floci.aws.config.TlsProxyServer
 io.floci.aws.config.TlsConfigSource
@@ -49,8 +51,15 @@ io.floci.aws.core.common.Resettable
 # Lifecycle (Tier 1 InitLifecycleState; Tier 2 lifecycle and control plane)
 io.floci.aws.lifecycle.InitLifecycleState
 io.floci.aws.lifecycle.EmulatorLifecycle
+io.floci.aws.lifecycle.BannerContributor
+io.floci.aws.lifecycle.HttpStartedHook
+io.floci.aws.lifecycle.ShutdownHook
+io.floci.aws.lifecycle.ShutdownOrder
+io.floci.aws.lifecycle.StartupHook
+io.floci.aws.lifecycle.StartupOrder
 io.floci.aws.lifecycle.HealthController
 io.floci.aws.lifecycle.EmulatorInfoController
+io.floci.aws.lifecycle.InfoContributor
 io.floci.aws.lifecycle.ControlPlaneNotFoundFilter
 io.floci.aws.lifecycle.inithook.*
 

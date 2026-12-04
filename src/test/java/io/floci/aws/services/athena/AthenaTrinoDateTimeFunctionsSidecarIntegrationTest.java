@@ -11,6 +11,9 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.athena.TrinoSidecarQueries.row;
+import static io.floci.aws.services.athena.TrinoSidecarQueries.rows;
+import static io.floci.aws.services.athena.TrinoSidecarQueries.types;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -32,20 +35,9 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         SidecarContainersProfile.requireDocker();
     }
 
-    private Map<String, Object> row(String trinoSql) {
-        return duck.query(TrinoSqlCompatibility.translate(trinoSql), TrinoSqlCompatibility.FUNCTION_MACROS).getFirst();
-    }
-
-    private List<String> types(String trinoSql) {
-        return duck.query("DESCRIBE " + TrinoSqlCompatibility.translate(trinoSql), TrinoSqlCompatibility.FUNCTION_MACROS)
-                .stream()
-                .map(column -> AthenaService.athenaType(String.valueOf(column.get("column_type"))))
-                .toList();
-    }
-
     @Test
     void fromIso8601TimestampReadsADateTimeWithAnOffsetAsThatInstant() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "from_iso8601_timestamp('2026-12-02T08:22:50Z') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS utc, "
                 + "from_iso8601_timestamp('2026-12-02T17:22:50+09:00') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS ahead, "
                 + "from_iso8601_timestamp('2026-12-02T03:22:50-05:00') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS behind, "
@@ -61,7 +53,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
     @Test
     void fromIso8601TimestampReadsAValueWithoutAnOffsetAsUtc() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "from_iso8601_timestamp('2026-12-02T08:22:50') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS date_time, "
                 + "from_iso8601_timestamp('2026-12-02') = TIMESTAMP '2026-12-02 00:00:00 UTC' AS date_only");
 
@@ -83,7 +75,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
     @Test
     void fromIso8601TimestampReadsATimeWrittenToTheMinute() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "from_iso8601_timestamp('2026-12-02T08:22Z') = TIMESTAMP '2026-12-02 08:22:00 UTC' AS utc, "
                 + "from_iso8601_timestamp('2026-12-02T17:22+09:00') = TIMESTAMP '2026-12-02 08:22:00 UTC' AS ahead, "
                 + "from_iso8601_timestamp('2026-12-02T03:22-05:00') = TIMESTAMP '2026-12-02 08:22:00 UTC' AS behind, "
@@ -98,7 +90,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     /** Trino's result is a {@code timestamp(3) with time zone}: Athena returns {@code .946} for {@code .946123}. */
     @Test
     void fromIso8601TimestampTruncatesAFractionToMilliseconds() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "from_iso8601_timestamp('2026-12-02T08:22:50.946123Z') = from_iso8601_timestamp('2026-12-02T08:22:50.946Z') AS micros, "
                 + "from_iso8601_timestamp('2026-12-02T08:22:50.9469Z') = from_iso8601_timestamp('2026-12-02T08:22:50.946Z') AS not_rounded, "
                 + "from_iso8601_timestamp('1969-12-31T23:59:59.9995Z') = from_iso8601_timestamp('1969-12-31T23:59:59.999Z') AS before_epoch, "
@@ -112,35 +104,35 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
     @Test
     void fromIso8601TimestampIsNullForANullArgument() {
-        assertNull(row("SELECT from_iso8601_timestamp(NULL) AS t").get("t"));
+        assertNull(row(duck, "SELECT from_iso8601_timestamp(NULL) AS t").get("t"));
     }
 
     @Test
     void fromIso8601TimestampRejectsATextThatIsNotATimestamp() {
-        assertThrows(RuntimeException.class, () -> row("SELECT from_iso8601_timestamp('not a timestamp') AS t"));
+        assertThrows(RuntimeException.class, () -> row(duck, "SELECT from_iso8601_timestamp('not a timestamp') AS t"));
     }
 
     @Test
     void fromIso8601TimestampComparesAVarcharColumnWithABoundOfAnotherOffset() {
-        List<Map<String, Object>> rows = duck.query(TrinoSqlCompatibility.translate(
+        List<Map<String, Object>> rows = rows(duck,
                 "SELECT id FROM (VALUES (1, '2026-12-01T14:59:59.999Z'), (2, '2026-12-01T15:00:00Z'), "
                         + "(3, '2026-12-02T08:22:50.946Z'), (4, '2026-12-02T15:00:00Z')) AS t(id, created_at) "
                         + "WHERE from_iso8601_timestamp(created_at) >= from_iso8601_timestamp('2026-12-02T00:00:00+09:00') "
                         + "AND from_iso8601_timestamp(created_at) < from_iso8601_timestamp('2026-12-03T00:00:00+09:00') "
-                        + "ORDER BY id"),
-                TrinoSqlCompatibility.FUNCTION_MACROS);
+                        + "ORDER BY id");
 
         assertEquals(List.of(2, 3), rows.stream().map(r -> ((Number) r.get("id")).intValue()).toList());
     }
 
     @Test
     void fromIso8601TimestampIsTypedTimestampWithTimeZone() {
-        assertEquals(List.of("timestamp with time zone"), types("SELECT from_iso8601_timestamp('2026-12-02T08:22:50Z') AS t"));
+        assertEquals(List.of("timestamp with time zone"),
+                types(duck, "SELECT from_iso8601_timestamp('2026-12-02T08:22:50Z') AS t"));
     }
 
     @Test
     void withTimezoneReadsATimestampAsTheWallTimeOfTheZone() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "with_timezone(TIMESTAMP '2026-12-02 08:22:50.946', 'UTC') = TIMESTAMP '2026-12-02 08:22:50.946 UTC' AS utc, "
                 + "with_timezone(TIMESTAMP '2026-12-02 17:22:50', 'Asia/Tokyo') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS ahead, "
                 + "with_timezone(TIMESTAMP '2026-12-02 03:22:50', 'America/New_York') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS behind");
@@ -152,7 +144,8 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
     @Test
     void withTimezoneIsTypedTimestampWithTimeZone() {
-        assertEquals(List.of("timestamp with time zone"), types("SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'UTC') AS t"));
+        assertEquals(List.of("timestamp with time zone"),
+                types(duck, "SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'UTC') AS t"));
     }
 
     /**
@@ -162,7 +155,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
      */
     @Test
     void withTimezoneReadsAWallTimeAClockChangeRepeatsOrSkipsAsAthenaDoes() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-11-01 00:30:00', 'America/New_York')) AS before_repeat, "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-11-01 01:30:00', 'America/New_York')) AS repeated, "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-11-01 02:30:00', 'America/New_York')) AS after_repeat, "
@@ -181,7 +174,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     /** Athena coerces a date to a timestamp at midnight. */
     @Test
     void withTimezoneReadsADateAsItsMidnight() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "with_timezone(DATE '2026-12-02', 'UTC') = TIMESTAMP '2026-12-02 00:00:00 UTC' AS utc, "
                 + "with_timezone(DATE '2026-12-02', 'Asia/Tokyo') = TIMESTAMP '2026-12-01 15:00:00 UTC' AS ahead");
 
@@ -193,29 +186,29 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     @Test
     void withTimezoneRejectsATextAndAZonedTimestamp() {
         RuntimeException text = assertThrows(RuntimeException.class,
-                () -> row("SELECT with_timezone('2026-12-02 08:22:50', 'UTC') AS t"));
+                () -> row(duck, "SELECT with_timezone('2026-12-02 08:22:50', 'UTC') AS t"));
         assertTrue(text.getMessage().contains("FUNCTION_NOT_FOUND: Unexpected parameters (varchar, varchar) for"
                 + " function with_timezone. Expected: with_timezone(timestamp(p), varchar(x))"), text.getMessage());
         RuntimeException zoned = assertThrows(RuntimeException.class,
-                () -> row("SELECT with_timezone(from_iso8601_timestamp('2026-12-02T08:22:50Z'), 'Asia/Tokyo') AS t"));
+                () -> row(duck, "SELECT with_timezone(from_iso8601_timestamp('2026-12-02T08:22:50Z'), 'Asia/Tokyo') AS t"));
         assertTrue(zoned.getMessage().contains("Unexpected parameters (timestamp with time zone, varchar) for"
                 + " function with_timezone."), zoned.getMessage());
     }
 
     @Test
     void withTimezoneIsNullForANullTimestamp() {
-        assertNull(row("SELECT with_timezone(CAST(NULL AS TIMESTAMP), 'UTC') AS t").get("t"));
+        assertNull(row(duck, "SELECT with_timezone(CAST(NULL AS TIMESTAMP), 'UTC') AS t").get("t"));
     }
 
     @Test
     void withTimezoneRejectsAZoneThatDoesNotExist() {
         assertThrows(RuntimeException.class,
-                () -> row("SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'Nowhere/Zone') AS t"));
+                () -> row(duck, "SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'Nowhere/Zone') AS t"));
     }
 
     @Test
     void toIso8601WritesAZonedTimestampInUtcWithMilliseconds() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'UTC')) AS seconds, "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50.946', 'UTC')) AS millis, "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50', 'Asia/Tokyo')) AS named, "
@@ -229,7 +222,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
     @Test
     void toIso8601WritesATimestampWithoutAZoneAndADate() {
-        Map<String, Object> row = row("SELECT "
+        Map<String, Object> row = row(duck, "SELECT "
                 + "to_iso8601(TIMESTAMP '2026-12-02 08:22:50.946') AS plain, "
                 + "to_iso8601(TIMESTAMP '1969-12-31 23:59:59.9995') AS before_epoch, "
                 + "to_iso8601(DATE '2026-12-02') AS date_only");
@@ -241,7 +234,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
 
     @Test
     void toIso8601IsNullForANullArgument() {
-        Map<String, Object> row = row("SELECT to_iso8601(NULL) AS untyped, "
+        Map<String, Object> row = row(duck, "SELECT to_iso8601(NULL) AS untyped, "
                 + "to_iso8601(with_timezone(CAST(NULL AS TIMESTAMP), 'UTC')) AS zoned");
 
         assertNull(row.get("untyped"));
@@ -254,24 +247,23 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         String expected = "FUNCTION_NOT_FOUND: Unexpected parameters (varchar) for function to_iso8601. Expected:"
                 + " to_iso8601(date), to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))";
         RuntimeException literal = assertThrows(RuntimeException.class,
-                () -> row("SELECT to_iso8601('2026-12-02') AS t"));
+                () -> row(duck, "SELECT to_iso8601('2026-12-02') AS t"));
         assertTrue(literal.getMessage().contains(expected), literal.getMessage());
         RuntimeException column = assertThrows(RuntimeException.class,
-                () -> row("SELECT to_iso8601(c) AS t FROM (VALUES ('2026-12-02')) AS v(c)"));
+                () -> row(duck, "SELECT to_iso8601(c) AS t FROM (VALUES ('2026-12-02')) AS v(c)"));
         assertTrue(column.getMessage().contains(expected), column.getMessage());
     }
 
     /** A timestamp column written the way a varchar column of ISO 8601 text is, so the two union and sort together. */
     @Test
     void toIso8601OfATimestampColumnSortsWithIso8601Text() {
-        List<Map<String, Object>> rows = duck.query(TrinoSqlCompatibility.translate(
+        List<Map<String, Object>> rows = rows(duck,
                 "SELECT * FROM ("
                         + "SELECT 'text' AS source, created_at FROM (VALUES ('2026-12-02T08:22:50.946Z')) AS i(created_at) "
                         + "UNION ALL "
                         + "SELECT 'timestamp' AS source, to_iso8601(with_timezone(created, 'UTC')) AS created_at "
                         + "FROM (VALUES (TIMESTAMP '2026-12-02 09:00:00'), (TIMESTAMP '2026-12-01 23:59:59.999')) AS j(created)"
-                        + ") archives ORDER BY from_iso8601_timestamp(created_at) DESC"),
-                TrinoSqlCompatibility.FUNCTION_MACROS);
+                        + ") archives ORDER BY from_iso8601_timestamp(created_at) DESC");
 
         assertEquals(List.of("2026-12-02T09:00:00.000Z", "2026-12-02T08:22:50.946Z", "2026-12-01T23:59:59.999Z"),
                 rows.stream().map(r -> r.get("created_at")).toList());

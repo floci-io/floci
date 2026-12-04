@@ -158,7 +158,7 @@ public class PaymentCryptographyPinOperations {
         if (pin.length() != VISA_PIN_LENGTH) {
             throw verificationFailed();
         }
-        if (!PinCrypto.computePvv(pan, pvki, pin, materialHex(pvk)).equals(pvv)) {
+        if (!PinCrypto.computePvv(format, pan, pvki, pin, materialHex(pvk)).equals(pvv)) {
             throw verificationFailed();
         }
 
@@ -245,7 +245,7 @@ public class PaymentCryptographyPinOperations {
             throw validation("the Visa verification value is computed over a four digit PIN, and "
                     + "the PIN block carries " + pin.length() + " digits");
         }
-        String pvv = PinCrypto.computePvv(pan, pvki, pin, materialHex(pvk));
+        String pvv = PinCrypto.computePvv(format, pan, pvki, pin, materialHex(pvk));
 
         // The model's PinData is a union of the PIN offset and the verification value, and a
         // union carries one of them: this is the verification value.

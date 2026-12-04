@@ -557,6 +557,10 @@ returns HTTP 404.
 | `DeleteMetricStream` | Delete a metric stream |
 | `StartMetricStreams` | Move metric streams to `running` |
 | `StopMetricStreams` | Move metric streams to `stopped` |
+| `StartOTelEnrichment` | Start OTel enrichment in the Region (see [OTel enrichment](#otel-enrichment)) |
+| `GetOTelEnrichment` | Read the Region's OTel enrichment status and configuration |
+| `UpdateOTelEnrichment` | Replace the filters and tag setting of running OTel enrichment |
+| `StopOTelEnrichment` | Stop OTel enrichment in the Region |
 | `PutDashboard` | Create a dashboard, or replace its body when the name is taken (tags apply on create only) |
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
@@ -658,7 +662,9 @@ A series carries the labels the user guide's "PromQL querying" page gives an OTL
 `__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
 `@instrumentation.@name`, `@instrumentation.@version`, `@instrumentation.@schema_url` and
 `@instrumentation.<attribute>`; each data point attribute under its bare key; and `@aws.account` and
-`@aws.region`, the account and Region it was ingested in. A selector can also name a data point
+`@aws.region`, the account and Region it was ingested in. A vended metric's series, which
+[OTel enrichment](#vended-metrics-in-promql) republishes, also carries its resource's tags as
+`@aws.tag.<key>`. A selector can also name a data point
 attribute as `@datapoint.<attribute>` and the metric name as `@datapoint.@name`. A label with an
 empty value is no label. A data point attribute whose key starts with `@` or `__` is not kept, as
 it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
@@ -911,6 +917,95 @@ its query returns one series and ends in a comparison with a number (`avg(...) >
 series' value and the number as the threshold, as the guide asks of a PromQL alarm that triggers
 scaling. Floci runs no Lambda alarm actions and sends no EventBridge alarm events, for PromQL alarms
 as for the others.
+
+### OTel enrichment {#otel-enrichment}
+
+`StartOTelEnrichment`, `GetOTelEnrichment`, `UpdateOTelEnrichment` and `StopOTelEnrichment` keep one
+enrichment configuration per account and Region, as the user guide scopes it, over Query, JSON and
+CBOR. While it runs, the metrics Floci vends in that Region are republished for PromQL, as
+[Vended metrics in PromQL](#vended-metrics-in-promql) describes.
+
+Resource tag enrichment is the default (`EnableTagEnrichment` omitted or `true`), and it reads tags
+through [resource tags for telemetry](observabilityadmin.md), which must run in the same Region first.
+Without it `StartOTelEnrichment` answers `ValidationError` (400) with `Before calling this operation, you
+must enable resource tags on telemetry for your account.`, the API reference's own sentence, as AWS
+documents the prerequisite but no message for it. `EnableTagEnrichment` `false` needs nothing.
+`UpdateOTelEnrichment` does not check the prerequisite, which AWS documents for the start only, and
+stopping resource tags for telemetry leaves running enrichment as it is.
+
+A start while enrichment runs changes nothing and answers the running configuration. An update
+replaces `IncludeFilters` and `ExcludeFilters` as a pair, so a list it leaves out is cleared, and keeps
+the stored `EnableTagEnrichment` when it leaves that out; while enrichment is stopped it answers
+`ResourceNotFoundException` (404) `OTel enrichment is not enabled for this account`, as AWS does. A
+stop drops the configuration, and a stop while stopped changes nothing. While stopped,
+`GetOTelEnrichment` answers `Status` `Stopped` alone; while running it adds the filters, `CreatedAt`,
+`UpdatedAt` and `EnableTagEnrichment`, an empty filter list being left out.
+
+CloudFormation's `AWS::CloudWatch::OTelEnrichment` starts enrichment when it is created and stops it
+when it is deleted. The resource has no tag setting, so enrichment starts with resource tag enrichment,
+and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
+same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
+place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
+fails puts the previous filters back. The resource is one per account and Region: `Ref` and
+`AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
+runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
+
+A selector's `Namespace` must be 1 to 255 characters and not start with a colon, its `MetricNames`
+1 to 255 characters each, and each list holds at most 100 entries, refused with AWS's
+`1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy
+constraint: Member must satisfy regular expression pattern: [^:].*` form. More than 100 selectors
+across both lists is refused with `A maximum of 100 filters is allowed across IncludeFilters and
+ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. A selector
+naming metrics without a `Namespace` is refused as a null namespace, over Query as over JSON and CBOR,
+rather than read as no selector. Over JSON, a filter list or `MetricNames` sent as a structure or a
+scalar is refused with `SerializationException` (`Start of structure or map found where not expected.`,
+`Expected list or null`), and `EnableTagEnrichment` sent as a string is read as the boolean it names
+(`"false"`, `"no"`, `"0"` and the like) or refused with `STRING_VALUE can not be converted to an
+Boolean`, as the JSON deserializers recorded elsewhere in Floci answer: CloudWatch's own wording is not
+recorded, and a malformed update changes nothing. Over Query, a
+character in a namespace or metric name that XML 1.0 cannot carry is written as U+FFFD, here and in
+`GetMetricStream`'s filters.
+
+### Vended metrics in PromQL {#vended-metrics-in-promql}
+
+While OTel enrichment runs in an account's Region, each datapoint Floci vends there is republished as an
+OpenTelemetry data point that PromQL reads, when the user guide's "Supported resources and metrics"
+page for OTel enrichment lists its metric for the resource it measures with exactly its dimension
+names, and the enrichment's filters keep it. The filters are read as the guide's "How filters are
+evaluated" says: `IncludeFilters` first, then the `ExcludeFilters` match set subtracted, an absent or
+empty list permissive, and names matched exactly and case-sensitively. The classic datapoint is stored
+as before: "The original classic CloudWatch metric is not modified and remains available through
+existing CloudWatch APIs." The page's tables are vendored as
+`src/main/resources/aws/cloudwatch-otel-enrichment.json` by
+`tools/aws/regen_cloudwatch_otel_enrichment.py` (`make cloudwatch-otel-enrichment-sync`), which refuses
+a reworded page, and `make cloudwatch-otel-enrichment-verify` compares the file with the live page.
+
+A republished series carries the labels the guide's "Querying vended AWS metrics with PromQL" table
+gives: the metric name, under the OpenTelemetry name the page gives where it renames one; the
+datapoint's dimensions as data point attributes; `@resource.cloud.resource_id`, the resource's ARN,
+where the page supports it; `@resource.cloud.provider` (`aws`), `@resource.cloud.region` and
+`@resource.cloud.account.id`; `@instrumentation.@name`, the namespace's scope from the page
+(`cloudwatch.aws/sqs`), with `@instrumentation.cloudwatch.solution` (`CloudWatchOTelEnrichment`) and
+`@instrumentation.cloudwatch.source`; `@aws.tag.<key>` for each of the resource's tags; and
+`@aws.account` and `@aws.region`. The guide gives `cloudwatch.source` only by example, `aws.ec2` for
+the scope `cloudwatch.aws/ec2`, so Floci writes `aws.<service>` for the scope
+`cloudwatch.aws/<service>`. Tags are added only with resource tag enrichment (`EnableTagEnrichment`),
+for a resource the page supports `tag.*` for, and while resource tags for telemetry run in the Region,
+as tags are read through them. A `tag.*` resource attribute sent to the OTLP endpoint stays
+`@resource.tag.<key>`.
+
+A metric the page types as a Sum is a delta sum whose value is the datapoint's sum, at the
+datapoint's timestamp. One typed as a Histogram is a delta explicit-bucket histogram of a single
+bucket holding the datapoint's sample count, with its sum, minimum and maximum, which PromQL reads as
+a native histogram (`histogram_count`, `histogram_sum`, `histogram_avg`). CloudWatch does not document
+how it turns a classic datapoint into a histogram, so this reading of its statistics is Floci's own.
+
+Of the metrics Floci vends, the page lists every AWS/SQS queue metric, with the queue's ARN and tags,
+and the `ACUUtilization` and `CPUUtilization` a paused Aurora Serverless v2 instance publishes by
+`DBInstanceIdentifier`. The others stay classic only: the page does not list
+`ServerlessDatabaseCapacity`, lists a cluster's `CPUUtilization` by `DBClusterIdentifier` and `Role`
+only, and the Redshift cluster metrics by `ClusterIdentifier` and `NodeID`, while Floci publishes
+them by the cluster's identifier alone.
 
 ### Composite alarm evaluation
 

@@ -4374,12 +4374,28 @@ public class NativeDynamoDbJsonHandler {
                 ? new DynamoDbService.IncrementalExportRequest(timestampOrNull(spec, "ExportFromTime"),
                         timestampOrNull(spec, "ExportToTime"), spec.path("ExportViewType").stringValue(null))
                 : null;
-        ExportDescription desc =
-                dynamoDbService.exportTable(params, timestampOrNull(request, "ExportTime"), incremental, region);
-
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ExportDescription", objectMapper.valueToTree(desc));
+        response.set("ExportDescription", objectMapper.valueToTree(
+                findOrStartExport(params, timestampOrNull(request, "ExportTime"), incremental, region)));
         return Response.ok(response).build();
+    }
+
+    /**
+     * Requests with the same ClientToken in one account and Region take the same lock across the token lookup and
+     * the export start, so identical concurrent requests share one export. A request without a token takes no lock.
+     */
+    private ExportDescription findOrStartExport(Map<String, Object> params, Instant exportTime,
+                                                DynamoDbService.IncrementalExportRequest incremental, String region) {
+        if (!(params.get("ClientToken") instanceof String clientToken)) {
+            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+        }
+        synchronized (dynamoDbService.exportTokenLock(clientToken, region)) {
+            ExportDescription existing = dynamoDbService.findExportByClientToken(params, exportTime, incremental);
+            if (existing != null) {
+                return existing;
+            }
+            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+        }
     }
 
     private Response handleDescribeExport(JsonNode request, String region) {

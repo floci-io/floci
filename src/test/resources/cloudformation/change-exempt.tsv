@@ -81,16 +81,12 @@ AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
 AWS::EFS::FileSystem	update not yet on the engine's changes (#6606)
 AWS::EFS::MountTarget	update not yet on the engine's changes (#6606)
 AWS::ElastiCache::ServerlessCache	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::SubnetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::ElastiCache::UserGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ElasticLoadBalancingV2::Listener	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerCertificate	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::ListenerRule	update not yet on the engine's changes (#6606)
 AWS::ElasticLoadBalancingV2::LoadBalancer	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ElasticLoadBalancingV2::TargetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Events::ApiDestination	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Events::Archive	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Events::EventBus	update not yet on the engine's changes (#6606)
 AWS::Events::EventBusPolicy	update not yet on the engine's changes (#6606)
 AWS::Events::Rule	update not yet on the engine's changes (#6606)
@@ -103,7 +99,6 @@ AWS::IAM::ManagedPolicy	update not yet on the engine's changes (#6606)
 AWS::IAM::Policy	update not yet on the engine's changes (#6606)
 AWS::IAM::Role	update not yet on the engine's changes (#6606)
 AWS::IAM::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::IoT::Authorizer	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::IoT::DomainConfiguration	wholesale request builder: the whole property node goes to the service
 AWS::KMS::Alias	update not yet on the engine's changes (#6606)
 AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)

@@ -44,6 +44,8 @@ public class Route53ResolverJsonHandler {
                         service.createFirewallDomainList(request, region, accountId));
                 case "DeleteFirewallDomainList" -> firewallDomainListResponse(
                         service.deleteFirewallDomainList(text(request, "FirewallDomainListId"), region));
+                case "GetFirewallConfig" -> firewallConfigResponse(
+                        service.getFirewallConfig(text(request, "ResourceId"), region, accountId));
 
                 case "CreateResolverEndpoint" -> resolverEndpointResponse(
                         service.createResolverEndpoint(request, region, accountId));
@@ -151,6 +153,10 @@ public class Route53ResolverJsonHandler {
 
     private Response firewallDomainListResponse(ObjectNode list) {
         return Response.ok(objectMapper.createObjectNode().set("FirewallDomainList", list)).build();
+    }
+
+    private Response firewallConfigResponse(ObjectNode config) {
+        return Response.ok(objectMapper.createObjectNode().set("FirewallConfig", config)).build();
     }
 
     // ---------- Resolver endpoints ----------

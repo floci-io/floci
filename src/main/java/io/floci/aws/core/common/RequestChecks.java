@@ -61,15 +61,16 @@ public final class RequestChecks {
             contexts.forEach(context -> checks.add(new Check(action, resource, Map.copyOf(context))));
         }
         checks.addAll(passedRoles(operation, body, partition, region, accountId, roles));
-        if (tagging.isPresent()) {
+        for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
             // A create tags the resource it makes, not the parent it makes it in, as the filter checks it.
-            List<String> created = RequestResources.created(operation, tagging.get().action(), body, partition, region,
-                    accountId);
+            List<String> created = RequestResources.created(operation, tagAction, body, partition, region, accountId);
             List<String> made = created.isEmpty() ? resources : created;
             for (TagOnCreate.TagSet set : tagging.get().checked()) {
-                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging.get(), set, operation);
-                for (String resource : TagOnCreate.resources(operation, set, partition, region, accountId, made)) {
-                    checks.add(new Check(tagging.get().action(), resource, Map.copyOf(context)));
+                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging.get(), tagAction, set,
+                        operation);
+                for (String resource : TagOnCreate.resources(tagging.get(), operation, set, partition, region,
+                        accountId, made)) {
+                    checks.add(new Check(tagAction, resource, Map.copyOf(context)));
                 }
             }
         }

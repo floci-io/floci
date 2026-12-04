@@ -416,6 +416,11 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesisvideo</artifactId>
         </dependency>
+        <!-- CloudWatch Observability Admin client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>observabilityadmin</artifactId>
+        </dependency>
         <!-- Netty async HTTP client — required for KinesisAsyncClient (SubscribeToShard) -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>

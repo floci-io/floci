@@ -2,8 +2,8 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -59,7 +59,7 @@ abstract class TlsCertificateManagerFixture {
         forgetBootstrapTlsDir();
         tlsDir = Files.createDirectories(tempDir.resolve("tls"));
         ca = FlociCertificateAuthority.loadOrCreate(tlsDir);
-        CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate("localhost", CONFIGURED, KeyAlgorithm.RSA_2048, null);
+        CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate("localhost", CONFIGURED, TlsKeyAlgorithm.RSA_2048, null);
         Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),

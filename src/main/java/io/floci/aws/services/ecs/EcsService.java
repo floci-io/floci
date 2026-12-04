@@ -612,7 +612,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Brings persisted services back to their desired count after a restart. Invoked from
-     * {@code EmulatorLifecycle} once storage is loaded. The bean is created lazily, so without this
+     * {@link EcsStartupHook} once storage is loaded. The bean is created lazily, so without this
      * call neither the ECS stores nor the reconciler start until the first ECS request, and every
      * persisted service stays without tasks until then. Creating the bean loads the stores and
      * schedules the reconciler; this reports what that reconciler picks up.
