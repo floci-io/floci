@@ -8,7 +8,6 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
 
-import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -194,12 +193,7 @@ final class Ec2InstanceCredentials {
     }
 
     private void revoke(SessionCredential session) {
-        try {
-            iam.unregisterSession(session.getOriginAccountId(), session.getAccessKeyId());
-        } catch (UncheckedIOException ignored) {
-            // The backend has revoked the session in memory and logged its persistence failure.
-            // Keep retiring the remaining generations and let the instance lifecycle finish.
-        }
+        iam.unregisterSession(session.getOriginAccountId(), session.getAccessKeyId());
     }
 
     private record Issued(SessionCredential session, String roleId, String profileArn) {}

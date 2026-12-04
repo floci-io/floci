@@ -42,7 +42,7 @@ public interface StorageBackend<K, V> {
     /**
      * Revoke a credential immediately, even if the backend cannot persist the deletion.
      * Backends with write-through durability may override this to remove the in-memory value
-     * before reporting a failed snapshot write.
+     * and log a failed write without interrupting credential retirement.
      */
     default void deleteForRevocation(K key) {
         delete(key);
