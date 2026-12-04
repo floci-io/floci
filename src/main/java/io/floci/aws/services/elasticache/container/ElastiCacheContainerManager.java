@@ -1,6 +1,9 @@
 package io.floci.aws.services.elasticache.container;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.StatsCmd;
+import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Manages backend Docker container lifecycle for ElastiCache replication groups.
@@ -401,6 +405,59 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                     + result.summary());
         }
         return result.stdout();
+    }
+
+    /**
+     * The container's Docker stats, streamed to {@code onSample} as Docker sends them, about one sample a second, until
+     * the returned stream is closed. {@code onEnd} runs when Docker ends the stream first, as when the container stops.
+     * The stream stays open for as long as the container runs, so it goes over the streaming client and never holds a
+     * control-plane connection.
+     *
+     * @throws IOException when Docker refuses the stream
+     */
+    public Closeable streamStats(String containerId, Consumer<Statistics> onSample, Runnable onEnd)
+            throws IOException {
+        StatsCmd command = null;
+        try {
+            command = lifecycleManager.getStreamingDockerClient().statsCmd(containerId);
+            ResultCallback.Adapter<Statistics> stream = command.exec(new ResultCallback.Adapter<>() {
+                @Override
+                public void onNext(Statistics statistics) {
+                    onSample.accept(statistics);
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    LOG.debugv("The stats stream of container {0} failed: {1}", containerId, throwable.getMessage());
+                    onEnd.run();
+                    try {
+                        close();
+                    } catch (IOException e) {
+                        LOG.debugv("Could not close the stats stream of container {0}: {1}", containerId,
+                                e.getMessage());
+                    }
+                }
+
+                @Override
+                public void onComplete() {
+                    onEnd.run();
+                    super.onComplete();
+                }
+            });
+            StatsCmd opened = command;
+            return () -> {
+                try {
+                    stream.close();
+                } finally {
+                    opened.close();
+                }
+            };
+        } catch (RuntimeException e) {
+            if (command != null) {
+                command.close();
+            }
+            throw new IOException("cannot stream the stats of container " + containerId + ": " + e.getMessage(), e);
+        }
     }
 
     /**

@@ -67,6 +67,7 @@ final class OtlpDescriptors {
     static final FieldDescriptor HISTOGRAM_POINT_MIN;
     static final FieldDescriptor HISTOGRAM_POINT_MAX;
     static final FieldDescriptor HISTOGRAM_TEMPORALITY;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_ATTRIBUTES;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_COUNT;
@@ -76,6 +77,8 @@ final class OtlpDescriptors {
     static final FieldDescriptor EXP_HISTOGRAM_POINT_POSITIVE;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_NEGATIVE;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_FLAGS;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_MIN;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_MAX;
     static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_OFFSET;
     static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_COUNTS;
     static final FieldDescriptor EXP_HISTOGRAM_TEMPORALITY;
@@ -191,6 +194,7 @@ final class OtlpDescriptors {
             HISTOGRAM_POINT_MAX = histPointDesc.findFieldByName("max");
             HISTOGRAM_TEMPORALITY = metricsFile.findMessageTypeByName("Histogram")
                     .findFieldByName("aggregation_temporality");
+            EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("start_time_unix_nano");
             EXP_HISTOGRAM_POINT_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("time_unix_nano");
             EXP_HISTOGRAM_POINT_ATTRIBUTES = expHistPointDesc.findFieldByName("attributes");
             EXP_HISTOGRAM_POINT_COUNT = expHistPointDesc.findFieldByName("count");
@@ -200,6 +204,8 @@ final class OtlpDescriptors {
             EXP_HISTOGRAM_POINT_POSITIVE = expHistPointDesc.findFieldByName("positive");
             EXP_HISTOGRAM_POINT_NEGATIVE = expHistPointDesc.findFieldByName("negative");
             EXP_HISTOGRAM_POINT_FLAGS = expHistPointDesc.findFieldByName("flags");
+            EXP_HISTOGRAM_POINT_MIN = expHistPointDesc.findFieldByName("min");
+            EXP_HISTOGRAM_POINT_MAX = expHistPointDesc.findFieldByName("max");
             Descriptor expHistBucketsDesc = expHistPointDesc.findNestedTypeByName("Buckets");
             EXP_HISTOGRAM_BUCKETS_OFFSET = expHistBucketsDesc.findFieldByName("offset");
             EXP_HISTOGRAM_BUCKETS_COUNTS = expHistBucketsDesc.findFieldByName("bucket_counts");

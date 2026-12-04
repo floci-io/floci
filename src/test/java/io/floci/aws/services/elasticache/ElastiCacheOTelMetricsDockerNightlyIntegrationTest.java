@@ -20,13 +20,16 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.net.Socket;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.elasticache.ElastiCacheTestConnections.command;
 import static io.floci.aws.services.elasticache.ElastiCacheTestConnections.openSocket;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
@@ -158,6 +161,26 @@ class ElastiCacheOTelMetricsDockerNightlyIntegrationTest {
                 .body("data.result", hasSize(1))
                 .body("data.result[0].value[1]", equalTo("0"))
                 .body("data.result[0].metric.'@instrumentation.cloudwatch.solution'", equalTo("detailed"));
+    }
+
+    @Test
+    @Order(4)
+    void aNetworkRateIsTheDistributionOfTheRatesSampledFromTheNodesContainer() {
+        AtomicReference<Instant> minute = new AtomicReference<>(MINUTE);
+        String receive = "{\"system.network.io.rate\", \"network.io.direction\"=\"receive\", "
+                + "\"@resource.aws.elasticache.replication_group.id\"=\"" + GROUP_ID + "\"}";
+
+        // Each minute drains the rates sampled since the one before, so the next is tried until Docker has sent two.
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(2)).untilAsserted(() -> {
+            Instant next = minute.updateAndGet(previous -> previous.plusSeconds(60));
+            publisher.publish(next.plusMillis(100));
+            promQl().queryParam("query", "histogram_count(" + receive + ")")
+                    .queryParam("time", next.getEpochSecond())
+                    .get("/api/v1/query")
+                    .then().statusCode(200)
+                    .body("data.result", hasSize(1))
+                    .body("data.result[0].value[1]", not(equalTo("0")));
+        });
     }
 
     private static void createUser(String userId, String userName, String accessString) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.elasticache.metrics;
 import io.floci.aws.services.cloudwatch.metrics.VendedOtlpMetrics;
 import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetrics.CommandClass;
 import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetrics.Node;
+import io.floci.aws.services.elasticache.metrics.NodeNetworkRates.Rates;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -88,10 +89,37 @@ class ElastiCacheOTelMetricsPromQlIntegrationTest {
                 .body("data.result[0].value[1]", equalTo("60"));
     }
 
+    @Test
+    void aNetworkRateReadsInPromQlAsANativeHistogram() {
+        Instant minute = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+        long nanos = minute.toEpochMilli() * 1_000_000L;
+        otlpMetrics.publish(ACCOUNT, REGION, List.of(ElastiCacheOTelMetrics.metrics(ElastiCacheOTelMetricsTable.table(),
+                NODE, ValkeyInfo.parse(INFO.formatted(600, 1, 1)), Map.of(), null,
+                Map.of("system.network.io.rate", new Rates(nanos - 15_000_000_000L,
+                        List.of(100.0, 200.0, 300.0, 400.0), List.of(10.0))),
+                Set.of("system.network.io.rate"), false, nanos)));
+        String receive = "{\"system.network.io.rate\", \"network.io.direction\"=\"receive\", "
+                + "\"@resource.aws.elasticache.node.id\"=\"" + GROUP + "-001\"}";
+
+        assertEquals("4", instant("histogram_count(" + receive + ")", minute));
+        assertEquals("1000", instant("histogram_sum(" + receive + ")", minute));
+        // Within the bucket that holds 400: 2^(1/64) wide at scale 6, the greatest that holds 100 to 400 in 160.
+        assertEquals(400, Double.parseDouble(instant("histogram_quantile(0.9, " + receive + ")", minute)),
+                400 * (Math.pow(2, 1.0 / 64) - 1));
+    }
+
+    private static String instant(String query, Instant time) {
+        return promQl().queryParam("query", query).queryParam("time", time.getEpochSecond())
+                .get("/api/v1/query")
+                .then().statusCode(200)
+                .body("data.result", hasSize(1))
+                .extract().jsonPath().getString("data.result[0].value[1]");
+    }
+
     private void emit(Instant time, long uptime, long processed, long sets) {
         otlpMetrics.publish(ACCOUNT, REGION, List.of(ElastiCacheOTelMetrics.metrics(ElastiCacheOTelMetricsTable.table(),
                 NODE, ValkeyInfo.parse(INFO.formatted(uptime, processed, sets)),
-                Map.of("set", new CommandClass("write", "string")), null, Set.of(), true,
+                Map.of("set", new CommandClass("write", "string")), null, Map.of(), Set.of(), true,
                 time.toEpochMilli() * 1_000_000L)));
     }
 

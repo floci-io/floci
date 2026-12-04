@@ -37,8 +37,9 @@ class ElastiCacheOTelMetricsTableTest {
     }
 
     @Test
-    void anExponentialHistogramHasNoInstrumentOfTheseSums() {
-        assertTrue(TABLE.rows().contains(new Row("system.network.io.rate", true, null, "By/s", null,
+    void anExponentialHistogramIsEmittedAsOne() {
+        assertTrue(TABLE.rows().contains(new Row("system.network.io.rate", true, Instrument.EXPONENTIAL_HISTOGRAM,
+                "By/s", null,
                 List.of("network.io.direction"), Map.of())));
     }
 
