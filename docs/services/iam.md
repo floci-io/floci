@@ -3518,7 +3518,7 @@ As with passed roles, an operation Floci does not serve is in the table too.
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
   under the further spellings the RDS, DocumentDB, Neptune, ElastiCache and Redshift handlers read.
-  IAM's and STS's are read as those handlers read them, through the one Query list reader:
+  IAM's, STS's and CloudWatch's are read as those handlers read them, through the one Query list reader:
   `Tags.member.N` or the bare `Tags.N`, at every number sent, in the order of the numbers, so a key
   sent twice keeps the later number's value, as the resource does; an `AssumeRole` naming a key twice
   is refused (see [STS](sts.md#session-tags)).
