@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -126,14 +127,14 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void nonLoopbackHostWithoutConsent_refusesToListen() throws Exception {
-        int publicPort = FreePorts.anyInterfacePort();
+    void nonLoopbackHostWithoutConsent_refusesToListen() {
+        Vertx network = mock(Vertx.class);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> new TlsProxyServer(vertx, configWith(true, publicPort, 0), "0.0.0.0", 4510, 4511));
+                () -> new TlsProxyServer(network, configWith(true, 4566, 0), "0.0.0.0", 4510, 4511));
 
         assertTrue(e.getMessage().contains("FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE"), e.getMessage());
-        assertFalse(portAccepts(publicPort), "a refused proxy must not listen");
+        verifyNoInteractions(network);
     }
 
     @Test
@@ -335,10 +336,11 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void tlsDisabled_bindsNothing() throws Exception {
-        int publicPort = FreePorts.anyInterfacePort();
-        proxy = new TlsProxyServer(vertx, configWith(false, publicPort, 443), "127.0.0.1", 4510, 4511);
-        assertFalse(portAccepts(publicPort), "no proxy should listen when TLS is disabled");
+    void tlsDisabled_bindsNothing() {
+        Vertx network = mock(Vertx.class);
+
+        proxy = new TlsProxyServer(network, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511);
+        verifyNoInteractions(network);
     }
 
     // ---- helpers ----
@@ -462,16 +464,6 @@ class TlsProxyServerTest {
             }
         }
         fail("port " + port + " not listening within timeout");
-    }
-
-    private boolean portAccepts(int port) throws Exception {
-        // Give any (unexpected) async bind a brief chance to come up, then probe once.
-        Thread.sleep(500);
-        try (Socket s = new Socket("127.0.0.1", port)) {
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
     }
 
     private static boolean accepts(InetAddress address, int port) {
