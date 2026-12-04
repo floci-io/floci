@@ -509,6 +509,11 @@ public class Route53Controller {
                                             @QueryParam("identifier") String startIdentifier,
                                             @QueryParam("maxitems") @DefaultValue("300") int maxItems) {
         try {
+            // The reference reads a type as a refinement of a name, so a type alone has nothing to refine and is
+            // refused. AWS answers this one with a code and no message, which is what the empty string carries.
+            if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
+                throw new AwsException("InvalidInput", "", 400);
+            }
             List<ResourceRecordSet> fetched =
                     service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;
