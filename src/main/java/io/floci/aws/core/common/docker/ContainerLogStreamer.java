@@ -9,8 +9,6 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -30,7 +28,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +42,8 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * Streams Docker container logs to CloudWatch Logs and, by default, the Floci console logger.
+ * Streams Docker container logs to a {@link ContainerLogSink} (CloudWatch Logs) and, by default, the Floci
+ * console logger.
  * Consolidates the log streaming pattern used across container managers.
  */
 @ApplicationScoped
@@ -58,7 +56,7 @@ public class ContainerLogStreamer {
 
     private final DockerClient dockerClient;
     private final DockerClient pollingDockerClient;
-    private final CloudWatchLogsService cloudWatchLogsService;
+    private final ContainerLogSink logSink;
     private final Duration pollInterval;
 
     private final GelfLogListener gelfLogListener;
@@ -70,29 +68,29 @@ public class ContainerLogStreamer {
     // control-plane calls instead, and holds no connection between reads.
     @Inject
     public ContainerLogStreamer(@StreamingDocker DockerClient dockerClient, DockerClient pollingDockerClient,
-                                CloudWatchLogsService cloudWatchLogsService, EmulatorConfig config,
+                                ContainerLogSink logSink, EmulatorConfig config,
                                 GelfLogListener gelfLogListener) {
-        this(dockerClient, pollingDockerClient, cloudWatchLogsService,
+        this(dockerClient, pollingDockerClient, logSink,
                 Duration.ofMillis(validateLogPollIntervalMillis(config.docker().logPollIntervalMillis())),
                 gelfLogListener);
     }
 
-    public ContainerLogStreamer(DockerClient dockerClient, CloudWatchLogsService cloudWatchLogsService) {
-        this(dockerClient, dockerClient, cloudWatchLogsService, DEFAULT_POLL_INTERVAL);
+    public ContainerLogStreamer(DockerClient dockerClient, ContainerLogSink logSink) {
+        this(dockerClient, dockerClient, logSink, DEFAULT_POLL_INTERVAL);
     }
 
     ContainerLogStreamer(DockerClient dockerClient, DockerClient pollingDockerClient,
-                         CloudWatchLogsService cloudWatchLogsService, Duration pollInterval) {
-        this(dockerClient, pollingDockerClient, cloudWatchLogsService, pollInterval, GelfLogListener.disabled());
+                         ContainerLogSink logSink, Duration pollInterval) {
+        this(dockerClient, pollingDockerClient, logSink, pollInterval, GelfLogListener.disabled());
     }
 
     ContainerLogStreamer(DockerClient dockerClient, DockerClient pollingDockerClient,
-                         CloudWatchLogsService cloudWatchLogsService, Duration pollInterval,
+                         ContainerLogSink logSink, Duration pollInterval,
                          GelfLogListener gelfLogListener) {
         this.gelfLogListener = gelfLogListener;
         this.dockerClient = dockerClient;
         this.pollingDockerClient = pollingDockerClient;
-        this.cloudWatchLogsService = cloudWatchLogsService;
+        this.logSink = logSink;
         this.pollInterval = pollInterval;
     }
 
@@ -267,15 +265,13 @@ public class ContainerLogStreamer {
         }
         // The lines of one emission, by stream, each sent as the container wrote it, but for a line ending and an empty
         // line, which CloudWatch Logs refuses as an event. One emitter at a time touches it.
-        Map<String, List<Map<String, Object>>> batch = new LinkedHashMap<>();
+        Map<String, List<ContainerLogSink.Event>> batch = new LinkedHashMap<>();
         BiConsumer<StreamType, String> emitter = (stream, line) -> {
             logToConsole(logPrefix, line);
             String logStream = stream == StreamType.STDERR ? stderrStream : stdoutStream;
             String message = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
             if (logStream != null && !message.isEmpty()) {
-                Map<String, Object> event = new HashMap<>();
-                event.put("timestamp", System.currentTimeMillis());
-                event.put("message", message);
+                ContainerLogSink.Event event = new ContainerLogSink.Event(System.currentTimeMillis(), message);
                 batch.computeIfAbsent(logStream, ignored -> new ArrayList<>()).add(event);
             }
         };
@@ -437,19 +433,13 @@ public class ContainerLogStreamer {
     public void ensureLogGroupAndStreamForAccount(
             String accountId, String logGroup, String logStream, String region) {
         try {
-            cloudWatchLogsService.createLogGroupForAccount(
-                    accountId, logGroup, null, null, region);
-        } catch (AwsException ignored) {
-            // Already exists
+            logSink.ensureGroup(accountId, logGroup, region);
         } catch (Exception e) {
             LOG.warnv("Could not create CloudWatch log group {0}: {1}", logGroup, e.getMessage());
         }
 
         try {
-            cloudWatchLogsService.createLogStreamForAccount(
-                    accountId, logGroup, logStream, region);
-        } catch (AwsException ignored) {
-            // Already exists
+            logSink.ensureStream(accountId, logGroup, logStream, region);
         } catch (Exception e) {
             LOG.warnv("Could not create CloudWatch log stream {0}/{1}: {2}", logGroup, logStream, e.getMessage());
         }
@@ -476,16 +466,14 @@ public class ContainerLogStreamer {
 
     private void forwardToCloudWatchLogs(
             String accountId, String logGroup, String logStream, String region, String line) {
-        Map<String, Object> event = new HashMap<>();
-        event.put("timestamp", System.currentTimeMillis());
-        event.put("message", line);
+        ContainerLogSink.Event event = new ContainerLogSink.Event(System.currentTimeMillis(), line);
         forwardToCloudWatchLogs(accountId, logGroup, logStream, region, List.of(event));
     }
 
     private void forwardToCloudWatchLogs(
-            String accountId, String logGroup, String logStream, String region, List<Map<String, Object>> events) {
+            String accountId, String logGroup, String logStream, String region, List<ContainerLogSink.Event> events) {
         try {
-            cloudWatchLogsService.putLogEventsForAccount(accountId, logGroup, logStream, events, region);
+            logSink.putEvents(accountId, logGroup, logStream, events, region);
         } catch (Exception e) {
             LOG.debugv("Could not forward log lines to CloudWatch Logs: {0}", e.getMessage());
         }
