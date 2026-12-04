@@ -9,6 +9,7 @@ import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -66,7 +67,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class CloudFrontService implements ServerCertificateReferenceProvider {
+public class CloudFrontService implements ServerCertificateReferenceProvider, ServerNameClaimSource {
 
     /** The file CloudFront's tags are stored in, by resource ARN, which IAM's tag lookup also reads. */
     static final String TAGS_FILE = "cloudfront-tags.json";
@@ -832,6 +833,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public boolean hasDistributions() {
         return !distStore.isEmptyInAllAccounts();
+    }
+
+    /** Whether a distribution serves this host, including aliases and wildcard aliases. */
+    @Override
+    public boolean claims(String hostname) {
+        return findByHost(hostname) != null;
     }
 
     /**
