@@ -272,6 +272,56 @@ class CloudTrailS3CoverageIntegrationTest {
         assertThat(held.get(1).path("responseElements").path("x-amz-version-id").asString(), equalTo(version));
     }
 
+    @Test
+    void recordsCarryTheRequestHeadersS3RecordsAndNoOther() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-headers-" + suffix;
+        String logs = startTrail(suffix, bucket);
+        String grant = "id=\"" + "0123456789abcdef".repeat(4) + "\"";
+        given().header("x-amz-object-ownership", "ObjectWriter").header("x-amz-grant-read", grant)
+                .when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        given().header("x-amz-request-payer", "requester").header("x-amz-expected-bucket-owner", "000000000000")
+                .when().get("/" + bucket + "?versioning").then().statusCode(200);
+        String first = given().body("one").when().put("/" + bucket + "/a.txt")
+                .then().statusCode(200).extract().header("ETag");
+        String second = given().header("If-Match", first).header("x-amz-server-side-encryption", "AES256")
+                .header("x-amz-storage-class", "STANDARD").header("x-amz-acl", "bucket-owner-full-control")
+                .header("x-amz-tagging", "k=v").header("x-amz-meta-note", "left out")
+                .body("two").when().put("/" + bucket + "/a.txt").then().statusCode(200).extract().header("ETag");
+        given().header("x-amz-copy-source", bucket + "/a.txt").header("x-amz-copy-source-if-match", second)
+                .header("x-amz-metadata-directive", "COPY")
+                .when().put("/" + bucket + "/b.txt").then().statusCode(200);
+        given().header("x-amz-copy-source", "/" + bucket + "/a.txt").header("If-None-Match", "*")
+                .when().put("/" + bucket + "/c.txt").then().statusCode(200);
+        given().header("If-Match", second).when().get("/" + bucket + "/a.txt").then().statusCode(200);
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("CreateBucket", "GetBucketVersioning", "PutObject", "PutObject",
+                "CopyObject", "CopyObject", "GetObject"));
+        JsonNode create = records.get(0).path("requestParameters");
+        assertThat(create.path("x-amz-object-ownership").asString(), equalTo("ObjectWriter"));
+        assertThat(create.path("accessControlList").path("x-amz-grant-read").asString(), equalTo(grant));
+        JsonNode versioning = records.get(1).path("requestParameters");
+        assertThat(versioning.path("x-amz-request-payer").asString(), equalTo("requester"));
+        assertThat(versioning.has("x-amz-expected-bucket-owner"), equalTo(false));
+        assertThat(records.get(2).path("requestParameters").has("If-Match"), equalTo(false));
+        JsonNode put = records.get(3).path("requestParameters");
+        assertThat(put.path("If-Match").asString(), equalTo(first));
+        assertThat(put.path("x-amz-server-side-encryption").asString(), equalTo("AES256"));
+        assertThat(put.path("x-amz-storage-class").asString(), equalTo("STANDARD"));
+        assertThat(put.path("x-amz-acl").asString(), equalTo("bucket-owner-full-control"));
+        assertThat(put.has("x-amz-tagging") || put.has("x-amz-meta-note"), equalTo(false));
+        JsonNode copy = records.get(4).path("requestParameters");
+        assertThat(copy.path("x-amz-copy-source").asString(), equalTo(bucket + "/a.txt"));
+        assertThat(copy.path("x-amz-copy-source-if-match").asString(), equalTo(second));
+        assertThat(copy.has("x-amz-metadata-directive"), equalTo(false));
+        JsonNode conditional = records.get(5).path("requestParameters");
+        assertThat(conditional.path("x-amz-copy-source").asString(), equalTo("/" + bucket + "/a.txt"));
+        assertThat(conditional.path("If-None-Match").asString(), equalTo("*"));
+        assertThat(records.get(6).path("requestParameters").has("If-Match"), equalTo(false));
+    }
+
     private String startTrail(String suffix, String bucket) {
         String logs = "ct-s3-logs-" + suffix;
         String trail = "ct-s3-" + suffix;

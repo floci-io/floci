@@ -113,15 +113,22 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   `lastModifiedTime`) for a legal hold call and for a retention a call sets on an object under one.
   `requestParameters` carries `bucketName`, `Host`, `key` and the request's query parameters (`"versionId": "..."`,
   `"list-type": "2"`, a sub-resource with an empty value, `"tagging": ""`), without a presigned URL's `X-Amz-*`
-  signature. A write that succeeded carries in `responseElements` the response headers that name the version it
-  left, removed or copied and the encryption it applied (`x-amz-version-id`, `x-amz-delete-marker`,
-  `x-amz-copy-source-version-id`, `x-amz-server-side-encryption`, `x-amz-server-side-encryption-aws-kms-key-id`,
-  `x-amz-server-side-encryption-customer-algorithm`), for `PutObject`, `CopyObject`, `DeleteObject`, the object
-  tagging writes and the multipart upload calls: a delete that left a delete marker is
-  `{"x-amz-delete-marker": "true", "x-amz-version-id": "<the marker's>"}`, the removal of a version
-  `{"x-amz-version-id": "<that version's>"}`. A retention or legal hold set on a version the request names carries
-  that version as `x-amz-version-id`. `responseElements` is `null` for a read, a failed call, and a write that
-  answered none of those headers, such as a delete in an unversioned bucket.
+  signature, and the request headers S3 records, as sent, on success and failure alike: `x-amz-copy-source` for
+  `CopyObject` and `UploadPartCopy`, `x-amz-copy-source-if-match` and `If-None-Match` for `CopyObject`; for `PutObject`
+  `x-amz-server-side-encryption`, `x-amz-server-side-encryption-aws-kms-key-id`, `x-amz-server-side-encryption-context`,
+  `x-amz-server-side-encryption-customer-algorithm`, `x-amz-acl`, `If-Match`, `x-amz-storage-class` and its
+  `x-amz-grant-full-control` under `accessControlList`; `x-amz-server-side-encryption-customer-algorithm` for
+  `GetObject` and `x-amz-acl` for `PutObjectAcl`. Other headers, such as `x-amz-expected-bucket-owner`, checksums and
+  `x-amz-sdk-checksum-algorithm`, `x-amz-tagging`, `x-amz-meta-*`, the metadata and tagging directives, `Range` and an
+  SSE-C key, are not recorded, as records captured from S3 in 2026 leave them out. A write that succeeded carries in
+  `responseElements` the response headers that name the version it left, removed or copied and the encryption it applied
+  (`x-amz-version-id`, `x-amz-delete-marker`, `x-amz-copy-source-version-id`, `x-amz-server-side-encryption`,
+  `x-amz-server-side-encryption-aws-kms-key-id`, `x-amz-server-side-encryption-customer-algorithm`), for `PutObject`,
+  `CopyObject`, `DeleteObject`, the object tagging writes and the multipart upload calls: a delete that left a delete
+  marker is `{"x-amz-delete-marker": "true", "x-amz-version-id": "<the marker's>"}`, the removal of a version
+  `{"x-amz-version-id": "<that version's>"}`. A retention or legal hold set on a version the request names carries that
+  version as `x-amz-version-id`. `responseElements` is `null` for a read, a failed call, and a write that answered none
+  of those headers, such as a delete in an unversioned bucket.
 - **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket` and
   the bucket configuration operations the guide lists (versioning, lifecycle, Object Lock, policy, tagging, ACL,
   CORS, encryption, public access block, ownership controls, logging, notification, replication, website, request
@@ -129,8 +136,12 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   `requestParameters` carries `bucketName`, `Host`, the request's query parameters (a sub-resource with an empty
   value, `"versioning": ""`), an XML configuration body as the guide's `PutBucketAcl` record writes one
   (`"VersioningConfiguration": {"Status": "Suspended", "xmlns": "..."}`, booleans and numbers such as `Days` typed),
-  and a bucket policy as its document under `bucketPolicy`. The record carries the bucket in `resources` (except
-  for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
+  a bucket policy as its document under `bucketPolicy`, and the request headers S3 records: for `CreateBucket`
+  `x-amz-acl`, `x-amz-object-ownership` and the `x-amz-grant-full-control`, `x-amz-grant-read` and `x-amz-grant-write`
+  grants under `accessControlList`, `x-amz-acl` for `PutBucketAcl`, and `x-amz-request-payer` for `GetBucketAcl`,
+  `GetBucketCors`, `GetBucketLocation`, `GetBucketLogging`, `GetBucketRequestPayment`, `GetBucketVersioning`,
+  `GetBucketWebsite`, `PutBucketRequestPayment` and `PutBucketTagging`. The record carries the bucket in `resources`
+  (except for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
 
 A request the guide lists no event for, such as `ListMultipartUploads`, is not recorded. Both success and error paths
 emit; an error populates `errorCode` and `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`, etc.), and a failure

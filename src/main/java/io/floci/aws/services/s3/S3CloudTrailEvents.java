@@ -127,6 +127,42 @@ public final class S3CloudTrailEvents {
     private static final Set<String> NAMED_VERSION_EVENTS = Set.of("PutObjectLockRetention",
             "PutObjectLockLegalHold");
 
+    private static final String SSE_CUSTOMER_ALGORITHM = "x-amz-server-side-encryption-customer-algorithm";
+    private static final String CANNED_ACL = "x-amz-acl";
+    private static final String COPY_SOURCE = "x-amz-copy-source";
+    private static final List<String> REQUEST_PAYER = List.of("x-amz-request-payer");
+
+    /**
+     * The request headers S3 records in {@code requestParameters}, under these names and as sent, by
+     * event, as records captured from S3 in 2026 carry them. A header those records leave out although
+     * it was sent, such as {@code x-amz-expected-bucket-owner}, a checksum or checksum algorithm,
+     * {@code x-amz-tagging}, {@code x-amz-meta-*}, a metadata or tagging directive, {@code Range}, an
+     * Object Lock header or an SSE-C key, is not recorded, nor is one they show for no event.
+     */
+    private static final Map<String, List<String>> RECORDED_REQUEST_HEADERS = Map.ofEntries(
+            Map.entry("PutObject", List.of(CANNED_ACL, "If-Match", "x-amz-server-side-encryption",
+                    "x-amz-server-side-encryption-aws-kms-key-id", "x-amz-server-side-encryption-context",
+                    SSE_CUSTOMER_ALGORITHM, "x-amz-storage-class")),
+            Map.entry("CopyObject", List.of(COPY_SOURCE, "x-amz-copy-source-if-match", "If-None-Match")),
+            Map.entry("UploadPartCopy", List.of(COPY_SOURCE)),
+            Map.entry("GetObject", List.of(SSE_CUSTOMER_ALGORITHM)),
+            Map.entry("PutObjectAcl", List.of(CANNED_ACL)),
+            Map.entry("CreateBucket", List.of(CANNED_ACL, "x-amz-object-ownership")),
+            Map.entry("PutBucketAcl", List.of(CANNED_ACL)),
+            Map.entry("GetBucketAcl", REQUEST_PAYER),
+            Map.entry("GetBucketCors", REQUEST_PAYER),
+            Map.entry("GetBucketLocation", REQUEST_PAYER),
+            Map.entry("GetBucketLogging", REQUEST_PAYER),
+            Map.entry("GetBucketRequestPayment", REQUEST_PAYER),
+            Map.entry("GetBucketVersioning", REQUEST_PAYER),
+            Map.entry("GetBucketWebsite", REQUEST_PAYER),
+            Map.entry("PutBucketRequestPayment", REQUEST_PAYER),
+            Map.entry("PutBucketTagging", REQUEST_PAYER));
+    /** The grant headers S3 records, as sent, under {@code requestParameters.accessControlList}, by event. */
+    private static final Map<String, List<String>> RECORDED_GRANT_HEADERS = Map.of(
+            "CreateBucket", List.of("x-amz-grant-full-control", "x-amz-grant-read", "x-amz-grant-write"),
+            "PutObject", List.of("x-amz-grant-full-control"));
+
     private S3CloudTrailEvents() {
     }
 
@@ -270,6 +306,34 @@ public final class S3CloudTrailEvents {
             }
         });
         return query;
+    }
+
+    /**
+     * The request headers an event's record carries in {@code requestParameters}, as the request sent
+     * them, whether the call succeeded or failed: {@code {"x-amz-copy-source": "src/key"}} for a copy,
+     * the encryption, canned ACL, storage class and condition a write asked for, and the grants under
+     * {@code accessControlList}. Empty for an event that records none, or a request that sent none.
+     *
+     * @param requestHeaders a request header's value by name, null for one the request lacks
+     */
+    public static ObjectNode recordedRequestHeaders(String eventName, Function<String, String> requestHeaders) {
+        ObjectNode recorded = MAPPER.createObjectNode();
+        putSent(recorded, RECORDED_REQUEST_HEADERS.getOrDefault(eventName, List.of()), requestHeaders);
+        ObjectNode grants = MAPPER.createObjectNode();
+        putSent(grants, RECORDED_GRANT_HEADERS.getOrDefault(eventName, List.of()), requestHeaders);
+        if (!grants.isEmpty()) {
+            recorded.set("accessControlList", grants);
+        }
+        return recorded;
+    }
+
+    private static void putSent(ObjectNode node, List<String> names, Function<String, String> requestHeaders) {
+        for (String name : names) {
+            String value = requestHeaders.apply(name);
+            if (value != null) {
+                node.put(name, value);
+            }
+        }
     }
 
     /**

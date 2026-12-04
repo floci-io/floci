@@ -53,7 +53,7 @@ class CloudTrailS3DenialIntegrationTest {
     }
 
     @Test
-    void refusedBucketCallsAreRecordedUnderTheirOwnEvents() throws IOException {
+    void refusedCallsAreRecordedUnderTheirOwnEventsWithTheHeadersS3Records() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-deny-" + suffix;
         String logs = "ct-deny-logs-" + suffix;
@@ -78,13 +78,16 @@ class CloudTrailS3DenialIntegrationTest {
                 .when().put("/" + bucket + "?versioning").then().statusCode(403);
         given().port(baseUri.getPort()).header("Authorization", auth(key, "s3"))
                 .when().head("/" + bucket).then().statusCode(403);
+        given().port(baseUri.getPort()).header("Authorization", auth(key, "s3"))
+                .header("x-amz-server-side-encryption", "AES256").header("x-amz-tagging", "k=v").body("x")
+                .when().put("/" + bucket + "/refused.txt").then().statusCode(403);
 
         writer.flushNow();
         List<JsonNode> records = CloudTrailLogFiles.records(logs, auth(ACCOUNT, "s3")).stream()
                 .filter(record -> key.equals(record.path("userIdentity").path("accessKeyId").asString()))
                 .toList();
         assertThat(records.stream().map(record -> record.path("eventName").asString()).toList(),
-                contains("PutBucketVersioning", "HeadBucket"));
+                contains("PutBucketVersioning", "HeadBucket", "PutObject"));
         assertThat(records.get(0).path("eventCategory").asString(), equalTo("Management"));
         assertThat(records.get(0).path("errorCode").asString(), equalTo("AccessDenied"));
         assertThat(records.get(0).path("errorMessage").asString(), startsWith("User: arn:aws:iam::" + ACCOUNT + ":"));
@@ -92,6 +95,10 @@ class CloudTrailS3DenialIntegrationTest {
                 containsString("is not authorized to perform: s3:PutBucketVersioning"));
         assertThat(records.get(1).path("eventCategory").asString(), equalTo("Data"));
         assertThat(records.get(1).path("errorCode").asString(), equalTo("AccessDenied"));
+        JsonNode put = records.get(2).path("requestParameters");
+        assertThat(records.get(2).path("errorCode").asString(), equalTo("AccessDenied"));
+        assertThat(put.path("x-amz-server-side-encryption").asString(), equalTo("AES256"));
+        assertThat(put.has("x-amz-tagging"), equalTo(false));
     }
 
     private static void cloudTrail(String action, String body) {

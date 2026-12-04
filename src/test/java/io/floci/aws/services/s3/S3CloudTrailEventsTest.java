@@ -10,6 +10,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -17,6 +19,19 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 
 class S3CloudTrailEventsTest {
+
+    /** Request headers, looked up as HTTP looks them up, whatever their case. */
+    private static Function<String, String> headers(String... namesAndValues) {
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (int i = 0; i < namesAndValues.length; i += 2) {
+            headers.put(namesAndValues[i], namesAndValues[i + 1]);
+        }
+        return headers::get;
+    }
+
+    private static List<String> names(ObjectNode node) {
+        return node.properties().stream().map(Map.Entry::getKey).sorted().toList();
+    }
 
     private static Set<String> query(String names) {
         return names.isEmpty() ? Set.of() : Arrays.stream(names.split("&")).collect(Collectors.toSet());
@@ -152,5 +167,80 @@ class S3CloudTrailEventsTest {
         Map<String, String> query = S3CloudTrailEvents.recordedQueryParameters(Map.of("versionId", List.of("v1"),
                 "acl", List.of(""), "X-Amz-Signature", List.of("sig"), "x-amz-credential", List.of("cred")));
         assertThat(query, equalTo(Map.of("versionId", "v1", "acl", "")));
+    }
+
+    @Test
+    void aWriteRecordsTheEncryptionAclStorageClassAndConditionItSentAndNoOtherHeader() {
+        ObjectNode put = S3CloudTrailEvents.recordedRequestHeaders("PutObject", headers(
+                "X-Amz-Server-Side-Encryption", "aws:kms",
+                "x-amz-server-side-encryption-aws-kms-key-id", "arn:aws:kms:us-east-1:000000000000:key/k1",
+                "x-amz-server-side-encryption-context", "e30=", "x-amz-acl", "bucket-owner-full-control",
+                "if-match", "\"0123\"", "x-amz-storage-class", "STANDARD",
+                "x-amz-grant-full-control", "id=\"owner\"", "x-amz-grant-read", "id=\"reader\"",
+                "x-amz-expected-bucket-owner", "000000000000", "x-amz-sdk-checksum-algorithm", "CRC32",
+                "x-amz-checksum-crc32", "AAAAAA==", "x-amz-tagging", "k=v", "x-amz-meta-note", "n",
+                "If-None-Match", "*", "x-amz-object-lock-mode", "GOVERNANCE", "Content-Type", "text/plain"));
+        assertThat(names(put), equalTo(List.of("If-Match", "accessControlList", "x-amz-acl",
+                "x-amz-server-side-encryption", "x-amz-server-side-encryption-aws-kms-key-id",
+                "x-amz-server-side-encryption-context", "x-amz-storage-class")));
+        assertThat(put.path("If-Match").asString(), equalTo("\"0123\""));
+        assertThat(put.path("x-amz-server-side-encryption").asString(), equalTo("aws:kms"));
+        assertThat(names((ObjectNode) put.path("accessControlList")), equalTo(List.of("x-amz-grant-full-control")));
+        assertThat(put.path("accessControlList").path("x-amz-grant-full-control").asString(),
+                equalTo("id=\"owner\""));
+
+        ObjectNode customerKey = S3CloudTrailEvents.recordedRequestHeaders("PutObject", headers(
+                "x-amz-server-side-encryption-customer-algorithm", "AES256",
+                "x-amz-server-side-encryption-customer-key", "a2V5",
+                "x-amz-server-side-encryption-customer-key-MD5", "bWQ1"));
+        assertThat(names(customerKey), equalTo(List.of("x-amz-server-side-encryption-customer-algorithm")));
+    }
+
+    @Test
+    void aCopyRecordsItsSourceAsSentAndItsConditionsAndAPartCopyItsSource() {
+        ObjectNode copy = S3CloudTrailEvents.recordedRequestHeaders("CopyObject", headers(
+                "x-amz-copy-source", "src/a%20b.txt?versionId=v1", "x-amz-copy-source-if-match", "\"0123\"",
+                "If-None-Match", "*", "x-amz-metadata-directive", "REPLACE", "x-amz-tagging-directive", "COPY",
+                "x-amz-tagging", "k=v", "x-amz-server-side-encryption", "AES256"));
+        assertThat(names(copy), equalTo(List.of("If-None-Match", "x-amz-copy-source",
+                "x-amz-copy-source-if-match")));
+        assertThat(copy.path("x-amz-copy-source").asString(), equalTo("src/a%20b.txt?versionId=v1"));
+        ObjectNode part = S3CloudTrailEvents.recordedRequestHeaders("UploadPartCopy", headers(
+                "x-amz-copy-source", "/src/a.txt", "x-amz-copy-source-if-match", "\"0123\""));
+        assertThat(names(part), equalTo(List.of("x-amz-copy-source")));
+        assertThat(part.path("x-amz-copy-source").asString(), equalTo("/src/a.txt"));
+    }
+
+    @Test
+    void aBucketCreationRecordsItsAclOwnershipAndGrantsAndARequesterPaysReadItsPayer() {
+        ObjectNode create = S3CloudTrailEvents.recordedRequestHeaders("CreateBucket", headers(
+                "x-amz-acl", "private", "x-amz-object-ownership", "ObjectWriter",
+                "x-amz-grant-read", "id=\"reader\"", "x-amz-grant-write",
+                "uri=\"http://acs.amazonaws.com/groups/s3/LogDelivery\"",
+                "x-amz-bucket-object-lock-enabled", "true", "x-amz-expected-bucket-owner", "000000000000"));
+        assertThat(names(create), equalTo(List.of("accessControlList", "x-amz-acl", "x-amz-object-ownership")));
+        assertThat(names((ObjectNode) create.path("accessControlList")),
+                equalTo(List.of("x-amz-grant-read", "x-amz-grant-write")));
+        for (String event : List.of("GetBucketAcl", "GetBucketVersioning", "PutBucketTagging")) {
+            ObjectNode payer = S3CloudTrailEvents.recordedRequestHeaders(event, headers(
+                    "x-amz-request-payer", "requester", "x-amz-expected-bucket-owner", "000000000000"));
+            assertThat(names(payer), equalTo(List.of("x-amz-request-payer")));
+        }
+    }
+
+    @Test
+    void aHeaderIsRecordedOnlyForTheEventsWhoseRecordsCarryIt() {
+        Function<String, String> sent = headers("If-Match", "\"0123\"", "x-amz-acl", "private",
+                "x-amz-server-side-encryption-customer-algorithm", "AES256", "x-amz-request-payer", "requester",
+                "x-amz-copy-source", "src/a.txt");
+        assertThat(names(S3CloudTrailEvents.recordedRequestHeaders("GetObject", sent)),
+                equalTo(List.of("x-amz-server-side-encryption-customer-algorithm")));
+        assertThat(names(S3CloudTrailEvents.recordedRequestHeaders("PutObjectAcl", sent)),
+                equalTo(List.of("x-amz-acl")));
+        for (String none : List.of("HeadObject", "DeleteObject", "CreateMultipartUpload", "UploadPart",
+                "PutObjectTagging", "PutBucketPolicy", "ListObjects")) {
+            assertThat(none, S3CloudTrailEvents.recordedRequestHeaders(none, sent).isEmpty(), equalTo(true));
+        }
+        assertThat(S3CloudTrailEvents.recordedRequestHeaders("PutObject", name -> null).isEmpty(), equalTo(true));
     }
 }

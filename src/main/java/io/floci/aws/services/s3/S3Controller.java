@@ -67,6 +67,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -212,6 +213,7 @@ public class S3Controller {
             String userAgent = null;
             String sourceIp = null;
             Map<String, List<String>> queryParameters = new HashMap<>();
+            ObjectNode requestHeaders = null;
             try {
                 var ctx = currentVertxRequest.getCurrent();
                 if (ctx != null) {
@@ -223,6 +225,7 @@ public class S3Controller {
                         for (String name : req.params().names()) {
                             queryParameters.put(name, req.params().getAll(name));
                         }
+                        requestHeaders = S3CloudTrailEvents.recordedRequestHeaders(eventName, req::getHeader);
                     }
                 }
             } catch (Exception e) {
@@ -247,6 +250,7 @@ public class S3Controller {
                     .errorMessage(errorMessage)
                     .eventTimeMillis(System.currentTimeMillis())
                     .queryParameters(query)
+                    .requestHeaders(requestHeaders)
                     .responseElements(response == null ? null
                             : S3CloudTrailEvents.responseElements(eventName, response::getHeaderString, query))
                     .build());

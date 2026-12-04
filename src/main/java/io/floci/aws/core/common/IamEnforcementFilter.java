@@ -47,6 +47,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -1527,7 +1528,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String denyMessage = refusalMessage(caller.context(), caller.arns().map(CallerArns::callerArn).orElse(null),
                     akid, accountId, decided.resourceOwnerAccountId(), action, resource, decided.explained());
             if (deniedEvent != null) {
-                emitS3Denial(akid, deniedEvent.name(), Map.of(), resource, deniedEvent.region(), denyMessage);
+                emitS3Denial(akid, deniedEvent.name(), Map.of(), null, resource, deniedEvent.region(), denyMessage);
             }
             throw new AwsException("AccessDenied", denyMessage, 403);
         } finally {
@@ -1765,7 +1766,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Optional<S3DataEvents.Event> data = S3DataEvents.forOperation(operation.substring("s3:".length()));
             if (data.isPresent()) {
                 emitS3Denial(akid, data.get().name(), S3CloudTrailEvents.recordedQueryParameters(
-                        ctx.getUriInfo().getQueryParameters()), resource, region, denyMessage);
+                        ctx.getUriInfo().getQueryParameters()),
+                        S3CloudTrailEvents.recordedRequestHeaders(data.get().name(), ctx::getHeaderString),
+                        resource, region, denyMessage);
                 ctx.setProperty(S3CloudTrailFilter.RECORDED_PROPERTY, Boolean.TRUE);
                 return;
             }
@@ -1806,9 +1809,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         ctx.abortWith(refusal);
     }
 
-    /** Records an S3 request IAM refused as a CloudTrail data event named {@code eventName}. */
-    private void emitS3Denial(String akid, String eventName, Map<String, String> queryParameters, String resource,
-                              String region, String denyMessage) {
+    /**
+     * Records an S3 request IAM refused as a CloudTrail data event named {@code eventName}, with the request
+     * headers its record carries ({@code null} for none).
+     */
+    private void emitS3Denial(String akid, String eventName, Map<String, String> queryParameters,
+                              ObjectNode requestHeaders, String resource, String region, String denyMessage) {
         try {
             String[] bk = parseS3Resource(resource);
             String bucket = bk[0];
@@ -1840,6 +1846,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .errorCode("AccessDenied")
                     .errorMessage(denyMessage)
                     .queryParameters(queryParameters)
+                    .requestHeaders(requestHeaders)
                     .eventTimeMillis(System.currentTimeMillis())
                     .build());
         } catch (RuntimeException e) {

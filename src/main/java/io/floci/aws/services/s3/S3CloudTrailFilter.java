@@ -174,6 +174,7 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
             parameters.put("Host", bucket == null ? "s3." + AwsRegions.dnsSuffixFor(region)
                     : AwsEndpoints.s3Host(bucket, region));
             query.forEach(parameters::put);
+            parameters.setAll(S3CloudTrailEvents.recordedRequestHeaders(event.name(), request::getHeaderString));
             if (request.getProperty(BODY_PROPERTY) instanceof byte[] body) {
                 ObjectNode read = "policy".equals(event.subresource())
                         ? S3CloudTrailEvents.policyBody(body) : S3CloudTrailEvents.xmlBody(body);
@@ -196,7 +197,9 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
             return;
         }
         cloudTrail.emitS3DataEvent(dataEvent(region, event.name(), bucket, key, accessKeyId, sourceIp, userAgent,
-                errorCode, errorMessage).queryParameters(query).bytesIn(bytesIn).bytesOut(bytesOut)
+                errorCode, errorMessage).queryParameters(query)
+                .requestHeaders(S3CloudTrailEvents.recordedRequestHeaders(event.name(), request::getHeaderString))
+                .bytesIn(bytesIn).bytesOut(bytesOut)
                 .objectRetentionInfo(errorCode == null ? objectRetentionInfo(event.name(), bucket, key, query) : null)
                 .responseElements(errorCode == null
                         ? S3CloudTrailEvents.responseElements(event.name(), response::getHeaderString, query) : null)

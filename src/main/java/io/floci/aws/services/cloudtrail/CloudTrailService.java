@@ -1127,6 +1127,9 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         reqParams.put("Host", s3Host);
         if (in.key() != null) reqParams.put("key", in.key());
         in.queryParameters().forEach(reqParams::put);
+        if (in.requestHeaders() != null) {
+            reqParams.setAll(in.requestHeaders().deepCopy());
+        }
         record.set("requestParameters", reqParams);
         record.set("responseElements", in.responseElements() == null
                 ? mapper.nullNode() : in.responseElements().deepCopy());
@@ -1444,6 +1447,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             String errorMessage,
             long eventTimeMillis,
             Map<String, String> queryParameters,
+            ObjectNode requestHeaders,
             ObjectNode objectRetentionInfo,
             ObjectNode responseElements) {
 
@@ -1467,6 +1471,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             private String errorMessage;
             private long eventTimeMillis;
             private Map<String, String> queryParameters;
+            private ObjectNode requestHeaders;
             private ObjectNode objectRetentionInfo;
             private ObjectNode responseElements;
 
@@ -1484,6 +1489,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public Builder eventTimeMillis(long v) { this.eventTimeMillis = v; return this; }
             /** The request's query parameters, which {@code requestParameters} carries, a sub-resource with an empty value. */
             public Builder queryParameters(Map<String, String> v) { this.queryParameters = v; return this; }
+            /** The request headers {@code requestParameters} carries beside the query parameters; null for none. */
+            public Builder requestHeaders(ObjectNode v) { this.requestHeaders = v; return this; }
             /** The retention and legal hold an Object Lock call left, carried in {@code additionalEventData}. */
             public Builder objectRetentionInfo(ObjectNode v) { this.objectRetentionInfo = v; return this; }
             /** What S3 answered that the record carries in {@code responseElements}; null for none. */
@@ -1492,8 +1499,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public S3EventInput build() {
                 return new S3EventInput(region, eventName, bucketName, key, accessKeyId,
                         sourceIp, userAgent, bytesIn, bytesOut,
-                        errorCode, errorMessage, eventTimeMillis, queryParameters, objectRetentionInfo,
-                        responseElements);
+                        errorCode, errorMessage, eventTimeMillis, queryParameters, requestHeaders,
+                        objectRetentionInfo, responseElements);
             }
         }
     }
