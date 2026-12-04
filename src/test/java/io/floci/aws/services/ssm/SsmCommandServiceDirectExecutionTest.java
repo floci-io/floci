@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedIn;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -316,7 +317,7 @@ class SsmCommandServiceDirectExecutionTest {
         cancelThread.start();
 
         try {
-            awaitBlockedIn(cancelThread, SsmCommandService.class, "cancelCommand");
+            awaitBlockedIn(cancelThread, SsmCommandService.class, "cancelCommand", Duration.ofSeconds(5));
         } finally {
             releaseRollup.countDown();
             cancelThread.join(5000);
@@ -392,7 +393,7 @@ class SsmCommandServiceDirectExecutionTest {
         listThread.start();
 
         try {
-            awaitBlockedIn(listThread, SsmJsonHandler.class, "commandToNode");
+            awaitBlockedIn(listThread, SsmJsonHandler.class, "commandToNode", Duration.ofSeconds(5));
         } finally {
             releaseRollup.countDown();
             listThread.join(5000);
@@ -744,19 +745,6 @@ class SsmCommandServiceDirectExecutionTest {
 
         assertEquals("Cancelled",
                 service.getCommandInvocation(command.getCommandId(), "i-container", "us-west-2").getStatus());
-    }
-
-    private static void awaitBlockedIn(Thread worker, Class<?> owner, String method) {
-        await(owner.getSimpleName() + "." + method + " waiting for the command").atMost(Duration.ofSeconds(5))
-                .failFast("worker finished before blocking on the command", () -> !worker.isAlive())
-                .until(() -> {
-                    if (worker.getState() != Thread.State.BLOCKED) {
-                        return false;
-                    }
-                    StackTraceElement[] stack = worker.getStackTrace();
-                    return stack.length > 0 && stack[0].getClassName().equals(owner.getName())
-                            && stack[0].getMethodName().equals(method);
-                });
     }
 
     private static String waitForCommandStatus(SsmCommandService service, String commandId, String region) {
