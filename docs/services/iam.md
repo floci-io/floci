@@ -2978,6 +2978,13 @@ type on `*`. CloudWatch RUM's routes are checked the same way: an app monitor by
 an event integration by the name its path gives, a data integration a create names by the name AppIntegrations holds
 it under, and an `aws:ResourceTag` condition reads the tags it holds on either. Amazon Connect's routes are checked the
 same way: an instance by the id its path gives, and an `aws:ResourceTag` condition reads the tags Connect holds on it.
+Amazon Bedrock AgentCore's control and data plane routes are checked the same way, each resource by the id its path
+gives, and an `aws:ResourceTag` condition reads the tags AgentCore holds on a runtime, a runtime endpoint, a gateway, a
+memory, a harness, a custom browser, a custom code interpreter or a browser profile. A runtime endpoint's routes and a
+credential provider's are checked on the runtime and on `*`, as the generated table reads them: their ARNs end in a
+`${Name}` beside another variable, which no generated reading fills. A capacity provider's operator role is passed to
+AgentCore and the roles of its instance profile to Amazon EC2, as AgentCore's API reference, its capacity provider
+sample and the IAM User Guide say.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
@@ -3272,6 +3279,18 @@ role each passes:
   `RegisterJobDefinition` passes the `jobRoleArn`, `taskRoleArn` and `executionRoleArn` of each container and ECS task
   to `ecs-tasks.amazonaws.com`. `SubmitServiceJob`, which Floci does not serve, names its role inside the SageMaker
   request it queues, a string the table does not read.
+- **Bedrock AgentCore:** creating an agent runtime, a gateway, a memory, a harness, a browser, a code interpreter, a
+  consent portal, an online evaluation configuration, an A/B test, a payment manager or a registry record passes its
+  role to `bedrock-agentcore.amazonaws.com`, the one service the Service Reference passes it to, and so does updating
+  any of them but a browser, a code interpreter or a consent portal. The reference passes `CreateCapacityProvider`'s
+  roles to `bedrock-agentcore.amazonaws.com` and `ec2.amazonaws.com` without saying which member's goes where, so a
+  vendored source, `tools/aws/sources/bedrock-agentcore-roles.json`, written by
+  `tools/aws/fetch_bedrock_agentcore_roles.py`, gives each: `permissionsConfiguration.capacityProviderOperatorRoleArn`
+  is "the IAM role that AgentCore assumes to manage the capacity provider", which AgentCore's capacity provider sample
+  says must trust `bedrock-agentcore.amazonaws.com`, and
+  `computeConfiguration.ec2Configuration.launchTemplateSource.launchParameters.instanceProfileArn` "the IAM instance
+  profile to associate with launched instances", whose roles are passed to `ec2.amazonaws.com`, the service the IAM
+  User Guide's trust policy for an EC2 instance's role names. All are read from the table below.
 - **CloudWatch Observability Admin:** `CreateConnector` passes `RoleArn` to `observabilityadmin.amazonaws.com` and
   `CreateS3TableIntegration` its `RoleArn` to `logs.amazonaws.com`, the one service the Service Reference passes each
   one's role to. The reference passes `CreateDatasetIntegration`'s and `UpdateDatasetIntegration`'s `RoleArn` to
@@ -3406,7 +3425,7 @@ when the caller may not pass the role.
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
   the generator reads as soon as a release that has it is pinned. EC2's `RequestSpotFleet` names
   its roles in EC2's own protocol, one of them as an instance profile. A REST service is read once
-  Floci routes its requests by operation, as Access Analyzer, Bedrock, CloudFront (its XML body,
+  Floci routes its requests by operation, as Access Analyzer, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read, nor OpenSearch's `AssociatePackage`, whose role is in the `opensearch` client's
   request while the Service Reference lists only the `es` client for it.

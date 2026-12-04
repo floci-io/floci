@@ -1,7 +1,7 @@
 {
   "_source": {"generator": "tools/aws/regen_iam_passed_roles.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "botocore": "botocore 1.44.18 (local/aws/botocore)", "retrieved": "2026-12-04", "note": "make iam-passed-roles-check re-derives every member from botocore; make iam-passed-roles-verify checks every operation against AWS."},
-  "namespaces": {"access-analyzer": ["accessanalyzer"], "airflow": ["mwaa"], "apigateway": ["apigateway", "apigatewayv2"], "application-autoscaling": ["application-autoscaling"], "appsync": ["appsync"], "aps": ["amp"], "athena": ["athena"], "autoscaling": ["autoscaling"], "backup": ["backup"], "batch": ["batch"], "bedrock": ["bedrock", "bedrock-agent"], "budgets": ["budgets"], "cloudformation": ["cloudcontrol", "cloudformation"], "cloudfront": ["cloudfront"], "cloudtrail": ["cloudtrail"], "cloudwatch": ["cloudwatch", "cloudwatchomni"], "codebuild": ["codebuild"], "codedeploy": ["codedeploy"], "codepipeline": ["codepipeline"], "cognito-identity": ["cognito-identity"], "cognito-idp": ["cognito-idp"], "comprehend": ["comprehend"], "config": ["config"], "datasync": ["datasync"], "dms": ["dms"], "dsql": ["dsql"], "ec2": ["ec2"], "ecr": ["ecr"], "ecs": ["ecs"], "eks": ["eks"], "elasticfilesystem": ["efs"], "elasticloadbalancing": ["elb-proxy"], "elasticmapreduce": ["emr"], "emr-containers": ["emr-containers"], "emr-serverless": ["emr-serverless"], "events": ["eventbridgev2", "events"], "firehose": ["firehose"], "fis": ["fis"], "glue": ["glue"], "guardduty": ["guardduty"], "iam": ["iam"], "kafka": ["kafka"], "kinesis": ["kinesis"], "kinesisanalytics": ["kinesisanalytics", "kinesisanalyticsv2"], "lambda": ["lambda", "lambda-core", "lambda-microvms", "lambda-web"], "logs": ["logs"], "macie2": ["macie2"], "observabilityadmin": ["observabilityadmin"], "pipes": ["pipes"], "rds": ["docdb", "neptune", "rds"], "redshift": ["redshift"], "redshift-serverless": ["redshift-serverless"], "rekognition": ["rekognition"], "resource-groups": ["resource-groups"], "rum": ["rum"], "s3": ["s3", "s3control"], "s3tables": ["s3tables"], "sagemaker": ["sagemaker"], "scheduler": ["scheduler"], "secretsmanager": ["secretsmanager"], "servicecatalog": ["servicecatalog"], "ses": ["mailmanager", "pinpoint-email", "ses", "sesv2"], "sns": ["sns"], "ssm": ["ssm"], "states": ["stepfunctions"], "swf": ["swf"], "textract": ["textract"], "transcribe": ["transcribe"], "transfer": ["transfer"], "translate": ["translate"], "wafv2": ["wafv2"]},
-  "notCovered": {"appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file does not read yet", "aws-marketplace": "REST routes no rule maps yet", "bedrock-agentcore": "REST routes no rule maps yet", "dlm": "REST routes no rule maps yet", "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an operation's members from the clients the reference lists for the namespace's role-passing operations", "iot": "REST routes no rule maps yet", "mq": "REST routes no rule maps yet", "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented"},
+  "namespaces": {"access-analyzer": ["accessanalyzer"], "airflow": ["mwaa"], "apigateway": ["apigateway", "apigatewayv2"], "application-autoscaling": ["application-autoscaling"], "appsync": ["appsync"], "aps": ["amp"], "athena": ["athena"], "autoscaling": ["autoscaling"], "backup": ["backup"], "batch": ["batch"], "bedrock": ["bedrock", "bedrock-agent"], "bedrock-agentcore": ["bedrock-agentcore", "bedrock-agentcore-control"], "budgets": ["budgets"], "cloudformation": ["cloudcontrol", "cloudformation"], "cloudfront": ["cloudfront"], "cloudtrail": ["cloudtrail"], "cloudwatch": ["cloudwatch", "cloudwatchomni"], "codebuild": ["codebuild"], "codedeploy": ["codedeploy"], "codepipeline": ["codepipeline"], "cognito-identity": ["cognito-identity"], "cognito-idp": ["cognito-idp"], "comprehend": ["comprehend"], "config": ["config"], "datasync": ["datasync"], "dms": ["dms"], "dsql": ["dsql"], "ec2": ["ec2"], "ecr": ["ecr"], "ecs": ["ecs"], "eks": ["eks"], "elasticfilesystem": ["efs"], "elasticloadbalancing": ["elb-proxy"], "elasticmapreduce": ["emr"], "emr-containers": ["emr-containers"], "emr-serverless": ["emr-serverless"], "events": ["eventbridgev2", "events"], "firehose": ["firehose"], "fis": ["fis"], "glue": ["glue"], "guardduty": ["guardduty"], "iam": ["iam"], "kafka": ["kafka"], "kinesis": ["kinesis"], "kinesisanalytics": ["kinesisanalytics", "kinesisanalyticsv2"], "lambda": ["lambda", "lambda-core", "lambda-microvms", "lambda-web"], "logs": ["logs"], "macie2": ["macie2"], "observabilityadmin": ["observabilityadmin"], "pipes": ["pipes"], "rds": ["docdb", "neptune", "rds"], "redshift": ["redshift"], "redshift-serverless": ["redshift-serverless"], "rekognition": ["rekognition"], "resource-groups": ["resource-groups"], "rum": ["rum"], "s3": ["s3", "s3control"], "s3tables": ["s3tables"], "sagemaker": ["sagemaker"], "scheduler": ["scheduler"], "secretsmanager": ["secretsmanager"], "servicecatalog": ["servicecatalog"], "ses": ["mailmanager", "pinpoint-email", "ses", "sesv2"], "sns": ["sns"], "ssm": ["ssm"], "states": ["stepfunctions"], "swf": ["swf"], "textract": ["textract"], "transcribe": ["transcribe"], "transfer": ["transfer"], "translate": ["translate"], "wafv2": ["wafv2"]},
+  "notCovered": {"appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file does not read yet", "aws-marketplace": "REST routes no rule maps yet", "dlm": "REST routes no rule maps yet", "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an operation's members from the clients the reference lists for the namespace's role-passing operations", "iot": "REST routes no rule maps yet", "mq": "REST routes no rule maps yet", "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented"},
   "otherNamespaces": ["agent-registry", "aidevops", "aiops", "airflow-serverless", "amplify", "amplifygen3", "aoss", "appflow", "appmesh", "apprunner", "appstream", "arc-region-switch", "assurance", "backup-external", "backup-gateway", "backup-search", "bcm-dashboards", "braket", "chatbot", "chime", "cleanrooms", "cleanrooms-ml", "codeconnections", "codestar-connections", "cognito-sync", "comprehendmedical", "continuum", "databrew", "dataexchange", "datapipeline", "datazone", "dax", "deadline", "devicefarm", "elemental-inference", "entityresolution", "fms", "forecast", "frauddetector", "gamelift", "gameliftstreams", "geo", "grafana", "greengrass", "groundstation", "health-agent", "healthlake", "imagebuilder", "iotdeviceadvisor", "iotfleetwise", "iotmanagedintegrations", "iotsitewise", "iottwinmaker", "iotwireless", "kafkaconnect", "kendra", "lex", "lookoutequipment", "m2", "machinelearning", "mediaconnect", "mediaconvert", "medialive", "mediapackage", "mediapackage-vod", "mediapackagev2", "mediastore", "medical-imaging", "mobiletargeting", "neptune-graph", "odb", "omics", "opensearch", "osis", "partnercentral", "pcs", "personalize", "profile", "proton", "qbusiness", "repostspace", "resiliencehub", "rolesanywhere", "s3files", "sagemaker-geospatial", "securityagent", "securitylake", "shield", "sms-voice", "snowball", "social-messaging", "ssm-incidents", "ssm-quicksetup", "storagegateway", "supportapp", "synthetics", "timestream", "voiceid", "wellarchitected", "wisdom", "workmail", "workspaces"],
   "operations": {
     "access-analyzer:StartPolicyGeneration": {"passedTo": ["access-analyzer"], "roles": [
@@ -158,6 +158,67 @@
       {"member": "computeResources.instanceRole", "passedTo": "ec2", "byName": true, "instanceProfile": true},
       {"member": "computeResources.managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"},
       {"member": "serviceRole", "passedTo": "batch", "byName": true}
+    ]},
+    "bedrock-agentcore:CreateABTest": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateAgentRuntime": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateBrowser": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateCapacityProvider": {"passedTo": ["bedrock-agentcore", "ec2"], "roles": [
+      {"member": "computeConfiguration.ec2Configuration.launchTemplateSource.launchParameters.instanceProfileArn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "permissionsConfiguration.capacityProviderOperatorRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateCodeInterpreter": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateConsentPortal": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateGateway": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateHarness": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateMemory": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "memoryExecutionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateOnlineEvaluationConfig": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "evaluationExecutionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreatePaymentManager": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:CreateRegistryRecord": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "synchronizationConfiguration.fromUrl.credentialProviderConfigurations[].credentialProvider.iamCredentialProvider.roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateABTest": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateAgentRuntime": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateGateway": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateHarness": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateMemory": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "memoryExecutionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateOnlineEvaluationConfig": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "evaluationExecutionRoleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdatePaymentManager": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "roleArn", "passedTo": "bedrock-agentcore"}
+    ]},
+    "bedrock-agentcore:UpdateRegistryRecord": {"passedTo": ["bedrock-agentcore"], "roles": [
+      {"member": "synchronizationConfiguration.optionalValue.fromUrl.credentialProviderConfigurations[].credentialProvider.iamCredentialProvider.roleArn", "passedTo": "bedrock-agentcore"}
     ]},
     "bedrock:CreateAgent": {"passedTo": ["bedrock"], "roles": [
       {"member": "agentResourceRoleArn", "passedTo": "bedrock"}
