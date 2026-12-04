@@ -7,6 +7,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.route53.model.Change;
 import software.amazon.awssdk.services.route53.model.ChangeAction;
+import software.amazon.awssdk.services.route53.model.ListResourceRecordSetsResponse;
 import software.amazon.awssdk.services.route53.model.RRType;
 import software.amazon.awssdk.services.route53.model.ResourceRecord;
 import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
@@ -51,16 +52,16 @@ class Route53RecordSetIdentifierPaginationIntegrationTest {
                     simple(Z + "." + zoneName, "198.51.100.4"));
             recordSets.forEach(recordSet -> change(client, zoneId, ChangeAction.CREATE, recordSet));
             try {
-                var first = client.listResourceRecordSets(request -> request
+                ListResourceRecordSetsResponse first = client.listResourceRecordSets(request -> request
                         .hostedZoneId(zoneId).startRecordName(weightedName).maxItems("2"));
                 assertEquals(List.of("r1", "r2"), setIdentifiers(first.resourceRecordSets()));
                 assertTrue(first.isTruncated(), "two of the four weighted records were listed, but not truncated");
                 assertEquals(weightedName, first.nextRecordName());
                 assertEquals(RRType.A, first.nextRecordType());
-                // The next page starts on a record set that shares this name and type, so only the identifier places it.
+                // Only the identifier places a next record set that shares this name and type.
                 assertEquals("r3", first.nextRecordIdentifier());
 
-                var second = client.listResourceRecordSets(request -> request
+                ListResourceRecordSetsResponse second = client.listResourceRecordSets(request -> request
                         .hostedZoneId(zoneId).startRecordName(weightedName).startRecordType(RRType.A)
                         .startRecordIdentifier(first.nextRecordIdentifier()).maxItems("2"));
                 assertEquals(List.of("r3", "r4"), setIdentifiers(second.resourceRecordSets()));
@@ -70,7 +71,7 @@ class Route53RecordSetIdentifierPaginationIntegrationTest {
                 assertNull(second.nextRecordIdentifier(),
                         "a cursor into the next name and type pair was given an identifier");
 
-                var third = client.listResourceRecordSets(request -> request
+                ListResourceRecordSetsResponse third = client.listResourceRecordSets(request -> request
                         .hostedZoneId(zoneId).startRecordName(second.nextRecordName())
                         .startRecordType(second.nextRecordType()).maxItems("2"));
                 assertEquals(List.of("198.51.100.4"), values(third.resourceRecordSets()));

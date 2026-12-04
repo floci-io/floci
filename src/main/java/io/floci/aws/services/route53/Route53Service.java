@@ -664,7 +664,9 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             int cmp = Route53RecordName.sortKey(a.getName()).compareTo(Route53RecordName.sortKey(b.getName()));
             if (cmp != 0) return cmp;
             cmp = a.getType().compareTo(b.getType());
-            if (cmp != 0) return cmp;
+            if (cmp != 0) {
+                return cmp;
+            }
             return identifierSortKey(a.getSetIdentifier()).compareTo(identifierSortKey(b.getSetIdentifier()));
         });
 
