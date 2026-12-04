@@ -377,6 +377,38 @@ member the primary and the old primary a replica, as each `CurrentRole` then rep
 the endpoints stay as they are. It needs automatic failover enabled and at least one replica.
 Cluster-mode-enabled groups are refused with `InvalidParameterValue`.
 
+## OpenTelemetry metrics
+
+With `floci.services.elasticache.otel-metrics-enabled` set to `true`
+(`FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED`), a node-based Valkey replication group emits the
+OpenTelemetry metrics the ElastiCache user guide's
+[metrics reference](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/otel-metrics-reference.html)
+lists to CloudWatch, where PromQL reads them. It is off by default, where AWS needs no action for the
+vended metrics: each node adds about 8 KB to CloudWatch's OTLP store every minute, and about 18 KB every
+15 seconds when a configuration selects every metric, which the store keeps for 14 days, and the metrics
+are read by polling each node's server with `INFO`.
+
+- The vended metrics are emitted every 60 seconds, on the minute, while the group is available.
+- The metrics a [resource metrics configuration](cloudwatch.md#resource-metrics-configuration) selects
+  are emitted every 15 seconds, a selected vended metric included, and a configuration without
+  `MetricSelections` selects every metric.
+- Each metric comes under the instrumentation scope `cloudwatch.aws/elasticache` `1.0.0`, with
+  `cloudwatch.solution` `vended` or `detailed` for the tier that emitted it.
+- Each data point carries `valkey.role`, `primary` or `replica`, from the server's own role. The
+  resource carries the account, Region, group ARN, group, shard and node ids, and the engine's name
+  and version. Floci keeps no Availability Zone for a node, so `cloud.availability_zone_id` is left out.
+- Counters and up-down counters are cumulative sums from the time the server started.
+- Each command is its own `valkey.command` series, its type and category read from the server's
+  `COMMAND INFO` and `COMMAND DOCS`.
+- `valkey.throttling.active` is always 0, since Floci never manages a node's traffic, and the
+  `valkey.durability.*` metrics are not emitted, since Floci keeps no durability configuration.
+
+Only nodes with a running engine emit: every node of a cluster-mode group, and the primary of a group
+without cluster mode, whose replicas share its engine. Redis OSS groups, serverless caches and
+Memcached emit none, as on AWS. Once a user group's session has turned the backend's default user
+off, the metrics are read as the backend's administrator. The `system.*` and `process.*` host
+metrics are not emitted yet.
+
 ## Snapshots
 
 `CreateSnapshot` saves the backend's dataset (`SAVE`) and keeps the RDB file with the snapshot
@@ -499,6 +531,7 @@ do not restore a snapshot taken from one engine into another.
 | `FLOCI_SERVICES_ELASTICACHE_DEFAULT_IMAGE` | `valkey/valkey:8` | Docker image for Redis/Valkey containers |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND` | `false` | Start and snapshot the backend for an image with no shell or CLI: [see above](#images-with-no-shell-or-cli) |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND_DBFILENAME` | `dump.rdb` | Snapshot file name the server loads at startup; a restore places the snapshot under it on either path |
+| `FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED` | `false` | Emit Valkey replication groups' OpenTelemetry metrics to CloudWatch: [see above](#opentelemetry-metrics) |
 
 ### Docker Compose
 

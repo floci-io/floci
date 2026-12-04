@@ -232,14 +232,14 @@ public class ValkeyClusterFormation {
     }
 
     /** An {@code -ERR} reply from the server, distinct from transport failures. */
-    static final class RespError extends IOException {
-        RespError(String message) {
+    public static final class RespError extends IOException {
+        public RespError(String message) {
             super(message);
         }
     }
 
     /** Minimal RESP2 client: sends one command array, reads one reply. */
-    static final class RespClient implements Closeable {
+    public static final class RespClient implements Closeable {
 
         private final Socket socket;
         private final InputStream in;
@@ -249,7 +249,7 @@ public class ValkeyClusterFormation {
             this(host, port, READ_TIMEOUT_MS);
         }
 
-        RespClient(String host, int port, int readTimeoutMs) throws IOException {
+        public RespClient(String host, int port, int readTimeoutMs) throws IOException {
             socket = new Socket();
             socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
             socket.setTcpNoDelay(true);
@@ -263,7 +263,7 @@ public class ValkeyClusterFormation {
             return reply == null ? null : reply.toString();
         }
 
-        Object call(String... args) throws IOException {
+        public Object call(String... args) throws IOException {
             StringBuilder header = new StringBuilder();
             header.append('*').append(args.length).append("\r\n");
             out.write(header.toString().getBytes(StandardCharsets.UTF_8));

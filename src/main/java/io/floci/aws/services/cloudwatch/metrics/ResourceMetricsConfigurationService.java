@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -96,6 +97,14 @@ public class ResourceMetricsConfigurationService implements Resettable {
     public ResourceMetricsConfiguration get(String region, String resourceArn) {
         validate(resourceArn, null);
         return existing(key(region, resourceArn));
+    }
+
+    /**
+     * The configuration of {@code resourceArn} in {@code accountId}'s {@code region}, read outside any request, as a
+     * service reads it to learn which detailed metrics to emit; empty when the resource has none.
+     */
+    public Optional<ResourceMetricsConfiguration> find(String accountId, String region, String resourceArn) {
+        return AccountAwareStorageBackend.getInAccount(configurations, accountId, key(region, resourceArn));
     }
 
     /**

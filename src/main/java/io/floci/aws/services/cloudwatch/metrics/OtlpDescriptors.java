@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.OneofDescriptor;
+import com.google.protobuf.DynamicMessage;
 import io.apicurio.registry.utils.protobuf.schema.FileDescriptorUtils;
 
 import java.io.IOException;
@@ -48,7 +49,9 @@ final class OtlpDescriptors {
     static final FieldDescriptor EXPONENTIAL_HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor SUMMARY_DATA_POINTS;
     static final FieldDescriptor SUM_TEMPORALITY;
+    static final FieldDescriptor SUM_IS_MONOTONIC;
 
+    static final FieldDescriptor NUMBER_POINT_START_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_ATTRIBUTES;
     static final FieldDescriptor NUMBER_POINT_AS_DOUBLE;
@@ -169,7 +172,9 @@ final class OtlpDescriptors {
                     metricsFile.findMessageTypeByName("ExponentialHistogram").findFieldByName("data_points");
             SUMMARY_DATA_POINTS = metricsFile.findMessageTypeByName("Summary").findFieldByName("data_points");
             SUM_TEMPORALITY = metricsFile.findMessageTypeByName("Sum").findFieldByName("aggregation_temporality");
+            SUM_IS_MONOTONIC = metricsFile.findMessageTypeByName("Sum").findFieldByName("is_monotonic");
 
+            NUMBER_POINT_START_TIME_UNIX_NANO = numberPointDesc.findFieldByName("start_time_unix_nano");
             NUMBER_POINT_TIME_UNIX_NANO = numberPointDesc.findFieldByName("time_unix_nano");
             NUMBER_POINT_ATTRIBUTES = numberPointDesc.findFieldByName("attributes");
             NUMBER_POINT_AS_DOUBLE = numberPointDesc.findFieldByName("as_double");
@@ -242,6 +247,16 @@ final class OtlpDescriptors {
             }
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /** An attribute whose value is a string. */
+    static DynamicMessage keyValue(String key, String value) {
+        return DynamicMessage.newBuilder(KV_KEY.getContainingType())
+                .setField(KV_KEY, key)
+                .setField(KV_VALUE, DynamicMessage.newBuilder(STRING_VALUE.getContainingType())
+                        .setField(STRING_VALUE, value)
+                        .build())
+                .build();
     }
 
     private OtlpDescriptors() {}

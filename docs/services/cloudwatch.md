@@ -1017,7 +1017,9 @@ them by the cluster's identifier alone.
 `UpdateResourceMetricsConfiguration` and `DeleteResourceMetricsConfiguration` keep the detailed
 monitoring configuration of one AWS resource, which "can have at most one
 ResourceMetricsConfiguration", keyed by the resource's ARN in the account's Region, over Query, JSON and
-CBOR. Floci stores the configuration only: no detailed metrics are collected from the resource yet.
+CBOR. A replication group emits the metrics its configuration selects every 15 seconds once Floci emits
+ElastiCache's OpenTelemetry metrics, which is off by default: see
+[OpenTelemetry metrics](elasticache.md#opentelemetry-metrics) in the ElastiCache page.
 
 The one resource the guides document is an ElastiCache Valkey replication group, so an ARN of another
 type answers `ValidationError` (400) `Unsupported resource type`, and an ARN whose resource part names
