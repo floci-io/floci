@@ -17,7 +17,6 @@ import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -31,10 +30,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.testing.DynamoDbRequests.awaitCompletedExport;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -734,15 +733,6 @@ class DynamoDbExportIntegrationTest {
             .when().post("/")
             .then().statusCode(200)
             .extract().path("ExportDescription.ExportArn");
-    }
-
-    private void awaitCompletedExport(String exportArn) {
-        String status = await().alias("DescribeExport for " + exportArn)
-                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
-                .until(() -> ddb("DescribeExport", "{\"ExportArn\":\"" + exportArn + "\"}")
-                                .statusCode(200).extract().<String>path("ExportDescription.ExportStatus"),
-                        current -> !"IN_PROGRESS".equals(current));
-        assertEquals("COMPLETED", status, "Unexpected status for " + exportArn);
     }
 
     private String decompressGzip(byte[] data) throws Exception {
