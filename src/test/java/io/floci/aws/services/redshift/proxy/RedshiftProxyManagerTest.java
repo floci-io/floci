@@ -13,20 +13,22 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -353,37 +355,21 @@ class RedshiftProxyManagerTest {
         return proxy.roleConfiguration().iamRoleArns();
     }
 
-
     private static void assertPortAvailable(int port) {
-        IOException last = null;
-        for (int attempt = 0; attempt < 50; attempt++) {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                return;
-            } catch (IOException e) {
-                last = e;
-            }
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted waiting for port " + port, e);
-            }
-        }
-        fail("Proxy port " + port + " was not released", last);
+        await("release of Redshift proxy port " + port)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
+                .ignoreException(BindException.class)
+                .untilAsserted(() -> probePort(port));
     }
 
     private static void assertPortUnavailable(int port) {
-        assertThrows(IOException.class, () -> {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                // active proxy owns this listener
-            }
-        });
+        assertThrows(BindException.class, () -> probePort(port));
     }
 
-    private static ServerSocket reusableSocket(int port) throws IOException {
-        ServerSocket socket = new ServerSocket();
-        socket.setReuseAddress(true);
-        socket.bind(new InetSocketAddress(port));
-        return socket;
+    private static void probePort(int port) throws IOException {
+        try (ServerSocket probe = new ServerSocket()) {
+            probe.setReuseAddress(true);
+            probe.bind(new InetSocketAddress(port));
+        }
     }
 }
