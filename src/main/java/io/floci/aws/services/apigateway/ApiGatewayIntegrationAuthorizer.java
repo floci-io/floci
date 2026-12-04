@@ -75,6 +75,18 @@ public class ApiGatewayIntegrationAuthorizer {
         return refusal.isEmpty();
     }
 
+    /**
+     * Whether an authorizer may make its call. {@code credentials} is the authorizer's
+     * {@code authorizerCredentialsArn}, the role API Gateway calls as. The caller-passthrough value names no such
+     * role: an authorizer runs before the caller has an identity, so it decides nothing here, and an authorizer
+     * carrying it is left to the target's resource policy as one without credentials is.
+     */
+    public boolean mayCallAuthorizer(String credentials, String action, String resourceArn, String region,
+            String sourceArn, String accountId) {
+        return mayCall(passesCallerThrough(credentials) ? null : credentials, action, resourceArn, region, sourceArn,
+                accountId);
+    }
+
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */
     private static boolean passesCallerThrough(String credentials) {
         if (!AwsArnUtils.isArnFor(credentials, "iam")) {

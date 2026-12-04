@@ -245,6 +245,30 @@ class WebSocketLambdaPermissionIntegrationTest {
         assertAuthorizerRefused(authorizer);
     }
 
+    /**
+     * {@code arn:aws:iam::*:user/*} is the caller's identity, and a {@code $connect} caller has none yet, so an
+     * authorizer naming it reaches no function that has not been opened to API Gateway.
+     */
+    @Test
+    void connectAuthorizerCallerPassThroughWithoutAFunctionPolicyIsRefused() throws Exception {
+        String authorizer = createFunction(REGION, "auth-passthrough-" + suffix());
+        stubAllowPolicy(authorizer);
+        connectAuthorizer(authorizer, "arn:aws:iam::*:user/*");
+
+        assertAuthorizerRefused(authorizer);
+    }
+
+    /** The same authorizer runs once its function grants API Gateway, as one with no credentials ARN does. */
+    @Test
+    void connectAuthorizerCallerPassThroughIsDecidedByTheFunctionPolicy() throws Exception {
+        String authorizer = createFunction(REGION, "auth-passthrough-granted-" + suffix());
+        stubAllowPolicy(authorizer);
+        connectAuthorizer(authorizer, "arn:aws:iam::*:user/*");
+        addPermission(authorizer, sourceArn(apiId, "dev/*"));
+
+        assertAuthorizerInvoked(authorizer);
+    }
+
     @Test
     void roleAllowedToInvokeInvokesWithoutAFunctionPolicy() throws Exception {
         String function = createFunction(REGION, "role-" + suffix());

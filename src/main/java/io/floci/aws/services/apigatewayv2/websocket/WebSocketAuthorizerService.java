@@ -236,12 +236,12 @@ public class WebSocketAuthorizerService {
     }
 
     /**
-     * Whether API Gateway may invoke the authorizer function. An authorizer without {@code authorizerCredentialsArn}
-     * is decided by the function policy alone, and one with it calls as that role, which has to trust API Gateway and
-     * be allowed the invocation, as for an integration with or without {@code credentialsArn}. The source is the API's
-     * {@code $connect} ARN, which is what the event reports as its {@code methodArn}, in the function's Region when
-     * its reference names one, since Lambda authorizes the call in the Region it is invoked in. A refusal fails the
-     * authorizer, which refuses the upgrade, and the function is not invoked.
+     * Whether API Gateway may invoke the authorizer function. An authorizer without {@code authorizerCredentialsArn},
+     * or with the caller-passthrough value that names no role an authorizer can call as, is decided by the function
+     * policy alone, and one with a role calls as it, which has to trust API Gateway and be allowed the invocation.
+     * The source is the API's {@code $connect} ARN, which is what the event reports as its {@code methodArn}, in the
+     * function's Region when its reference names one, since Lambda authorizes the call in the Region it is invoked
+     * in. A refusal fails the authorizer, which refuses the upgrade, and the function is not invoked.
      */
     private boolean mayInvokeAuthorizer(String functionName, String region, String methodArn, String credentialsArn) {
         if (integrationAuthorizer == null) {
@@ -252,8 +252,8 @@ public class WebSocketAuthorizerService {
         String invokeRegion = functionRegion != null ? functionRegion : region;
         String sourceArn = AwsArnUtils.Arn.of("execute-api", invokeRegion, api.accountId(), api.resource()).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, api.partition(), invokeRegion, api.accountId());
-        return integrationAuthorizer.mayCall(credentialsArn, "lambda:InvokeFunction", functionArn, invokeRegion,
-                sourceArn, api.accountId());
+        return integrationAuthorizer.mayCallAuthorizer(credentialsArn, "lambda:InvokeFunction", functionArn,
+                invokeRegion, sourceArn, api.accountId());
     }
 
     /**
