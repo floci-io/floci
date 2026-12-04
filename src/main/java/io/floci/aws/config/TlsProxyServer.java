@@ -60,7 +60,7 @@ import java.util.function.IntPredicate;
  *
  * <p>While a load balancer HTTPS listener is served behind that extra port, a ClientHello there whose SNI
  * server name the listener claims goes to it instead, without terminating TLS: see
- * {@link #routeServerNames}. Floci's endpoint names, no SNI, and unclaimed names keep the Floci route above.
+ * {@link #routeServerNames}. Floci's endpoint names and connections without SNI keep the Floci route above.
  *
  * <p>Both listen on the configured {@code quarkus.http.host}, not the loopback pin
  * {@link TlsConfigSource} applies to Quarkus itself, and a non-loopback host needs the same consent
