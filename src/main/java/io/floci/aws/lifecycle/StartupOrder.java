@@ -4,8 +4,9 @@ package io.floci.aws.lifecycle;
  * The phases of the emulator's startup, as {@link StartupHook#startupOrder()} values in ascending order.
  *
  * <p>Each phase owns the values from its constant up to the next one. {@code EmulatorLifecycle}'s own steps sit at
- * fixed values ({@link #STORAGE_LOAD}, {@link #BACKENDS}, {@link #READY}, and offsets of 10 inside the other
- * phases), so a hook placed with these constants runs at a known point relative to them. Steps inside a phase are
+ * fixed values ({@link #STORAGE_LOAD}, {@link #READY}, and offsets of 10 inside {@link #BOOT}, {@link
+ * #STATE_RECOVERY} and {@link #SERVERS}), so a hook placed with these constants runs at a known point relative to
+ * them. Steps inside a phase are
  * spaced by 10 to leave room for later ones.
  */
 public final class StartupOrder {
@@ -26,9 +27,9 @@ public final class StartupOrder {
     public static final int STREAM_CONSUMERS = 5_000;
 
     /**
-     * Brings back the runtime behind persisted resources: containers, proxies, data planes. The lifecycle's own RDS
-     * steps take the first offsets; a resource that registers with another one restores after it, such as ECS
-     * tasks, which register as load balancer targets, after the load balancers.
+     * Brings back the runtime behind persisted resources: containers, proxies, data planes. The RDS hooks take the
+     * first offsets; a resource that registers with another one restores after it, such as ECS tasks, which register
+     * as load balancer targets, after the load balancers.
      */
     public static final int RUNTIME_RESTORE = 6_000;
 

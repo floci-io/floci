@@ -10,20 +10,11 @@ import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambda.DynamoDbStreamsEventSourcePoller;
-import io.floci.aws.services.lambda.KinesisEventSourcePoller;
-import io.floci.aws.services.lambda.SqsEventSourcePoller;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
-import io.floci.aws.services.pipes.PipesService;
-import io.floci.aws.services.rds.RdsService;
-import io.floci.aws.services.rds.integration.RdsIntegrationLoader;
-import io.floci.aws.services.rds.integration.RdsIntegrationReplicator;
-import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
@@ -70,12 +61,7 @@ public class EmulatorLifecycle {
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final IamService iamService;
-    private final RdsService rdsService;
     private final InitializationHooksRunner initializationHooksRunner;
-    private final SqsEventSourcePoller sqsPoller;
-    private final KinesisEventSourcePoller kinesisPoller;
-    private final DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
-    private final PipesService pipesService;
     private final Ec2MetadataServer ec2MetadataServer;
     private final EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     private final InitLifecycleState initLifecycleState;
@@ -88,10 +74,6 @@ public class EmulatorLifecycle {
     private final PersistentPathValidator persistentPathValidator;
     private final EksService eksService;
     private final CloudWatchMetricsService cloudWatchMetricsService;
-    private final DynamoDbRuntime dynamoDbRuntime;
-    private final RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer;
-    private final RdsIntegrationLoader rdsIntegrationLoader;
-    private final RdsIntegrationReplicator rdsIntegrationReplicator;
     // Set on the boot thread, read by the async HttpServerStart observer.
     private volatile CompletableFuture<Void> metadataServerStarted = CompletableFuture.completedFuture(null);
 
@@ -99,12 +81,7 @@ public class EmulatorLifecycle {
     public EmulatorLifecycle(StorageFactory storageFactory, ServiceRegistry serviceRegistry,
                              EmulatorConfig config,
                              IamService iamService,
-                             RdsService rdsService,
                              InitializationHooksRunner initializationHooksRunner,
-                             SqsEventSourcePoller sqsPoller,
-                             KinesisEventSourcePoller kinesisPoller,
-                             DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
-                             PipesService pipesService,
                              Ec2MetadataServer ec2MetadataServer,
                              EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer,
                              InitLifecycleState initLifecycleState,
@@ -115,22 +92,13 @@ public class EmulatorLifecycle {
                              Instance<StartupHook> startupHooks,
                              Instance<ShutdownHook> shutdownHooks,
                              PersistentPathValidator persistentPathValidator,
-                             DynamoDbRuntime dynamoDbRuntime,
-                             RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer,
                              EksService eksService,
-                             CloudWatchMetricsService cloudWatchMetricsService,
-                             RdsIntegrationLoader rdsIntegrationLoader,
-                             RdsIntegrationReplicator rdsIntegrationReplicator) {
+                             CloudWatchMetricsService cloudWatchMetricsService) {
         this.storageFactory = storageFactory;
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.iamService = iamService;
-        this.rdsService = rdsService;
         this.initializationHooksRunner = initializationHooksRunner;
-        this.sqsPoller = sqsPoller;
-        this.kinesisPoller = kinesisPoller;
-        this.dynamodbStreamsPoller = dynamodbStreamsPoller;
-        this.pipesService = pipesService;
         this.ec2MetadataServer = ec2MetadataServer;
         this.ecsTaskRoleCredentialsServer = ecsTaskRoleCredentialsServer;
         this.initLifecycleState = initLifecycleState;
@@ -143,10 +111,6 @@ public class EmulatorLifecycle {
         this.persistentPathValidator = persistentPathValidator;
         this.eksService = eksService;
         this.cloudWatchMetricsService = cloudWatchMetricsService;
-        this.dynamoDbRuntime = dynamoDbRuntime;
-        this.redshiftZeroEtlConsumer = redshiftZeroEtlConsumer;
-        this.rdsIntegrationLoader = rdsIntegrationLoader;
-        this.rdsIntegrationReplicator = rdsIntegrationReplicator;
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -219,23 +183,6 @@ public class EmulatorLifecycle {
                 durableExecutionService.recoverAfterRestart();
             }
         }));
-        // The selected DynamoDB backend is ready before any persisted stream consumer reads it.
-        steps.add(new StartupStep(StartupOrder.BACKENDS, "DynamoDB backend", dynamoDbRuntime::start));
-        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 10, "SQS pollers", sqsPoller::startPersistedPollers));
-        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 20, "Kinesis pollers",
-                kinesisPoller::startPersistedPollers));
-        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 30, "DynamoDB Streams pollers",
-                dynamodbStreamsPoller::startPersistedPollers));
-        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 40, "Pipes pollers",
-                pipesService::startPersistedPollers));
-        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 50, "Redshift zero-ETL consumer",
-                redshiftZeroEtlConsumer::startPersistedIntegrations));
-        steps.add(new StartupStep(StartupOrder.RUNTIME_RESTORE + 10, "RDS runtime",
-                rdsService::restorePersistedRuntime));
-        steps.add(new StartupStep(StartupOrder.RUNTIME_RESTORE + 20, "RDS integration loads",
-                rdsIntegrationLoader::resumeInterruptedLoads));
-        steps.add(new StartupStep(StartupOrder.RUNTIME_RESTORE + 30, "RDS integration replication",
-                rdsIntegrationReplicator::resumeReplication));
         steps.add(new StartupStep(StartupOrder.SERVERS + 10, "EC2 metadata server", () -> {
             if (isMetadataServerNeeded()) {
                 metadataServerStarted = ec2MetadataServer.start().exceptionally(ex -> {
@@ -373,22 +320,17 @@ public class EmulatorLifecycle {
      * sidecars (RDS, ElastiCache and the like) can block long enough to exhaust the SIGTERM grace window and trigger
      * SIGKILL; if the flush ran last it would be skipped and in-memory (hybrid) data would be lost on an otherwise
      * graceful shutdown. The storage shutdown still runs at the end to stop the flush schedulers and capture any
-     * shutdown-time writes. Stream consumers stop before the flush, so it holds their final checkpoints.
+     * shutdown-time writes. The stream consumers' hooks stop them before the flush, so it holds their final
+     * checkpoints, and the backends' hooks stop them just before the storage shutdown.
      */
     List<ShutdownStep> shutdownSteps() {
         AtomicReference<List<ContainerTeardown>> prepared = new AtomicReference<>(List.of());
         List<ShutdownStep> steps = new ArrayList<>();
-        steps.add(new ShutdownStep(ShutdownOrder.STREAM_CONSUMERS + 10, "DynamoDB Streams poller",
-                dynamodbStreamsPoller::shutdown));
-        steps.add(new ShutdownStep(ShutdownOrder.STREAM_CONSUMERS + 20, "Kinesis poller", kinesisPoller::shutdown));
-        steps.add(new ShutdownStep(ShutdownOrder.STREAM_CONSUMERS + 30, "Redshift zero-ETL consumer",
-                redshiftZeroEtlConsumer::shutdown));
         steps.add(new ShutdownStep(ShutdownOrder.STORAGE_FLUSH, "storage flush", storageFactory::flushAll));
         steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN_PREPARE, "container teardown preparation", () -> {
             ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
             prepared.set(ContainerTeardowns.prepareAll(containerTeardowns, LOG));
         }));
-        steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 10, "RDS instance starts", rdsService::shutdownInstanceStarts));
         steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 20, "EC2 metadata server", () -> {
             if (isMetadataServerNeeded()) {
                 ec2MetadataServer.stop();
@@ -405,7 +347,6 @@ public class EmulatorLifecycle {
         // state written while stopping is captured by the final flush.
         steps.add(new ShutdownStep(ShutdownOrder.CONTAINER_TEARDOWN, "container teardown",
                 () -> ContainerTeardowns.stopPrepared(prepared.get(), LOG)));
-        steps.add(new ShutdownStep(ShutdownOrder.BACKENDS + 10, "DynamoDB backend", dynamoDbRuntime::stop));
         steps.add(new ShutdownStep(ShutdownOrder.STORAGE_SHUTDOWN, "storage shutdown", storageFactory::shutdownAll));
 
         for (ShutdownHook hook : shutdownHooks) {

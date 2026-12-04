@@ -5,7 +5,7 @@ package io.floci.aws.lifecycle;
  *
  * <p>Each phase owns the values from its constant up to the next one. {@code EmulatorLifecycle}'s own steps sit at
  * fixed values ({@link #STORAGE_FLUSH}, {@link #CONTAINER_TEARDOWN_PREPARE}, {@link #CONTAINER_TEARDOWN},
- * {@link #STORAGE_SHUTDOWN}, and offsets of 10 inside the other phases), so a hook placed with these constants runs
+ * {@link #STORAGE_SHUTDOWN}, and offsets of 10 inside {@link #SERVERS}), so a hook placed with these constants runs
  * at a known point relative to them. Steps inside a phase are spaced by 10 to leave room for later ones.
  */
 public final class ShutdownOrder {
