@@ -149,6 +149,8 @@ class CfnReplacementIntegrationTest {
         String schedule = json("'FlexibleTimeWindow': {'Mode': 'OFF'}, 'ScheduleExpression': 'rate(5 minutes)',"
                 + " 'Target': {'Arn': {'Fn::GetAtt': ['Queue', 'Arn']},"
                 + " 'RoleArn': {'Fn::Sub': 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/scheduler'}}");
+        String archiveSource = json("'SourceArn': {'Fn::Sub': "
+                + "'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'}");
         return Stream.of(
                 createOnlyRow("AppConfig profile Type", app, "", PROFILE_TYPE,
                         PROFILE + "\"LocationUri\": \"hosted\", \"Type\": \"AWS.Freeform\"",
@@ -225,6 +227,12 @@ class CfnReplacementIntegrationTest {
                         json("'Name': 'repl-group-named'"), "", "True", false, null),
                 createOnlyRow("Scheduler schedule Name removed", scheduleQueue, "", "AWS::Scheduler::Schedule",
                         schedule + json(", 'Name': 'repl-schedule-named'"), schedule, "True", false, null),
+                createOnlyRow("EventBridge archive explicit ArchiveName removed", "", "", "AWS::Events::Archive",
+                        archiveSource + json(", 'ArchiveName': 'repl-archive-named'"), archiveSource,
+                        "True", false, null),
+                createOnlyRow("EventBridge archive ArchiveName set to AWS::NoValue", "", "", "AWS::Events::Archive",
+                        archiveSource + json(", 'ArchiveName': 'repl-archive-novalue'"),
+                        archiveSource + json(", 'ArchiveName': {'Ref': 'AWS::NoValue'}"), "True", false, null),
                 createOnlyRow("DynamoDB table explicit TableName removed", "", "", "AWS::DynamoDB::Table",
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
                 new Row("log group given a Properties block that sets its name",
