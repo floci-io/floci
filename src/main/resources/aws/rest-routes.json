@@ -2001,6 +2001,20 @@
         "UpdateOrganizationConfiguration": {"method": "POST", "requestUri": "/orgs/updateOrganizationConfiguration"}
       }
     },
+    "dlm": {
+      "credentialScope": "dlm",
+      "apiVersion": "2018-01-12",
+      "operations": {
+        "CreateLifecyclePolicy": {"method": "POST", "requestUri": "/policies"},
+        "DeleteLifecyclePolicy": {"method": "DELETE", "requestUri": "/policies/{policyId}"},
+        "GetLifecyclePolicies": {"method": "GET", "requestUri": "/policies"},
+        "GetLifecyclePolicy": {"method": "GET", "requestUri": "/policies/{policyId}"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{resourceArn}"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{resourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn}"},
+        "UpdateLifecyclePolicy": {"method": "PATCH", "requestUri": "/policies/{policyId}"}
+      }
+    },
     "dsql": {
       "credentialScope": "dsql",
       "apiVersion": "2018-05-10",

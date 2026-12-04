@@ -396,7 +396,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "bcm-data-exports", "bcm-pricing-calculator", "budgets", "ce", "cloudfront", "cloudfront-keyvaluestore",
               "cloudtrail", "codeartifact", "codebuild", "codeguru-reviewer", "codepipeline", "cognito-identity",
               "cognito-idp", "controlcatalog", "controltower", "cur",
-              "datasync", "ec2", "ecr", "ecs", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
+              "datasync", "dlm", "ec2", "ecr", "ecs", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
               "emr-containers", "emr-serverless", "es", "events",
               "firehose", "fis", "globalaccelerator", "inspector2", "kinesisanalytics", "kinesisvideo", "macie2", "mq",
               "oam",
@@ -754,7 +754,6 @@ NOT_COVERED: dict[str, str] = {
                   "arn:aws:codedeploy:region:account-id:instance/instance-ID and AWS's GetOnPremisesInstance example "
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
-    "dlm": _REST,
     "elasticbeanstalk": "not read yet: an environment's ARN carries its application's name, "
                         "`environment/<application>/<name>`, while most of its requests name it by EnvironmentName "
                         "or EnvironmentId alone, so reading it needs the stored environment those find",
