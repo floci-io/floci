@@ -152,6 +152,36 @@ class CloudWatchOTelEnrichmentIntegrationTest {
         json(region, "StopOTelEnrichment", "{}").then().statusCode(200);
     }
 
+    /** Two selectors for one namespace in a list are refused over JSON and Query alike, and change nothing. */
+    @Test
+    void aListNamingOneNamespaceTwiceIsRefusedOverEachWireAndChangesNothing() {
+        String region = "ap-southeast-6";
+        json(region, "StartOTelEnrichment", "{\"EnableTagEnrichment\":false,\"IncludeFilters\":["
+                + "{\"Namespace\":\"AWS/SQS\",\"MetricNames\":[\"NumberOfMessagesSent\"]},"
+                + "{\"Namespace\":\"AWS/SQS\",\"MetricNames\":[\"NumberOfMessagesReceived\"]}]}")
+                .then().statusCode(400)
+                .header("x-amzn-query-error", "ValidationError;Sender")
+                .body("message", equalTo(OTelEnrichmentService.ONE_SELECTOR_PER_NAMESPACE));
+        json(region, "GetOTelEnrichment", "{}").then().statusCode(200).body("Status", equalTo("Stopped"));
+
+        json(region, "StartOTelEnrichment",
+                "{\"EnableTagEnrichment\":false,\"IncludeFilters\":[{\"Namespace\":\"AWS/EC2\"}]}")
+                .then().statusCode(200);
+        query(region, Map.of("Action", "UpdateOTelEnrichment",
+                "ExcludeFilters.member.1.Namespace", "AWS/EC2",
+                "ExcludeFilters.member.2.Namespace", "AWS/EC2",
+                "ExcludeFilters.member.2.MetricNames.member.1", "CPUUtilization"))
+                .then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo(OTelEnrichmentService.ONE_SELECTOR_PER_NAMESPACE));
+        json(region, "GetOTelEnrichment", "{}")
+                .then().statusCode(200)
+                .body("IncludeFilters[0].Namespace", equalTo("AWS/EC2"))
+                .body("$", not(hasKey("ExcludeFilters")));
+
+        json(region, "StopOTelEnrichment", "{}").then().statusCode(200);
+    }
+
     @Test
     void aTagSettingSentAsAStringIsReadAsTheBooleanItNames() {
         String region = "ap-southeast-7";

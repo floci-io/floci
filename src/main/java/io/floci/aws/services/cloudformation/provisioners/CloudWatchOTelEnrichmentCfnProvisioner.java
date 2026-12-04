@@ -30,8 +30,8 @@ import java.util.Set;
  * <p>{@code Ref} and {@code AccountId} are the account, and {@code Status} is {@code RUNNING}, the resource schema
  * spelling the API's {@code Running} in upper case. A create while enrichment already runs fails as CloudFormation's
  * handlers fail a create of a resource that exists. An in-place update keeps the filters it replaced, and a stack
- * rollback puts them back through {@code UpdateOTelEnrichment}, as CloudFormation rolls back by updating to the
- * previous properties.
+ * rollback puts them back as {@code UpdateOTelEnrichment} replaces them, as CloudFormation rolls back by updating to
+ * the previous properties, without refusing filters a rule added since they were written would refuse.
  */
 @ApplicationScoped
 public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvisioner {
@@ -140,7 +140,10 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
         return resource.getAttributes().containsKey(SNAPSHOT);
     }
 
-    /** Puts back the filters the failed update replaced; an update that changed nothing has nothing to undo. */
+    /**
+     * Puts back the filters the failed update replaced, without the checks a new request gets, as they were accepted
+     * when written; an update that changed nothing has nothing to undo.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         String raw = resource.getAttributes().get(SNAPSHOT);
@@ -152,8 +155,8 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
             JsonNode prior = snapshot.path("enrichment");
             if (prior.isObject()) {
                 OTelEnrichment previous = MAPPER.treeToValue(prior, OTelEnrichment.class);
-                enrichments.update(JsonNodes.asText(snapshot.path("region")), previous.includeFilters(),
-                        previous.excludeFilters(), null);
+                enrichments.restore(JsonNodes.asText(snapshot.path("region")), previous.includeFilters(),
+                        previous.excludeFilters());
             }
         } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read OTel enrichment rollback state", error);
