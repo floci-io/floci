@@ -1,18 +1,1 @@
 # class	reference
-io.floci.aws.lifecycle.EmulatorLifecycle	Ec2ServiceConfig
-io.floci.aws.lifecycle.EmulatorLifecycle	EksServiceConfig
-io.floci.aws.lifecycle.EmulatorLifecycle	EmrServiceConfig
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.appsync.graphql.SchemaCreationWorker
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.ec2.Ec2MetadataServer
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.eks.EksService
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.iam.IamService
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.lambda.durable.DurableExecutionService
-io.floci.aws.lifecycle.EmulatorLifecycle	io.floci.aws.services.stepfunctions.StepFunctionsService
-io.floci.aws.lifecycle.EmulatorLifecycle	services().ec2()
-io.floci.aws.lifecycle.EmulatorLifecycle	services().ecs()
-io.floci.aws.lifecycle.EmulatorLifecycle	services().eks()
-io.floci.aws.lifecycle.EmulatorLifecycle	services().emr()
-io.floci.aws.lifecycle.EmulatorLifecycle	services().iam()
-io.floci.aws.lifecycle.EmulatorLifecycle	services().lambda()

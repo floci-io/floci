@@ -10,7 +10,9 @@ import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
+import io.floci.aws.services.appsync.graphql.AppSyncSchemaStartupHook;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricKeyIndexStartupHook;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
 import io.floci.aws.services.codeartifact.CodeArtifactStartupHook;
@@ -21,10 +23,13 @@ import io.floci.aws.services.dynamodb.DynamoDbLifecycleHook;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
+import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.EcsStartupHook;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
+import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServerLifecycleHook;
+import io.floci.aws.services.eks.EksRestoreHook;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedStartupHook;
@@ -38,6 +43,8 @@ import io.floci.aws.services.elb.ElbClassicStartupHook;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2StartupHook;
 import io.floci.aws.services.floci.ui.FlociUiManager;
+import io.floci.aws.services.iam.IamBannerContributor;
+import io.floci.aws.services.iam.IamOrphanedSessionsStartupHook;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsStartupHook;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsV2Service;
@@ -49,6 +56,7 @@ import io.floci.aws.services.lambda.KinesisEventSourcePollerLifecycleHook;
 import io.floci.aws.services.lambda.SqsEventSourcePoller;
 import io.floci.aws.services.lambda.SqsEventSourcePollerStartupHook;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
+import io.floci.aws.services.lambda.durable.DurableExecutionStartupHook;
 import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.memorydb.MemoryDbStartupHook;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
@@ -76,6 +84,7 @@ import io.floci.aws.services.redshift.RedshiftZeroEtlLifecycleHook;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.SageMakerStartupHook;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.aws.services.stepfunctions.StepFunctionsStartupHook;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
 import io.floci.aws.testutil.LogCapture;
@@ -106,19 +115,23 @@ import org.mockito.stubbing.Answer;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -217,6 +230,8 @@ class EmulatorLifecycleTest {
     @Mock private Instance<ContainerTeardown> containerTeardowns;
     @Mock private Instance<StartupHook> startupHooks;
     @Mock private Instance<ShutdownHook> shutdownHooks;
+    @Mock private Instance<HttpStartedHook> httpStartedHooks;
+    @Mock private Instance<BannerContributor> bannerContributors;
     // The services' shutdown hooks, with their real hook methods: what they stop is all a mock.
     private ElastiCacheProxyManager elastiCacheProxyManager;
     private RdsProxyManager rdsProxyManager;
@@ -246,6 +261,16 @@ class EmulatorLifecycleTest {
     private RdsLifecycleHook rdsHook;
     private RdsIntegrationLoaderStartupHook rdsIntegrationLoaderHook;
     private RdsIntegrationReplicatorStartupHook rdsIntegrationReplicatorHook;
+    // The state recovery, side server, EKS restore and banner hooks: real beans around the mocked services.
+    private CloudWatchMetricKeyIndexStartupHook cloudWatchMetricKeyIndexHook;
+    private IamOrphanedSessionsStartupHook iamOrphanedSessionsHook;
+    private AppSyncSchemaStartupHook appSyncSchemaHook;
+    private StepFunctionsStartupHook stepFunctionsHook;
+    private DurableExecutionStartupHook durableExecutionHook;
+    private Ec2MetadataServerLifecycleHook ec2MetadataServerHook;
+    private EcsTaskRoleCredentialsServerLifecycleHook ecsTaskRoleCredentialsServerHook;
+    private EksRestoreHook eksRestoreHook;
+    private IamBannerContributor iamBannerContributor;
 
     private EmulatorLifecycle emulatorLifecycle;
 
@@ -316,6 +341,16 @@ class EmulatorLifecycleTest {
         rdsHook = new RdsLifecycleHook(rdsService);
         rdsIntegrationLoaderHook = new RdsIntegrationLoaderStartupHook(rdsIntegrationLoader);
         rdsIntegrationReplicatorHook = new RdsIntegrationReplicatorStartupHook(rdsIntegrationReplicator);
+        cloudWatchMetricKeyIndexHook = new CloudWatchMetricKeyIndexStartupHook(cloudWatchMetricsService);
+        iamOrphanedSessionsHook = new IamOrphanedSessionsStartupHook(iamService);
+        appSyncSchemaHook = new AppSyncSchemaStartupHook(schemaCreationWorker);
+        stepFunctionsHook = new StepFunctionsStartupHook(stepFunctionsService);
+        durableExecutionHook = new DurableExecutionStartupHook(config, durableExecutionService);
+        ec2MetadataServerHook = new Ec2MetadataServerLifecycleHook(config, ec2MetadataServer);
+        ecsTaskRoleCredentialsServerHook = new EcsTaskRoleCredentialsServerLifecycleHook(config,
+                ecsTaskRoleCredentialsServer);
+        eksRestoreHook = new EksRestoreHook(config, eksService, ec2MetadataServerHook);
+        iamBannerContributor = new IamBannerContributor(config);
         // Listed backwards: the lifecycle orders them itself, whatever order CDI lists them in.
         List<ShutdownHook> hooks = allShutdownHooks().reversed();
         Mockito.lenient().when(shutdownHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
@@ -323,12 +358,14 @@ class EmulatorLifecycleTest {
         // Listed backwards too, for the same reason.
         List<StartupHook> startup = allStartupHooks().reversed();
         Mockito.lenient().when(startupHooks.iterator()).thenAnswer(ignored -> startup.iterator());
+        Mockito.lenient().when(httpStartedHooks.iterator()).thenAnswer(ignored -> List.of(eksRestoreHook).iterator());
+        Mockito.lenient().when(bannerContributors.iterator())
+                .thenAnswer(ignored -> List.of(iamBannerContributor).iterator());
 
         emulatorLifecycle = new EmulatorLifecycle(
-                storageFactory, serviceRegistry, config, iamService,
-                initializationHooksRunner, ec2MetadataServer, ecsTaskRoleCredentialsServer, initLifecycleState,
-                schemaCreationWorker, stepFunctionsService, durableExecutionService, containerTeardowns,
-                startupHooks, shutdownHooks, persistentPathValidator, eksService, cloudWatchMetricsService);
+                storageFactory, serviceRegistry, config, initializationHooksRunner, initLifecycleState,
+                containerTeardowns, bannerContributors, startupHooks, httpStartedHooks, shutdownHooks,
+                persistentPathValidator);
         Mockito.lenient().when(containerTeardowns.iterator())
                 .thenReturn(Collections.emptyIterator());
     }
@@ -374,7 +411,7 @@ class EmulatorLifecycleTest {
     /** The shutdown hooks of the services that register one, in the order they stop today. */
     private List<ShutdownHook> allShutdownHooks() {
         return List.of(dynamodbStreamsPollerHook, kinesisPollerHook, redshiftZeroEtlHook, rdsHook,
-                elastiCacheProxyManager, rdsProxyManager, memoryDbProxyManager, neptuneProxyManager,
+                ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook, elastiCacheProxyManager, rdsProxyManager, memoryDbProxyManager, neptuneProxyManager,
                 elastiCacheContainerManager, elastiCacheMemcachedContainerManager, rdsContainerManager,
                 memoryDbContainerManager, docDbContainerManager, neptuneContainerManager, rabbitMqManager,
                 flinkContainerManager, ecrRegistryManager, flociUiManager, dynamoDbHook);
@@ -541,9 +578,22 @@ class EmulatorLifecycleTest {
 
     /** The services' startup hooks, real beans around the mocked services, in the order they ran before. */
     private List<StartupHook> allStartupHooks() {
-        List<StartupHook> hooks = new ArrayList<>(ungatedStartupHooks());
+        List<StartupHook> hooks = new ArrayList<>(stateRecoveryStartupHooks());
+        hooks.addAll(ungatedStartupHooks());
         hooks.addAll(serviceGatedStartupHooks());
+        hooks.addAll(sideServerStartupHooks());
         return hooks;
+    }
+
+    /** The hooks that repair the loaded state, right after the storage load. */
+    private List<StartupHook> stateRecoveryStartupHooks() {
+        return List.of(cloudWatchMetricKeyIndexHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
+                durableExecutionHook);
+    }
+
+    /** The hooks that start the side servers containers call into, after every restore. */
+    private List<StartupHook> sideServerStartupHooks() {
+        return List.of(ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook);
     }
 
     /**
@@ -900,6 +950,18 @@ class EmulatorLifecycleTest {
             case "RDS runtime" -> doThrow(failure).when(rdsService).restorePersistedRuntime();
             case "RDS integration loads" -> doThrow(failure).when(rdsIntegrationLoader).resumeInterruptedLoads();
             case "RDS integration replication" -> doThrow(failure).when(rdsIntegrationReplicator).resumeReplication();
+            case "CloudWatch metric key index" -> doThrow(failure).when(cloudWatchMetricsService).buildMetricKeyIndex();
+            case "IAM Lambda execution-role sessions" -> doThrow(failure).when(iamService)
+                    .sweepOrphanedLambdaExecutionRoleSessions();
+            case "IAM EC2 instance sessions" -> doThrow(failure).when(iamService).sweepOrphanedEc2InstanceSessions();
+            case "IAM ECS task-role sessions" -> doThrow(failure).when(iamService).sweepOrphanedEcsTaskRoleSessions();
+            case "AppSync orphans" -> doThrow(failure).when(schemaCreationWorker).recoverOrphans();
+            case "AppSync schemas" -> doThrow(failure).when(schemaCreationWorker).rehydrateSchemas();
+            case "Step Functions abandoned executions" -> doThrow(failure).when(stepFunctionsService)
+                    .abortAbandonedExecutions();
+            case "Lambda durable executions" -> doThrow(failure).when(durableExecutionService).recoverAfterRestart();
+            case "EC2 metadata server" -> doThrow(failure).when(ec2MetadataServer).start();
+            case "ECS task-role credentials server" -> doThrow(failure).when(ecsTaskRoleCredentialsServer).start();
             default -> throw new IllegalArgumentException(step);
         }
     }
@@ -930,6 +992,8 @@ class EmulatorLifecycleTest {
             case "Redshift zero-ETL consumer" -> doThrow(failure).when(redshiftZeroEtlConsumer).shutdown();
             case "RDS instance starts" -> doThrow(failure).when(rdsService).shutdownInstanceStarts();
             case "DynamoDB backend" -> doThrow(failure).when(dynamoDbRuntime).stop();
+            case "EC2 metadata server" -> doThrow(failure).when(ec2MetadataServer).stop();
+            case "ECS task-role credentials server" -> doThrow(failure).when(ecsTaskRoleCredentialsServer).stop();
             default -> throw new IllegalArgumentException(step);
         }
     }
@@ -937,7 +1001,7 @@ class EmulatorLifecycleTest {
     /** Each of these steps still runs in isolation: its failure is logged under its name and the rest still run. */
     @ParameterizedTest
     @ValueSource(strings = {"DynamoDB Streams poller", "Kinesis poller", "Redshift zero-ETL consumer",
-        "RDS instance starts", "DynamoDB backend"})
+        "RDS instance starts", "DynamoDB backend", "EC2 metadata server", "ECS task-role credentials server"})
     void aFailingBackendConsumerOrRdsShutdownHookIsLoggedAndTheRemainingStepsStillRun(String step) {
         List<String> calls = new ArrayList<>();
         recordShutdownSteps(calls);
@@ -1989,5 +2053,454 @@ class EmulatorLifecycleTest {
         emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
 
         verify(iamService).sweepOrphanedEcsTaskRoleSessions();
+    }
+
+    // --- State recovery, side servers, the post-HTTP hooks and the banner contributors ---
+
+    /**
+     * Runs {@code action}, recording in {@code calls} each line of INFO or above that EmulatorLifecycle's category
+     * logs from this thread, as {@code "log <LEVEL> <message>"}, between the steps the mocks record.
+     */
+    private static void recordLifecycleLog(List<String> calls, Runnable action) {
+        Logger logger = Logger.getLogger(EmulatorLifecycle.class.getName());
+        Thread caller = Thread.currentThread();
+        Level originalLevel = logger.getLevel();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (Thread.currentThread() == caller && record.getLevel().intValue() >= Level.INFO.intValue()) {
+                    calls.add("log " + record.getLevel().getName() + " " + LogCapture.formatted(record));
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        handler.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            logger.setLevel(Level.ALL);
+            action.run();
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(originalLevel);
+        }
+    }
+
+    private static HttpStartedHook recordingHttpStartedHook(String name, int order, List<String> calls) {
+        return new HttpStartedHook() {
+            @Override
+            public String httpStartedHookName() {
+                return name;
+            }
+
+            @Override
+            public int httpStartedOrder() {
+                return order;
+            }
+
+            @Override
+            public void onHttpStarted() {
+                calls.add(name);
+            }
+        };
+    }
+
+    private static BannerContributor banner(String name, int order, String... lines) {
+        return new BannerContributor() {
+            @Override
+            public String bannerContributorName() {
+                return name;
+            }
+
+            @Override
+            public int bannerOrder() {
+                return order;
+            }
+
+            @Override
+            public List<String> bannerLines() {
+                return List.of(lines);
+            }
+        };
+    }
+
+    private static final String IAM_DISABLED_LINE =
+            "IAM:       policy enforcement disabled (set FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true to enforce)";
+
+    /** The banner, line for line and level for level, as onStart logged it before IAM contributed its own line. */
+    private static List<String> bannerBefore(String iamLine) {
+        return List.of(
+                "log INFO === AWS Local Emulator  Starting ===",
+                "log INFO Endpoint:  http://0.0.0.0:4566",
+                "log INFO Region:    us-east-1  Account: 000000000000",
+                "log INFO Storage:   in-memory  Path: /app/data",
+                "log INFO TLS:       disabled (HTTP only)",
+                "log INFO " + iamLine);
+    }
+
+    private void stubBannerConfig() {
+        stubStorageConfig();
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.defaultAccountId()).thenReturn("000000000000");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void logsTheBannerUnchangedWithTheIamLineAfterTlsAndBeforeTheFirstStartupStep(boolean enforced) throws Exception {
+        stubBannerConfig();
+        when(iamServiceConfig.enforcementEnabled()).thenReturn(enforced);
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+
+        recordLifecycleLog(calls, () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        List<String> expected = new ArrayList<>(bannerBefore(enforced
+                ? "IAM:       policy enforcement enabled" : IAM_DISABLED_LINE));
+        expected.add("BOOT hooks");
+        assertEquals(expected, calls.subList(0, expected.size()));
+        // Nothing else is logged until the startup is ready.
+        assertEquals(List.of("log INFO === AWS Local Emulator Ready ===", "log INFO Ready."),
+                calls.stream().filter(c -> c.startsWith("log ")).skip(6).toList());
+    }
+
+    @Test
+    void logsTheContributedBannerLinesByOrderAfterItsOwnAndBeforeTheFirstStartupStep() throws Exception {
+        stubBannerConfig();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+        // Listed out of order: the lifecycle orders them itself.
+        List<BannerContributor> contributors = List.of(banner("late", 20, "Late:      a", "Late:      b"),
+                iamBannerContributor, banner("empty", 15), banner("early", 5, "Early:     x"));
+        when(bannerContributors.iterator()).thenAnswer(ignored -> contributors.iterator());
+
+        recordLifecycleLog(calls, () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        List<String> expected = new ArrayList<>(bannerBefore(IAM_DISABLED_LINE).subList(0, 5));
+        expected.addAll(List.of("log INFO Early:     x", "log INFO " + IAM_DISABLED_LINE, "log INFO Late:      a",
+                "log INFO Late:      b", "BOOT hooks"));
+        assertEquals(expected, calls.subList(0, expected.size()));
+    }
+
+    /** The post-HTTP hooks run after the init hooks, the ready marks and the ready banner, in their own order. */
+    @Test
+    void runsThePostHttpHooksAfterTheStartAndReadyHooksAndTheReadyBanner() throws Exception {
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(true);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(true);
+        List<String> calls = new ArrayList<>();
+        doAnswer(record(calls, "START hooks")).when(initializationHooksRunner).run(InitializationHook.START);
+        doAnswer(record(calls, "start completed")).when(initLifecycleState).markStartCompleted();
+        doAnswer(record(calls, "READY hooks")).when(initializationHooksRunner).run(InitializationHook.READY);
+        doAnswer(record(calls, "ready completed")).when(initLifecycleState).markReadyCompleted();
+        doAnswer(record(calls, "EKS clusters")).when(eksService).restorePersistedRuntime();
+        // Listed backwards: the lifecycle orders them itself.
+        List<HttpStartedHook> hooks = List.of(recordingHttpStartedHook("later", 20, calls), eksRestoreHook);
+        when(httpStartedHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
+
+        recordLifecycleLog(calls, () ->
+                emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566))));
+
+        assertEquals(List.of("START hooks", "start completed", "READY hooks", "ready completed",
+                "log INFO === AWS Local Emulator Ready ===", "log INFO Ready.", "EKS clusters", "later"), calls);
+    }
+
+    /** Without start or ready hooks the startup already logged ready, so the post-HTTP hooks run straight away. */
+    @Test
+    void runsThePostHttpHooksStraightAwayWhenThereAreNoStartOrReadyHooks() throws Exception {
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+        List<String> calls = new ArrayList<>();
+        doAnswer(record(calls, "EKS clusters")).when(eksService).restorePersistedRuntime();
+        List<HttpStartedHook> hooks = List.of(recordingHttpStartedHook("later", 20, calls), eksRestoreHook);
+        when(httpStartedHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
+
+        recordLifecycleLog(calls, () ->
+                emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566))));
+
+        assertEquals(List.of("EKS clusters", "later"), calls);
+        verify(initializationHooksRunner, never()).run(InitializationHook.START);
+        verify(initializationHooksRunner, never()).run(InitializationHook.READY);
+        verify(initLifecycleState, never()).markStartCompleted();
+        verify(initLifecycleState, never()).markReadyCompleted();
+    }
+
+    /** The EKS restore starts only once the IMDS server the startup started listens, however late that is. */
+    @Test
+    void restoresEksClustersOnlyAfterALateImdsStartCompletes() throws Exception {
+        stubStorageConfig();
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(eksServiceConfig.imds()).thenReturn(true);
+        CompletableFuture<Void> imdsStarted = new CompletableFuture<>();
+        when(ec2MetadataServer.start()).thenReturn(imdsStarted);
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        doAnswer(record(calls, "EKS restore")).when(eksService).restorePersistedRuntime();
+        emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
+
+        Thread imds = Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            calls.add("IMDS listening");
+            imdsStarted.complete(null);
+        });
+        emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
+        imds.join(5000);
+
+        assertEquals(List.of("IMDS listening", "EKS restore"), calls);
+    }
+
+    /** When the startup did not start the IMDS server, the EKS restore has nothing to wait for. */
+    @Test
+    void restoresEksClustersWithoutWaitingWhenTheImdsServerWasNotStarted() throws Exception {
+        stubStorageConfig();
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(eksServiceConfig.imds()).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+        emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
+
+        assertTrue(ec2MetadataServerHook.started().isDone());
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () ->
+                emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566))));
+
+        verify(ec2MetadataServer, never()).start();
+        verify(eksService).restorePersistedRuntime();
+    }
+
+    /** An IMDS start that fails is logged as it was, and the EKS restore still runs rather than hanging or failing. */
+    @Test
+    void aFailedImdsStartIsLoggedAndTheEksRestoreStillRuns() throws Exception {
+        stubStorageConfig();
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(eksServiceConfig.imds()).thenReturn(true);
+        when(ec2MetadataServer.start())
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("port 1338 in use")));
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+
+        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+        emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
+
+        assertTrue(messages.contains("EC2 IMDS server failed to start: port 1338 in use"),
+                () -> "Missing the IMDS failure in " + messages);
+        verify(eksService).restorePersistedRuntime();
+    }
+
+    @Test
+    void aFailedEcsTaskRoleCredentialsServerStartIsLoggedAndTheStartupGoesOn() throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+        // doAnswer, so stubbing does not call the recording answer recordStartupSteps set.
+        doAnswer(recordReturning(calls, "ECS task-role credentials server",
+                CompletableFuture.failedFuture(new IllegalStateException("bind"))))
+                .when(ecsTaskRoleCredentialsServer).start();
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(EmulatorLifecycle.class,
+                () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        assertEquals(STARTUP_ORDER, calls);
+        assertEquals(List.of("WARN ECS task-role credentials server failed to start: bind"), records.stream()
+                .filter(r -> r.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(r -> r.getLevel().getName() + " " + LogCapture.formatted(r))
+                .toList());
+    }
+
+    /**
+     * A failing post-HTTP hook, the EKS restore included, is logged and the other hooks still run; none of them
+     * shuts the emulator down, with start hooks or without.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFailingPostHttpHookIsLoggedAndTheEmulatorKeepsGoing(boolean withStartHooks) throws Exception {
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(withStartHooks);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+        doThrow(new IllegalStateException("corrupt cluster record")).when(eksService).restorePersistedRuntime();
+        List<String> calls = new ArrayList<>();
+        HttpStartedHook broken = new HttpStartedHook() {
+            @Override
+            public String httpStartedHookName() {
+                return "broken";
+            }
+
+            @Override
+            public int httpStartedOrder() {
+                return 5;
+            }
+
+            @Override
+            public void onHttpStarted() {
+                throw new IllegalStateException("boom");
+            }
+        };
+        List<HttpStartedHook> hooks = List.of(recordingHttpStartedHook("later", 20, calls), eksRestoreHook, broken);
+        when(httpStartedHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
+
+        List<LogRecord> records;
+        try (MockedStatic<Quarkus> quarkus = Mockito.mockStatic(Quarkus.class,
+                Mockito.withSettings().mockMaker(MockMakers.INLINE))) {
+            records = LogCapture.captureFromThisThread(EmulatorLifecycle.class, () ->
+                    emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566))));
+            quarkus.verify(Quarkus::asyncExit, never());
+        }
+
+        assertEquals(List.of("later"), calls);
+        assertEquals(List.of("ERROR Post-start step failed for broken; the emulator keeps running",
+                "ERROR Failed to restore persisted EKS clusters at startup"), records.stream()
+                .filter(r -> r.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(r -> r.getLevel().getName() + " " + LogCapture.formatted(r))
+                .toList());
+        if (withStartHooks) {
+            verify(initLifecycleState).markReadyCompleted();
+        }
+    }
+
+    @Test
+    void aPostHttpHookThatCannotBeCreatedIsSkippedAndTheOthersStillRun() throws Exception {
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(false);
+        when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+        HttpStartedHook broken = Mockito.mock(HttpStartedHook.class);
+        when(broken.httpStartedOrder()).thenThrow(new IllegalStateException("bean creation failed"));
+        List<HttpStartedHook> hooks = List.of(broken, eksRestoreHook);
+        when(httpStartedHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
+
+        try (MockedStatic<Quarkus> quarkus = Mockito.mockStatic(Quarkus.class,
+                Mockito.withSettings().mockMaker(MockMakers.INLINE))) {
+            emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
+            quarkus.verify(Quarkus::asyncExit, never());
+        }
+
+        verify(broken, never()).onHttpStarted();
+        verify(eksService).restorePersistedRuntime();
+    }
+
+    /** These steps never caught their failures: one that throws still fails the startup before any later step. */
+    @ParameterizedTest
+    @ValueSource(strings = {"CloudWatch metric key index", "IAM Lambda execution-role sessions",
+        "IAM EC2 instance sessions", "IAM ECS task-role sessions", "AppSync orphans", "AppSync schemas",
+        "Step Functions abandoned executions", "Lambda durable executions", "EC2 metadata server",
+        "ECS task-role credentials server"})
+    void aFailingStateRecoveryOrSideServerStartupHookFailsTheStartupBeforeTheLaterSteps(String step)
+            throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+        IllegalStateException failure = new IllegalStateException(step + " failed");
+        failStartupStep(step, failure);
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        assertSame(failure, thrown);
+        assertEquals(STARTUP_ORDER.subList(0, STARTUP_ORDER.indexOf(step)), calls);
+    }
+
+    @Test
+    void logsTheOrphanedSessionsItRemovesUnderTheLifecycleCategory() {
+        stubStorageConfig();
+        when(iamService.sweepOrphanedLambdaExecutionRoleSessions()).thenReturn(2);
+        when(iamService.sweepOrphanedEc2InstanceSessions()).thenReturn(0);
+        when(iamService.sweepOrphanedEcsTaskRoleSessions()).thenReturn(4);
+
+        List<String> messages = lifecycleLogMessages(() -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        assertTrue(messages.contains("Removed 2 orphaned Lambda execution-role session(s)"), messages::toString);
+        assertTrue(messages.contains("Removed 4 orphaned ECS task-role session(s)"), messages::toString);
+        assertFalse(messages.stream().anyMatch(m -> m.contains("EC2 instance session")), messages::toString);
+    }
+
+    @Test
+    void stopsTheEcsTaskRoleCredentialsServerABuildStartedWhileEcsCredentialsAreOff() {
+        when(ecsTaskRoleCredentialsServer.isRunning()).thenReturn(true);
+
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        verify(ecsTaskRoleCredentialsServer).stop();
+    }
+
+    @Test
+    void leavesTheImdsServerAloneAtShutdownWhenNothingNeedsIt() {
+        emulatorLifecycle.onStop(new ShutdownEvent());
+
+        verify(ec2MetadataServer, never()).stop();
+    }
+
+    /** The IMDS server is needed by EC2 outside mock mode, EKS with IMDS outside mock mode, and EMR's docker runner. */
+    @Test
+    void theImdsServerIsNeededOnlyByTheServicesThatServeContainersThroughIt() {
+        EmulatorConfig.EmrServiceConfig emr = Mockito.mock(EmulatorConfig.EmrServiceConfig.class);
+        when(servicesConfig.emr()).thenReturn(emr);
+        assertFalse(ec2MetadataServerHook.isMetadataServerNeeded());
+
+        when(ec2ServiceConfig.enabled()).thenReturn(true);
+        when(ec2ServiceConfig.mock()).thenReturn(true);
+        assertFalse(ec2MetadataServerHook.isMetadataServerNeeded());
+        when(ec2ServiceConfig.mock()).thenReturn(false);
+        assertTrue(ec2MetadataServerHook.isMetadataServerNeeded());
+        when(ec2ServiceConfig.enabled()).thenReturn(false);
+
+        when(eksServiceConfig.enabled()).thenReturn(true);
+        when(eksServiceConfig.mock()).thenReturn(false);
+        when(eksServiceConfig.imds()).thenReturn(true);
+        assertTrue(ec2MetadataServerHook.isMetadataServerNeeded());
+        when(eksServiceConfig.imds()).thenReturn(false);
+        assertFalse(ec2MetadataServerHook.isMetadataServerNeeded());
+        when(eksServiceConfig.enabled()).thenReturn(false);
+
+        when(emr.enabled()).thenReturn(true);
+        when(emr.runnerMode()).thenReturn("DOCKER");
+        assertTrue(ec2MetadataServerHook.isMetadataServerNeeded());
+        when(emr.runnerMode()).thenReturn("mock");
+        assertFalse(ec2MetadataServerHook.isMetadataServerNeeded());
+    }
+
+    /**
+     * The lifecycle reads every hook's order and name, and the banner, before the first step: doing so must leave
+     * the services behind these hooks untouched, so they are still created by the steps themselves, as before.
+     */
+    @Test
+    void readingTheStateRecoveryServerEksAndBannerHooksLeavesTheirServicesUntouched() {
+        for (StartupHook hook : stateRecoveryStartupHooks()) {
+            hook.startupOrder();
+            hook.startupHookName();
+        }
+        for (StartupHook hook : sideServerStartupHooks()) {
+            hook.startupOrder();
+            hook.startupHookName();
+        }
+        for (ShutdownHook hook : List.<ShutdownHook>of(ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook)) {
+            hook.shutdownOrder();
+            hook.shutdownHookName();
+        }
+        eksRestoreHook.httpStartedOrder();
+        eksRestoreHook.httpStartedHookName();
+        ec2MetadataServerHook.started();
+        ec2MetadataServerHook.isMetadataServerNeeded();
+        iamBannerContributor.bannerOrder();
+        iamBannerContributor.bannerContributorName();
+        iamBannerContributor.bannerLines();
+
+        Mockito.verifyNoInteractions(cloudWatchMetricsService, iamService, schemaCreationWorker, stepFunctionsService,
+                durableExecutionService, ec2MetadataServer, ecsTaskRoleCredentialsServer, eksService);
     }
 }

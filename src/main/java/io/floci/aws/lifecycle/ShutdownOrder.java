@@ -4,9 +4,8 @@ package io.floci.aws.lifecycle;
  * The phases of the emulator's shutdown, as {@link ShutdownHook#shutdownOrder()} values in ascending order.
  *
  * <p>Each phase owns the values from its constant up to the next one. {@code EmulatorLifecycle}'s own steps sit at
- * fixed values ({@link #STORAGE_FLUSH}, {@link #CONTAINER_TEARDOWN_PREPARE}, {@link #CONTAINER_TEARDOWN},
- * {@link #STORAGE_SHUTDOWN}, and offsets of 10 inside {@link #SERVERS}), so a hook placed with these constants runs
- * at a known point relative to them. Steps inside a phase are spaced by 10 to leave room for later ones.
+ * fixed values ({@link #STORAGE_FLUSH}, {@link #CONTAINER_TEARDOWN_PREPARE}, {@link #CONTAINER_TEARDOWN} and
+ * {@link #STORAGE_SHUTDOWN}), so a hook placed with these constants runs at a known point relative to them. Steps inside a phase are spaced by 10 to leave room for later ones.
  */
 public final class ShutdownOrder {
 

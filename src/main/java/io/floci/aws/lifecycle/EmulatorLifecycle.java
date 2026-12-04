@@ -8,14 +8,6 @@ import io.floci.aws.core.storage.PersistentPathValidator;
 import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
-import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.aws.services.ec2.Ec2MetadataServer;
-import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
-import io.floci.aws.services.eks.EksService;
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambda.durable.DurableExecutionService;
-import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
@@ -34,7 +26,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 @ApplicationScoped
@@ -60,57 +51,37 @@ public class EmulatorLifecycle {
     private final StorageFactory storageFactory;
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
-    private final IamService iamService;
     private final InitializationHooksRunner initializationHooksRunner;
-    private final Ec2MetadataServer ec2MetadataServer;
-    private final EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     private final InitLifecycleState initLifecycleState;
-    private final SchemaCreationWorker schemaCreationWorker;
-    private final StepFunctionsService stepFunctionsService;
-    private final DurableExecutionService durableExecutionService;
     private final Instance<ContainerTeardown> containerTeardowns;
+    private final Instance<BannerContributor> bannerContributors;
     private final Instance<StartupHook> startupHooks;
+    private final Instance<HttpStartedHook> httpStartedHooks;
     private final Instance<ShutdownHook> shutdownHooks;
     private final PersistentPathValidator persistentPathValidator;
-    private final EksService eksService;
-    private final CloudWatchMetricsService cloudWatchMetricsService;
-    // Set on the boot thread, read by the async HttpServerStart observer.
-    private volatile CompletableFuture<Void> metadataServerStarted = CompletableFuture.completedFuture(null);
 
     @Inject
     public EmulatorLifecycle(StorageFactory storageFactory, ServiceRegistry serviceRegistry,
                              EmulatorConfig config,
-                             IamService iamService,
                              InitializationHooksRunner initializationHooksRunner,
-                             Ec2MetadataServer ec2MetadataServer,
-                             EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer,
                              InitLifecycleState initLifecycleState,
-                             SchemaCreationWorker schemaCreationWorker,
-                             StepFunctionsService stepFunctionsService,
-                             DurableExecutionService durableExecutionService,
                              Instance<ContainerTeardown> containerTeardowns,
+                             Instance<BannerContributor> bannerContributors,
                              Instance<StartupHook> startupHooks,
+                             Instance<HttpStartedHook> httpStartedHooks,
                              Instance<ShutdownHook> shutdownHooks,
-                             PersistentPathValidator persistentPathValidator,
-                             EksService eksService,
-                             CloudWatchMetricsService cloudWatchMetricsService) {
+                             PersistentPathValidator persistentPathValidator) {
         this.storageFactory = storageFactory;
         this.serviceRegistry = serviceRegistry;
         this.config = config;
-        this.iamService = iamService;
         this.initializationHooksRunner = initializationHooksRunner;
-        this.ec2MetadataServer = ec2MetadataServer;
-        this.ecsTaskRoleCredentialsServer = ecsTaskRoleCredentialsServer;
         this.initLifecycleState = initLifecycleState;
-        this.schemaCreationWorker = schemaCreationWorker;
-        this.stepFunctionsService = stepFunctionsService;
-        this.durableExecutionService = durableExecutionService;
         this.containerTeardowns = containerTeardowns;
+        this.bannerContributors = bannerContributors;
         this.startupHooks = startupHooks;
+        this.httpStartedHooks = httpStartedHooks;
         this.shutdownHooks = shutdownHooks;
         this.persistentPathValidator = persistentPathValidator;
-        this.eksService = eksService;
-        this.cloudWatchMetricsService = cloudWatchMetricsService;
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -119,15 +90,31 @@ public class EmulatorLifecycle {
         LOG.infof("Region:    %s  Account: %s", config.defaultRegion(), config.defaultAccountId());
         LOG.infov("Storage:   {0}  Path: {1}", config.storage().mode(), config.storage().persistentPath());
         LOG.infov("TLS:       {0}", config.tls().enabled() ? "enabled (HTTPS + HTTP dual mode)" : "disabled (HTTP only)");
-        // Surfaced in the banner because a mistyped flag name (issue #3931) silently leaves
-        // enforcement off, and nothing else in the logs reveals that policies are not evaluated.
-        LOG.infov("IAM:       {0}", config.services().iam().enforcementEnabled()
-                ? "policy enforcement enabled"
-                : "policy enforcement disabled (set FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true to enforce)");
+        for (String line : contributedBannerLines()) {
+            LOG.info(line);
+        }
 
         for (StartupStep step : startupSteps()) {
             step.action().run();
         }
+    }
+
+    /**
+     * The banner lines the {@link BannerContributor} beans add, in the order {@link #onStart} logs them after its
+     * own: by {@link BannerContributor#bannerOrder()}, then by name.
+     */
+    List<String> contributedBannerLines() {
+        List<BannerContributor> contributors = new ArrayList<>();
+        for (BannerContributor contributor : bannerContributors) {
+            contributors.add(contributor);
+        }
+        contributors.sort(Comparator.comparingInt(BannerContributor::bannerOrder)
+                .thenComparing(BannerContributor::bannerContributorName));
+        List<String> lines = new ArrayList<>();
+        for (BannerContributor contributor : contributors) {
+            lines.addAll(contributor.bannerLines());
+        }
+        return lines;
     }
 
     /**
@@ -156,49 +143,6 @@ public class EmulatorLifecycle {
                 persistentPathValidator::validateAtBoot));
         steps.add(new StartupStep(StartupOrder.BOOT + 30, "enabled services", serviceRegistry::logEnabledServices));
         steps.add(new StartupStep(StartupOrder.STORAGE_LOAD, "storage load", storageFactory::loadAll));
-        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 10, "CloudWatch metric key index",
-                cloudWatchMetricsService::buildMetricKeyIndex));
-        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 20, "IAM orphaned sessions", () -> {
-            int sweptSessions = iamService.sweepOrphanedLambdaExecutionRoleSessions();
-            if (sweptSessions > 0) {
-                LOG.infov("Removed {0} orphaned Lambda execution-role session(s)", sweptSessions);
-            }
-            int sweptEc2Sessions = iamService.sweepOrphanedEc2InstanceSessions();
-            if (sweptEc2Sessions > 0) {
-                LOG.infov("Removed {0} orphaned EC2 instance session(s)", sweptEc2Sessions);
-            }
-            int sweptEcsTaskRoleSessions = iamService.sweepOrphanedEcsTaskRoleSessions();
-            if (sweptEcsTaskRoleSessions > 0) {
-                LOG.infov("Removed {0} orphaned ECS task-role session(s)", sweptEcsTaskRoleSessions);
-            }
-        }));
-        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 30, "AppSync schemas", () -> {
-            schemaCreationWorker.recoverOrphans();
-            schemaCreationWorker.rehydrateSchemas();
-        }));
-        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 40, "Step Functions abandoned executions",
-                stepFunctionsService::abortAbandonedExecutions));
-        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 50, "Lambda durable executions", () -> {
-            if (config.services().lambda().enabled()) {
-                durableExecutionService.recoverAfterRestart();
-            }
-        }));
-        steps.add(new StartupStep(StartupOrder.SERVERS + 10, "EC2 metadata server", () -> {
-            if (isMetadataServerNeeded()) {
-                metadataServerStarted = ec2MetadataServer.start().exceptionally(ex -> {
-                    LOG.warnv("EC2 IMDS server failed to start: {0}", ex.getMessage());
-                    return null;
-                });
-            }
-        }));
-        steps.add(new StartupStep(StartupOrder.SERVERS + 20, "ECS task-role credentials server", () -> {
-            if (config.services().ecs().taskRoleCredentials().enabled()) {
-                ecsTaskRoleCredentialsServer.start().exceptionally(ex -> {
-                    LOG.warnv("ECS task-role credentials server failed to start: {0}", ex.getMessage());
-                    return null;
-                });
-            }
-        }));
         steps.add(new StartupStep(StartupOrder.READY, "readiness", () -> {
             boolean hasStart = initializationHooksRunner.hasHooks(InitializationHook.START);
             boolean hasReady = initializationHooksRunner.hasHooks(InitializationHook.READY);
@@ -230,7 +174,7 @@ public class EmulatorLifecycle {
         boolean hasStart = initializationHooksRunner.hasHooks(InitializationHook.START);
         boolean hasReady = initializationHooksRunner.hasHooks(InitializationHook.READY);
         if (!hasStart && !hasReady) {
-            restoreEksClusters();
+            runHttpStartedHooks();
             return;
         }
         try {
@@ -243,7 +187,7 @@ public class EmulatorLifecycle {
             }
             initLifecycleState.markReadyCompleted();
             logReady();
-            restoreEksClusters();
+            runHttpStartedHooks();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             LOG.error("Startup hook execution interrupted — shutting down", e);
@@ -255,22 +199,42 @@ public class EmulatorLifecycle {
     }
 
     /**
-     * Creating EksService restarts persisted clusters; without this call that waited for the first EKS request.
-     * It runs once Floci's HTTP port and IMDS server listen, because a recreated cluster's Pod Identity and IMDS
-     * relays probe them before they route pod traffic there, and after the start and ready hooks, which it
-     * could otherwise hold up for as long as the clusters take to start.
+     * Runs every {@link HttpStartedHook} once the HTTP server listens, after the start and ready init hooks. Each
+     * runs in isolation: a failure is logged and the remaining hooks still run, and none of them shuts the emulator
+     * down, so the caller's handling of a failing init hook never sees one.
      */
-    private void restoreEksClusters() {
-        if (!config.services().eks().enabled() || config.services().eks().mock()) {
-            return;
+    private void runHttpStartedHooks() {
+        for (HttpStartedStep step : httpStartedSteps()) {
+            try {
+                step.action().run();
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Post-start step failed for {0}; the emulator keeps running", step.name());
+            }
         }
-        try {
-            metadataServerStarted.join();
-            eksService.restorePersistedRuntime();
-        } catch (RuntimeException e) {
-            // EKS requests retry the bean's creation, as before; the rest of the emulator still starts.
-            LOG.error("Failed to restore persisted EKS clusters at startup", e);
+    }
+
+    /**
+     * The {@link HttpStartedHook} beans in the order {@link #onHttpStart} runs them: by {@link
+     * HttpStartedHook#httpStartedOrder()}, then by name. A hook whose order or name cannot be read, such as one whose
+     * bean cannot be created, is logged and skipped.
+     */
+    List<HttpStartedStep> httpStartedSteps() {
+        List<HttpStartedStep> steps = new ArrayList<>();
+        for (HttpStartedHook hook : httpStartedHooks) {
+            try {
+                steps.add(new HttpStartedStep(hook.httpStartedOrder(), hook.httpStartedHookName(),
+                        hook::onHttpStarted));
+            } catch (RuntimeException e) {
+                LOG.errorv(e, "Post-start step failed for {0}; the emulator keeps running",
+                        hook.getClass().getSimpleName());
+            }
         }
+        steps.sort(Comparator.comparingInt(HttpStartedStep::order).thenComparing(HttpStartedStep::name));
+        return steps;
+    }
+
+    /** One step run once the HTTP server listens: where it runs, the name its failure is logged under, its work. */
+    record HttpStartedStep(int order, String name, Runnable action) {
     }
 
     /**
@@ -331,17 +295,6 @@ public class EmulatorLifecycle {
             ContainerTeardowns.beginShutdown(containerTeardowns, LOG);
             prepared.set(ContainerTeardowns.prepareAll(containerTeardowns, LOG));
         }));
-        steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 20, "EC2 metadata server", () -> {
-            if (isMetadataServerNeeded()) {
-                ec2MetadataServer.stop();
-            }
-        }));
-        steps.add(new ShutdownStep(ShutdownOrder.SERVERS + 30, "ECS task-role credentials server", () -> {
-            // A CodeBuild build starts it on its need whether or not ECS's setting is on.
-            if (config.services().ecs().taskRoleCredentials().enabled() || ecsTaskRoleCredentialsServer.isRunning()) {
-                ecsTaskRoleCredentialsServer.stop();
-            }
-        }));
         // Centralized teardown for process-bound containers (Lambda warm pool, ECS tasks,
         // EC2 instances, in-flight build/job containers). Runs before the storage shutdown so any
         // state written while stopping is captured by the final flush.
@@ -372,22 +325,5 @@ public class EmulatorLifecycle {
         } catch (RuntimeException e) {
             LOG.warnv(e, "Shutdown cleanup failed for {0}; continuing with the remaining steps", resource);
         }
-    }
-
-    private boolean isMetadataServerNeeded() {
-        if (config == null || config.services() == null) {
-            return false;
-        }
-        EmulatorConfig.Ec2ServiceConfig ec2 = config.services().ec2();
-        if (ec2 != null && ec2.enabled() && !ec2.mock()) {
-            return true;
-        }
-        EmulatorConfig.EksServiceConfig eks = config.services().eks();
-        if (eks != null && eks.enabled() && !eks.mock() && eks.imds()) {
-            return true;
-        }
-        // An EMR cluster's containers in the docker runner mode read their nodes' metadata through it.
-        EmulatorConfig.EmrServiceConfig emr = config.services().emr();
-        return emr != null && emr.enabled() && "docker".equalsIgnoreCase(emr.runnerMode());
     }
 }

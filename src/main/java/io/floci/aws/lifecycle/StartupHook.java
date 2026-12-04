@@ -4,11 +4,10 @@ package io.floci.aws.lifecycle;
  * A step a service adds to the emulator's startup, so {@link EmulatorLifecycle} starts it without depending on it.
  *
  * <p>{@code EmulatorLifecycle.onStart} merges every {@code StartupHook} bean with its own steps (boot hooks,
- * storage load, state recovery, side servers, readiness) and runs them all in ascending {@link #startupOrder()}.
- * The order is the only thing that places a hook: CDI lists beans in no stable order. {@link StartupOrder} names
- * the phases and the positions of the lifecycle's own steps; a hook takes a value inside its phase, distinct from
- * every other step. Two steps of one order run by {@link #startupHookName()}, which keeps a tie deterministic but
- * is not a way to order them.
+ * storage load, readiness) and runs them all in ascending {@link #startupOrder()}. The order is the only thing that
+ * places a hook: CDI lists beans in no stable order. {@link StartupOrder} names the phases and the positions of the
+ * lifecycle's own steps; a hook takes a value inside its phase, distinct from every other step. Two steps of one
+ * order run by {@link #startupHookName()}, which keeps a tie deterministic but is not a way to order them.
  *
  * <p>A hook decides for itself whether it has anything to do, such as when its service is disabled, and handles
  * its own failures: an exception that leaves {@link #onStartup()} fails the startup, as a failing step of the
