@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudtrail;
 
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
+import io.floci.aws.services.iam.DelegationRequestService;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -59,6 +61,8 @@ import static org.mockito.Mockito.when;
 class CloudTrailUserIdentityIntegrationTest {
 
     private static final String ACCOUNT = "661100000233";
+    /** A delegation partner other than the one the profile registers permissions boundaries for. */
+    private static final String PARTNER = "661100000234";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TestHTTPResource("/")
@@ -66,6 +70,9 @@ class CloudTrailUserIdentityIntegrationTest {
 
     @Inject
     CloudTrailLogWriter writer;
+
+    @Inject
+    DelegationRequestService delegationRequests;
 
     @InjectMock
     JwtSignatureVerifier issuerKeys;
@@ -328,6 +335,52 @@ class CloudTrailUserIdentityIntegrationTest {
         assertThat(federation.path("federatedProvider").asString(), equalTo(providerArn));
         assertThat(federation.path("attributes").isObject(), equalTo(true));
         assertThat(federation.path("attributes").size(), equalTo(0));
+    }
+
+    /**
+     * Credentials GetDelegatedAccessToken exchanged for a request a role session approved act as that
+     * session, and are recorded as it, with the role's ID: the temporary delegation guide's example of
+     * a delegated action records "principalId": "AIDACKCEVSQ6C2EXAMPLE:Role-Session-Name" for
+     * "assumed-role/Role-Name/Role-Session-Name", and the role's ID as its {@code sessionIssuer}'s
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-cloudtrail.html).
+     */
+    @Test
+    void delegatedCredentialsAreRecordedAsTheRoleSessionThatApprovedThem() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String role = "ct-who-dlg-" + suffix;
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", role, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:AssociateDelegationRequest",
+                  "iam:AcceptDelegationRequest","iam:SendDelegationToken","iam:ListRoles"],"Resource":"*"}]}""");
+        EnforcementFixtures.Session approver = EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, roleArn);
+        String id = iam(PARTNER, null, "CreateDelegationRequest", "Description", "Set up the integration",
+                "NotificationChannel", "arn:aws:sns:us-east-1:" + PARTNER + ":partner-notifications",
+                "RequestorWorkflowId", "workflow-" + suffix, "SessionDuration", "3600", "OwnerAccountId", ACCOUNT,
+                "Permissions.PolicyTemplateArn", "arn:aws:iam::partner:policy/template/example",
+                "Permissions.Parameters.member.1.Name", "BucketName",
+                "Permissions.Parameters.member.1.Type", "string",
+                "Permissions.Parameters.member.1.Values.member.1", "example-bucket")
+                .statusCode(200).extract().xmlPath()
+                .getString("CreateDelegationRequestResponse.CreateDelegationRequestResult.DelegationRequestId");
+        for (String action : List.of("AssociateDelegationRequest", "AcceptDelegationRequest", "SendDelegationToken")) {
+            iam(approver.accessKeyId(), approver.sessionToken(), action, "DelegationRequestId", id).statusCode(200);
+        }
+        String token = RequestScopes.callAs(ACCOUNT, () -> delegationRequests.get(ACCOUNT, id).getExchangeToken());
+        XmlPath exchanged = sts(PARTNER, null, "GetDelegatedAccessToken", "TradeInToken", token);
+        String base = "GetDelegatedAccessTokenResponse.GetDelegatedAccessTokenResult.Credentials.";
+        String roleId = iam(ACCOUNT, null, "GetRole", "RoleName", role).statusCode(200).extract().xmlPath()
+                .getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+
+        JsonNode identity = historyIdentity(exchanged.getString(base + "AccessKeyId"),
+                exchanged.getString(base + "SessionToken"));
+        assertThat(identity.path("type").asString(), equalTo("AssumedRole"));
+        assertThat(identity.path("principalId").asString(), equalTo(roleId + ":" + EnforcementFixtures.SESSION_NAME));
+        assertThat(identity.path("arn").asString(),
+                equalTo("arn:aws:sts::" + ACCOUNT + ":assumed-role/" + role + "/" + EnforcementFixtures.SESSION_NAME));
+        JsonNode issuer = identity.path("sessionContext").path("sessionIssuer");
+        assertThat(issuer.path("type").asString(), equalTo("Role"));
+        assertThat(issuer.path("principalId").asString(), equalTo(roleId));
+        assertThat(issuer.path("arn").asString(), equalTo(roleArn));
+        assertThat(issuer.path("userName").asString(), equalTo(role));
     }
 
     private JsonNode federatedIdentity(String callerKey, String name) {
