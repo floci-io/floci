@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -110,8 +109,8 @@ class LambdaLayerPolicyServiceTest {
     }
 
     private static void awaitBlocked(Thread worker) {
-        Thread.State state = ThreadStates.awaitState(worker,
-                Set.of(Thread.State.BLOCKED, Thread.State.TERMINATED), Duration.ofSeconds(10), "the layer version call");
+        Thread.State state = ThreadStates.awaitBlockedOrTerminated(worker, Duration.ofSeconds(10),
+                "the layer version call");
         assertEquals(Thread.State.BLOCKED, state, "the call finished without waiting for the layer version lock");
     }
 }

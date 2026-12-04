@@ -292,8 +292,7 @@ class EcsServiceTeardownTest {
             Thread starter = startingThread.get();
             synchronized (startingTask.get()) {
                 finishStart.countDown();
-                Thread.State state = ThreadStates.awaitState(starter,
-                        Set.of(Thread.State.BLOCKED, Thread.State.TERMINATED), Duration.ofSeconds(5), "task startup");
+                Thread.State state = ThreadStates.awaitBlockedOrTerminated(starter, Duration.ofSeconds(5), "task startup");
                 assertEquals(Thread.State.BLOCKED, state, "startup finished without waiting for the task lock");
             }
             starter.join(5000);
