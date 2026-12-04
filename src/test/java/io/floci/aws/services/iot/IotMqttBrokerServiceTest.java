@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -198,9 +199,9 @@ class IotMqttBrokerServiceTest {
     static void keyMaterial(@TempDir Path dir) {
         vertx = Vertx.vertx();
         ca = FlociCertificateAuthority.loadOrCreate(dir);
-        bootLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), KeyAlgorithm.RSA_2048, null);
+        bootLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), TlsKeyAlgorithm.RSA_2048, null);
         reissuedLeaf = ca.issueServerCertificate("localhost",
-                List.of("localhost", "127.0.0.1", "iot.dev.localhost.floci.io"), KeyAlgorithm.RSA_2048, null);
+                List.of("localhost", "127.0.0.1", "iot.dev.localhost.floci.io"), TlsKeyAlgorithm.RSA_2048, null);
     }
 
     @AfterAll

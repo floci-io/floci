@@ -1,13 +1,4 @@
 # class	reference
-io.floci.aws.config.FlociCertificateAuthority	io.floci.aws.services.acm.CertificateGenerator
-io.floci.aws.config.FlociCertificateAuthority	io.floci.aws.services.acm.model.KeyAlgorithm
-io.floci.aws.config.ServerCertificateRenewal	io.floci.aws.services.acm.CertificateGenerator
-io.floci.aws.config.ServerCertificateRenewal	io.floci.aws.services.acm.model.KeyAlgorithm
-io.floci.aws.config.TlsCertificateManager	io.floci.aws.services.acm.CertificateGenerator
-io.floci.aws.config.TlsCertificateManager	io.floci.aws.services.acm.model.KeyAlgorithm
-io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.CertificateGenerator
-io.floci.aws.config.TlsConfigSource	io.floci.aws.services.acm.model.KeyAlgorithm
-io.floci.aws.config.TlsProxyServer	services().iot()
 io.floci.aws.lifecycle.EmulatorLifecycle	Ec2ServiceConfig
 io.floci.aws.lifecycle.EmulatorLifecycle	EksServiceConfig
 io.floci.aws.lifecycle.EmulatorLifecycle	EmrServiceConfig

@@ -83,7 +83,6 @@ class TlsProxyServerTest {
         when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
-        when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
         when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
         when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
@@ -180,9 +179,13 @@ class TlsProxyServerTest {
             int publicPort = ports[0];
             int awsHttpsPort = ports[1];
             EmulatorConfig config = configWith(true, publicPort, awsHttpsPort);
-            when(config.services().iot().endpointAddress()).thenReturn(Optional.of("  MQTT.example.test:8443  "));
+            // The IoT endpoint host reaches the proxy through IoT's TlsHostnameContributor.
             proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
-                    httpBackend.actualPort(), httpsBackend.actualPort());
+                    httpBackend.actualPort(), httpsBackend.actualPort(),
+                    TlsProxyServer.ClientHelloDeadline.after(vertx, 5_000),
+                    key -> "floci.services.iot.endpoint-address".equals(key)
+                            ? Optional.of("  MQTT.example.test:8443  ") : Optional.empty(),
+                    List.of());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort && allowAliases
                     && !name.equals("other.example.test") ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
 
