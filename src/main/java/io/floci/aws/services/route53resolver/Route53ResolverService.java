@@ -90,6 +90,27 @@ public class Route53ResolverService {
             "resourceid", "ResourceId",
             "validationstatus", "ValidationStatus");
 
+    /**
+     * The endpoint fields the endpoint listing filters on, keyed as the normalized filter name.
+     * {@code SecurityGroupIds}, which AWS also lists, is deliberately absent: an endpoint stores
+     * its groups as a list, and one text value compared against that list matches nothing, which
+     * would refuse every endpoint rather than filter on membership.
+     */
+    private static final Map<String, String> ENDPOINT_FILTER_FIELDS = Map.of(
+            "creatorrequestid", "CreatorRequestId",
+            "direction", "Direction",
+            "hostvpcid", "HostVPCId",
+            "ipaddresscount", "IpAddressCount",
+            "name", "Name",
+            "status", "Status");
+
+    /** The association fields the association listing filters on, keyed as the normalized filter name. */
+    private static final Map<String, String> ASSOCIATION_FILTER_FIELDS = Map.of(
+            "name", "Name",
+            "resolverruleid", "ResolverRuleId",
+            "status", "Status",
+            "vpcid", "VPCId");
+
     /** The AWS-managed domain lists available in commercial regions. */
     static final List<String> AWS_MANAGED_DOMAIN_LIST_NAMES = List.of(
             "AWSManagedDomainsAggregateThreatList",
@@ -474,8 +495,17 @@ public class Route53ResolverService {
         return require(endpointStore, id, "resolver endpoint", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverEndpoints(String region) {
-        return recordsIn(endpointStore, region);
+    /**
+     * A page of {@code region}'s resolver endpoints matching every filter of {@code filters}, resuming
+     * after the endpoint {@code nextToken} names. A filter name may also be given in the legacy
+     * upper-case form ({@code HOST_VPC_ID}), and a name the operation does not list filters nothing.
+     */
+    public ObjectNode listResolverEndpoints(JsonNode filters, JsonNode maxResults, String nextToken,
+                                            String region) {
+        List<ObjectNode> matching = filtered(recordsIn(endpointStore, region), filters, ENDPOINT_FILTER_FIELDS,
+                field -> false);
+        return page(matching, endpoint -> text(endpoint, "Id"), pageSize(maxResults), nextToken,
+                "resolver-endpoints", "ResolverEndpoints", ArrayNode::add);
     }
 
     /**
@@ -653,8 +683,18 @@ public class Route53ResolverService {
         return require(ruleAssociationStore, id, "resolver rule association", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverRuleAssociations(String region) {
-        return recordsIn(ruleAssociationStore, region);
+    /**
+     * A page of {@code region}'s rule associations matching every filter of {@code filters}, resuming
+     * after the association {@code nextToken} names. As in {@link #listResolverEndpoints}, a filter
+     * name may be given in the legacy upper-case form ({@code VPC_ID}) and a name the operation does
+     * not list filters nothing.
+     */
+    public ObjectNode listResolverRuleAssociations(JsonNode filters, JsonNode maxResults, String nextToken,
+                                                   String region) {
+        List<ObjectNode> matching = filtered(recordsIn(ruleAssociationStore, region), filters,
+                ASSOCIATION_FILTER_FIELDS, field -> false);
+        return page(matching, association -> text(association, "Id"), pageSize(maxResults), nextToken,
+                "resolver-rule-associations", "ResolverRuleAssociations", ArrayNode::add);
     }
 
     // ---------- VPC DNSSEC validation ----------

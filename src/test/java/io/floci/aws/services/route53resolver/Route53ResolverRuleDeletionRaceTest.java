@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
@@ -42,7 +43,9 @@ class Route53ResolverRuleDeletionRaceTest {
                         () -> service.deleteResolverRule(ruleId, REGION)).getErrorCode()));
 
         assertEquals(ruleId, service.getResolverRule(ruleId, REGION).get("Id").asString());
-        assertEquals(List.of(ruleId), service.listResolverRuleAssociations(REGION).stream()
-                .map(association -> association.get("ResolverRuleId").asString()).toList());
+        List<String> associatedRuleIds = new ArrayList<>();
+        service.listResolverRuleAssociations(null, null, null, REGION).path("ResolverRuleAssociations")
+                .forEach(association -> associatedRuleIds.add(association.get("ResolverRuleId").asString()));
+        assertEquals(List.of(ruleId), associatedRuleIds);
     }
 }
