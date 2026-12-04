@@ -45,10 +45,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * With IAM enforcement on, a WebSocket Lambda integration invokes the function only when the function policy
- * allows apigateway.amazonaws.com to, for the route's execute-api ARN, as a REST Lambda integration does. One
- * with {@code credentialsArn} invokes as that role, which has to trust API Gateway and be allowed the
- * invocation. A refused call answers {@code Internal server error} and never reaches the function.
+ * With IAM enforcement on, a WebSocket route invokes its Lambda function, and its {@code $connect} REQUEST
+ * authorizer invokes its own, only when the function policy allows apigateway.amazonaws.com to for the route's
+ * execute-api ARN, as a REST Lambda integration does. An integration with {@code credentialsArn} invokes as that
+ * role, which has to trust API Gateway and be allowed the invocation; an authorizer names no role, so only its
+ * function policy decides. A refused call answers {@code Internal server error} and never reaches the function.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -56,9 +57,13 @@ class WebSocketLambdaPermissionIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
     private static final String OTHER_REGION = "us-west-2";
     private static final String PROXY_RESPONSE = "{\"statusCode\":200,\"body\":\"invoked\"}";
+    private static final String ALLOW_POLICY = "{\"principalId\":\"user\",\"policyDocument\":"
+            + "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"}]}}";
 
     @TestHTTPResource("/")
     URI baseUri;
@@ -150,10 +155,21 @@ class WebSocketLambdaPermissionIntegrationTest {
 
     @Test
     void functionInAnotherAccountIsRefusedWithoutAPolicy() throws Exception {
-        String function = "arn:aws:lambda:" + REGION + ":111111111111:function:other-account-" + suffix();
-        route("$default", "AWS_PROXY", function, null);
+        String local = createFunction(REGION, "local-" + suffix());
+        String other = createFunction(OTHER_ACCOUNT, REGION, "other-account-" + suffix());
+        route("$default", "AWS_PROXY", other, null);
+        addPermission(local, sourceArn(apiId, "dev/*"));
 
-        assertRefused(function);
+        assertRefused(other);
+    }
+
+    @Test
+    void grantOnAnOtherAccountFunctionInvokesIt() throws Exception {
+        String other = createFunction(OTHER_ACCOUNT, REGION, "other-granted-" + suffix());
+        route("$default", "AWS_PROXY", other, null);
+        addPermission(other, sourceArn(apiId, "dev/$default"));
+
+        assertInvoked(other);
     }
 
     @Test
@@ -172,6 +188,35 @@ class WebSocketLambdaPermissionIntegrationTest {
 
         assertThrows(ExecutionException.class, this::connect);
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void connectAuthorizerToAFunctionWithoutAPolicyIsRefused() throws Exception {
+        String authorizer = createFunction(REGION, "auth-no-policy-" + suffix());
+        stubAllowPolicy(authorizer);
+        connectAuthorizer(authorizer);
+
+        assertAuthorizerRefused(authorizer);
+    }
+
+    @Test
+    void connectAuthorizerGrantForAnotherRouteDoesNotCoverIt() throws Exception {
+        String authorizer = createFunction(REGION, "auth-other-route-" + suffix());
+        stubAllowPolicy(authorizer);
+        connectAuthorizer(authorizer);
+        addPermission(authorizer, sourceArn(apiId, "dev/send"));
+
+        assertAuthorizerRefused(authorizer);
+    }
+
+    @Test
+    void connectAuthorizerGrantForTheStageInvokesIt() throws Exception {
+        String authorizer = createFunction(REGION, "auth-stage-" + suffix());
+        stubAllowPolicy(authorizer);
+        connectAuthorizer(authorizer);
+        addPermission(authorizer, sourceArn(apiId, "dev/*"));
+
+        assertAuthorizerInvoked(authorizer);
     }
 
     @Test
@@ -250,6 +295,35 @@ class WebSocketLambdaPermissionIntegrationTest {
         socket.sendText("{\"action\":\"x\"}", true).join();
     }
 
+    /** The {@code $connect} authorizer was refused: the upgrade fails and the function is never invoked. */
+    private void assertAuthorizerRefused(String functionArn) {
+        assertThrows(ExecutionException.class, this::connect);
+        verify(lambdaService, never()).invokeTarget(any(), eq(functionArn), any(), any());
+    }
+
+    /** The {@code $connect} authorizer ran, which is what lets the upgrade through. */
+    private void assertAuthorizerInvoked(String functionArn) throws Exception {
+        connect();
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    /** Answers {@code functionArn} as an authorizer with an Allow policy, so only the grant decides the upgrade. */
+    private void stubAllowPolicy(String functionArn) {
+        doReturn(new InvokeResult(200, null, ALLOW_POLICY.getBytes(StandardCharsets.UTF_8), null, "req"))
+                .when(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    /** A REQUEST authorizer on the {@code $connect} route, which has a MOCK integration besides it. */
+    private void connectAuthorizer(String functionArn) {
+        String authorizerId = create("/v2/apis/" + apiId + "/authorizers",
+                Map.of("name", "auth-" + suffix(), "authorizerType", "REQUEST", "authorizerUri", functionArn),
+                "authorizerId");
+        String integrationId = create("/v2/apis/" + apiId + "/integrations", Map.of("integrationType", "MOCK"),
+                "integrationId");
+        create("/v2/apis/" + apiId + "/routes", Map.of("routeKey", "$connect", "authorizationType", "CUSTOM",
+                "authorizerId", authorizerId, "target", "integrations/" + integrationId), "routeId");
+    }
+
     private void connect() throws Exception {
         socket = WebSocketTestSupport.connectWebSocket(baseUri, apiId, "dev", capture);
     }
@@ -274,22 +348,30 @@ class WebSocketLambdaPermissionIntegrationTest {
     }
 
     private String createFunction(String region, String name) {
-        lambda(region).body("""
-                {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                 "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, ACCOUNT))
-                .when().post("/2015-03-31/functions")
-                .then().statusCode(201);
-        deletions.push(() -> lambda(region).delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
-        return "arn:aws:lambda:" + region + ":" + ACCOUNT + ":function:" + name;
+        return createFunction(ACCOUNT, region, name);
     }
 
+    /** A function owned by {@code account}, deleted after the test. */
+    private String createFunction(String account, String region, String name) {
+        lambda(account, region).body("""
+                {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
+                 "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                .when().post("/2015-03-31/functions")
+                .then().statusCode(201);
+        deletions.push(() -> lambda(account, region)
+                .delete("/2015-03-31/functions/{name}", name).then().statusCode(204));
+        return "arn:aws:lambda:" + region + ":" + account + ":function:" + name;
+    }
+
+    /** Grants API Gateway the invocation, which only the function's own account can attach. */
     private void addPermission(String functionArn, String grantArn) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("StatementId", "s-" + suffix());
         request.put("Action", "lambda:InvokeFunction");
         request.put("Principal", "apigateway.amazonaws.com");
         request.put("SourceArn", grantArn);
-        lambda(AwsArnUtils.parse(functionArn).region()).body(request)
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
+        lambda(arn.accountId(), arn.region()).body(request)
                 .post("/2015-03-31/functions/{name}/policy", functionArn).then().statusCode(201);
     }
 
@@ -320,8 +402,8 @@ class WebSocketLambdaPermissionIntegrationTest {
                 .extract().path(idMember);
     }
 
-    private static RequestSpecification lambda(String region) {
-        return signed("lambda", region).contentType("application/json");
+    private static RequestSpecification lambda(String account, String region) {
+        return given().header("Authorization", auth(account, region, "lambda")).contentType("application/json");
     }
 
     private static RequestSpecification signed(String service) {

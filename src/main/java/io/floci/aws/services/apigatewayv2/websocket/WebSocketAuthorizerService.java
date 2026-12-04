@@ -1,5 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -35,18 +37,29 @@ public class WebSocketAuthorizerService {
     private final WebSocketProxyEventBuilder proxyEventBuilder;
     private final ObjectMapper objectMapper;
     private final AuthorizerPolicyEvaluator authorizerPolicyEvaluator;
+    private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
 
     @Inject
     public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
                                       LambdaService lambdaService,
                                       WebSocketProxyEventBuilder proxyEventBuilder,
                                       ObjectMapper objectMapper,
-                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator) {
+                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
+                                      ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.lambdaService = lambdaService;
         this.proxyEventBuilder = proxyEventBuilder;
         this.objectMapper = objectMapper;
         this.authorizerPolicyEvaluator = authorizerPolicyEvaluator;
+        this.integrationAuthorizer = integrationAuthorizer;
+    }
+
+    public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
+                                      LambdaService lambdaService,
+                                      WebSocketProxyEventBuilder proxyEventBuilder,
+                                      ObjectMapper objectMapper,
+                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator) {
+        this(apiGatewayV2Service, lambdaService, proxyEventBuilder, objectMapper, authorizerPolicyEvaluator, null);
     }
 
     /**
@@ -131,6 +144,13 @@ public class WebSocketAuthorizerService {
             return AuthorizerResult.error();
         }
 
+        // The authorizer is invoked as API Gateway itself, so its function policy has to allow that
+        String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, stageName);
+        if (!mayInvokeAuthorizer(functionName, region, methodArn)) {
+            LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
+            return AuthorizerResult.error();
+        }
+
         // Invoke the authorizer Lambda
         InvokeResult invokeResult;
         try {
@@ -142,8 +162,7 @@ public class WebSocketAuthorizerService {
         }
 
         // Parse the policy document
-        return parseAuthorizerResponse(invokeResult, apiId, proxyEventBuilder.buildMethodArn(region, apiId, stageName),
-                sourceIp, secureTransport);
+        return parseAuthorizerResponse(invokeResult, apiId, methodArn, sourceIp, secureTransport);
     }
 
     /**
@@ -213,6 +232,26 @@ public class WebSocketAuthorizerService {
         List<String> values = queryParams.get(paramName);
         return values != null && !values.isEmpty()
                 && values.get(0) != null && !values.get(0).isEmpty();
+    }
+
+    /**
+     * Whether API Gateway may invoke the authorizer function. An authorizer names no role, so the function policy
+     * alone decides, as for an integration without {@code credentialsArn}. The source is the API's {@code $connect}
+     * ARN, which is what the event reports as its {@code methodArn}, in the function's Region when its reference
+     * names one, since Lambda authorizes the call in the Region it is invoked in. A refusal fails the authorizer,
+     * which refuses the upgrade, and the function is not invoked.
+     */
+    private boolean mayInvokeAuthorizer(String functionName, String region, String methodArn) {
+        if (integrationAuthorizer == null) {
+            return true;
+        }
+        AwsArnUtils.Arn api = AwsArnUtils.parse(methodArn);
+        String functionRegion = LambdaArnUtils.resolve(functionName).region();
+        String invokeRegion = functionRegion != null ? functionRegion : region;
+        String sourceArn = AwsArnUtils.Arn.of("execute-api", invokeRegion, api.accountId(), api.resource()).toString();
+        String functionArn = LambdaArnUtils.functionArn(functionName, api.partition(), invokeRegion, api.accountId());
+        return integrationAuthorizer.mayCall(null, "lambda:InvokeFunction", functionArn, invokeRegion, sourceArn,
+                api.accountId());
     }
 
     /**
