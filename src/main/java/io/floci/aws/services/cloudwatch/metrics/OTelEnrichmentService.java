@@ -118,6 +118,11 @@ public class OTelEnrichmentService implements Resettable {
         return enrichments.get(region);
     }
 
+    /** The enrichment running in {@code region} of {@code accountId}, for a writer outside any request. */
+    public Optional<OTelEnrichment> get(String accountId, String region) {
+        return AccountAwareStorageBackend.getInAccount(enrichments, accountId, region);
+    }
+
     @Override
     public void clear() {
         enrichments.clear();

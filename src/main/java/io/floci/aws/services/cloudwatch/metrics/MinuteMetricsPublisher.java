@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
@@ -98,7 +99,8 @@ public abstract class MinuteMetricsPublisher<T> {
             try {
                 List<MetricDatum> datums = collectDatums(target, minute);
                 if (!datums.isEmpty()) {
-                    metricsService.putMetricDataForAccount(accountId(target), namespace, datums, region(target));
+                    metricsService.putVendedMetricData(accountId(target), namespace, datums, region(target),
+                            resource(target));
                 }
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Publishing {0} metrics for {1} of account {2} in {3} failed; its samples are dropped",
@@ -137,4 +139,10 @@ public abstract class MinuteMetricsPublisher<T> {
     protected abstract String region(T target);
 
     protected abstract String targetName(T target);
+
+    /**
+     * The resource the target's metrics measure, which OTel enrichment republishes them for while it runs in the
+     * target's Region.
+     */
+    protected abstract VendedResource resource(T target);
 }
