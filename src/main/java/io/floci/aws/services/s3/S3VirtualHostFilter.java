@@ -10,7 +10,6 @@ import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerDetector;
-import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.services.cloudfront.CloudFrontDistributionFilter;
@@ -34,7 +33,7 @@ import java.util.Set;
 @Provider
 @PreMatching
 @ApplicationScoped
-public class S3VirtualHostFilter implements ContainerRequestFilter, ServerNameClaimSource {
+public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     public static final String ORIGINAL_REQUEST_URI_PROPERTY = S3VirtualHostFilter.class.getName() + ".originalRequestUri";
 
@@ -122,12 +121,6 @@ public class S3VirtualHostFilter implements ContainerRequestFilter, ServerNameCl
         hostname.ifPresent(h -> suffixes.add(h.toLowerCase()));
         extraSuffixes.ifPresent(list -> list.forEach(s -> suffixes.add(s.toLowerCase())));
         return Set.copyOf(suffixes);
-    }
-
-    /** Whether this host is one of the virtual-hosted names the filter routes to S3. */
-    @Override
-    public boolean claims(String hostname) {
-        return extractBucket(hostname, baseHostname, serviceHostSuffixes) != null;
     }
 
     @Override

@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
@@ -23,6 +24,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -116,7 +118,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class S3Service implements Resettable, ResourceProvider {
+public class S3Service implements Resettable, ResourceProvider, ServerNameClaimSource {
     private static final int MAX_LIST_BUCKETS = 10000;
 
     private String ownerId() {
@@ -361,6 +363,9 @@ public class S3Service implements Resettable, ResourceProvider {
     private final IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
+    private String virtualHostBaseHostname = S3VirtualHostFilter.extractHostnameFromUrl("http://localhost:4566");
+    private Set<String> virtualHostServiceSuffixes =
+            S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty());
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -394,6 +399,11 @@ public class S3Service implements Resettable, ResourceProvider {
                 config.services().s3().globalBucketNamespace(), clock,
                 config.services().s3().restoreCompletionDelaySeconds()
         );
+        Optional<String> configuredHostname = config.hostname();
+        this.virtualHostBaseHostname = configuredHostname
+                .orElseGet(() -> S3VirtualHostFilter.extractHostnameFromUrl(config.baseUrl()));
+        this.virtualHostServiceSuffixes = S3VirtualHostFilter.buildServiceHostSuffixes(configuredHostname,
+                LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
     }
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -550,6 +560,12 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             deleteMultipartFiles();
         }
+    }
+
+    /** Whether S3's virtual-host data plane routes this hostname. */
+    @Override
+    public boolean claims(String hostname) {
+        return S3VirtualHostFilter.extractBucket(hostname, virtualHostBaseHostname, virtualHostServiceSuffixes) != null;
     }
 
     public void clear() {

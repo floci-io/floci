@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.enterprise.inject.Instance;
@@ -16,6 +17,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.nio.file.Path;
 import java.util.Optional;
 import java.util.Set;
 
@@ -42,12 +44,12 @@ class S3VirtualHostFilterTest {
             S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty());
 
     @Test
-    void claimsOnlyNamesTheVirtualHostFilterRoutes() {
-        S3VirtualHostFilter filter = new S3VirtualHostFilter(Optional.empty(), Optional.empty());
+    void claimsOnlyNamesTheVirtualHostsS3Routes() {
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), Path.of("target/s3-claims"), true);
 
-        assertTrue(filter.claims("tasks.localhost"));
-        assertTrue(filter.claims("tasks.s3.us-east-1.localhost"));
-        assertFalse(filter.claims("tasks.example.com"));
+        assertTrue(service.claims("tasks.localhost"));
+        assertTrue(service.claims("tasks.s3.us-east-1.localhost"));
+        assertFalse(service.claims("tasks.example.com"));
     }
 
     // --- extractBucket with baseHostname ---
