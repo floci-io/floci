@@ -2976,7 +2976,9 @@ Detective's routes are checked the same way: a behavior graph by the ARN its bod
 type on `*`. CloudWatch RUM's routes are checked the same way: an app monitor by the name its path gives, and an
 `aws:ResourceTag` condition reads the tags RUM holds on it. Amazon AppIntegrations' routes are checked the same way:
 an event integration by the name its path gives, a data integration a create names by the name AppIntegrations holds
-it under, and an `aws:ResourceTag` condition reads the tags it holds on either. AWS AppSync's routes are checked the
+it under, and an `aws:ResourceTag` condition reads the tags it holds on either. Amazon Connect's routes are checked the
+same way: an instance by the id its path gives, and an `aws:ResourceTag` condition reads the tags Connect holds on it.
+AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
 API's side (`DisassociateMergedGraphqlApi`) on the `mergedApiAssociation` the Service Reference gives it,

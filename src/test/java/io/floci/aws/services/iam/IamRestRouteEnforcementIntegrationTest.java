@@ -2683,6 +2683,79 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * An Amazon Connect route is checked on the instance its path names, read by the generated table: with no grant the
+     * read is refused, a grant on one instance reads it and refuses another, and an {@code aws:ResourceTag} condition
+     * reads the tags Connect holds on it.
+     */
+    @Test
+    void aConnectRouteIsCheckedOnTheInstanceItsPathNames() {
+        String user = user("route-connect");
+        String data = connectInstance("route-connect-data-" + suffix(), "data");
+        String web = connectInstance("route-connect-web-" + suffix(), "web");
+        String arn = "arn:aws:connect:us-east-1:" + ACCOUNT + ":instance/";
+
+        refused(as(user, "connect").get("/instance/" + data).then(), "connect:DescribeInstance");
+        policy(user, allow("connect:DescribeInstance", arn + data));
+        as(user, "connect").get("/instance/" + data).then().statusCode(200);
+        refused(as(user, "connect").get("/instance/" + web).then(), "connect:DescribeInstance");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"connect:DescribeInstance\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "connect").get("/instance/" + data).then().statusCode(200);
+        refused(as(user, "connect").get("/instance/" + web).then(), "connect:DescribeInstance");
+    }
+
+    /**
+     * An instance-specific deny on Amazon Connect holds whichever form the path gives the instance in: by its id, by
+     * its own ARN, which names it, by an ARN of another shape, which Connect refuses rather than read for the id after
+     * its first slash, and by its ARN in another Region, which is checked on the request's instance of that id too.
+     */
+    @Test
+    void aConnectInstanceDenyHoldsWhateverFormThePathGivesIt() {
+        String user = user("route-connect-deny");
+        String id = connectInstance("route-connect-deny-" + suffix(), "data");
+        String arn = "arn:aws:connect:us-east-1:" + ACCOUNT + ":instance/" + id;
+        policy(user, allow("connect:DescribeInstance", "*") + "," + deny("connect:DescribeInstance", arn));
+
+        refused(as(user, "connect").get("/instance/" + id).then(), "connect:DescribeInstance");
+        refused(as(user, "connect").urlEncodingEnabled(false).get("/instance/" + encoded(arn)).then(),
+                "connect:DescribeInstance");
+        as(user, "connect").urlEncodingEnabled(false).get("/instance/" + encoded("arn:aws:connect:us-east-1::other/"
+                + id)).then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        refused(as(user, "connect").urlEncodingEnabled(false).get("/instance/" + encoded(arn.replace(":us-east-1:",
+                ":us-west-2:"))).then(), "connect:DescribeInstance");
+    }
+
+    /**
+     * A Connect instance create carrying tags needs {@code connect:TagResource} on the instance it makes, whose id
+     * Connect mints, beside {@code connect:CreateInstance}.
+     */
+    @Test
+    void aTaggedConnectInstanceCreateNeedsTagResource() {
+        String user = user("route-connect-create");
+        String instances = "arn:aws:connect:us-east-1:" + ACCOUNT + ":instance/";
+        String body = "{\"IdentityManagementType\":\"CONNECT_MANAGED\",\"InstanceAlias\":\"route-connect-made-"
+                + suffix() + "\",\"InboundCallsEnabled\":true,\"OutboundCallsEnabled\":false,"
+                + "\"Tags\":{\"team\":\"data\"}}";
+
+        policy(user, allow("connect:CreateInstance", "*") + "," + allow("connect:TagResource", instances + "other"));
+        refused(as(user, "connect").body(body).put("/instance").then(), "connect:TagResource");
+        policy(user, allow("connect:CreateInstance", "*") + "," + allow("connect:TagResource", instances + "*"));
+        String id = as(user, "connect").body(body).put("/instance").then().statusCode(200).extract().path("Id");
+        cleanup.register(() -> adminOf("connect").delete("/instance/" + id));
+    }
+
+    /** Creates an Amazon Connect instance tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String connectInstance(String alias, String team) {
+        String id = adminOf("connect").body("{\"IdentityManagementType\":\"CONNECT_MANAGED\",\"InstanceAlias\":\""
+                        + alias + "\",\"InboundCallsEnabled\":true,\"OutboundCallsEnabled\":false,"
+                        + "\"Tags\":{\"team\":\"" + team + "\"}}")
+                .put("/instance").then().statusCode(200).extract().path("Id");
+        cleanup.register(() -> adminOf("connect").delete("/instance/" + id));
+        return id;
+    }
+
+    /**
      * A Batch route is checked on the resource its request names, read by the generated table: a job queue by its name,
      * the compute environments a queue's order names, the job definition revision a name and revision names, and the
      * revision a definition's name alone names when a job is submitted, its latest active one, as Batch resolves them
