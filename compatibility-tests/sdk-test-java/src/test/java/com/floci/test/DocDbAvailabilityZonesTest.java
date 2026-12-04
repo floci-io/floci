@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.docdb.model.DBCluster;
+import software.amazon.awssdk.services.docdb.model.DbClusterNotFoundException;
+import software.amazon.awssdk.services.docdb.model.DbInstanceNotFoundException;
 import software.amazon.awssdk.services.docdb.model.DocDbException;
 import software.amazon.awssdk.services.rds.RdsClient;
 
@@ -42,15 +44,20 @@ class DocDbAvailabilityZonesTest {
             return;
         }
         try {
-            docdb.deleteDBInstance(r -> r.dbInstanceIdentifier(INSTANCE_ID));
-        } catch (Exception ignored) {
+            try {
+                docdb.deleteDBInstance(r -> r.dbInstanceIdentifier(INSTANCE_ID));
+            } catch (DbInstanceNotFoundException expected) {
+                // Not there when the test that creates it failed first; nothing is left to remove.
+            }
+            try {
+                docdb.deleteDBCluster(r -> r.dbClusterIdentifier(CLUSTER_ID).skipFinalSnapshot(true));
+            } catch (DbClusterNotFoundException expected) {
+                // Not there when the create test failed first; nothing is left to remove.
+            }
+        } finally {
+            docdb.close();
+            rds.close();
         }
-        try {
-            docdb.deleteDBCluster(r -> r.dbClusterIdentifier(CLUSTER_ID).skipFinalSnapshot(true));
-        } catch (Exception ignored) {
-        }
-        docdb.close();
-        rds.close();
     }
 
     @Test

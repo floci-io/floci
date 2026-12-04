@@ -15,6 +15,8 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.docdb.model.DBCluster;
+import software.amazon.awssdk.services.docdb.model.DbClusterNotFoundException;
+import software.amazon.awssdk.services.docdb.model.DbInstanceNotFoundException;
 import software.amazon.awssdk.services.docdb.model.DocDbException;
 import software.amazon.awssdk.services.rds.RdsClient;
 
@@ -61,14 +63,16 @@ class DocDbClusterAvailabilityZonesIntegrationTest {
             rds("DeleteDBInstance").formParam("DBInstanceIdentifier", id).when().post("/");
         }
         try (DocDbClient eu = client(Region.EU_WEST_1)) {
-            eu.deleteDBInstance(r -> r.dbInstanceIdentifier("az-eu-1"));
-        } catch (DocDbException expected) {
-            // Only the test that creates it leaves an instance behind.
-        }
-        try (DocDbClient eu = client(Region.EU_WEST_1)) {
-            eu.deleteDBCluster(r -> r.dbClusterIdentifier("az-eu").skipFinalSnapshot(true));
-        } catch (DocDbException expected) {
-            // Only the test that creates it leaves a cluster behind.
+            try {
+                eu.deleteDBInstance(r -> r.dbInstanceIdentifier("az-eu-1"));
+            } catch (DbInstanceNotFoundException expected) {
+                // Only the test that creates it leaves an instance behind.
+            }
+            try {
+                eu.deleteDBCluster(r -> r.dbClusterIdentifier("az-eu").skipFinalSnapshot(true));
+            } catch (DbClusterNotFoundException expected) {
+                // Only the test that creates it leaves a cluster behind.
+            }
         }
         for (String id : List.of("az-default", "az-named", "az-subnets", "az-restored")) {
             rds("DeleteDBCluster").formParam("DBClusterIdentifier", id).formParam("SkipFinalSnapshot", "true")
