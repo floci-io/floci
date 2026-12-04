@@ -24,7 +24,7 @@ final class KmsPolicyPrincipals {
         try {
             document = MAPPER.readTree(policy);
         } catch (JsonProcessingException exception) {
-            throw invalid();
+            throw new AwsException("MalformedPolicyDocumentException", "", 400);
         }
         if (document == null) {
             throw invalid();

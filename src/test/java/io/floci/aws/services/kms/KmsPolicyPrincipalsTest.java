@@ -23,9 +23,19 @@ class KmsPolicyPrincipalsTest {
                 AwsException error = assertThrows(AwsException.class,
                         () -> KmsPolicyPrincipals.requireExisting(policy(arn), ACCOUNT, value -> false));
                 assertEquals("MalformedPolicyDocumentException", error.getErrorCode());
+                assertEquals("Policy contains a statement with one or more invalid principals.", error.getMessage());
                 assertEquals(400, error.getHttpStatus());
             }
         }
+    }
+
+    @Test
+    void rejectsUnparseablePolicyWithAnEmptyMessage() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> KmsPolicyPrincipals.requireExisting("{", ACCOUNT, value -> true));
+        assertEquals("MalformedPolicyDocumentException", error.getErrorCode());
+        assertEquals("", error.getMessage());
+        assertEquals(400, error.getHttpStatus());
     }
 
     @Test
