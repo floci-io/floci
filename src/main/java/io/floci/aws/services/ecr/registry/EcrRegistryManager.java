@@ -8,6 +8,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.RegionResolver;
@@ -525,6 +526,8 @@ public class EcrRegistryManager {
         if (existing.isPresent()) {
             if (!hasLoopbackBinding(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
+            } else if (!runsInit(existing.get())) {
+                LOG.infov("Recreating ECR backing registry {0} with an init process", adoptedName);
             } else if (!onAnotherNetwork(existing.get())) {
                 this.activeContainerName = adoptedName;
                 adoptExisting(existing.get());
@@ -573,6 +576,8 @@ public class EcrRegistryManager {
                 .withName(name)
                 .withEnv(env)
                 .withLoopbackPortBinding(CONTAINER_INTERNAL_PORT, port)
+                // The registry binary as PID 1 never reaps the commands execInRegistry leaves to it.
+                .withInit()
                 .withDockerNetwork(resolveRegistryDockerNetwork())
                 .withLogRotation()
                 .withPushedLogs()
@@ -1008,6 +1013,12 @@ public class EcrRegistryManager {
     private boolean onAnotherNetwork(Container survivor) {
         return containerDetector.isRunningInContainer() && ContainerNetworks.onAnotherNetwork(
                 survivor, containerBuilder.resolveDockerNetwork(resolveRegistryDockerNetwork()).orElse(null));
+    }
+
+    private boolean runsInit(Container container) {
+        HostConfig hostConfig = lifecycleManager.getDockerClient()
+                .inspectContainerCmd(container.getId()).exec().getHostConfig();
+        return hostConfig != null && Boolean.TRUE.equals(hostConfig.getInit());
     }
 
     private static boolean hasLoopbackBinding(Container container) {
