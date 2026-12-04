@@ -2986,7 +2986,10 @@ credential provider's are checked on the runtime and on `*`, as the generated ta
 AgentCore and the roles of its instance profile to Amazon EC2, as AgentCore's API reference, its capacity provider
 sample and the IAM User Guide say. Amazon MQ's routes are checked the same way: a broker by the id its path gives,
 whose whole ARN MQ gives, as a broker's ARN also carries the name it was created with (`broker:<name>:<id>`), and an
-`aws:ResourceTag` condition reads the tags MQ holds on it.
+`aws:ResourceTag` condition reads the tags MQ holds on it. Amazon Data Lifecycle Manager's routes are checked the same
+way: a lifecycle policy's tag routes on the policy the ARN in their path names, and an `aws:ResourceTag` condition reads
+the tags DLM holds on it. The routes naming a policy by its `PolicyId` are checked on `*`, as the generated table reads
+them: a policy's ARN ends in a `${ResourceName}`, a name, which the table fills from no id.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source

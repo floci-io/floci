@@ -90,6 +90,7 @@ MODELS: dict[str, str] = {
     "controlcatalog": "controlcatalog",
     "controltower": "controltower",
     "detective": "detective",
+    "dlm": "dlm",
     "dsql": "dsql",
     "efs": "elasticfilesystem",
     "eks": "eks",

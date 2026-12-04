@@ -121,7 +121,8 @@ NAMESPACES = (
     "cloudformation", "cloudhsm",
     "cloudtrail", "cloudwatch", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "connect", "controltower", "cur",
-    "datasync", "detective", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache", "elasticfilesystem",
+    "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
+    "elasticfilesystem",
     "elasticloadbalancing", "elasticmapreduce", "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator",
     "glue",
     "guardduty", "iam", "inspector2", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb",
@@ -143,7 +144,6 @@ NOT_COVERED = {
     "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
-    "dlm": _NO_ROUTES,
     "iot": _NO_ROUTES,
     "quicksight": "metadata-only REST subset; creation-tag IAM authorization is not implemented",
     "s3": "authorized by route; S3 checks s3:PutObjectTagging for an object it creates with tags itself",

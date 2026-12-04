@@ -809,6 +809,10 @@
       "ListInvitations",
       "ListOrganizationAdminAccount"
     ],
+    "dlm": [
+      "CreateLifecyclePolicy",
+      "GetLifecyclePolicies"
+    ],
     "dsql": [
       "InjectError",
       "ListClusters"
