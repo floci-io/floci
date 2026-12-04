@@ -204,6 +204,23 @@ class WebSocketLambdaPermissionIntegrationTest {
         assertAuthorizerRefused(authorizer);
     }
 
+    /**
+     * A victim function in another account, whose own policy grants no one. The local twin of the same name is
+     * granted and answers as an authorizer, so a check that read the API's account instead of the target's would
+     * find the grant, invoke it and let the upgrade through.
+     */
+    @Test
+    void connectAuthorizerInAnotherAccountIsRefusedWithoutAPolicy() throws Exception {
+        String name = "auth-shared-name-" + suffix();
+        String local = createFunction(REGION, name);
+        String victim = createFunction(OTHER_ACCOUNT, REGION, name);
+        stubAllowPolicy(local);
+        addPermission(local, sourceArn(apiId, "dev/*"));
+        connectAuthorizer(victim, null);
+
+        assertAuthorizerRefused(victim);
+    }
+
     @Test
     void connectAuthorizerGrantForAnotherRouteDoesNotCoverIt() throws Exception {
         String authorizer = createFunction(REGION, "auth-other-route-" + suffix());
