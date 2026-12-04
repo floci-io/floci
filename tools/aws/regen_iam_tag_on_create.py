@@ -117,7 +117,8 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 NAMESPACES = (
     "access-analyzer", "acm", "airflow", "app-integrations", "appconfig", "application-autoscaling", "aps", "appsync",
     "athena", "autoscaling", "backup",
-    "bcm-data-exports", "bcm-pricing-calculator", "bedrock", "budgets", "ce", "cloudformation", "cloudhsm",
+    "bcm-data-exports", "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce",
+    "cloudformation", "cloudhsm",
     "cloudtrail", "cloudwatch", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "connect", "controltower", "cur",
     "datasync", "detective", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache", "elasticfilesystem",
@@ -140,7 +141,6 @@ NOT_COVERED = {
     "aws-marketplace": _NO_ROUTES,
     "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
-    "bedrock-agentcore": _NO_ROUTES,
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
     "dlm": _NO_ROUTES,
     "iot": _NO_ROUTES,

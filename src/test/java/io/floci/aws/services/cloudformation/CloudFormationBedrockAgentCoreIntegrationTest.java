@@ -234,7 +234,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 .body("memory.eventExpiryDuration", equalTo(30))
                 .body("memory.description", equalTo("agent memory"))
                 .body("memory.memoryExecutionRoleArn", equalTo(outputs.get("RoleArn")));
-        given().when().get("/tags/" + memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         describeRuntime(runtimeId)
                 .statusCode(200)
@@ -248,7 +248,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 .body("protocolConfiguration.serverProtocol", equalTo("HTTP"))
                 .body("environmentVariables.MEMORY_ID", equalTo(memoryId))
                 .body("workloadIdentityDetails.workloadIdentityArn", equalTo(outputs.get("WorkloadIdentityArn")));
-        given().when().get("/tags/" + runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         describeEndpoint(runtimeId, "prod")
                 .statusCode(200)
@@ -306,7 +306,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         String runtimeId = outputs.get("RuntimeId");
         String runtimeArn = outputs.get("RuntimeArn");
         String endpointArn = outputs.get("EndpointArn");
-        given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         // Every mutable property changes in place, then a sibling fails the update: the runtime
         // is restored as a further version (as an UpdateAgentRuntime rollback is on AWS), and the
@@ -319,17 +319,17 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         describeRuntime(runtimeId).statusCode(200)
                 .body("agentRuntimeVersion", equalTo("3"))
                 .body("description", equalTo("runtime one"));
-        given().when().get("/tags/" + runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
         describeMemory(memoryId).statusCode(200).body("memory.description", equalTo("memory one"));
-        given().when().get("/tags/" + memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
         describeEndpoint(runtimeId, "prod").statusCode(200).body("description", equalTo("endpoint one"));
-        given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         // A tag-only change reaches the endpoint in place.
         cloudFormation(ROLLBACK_STACK, "UpdateStack",
                 rollbackTemplate("memory one", "runtime one", "endpoint one", "ml", false));
         assertEquals(endpointArn, outputs(ROLLBACK_STACK, "UPDATE_COMPLETE").get("EndpointArn"));
-        given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.team", equalTo("ml"));
+        given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.team", equalTo("ml"));
 
         // Dropping the descriptions from the template clears them: the template is the whole
         // declared configuration, so an omitted property is not left over from the last update.

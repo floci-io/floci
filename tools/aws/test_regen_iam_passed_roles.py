@@ -287,6 +287,28 @@ def test_a_vendored_role_no_operation_reads_is_reported(corrections, tmp_path):
         "ROLE_SOURCES gives svc's Compute.goneRoleArn, which no operation there reads a role from"]
 
 
+PROVIDER = {"svc": model({"CreateProvider": "In"}, {
+    "In": structure(permissions="Permissions", launch="Launch"),
+    "Permissions": structure(operatorRoleArn="String"), "Launch": structure(instanceProfileArn="String")})}
+
+
+def test_an_instance_profile_member_the_source_names_is_read_and_counts_as_read(corrections, tmp_path):
+    # AgentCore's CreateCapacityProvider: the rule reads the operator role by its name, the source names the instance
+    # profile member it does not, and each goes to the service its role trusts.
+    corrections.setattr(r, "load_models", lambda data, clients: PROVIDER)
+    role_document(corrections, tmp_path, {
+        "members": [
+            {"type": "Permissions", "member": "operatorRoleArn", "trustedBy": ["svc.amazonaws.com"]},
+            {"type": "Launch", "member": "instanceProfileArn", "trustedBy": ["other.amazonaws.com"],
+             "instanceProfile": True}],
+        "roleMembers": [{"model": "svc", "type": "Launch", "member": "instanceProfileArn"}]})
+    assert r.entry_for("svc:CreateProvider", ["other", "svc"], PROVIDER)["roles"] == [
+        {"member": "launch.instanceProfileArn", "passedTo": "other", "instanceProfile": True},
+        {"member": "permissions.operatorRoleArn", "passedTo": "svc"}]
+    covered = {"svc:CreateProvider": {"passedTo": ["other", "svc"], "clients": ["svc"]}}
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
 def role_document(corrections, tmp_path, document):
     path = tmp_path / "svc-roles.json"
     path.write_text(json.dumps(document), encoding="utf-8")

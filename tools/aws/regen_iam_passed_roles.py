@@ -84,6 +84,7 @@ from pathlib import Path
 import fetch_apigateway_roles
 import fetch_backup_roles
 import fetch_batch_roles
+import fetch_bedrock_agentcore_roles
 import fetch_eks_roles
 import fetch_emr_roles
 import fetch_observabilityadmin_roles
@@ -101,7 +102,7 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
     "access-analyzer", "airflow", "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling",
-    "backup", "batch", "bedrock", "budgets", "cloudformation", "cloudfront", "cloudtrail",
+    "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation", "cloudfront", "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
@@ -119,7 +120,6 @@ NOT_COVERED = {
     "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
                  "does not read yet",
     "aws-marketplace": "REST routes no rule maps yet",
-    "bedrock-agentcore": "REST routes no rule maps yet",
     "dlm": "REST routes no rule maps yet",
     "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption."
           "KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an "
@@ -440,12 +440,20 @@ MEMBER_SERVICES = {
 # section of its source role's policies, whose trust policy names the service the role is for, and that "For
 # third-party pipelines that use a lookup processor or conditional routing, also allow logs.amazonaws.com in
 # iam:PassedToService"; tools/aws/fetch_observabilityadmin_roles.py vendors those pages and `vendored_service` and
-# `pipeline_members` read them. Each file is written by its own script from the pages, unchanged, and nothing about an
+# `pipeline_members` read them. And granted for Bedrock AgentCore: its Control API reference describes
+# CreateCapacityProvider's PermissionsConfiguration.capacityProviderOperatorRoleArn as "the IAM role that AgentCore
+# assumes to manage the capacity provider", and AWS's AgentCore capacity provider sample says that role, the one "Passed
+# to `create_capacity_provider(permissionsConfiguration=…)`", and the runtime's execution role "Both must trust
+# `bedrock-agentcore.amazonaws.com`"; LaunchParameters.instanceProfileArn as "the IAM instance profile to associate with
+# launched instances", whose role's trust policy the IAM user guide's page on roles for EC2 instances gives as naming
+# "ec2.amazonaws.com"; tools/aws/fetch_bedrock_agentcore_roles.py vendors those pages and `vendored_role_names` and
+# `vendored_service` read them. Each file is written by its own script from the pages, unchanged, and nothing about an
 # operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
     "batch": REPO_ROOT / "tools/aws/sources/batch-roles.json",
+    "bedrock-agentcore": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-roles.json",
     "eks": REPO_ROOT / "tools/aws/sources/eks-roles.json",
     "elasticmapreduce": REPO_ROOT / "tools/aws/sources/emr-roles.json",
     "observabilityadmin": REPO_ROOT / "tools/aws/sources/observabilityadmin-roles.json",
@@ -455,6 +463,7 @@ ROLE_FETCHERS = {
     "apigateway": fetch_apigateway_roles,
     "backup": fetch_backup_roles,
     "batch": fetch_batch_roles,
+    "bedrock-agentcore": fetch_bedrock_agentcore_roles,
     "eks": fetch_eks_roles,
     "elasticmapreduce": fetch_emr_roles,
     "observabilityadmin": fetch_observabilityadmin_roles,
@@ -1056,8 +1065,10 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
         if operation in BY_HAND or operation in NOT_READ:
             continue
         name = operation.split(":", 1)[1]
-        for model in load_models(data, set(namespaces[namespace_of(operation)])).values():
-            found.setdefault(operation, set()).update(role_members(model, name))
+        namespace = namespace_of(operation)
+        for client, model in load_models(data, set(namespaces[namespace])).items():
+            found.setdefault(operation, set()).update(
+                role_members(model, name, vendored_role_names(namespace, client)))
     problems = []
     for table_name, table in (("EXCLUDED_MEMBERS", EXCLUDED_MEMBERS), ("MEMBER_SERVICES", MEMBER_SERVICES)):
         for key, paths in table.items():

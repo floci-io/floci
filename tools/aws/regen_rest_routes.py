@@ -79,6 +79,8 @@ MODELS: dict[str, str] = {
     "batch": "batch",
     "bedrock": "bedrock",
     "bedrock-agent": "bedrock",
+    "bedrock-agentcore": "bedrock-agentcore",
+    "bedrock-agentcore-control": "bedrock-agentcore",
     "bedrock-runtime": "bedrock",
     "cloudfront": "cloudfront",
     "cloudfront-keyvaluestore": "cloudfront-keyvaluestore",

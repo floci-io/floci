@@ -2756,6 +2756,146 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A Bedrock AgentCore control route is checked on the gateway its path names, read by the generated table: with no
+     * grant the read is refused, a grant on one gateway reads it and refuses another, and an {@code aws:ResourceTag}
+     * condition reads the tags AgentCore holds on it.
+     */
+    @Test
+    void aBedrockAgentCoreRouteIsCheckedOnTheGatewayItsPathNames() {
+        String user = user("route-agentcore");
+        String data = agentCoreGateway("route-agentcore-data-" + suffix(), "data");
+        String web = agentCoreGateway("route-agentcore-web-" + suffix(), "web");
+        String arn = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":gateway/";
+        String action = "bedrock-agentcore:GetGateway";
+
+        refused(as(user, "bedrock-agentcore").get("/gateways/" + data + "/").then(), action);
+        policy(user, allow(action, arn + data));
+        as(user, "bedrock-agentcore").get("/gateways/" + data + "/").then().statusCode(200);
+        refused(as(user, "bedrock-agentcore").get("/gateways/" + web + "/").then(), action);
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "bedrock-agentcore").get("/gateways/" + data + "/").then().statusCode(200);
+        refused(as(user, "bedrock-agentcore").get("/gateways/" + web + "/").then(), action);
+    }
+
+    /**
+     * An AgentCore gateway create passes the role its {@code roleArn} names to AgentCore, which needs
+     * {@code iam:PassRole} on that role, and the tags it carries need {@code bedrock-agentcore:TagResource} on the
+     * gateway it makes, whose id AgentCore mints, beside {@code bedrock-agentcore:CreateGateway}.
+     */
+    @Test
+    void aBedrockAgentCoreGatewayCreateNeedsItsRolePassedAndTagResource() {
+        String user = user("route-agentcore-create");
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-gateway";
+        String gateways = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":gateway/";
+        String body = "{\"name\":\"route-agentcore-made-" + suffix() + "\",\"authorizerType\":\"AWS_IAM\","
+                + "\"roleArn\":\"" + role + "\",\"tags\":{\"team\":\"data\"}}";
+        String create = allow("bedrock-agentcore:CreateGateway", "*");
+
+        policy(user, create + "," + allow("bedrock-agentcore:TagResource", gateways + "*"));
+        as(user, "bedrock-agentcore").body(body).post("/gateways/").then().statusCode(403)
+                .body(containsString("iam:PassRole"));
+        policy(user, create + "," + allow("iam:PassRole", role) + ","
+                + allow("bedrock-agentcore:TagResource", gateways + "other"));
+        refused(as(user, "bedrock-agentcore").body(body).post("/gateways/").then(), "bedrock-agentcore:TagResource");
+        policy(user, create + "," + allow("iam:PassRole", role) + ","
+                + allow("bedrock-agentcore:TagResource", gateways + "*"));
+        String id = as(user, "bedrock-agentcore").body(body).post("/gateways/").then().statusCode(202)
+                .extract().path("gatewayId");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/gateways/" + id + "/"));
+    }
+
+    /**
+     * A Bedrock AgentCore data plane route is checked on the memory its path names: an event is written to a memory
+     * only under a grant on that memory.
+     */
+    @Test
+    void aBedrockAgentCoreEventIsCheckedOnTheMemoryItsPathNames() {
+        String user = user("route-agentcore-event");
+        String memory = adminOf("bedrock-agentcore").body("{\"name\":\"routeAgentCoreMemory" + suffix()
+                        + "\",\"eventExpiryDuration\":30}")
+                .post("/memories/create").then().statusCode(202).extract().path("memory.id");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/memories/" + memory + "/delete"));
+        String memories = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":memory/";
+        String event = "{\"actorId\":\"actor-1\",\"eventTimestamp\":1789300800,\"payload\":[]}";
+        String action = "bedrock-agentcore:CreateEvent";
+
+        refused(as(user, "bedrock-agentcore").body(event).post("/memories/" + memory + "/events").then(), action);
+        policy(user, allow(action, memories + "other"));
+        refused(as(user, "bedrock-agentcore").body(event).post("/memories/" + memory + "/events").then(), action);
+        policy(user, allow(action, memories + memory));
+        as(user, "bedrock-agentcore").body(event).post("/memories/" + memory + "/events").then().statusCode(201);
+    }
+
+    /**
+     * An AgentCore tool keeps its tags with the tool, which an {@code aws:ResourceTag} condition reads: a grant on the
+     * browsers of one team reads that team's browser and refuses another's.
+     */
+    @Test
+    void aBedrockAgentCoreBrowserIsCheckedOnTheTagsItHolds() {
+        String user = user("route-agentcore-browser");
+        String data = agentCoreBrowser("routeAgentCoreData" + suffix(), "data");
+        String web = agentCoreBrowser("routeAgentCoreWeb" + suffix(), "web");
+        String action = "bedrock-agentcore:GetBrowser";
+
+        refused(as(user, "bedrock-agentcore").get("/browsers/" + data).then(), action);
+        policy(user, onTeam("Allow", action, "data"));
+        as(user, "bedrock-agentcore").get("/browsers/" + data).then().statusCode(200);
+        refused(as(user, "bedrock-agentcore").get("/browsers/" + web).then(), action);
+    }
+
+    /**
+     * A deny on a runtime's tags holds whichever spelling of the runtime a tag route is sent: its ARN, or its ARN with
+     * a qualifier, which the tag routes read as the runtime. The {@code agentEndpoint/<uuid>} form Floci minted before
+     * AgentCore's own names no AWS resource, so the tag routes refuse it rather than reach the endpoint past the deny.
+     */
+    @Test
+    void aBedrockAgentCoreTagDenyHoldsForEverySpellingOfTheRuntime() {
+        String user = user("route-agentcore-spelling");
+        ExtractableResponse<Response> runtime = adminOf("bedrock-agentcore").body("{\"agentRuntimeName\":"
+                        + "\"routeAgentCoreRuntime" + suffix() + "\",\"agentRuntimeArtifact\":"
+                        + "{\"containerConfiguration\":{\"containerUri\":\"x:latest\"}},"
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},"
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-runtime\","
+                        + "\"tags\":{\"team\":\"data\"}}")
+                .put("/runtimes/").then().statusCode(202).extract();
+        String id = runtime.path("agentRuntimeId");
+        String arn = runtime.path("agentRuntimeArn");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/runtimes/" + id + "/"));
+        adminOf("bedrock-agentcore").body("{\"name\":\"prod\",\"tags\":{\"team\":\"data\"}}")
+                .put("/runtimes/" + id + "/runtime-endpoints/").then().statusCode(202);
+        String endpoint = adminOf("bedrock-agentcore").get("/runtimes/" + id + "/runtime-endpoints/prod/")
+                .then().statusCode(200).extract().path("id");
+        String action = "bedrock-agentcore:ListTagsForResource";
+
+        policy(user, allow(action, "*") + "," + onTeam("Deny", action, "data"));
+        refused(as(user, "bedrock-agentcore").get("/tags/{arn}", arn).then(), action);
+        refused(as(user, "bedrock-agentcore").get("/tags/{arn}", arn + ":DEFAULT").then(), action);
+        as(user, "bedrock-agentcore").get("/tags/{arn}", "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT
+                + ":agentEndpoint/" + endpoint).then().statusCode(400).body(containsString("ValidationException"));
+    }
+
+    /** Creates an AgentCore browser tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String agentCoreBrowser(String name, String team) {
+        String id = adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\","
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},\"tags\":{\"team\":\"" + team + "\"}}")
+                .put("/browsers").then().statusCode(202).extract().path("browserId");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/browsers/" + id));
+        return id;
+    }
+
+    /** Creates an AgentCore gateway tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String agentCoreGateway(String name, String team) {
+        String id = adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\",\"authorizerType\":\"AWS_IAM\","
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-gateway\","
+                        + "\"tags\":{\"team\":\"" + team + "\"}}")
+                .post("/gateways/").then().statusCode(202).extract().path("gatewayId");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/gateways/" + id + "/"));
+        return id;
+    }
+
+    /**
      * A Batch route is checked on the resource its request names, read by the generated table: a job queue by its name,
      * the compute environments a queue's order names, the job definition revision a name and revision names, and the
      * revision a definition's name alone names when a job is submitted, its latest active one, as Batch resolves them
