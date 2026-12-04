@@ -691,6 +691,27 @@ class DocDbServiceTest {
     }
 
     @Test
+    void theDefaultSubnetGroupIsReadFromTheDefaultVpcsSubnets() {
+        subnetGroup("default", List.of("subnet-c", "subnet-b"),
+                Map.of("subnet-b", "us-east-1b", "subnet-c", "us-east-1c"));
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, DocDbClusterSettings.defaults(), Map.of());
+
+        DocDbInstance unnamed = docDbService.createDbInstance("c1-1", "c1", null, null, false, null,
+                DocDbInstanceSettings.defaults(), Map.of());
+        AwsException instance = assertThrows(AwsException.class, () -> docDbService.createDbInstance(
+                "c1-2", "c1", null, null, false, "us-east-1a", DocDbInstanceSettings.defaults(), Map.of()));
+        AwsException cluster = assertThrows(AwsException.class, () -> docDbService.createDbCluster(
+                "c2", "5.0.0", "u", "pw", false, zones(null, List.of("us-east-1a")), Map.of()));
+
+        assertEquals("us-east-1c", unnamed.getAvailabilityZone());
+        assertEquals(REGION_ZONES, docDbService.getDbCluster("c1").getAvailabilityZones());
+        assertEquals("InvalidVPCNetworkStateFault", instance.getErrorCode());
+        assertEquals("InvalidVPCNetworkStateFault", cluster.getErrorCode());
+        assertEquals("Availability zone '[us-east-1a]' is unavailable in this region, please choose another "
+                + "zone set.", cluster.getMessage());
+    }
+
+    @Test
     void anInstanceZoneTheClusterDoesNotHaveIsRefusedListingTheClustersZones() {
         docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, DocDbClusterSettings.defaults(), Map.of());
 

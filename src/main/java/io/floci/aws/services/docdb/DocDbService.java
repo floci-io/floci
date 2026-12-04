@@ -377,13 +377,14 @@ public class DocDbService {
     /**
      * A live account reports the region's zones for every cluster, whatever the request names and
      * whatever its subnet group holds. The zones a request names are only checked: each must be a
-     * zone of the region and of the subnet group, and the refusal lists the ones that are not.
+     * zone of the region and of the subnet group, the default group's being the default VPC's subnets,
+     * and the refusal lists the ones that are not.
      */
-    private static List<String> resolveAvailabilityZones(List<String> requested, DbSubnetGroup subnetGroup,
-                                                         String region) {
+    private List<String> resolveAvailabilityZones(List<String> requested, DbSubnetGroup namedSubnetGroup,
+                                                  String region) {
         if (requested != null && !requested.isEmpty()) {
-            List<String> allowed = subnetGroup != null ? subnetGroupZones(subnetGroup, region)
-                    : Ec2Service.modelledAvailabilityZones(region);
+            List<String> allowed = namedSubnetGroup != null ? subnetGroupZones(namedSubnetGroup, region)
+                    : subnetGroupZones("default", region);
             // A HashSet on purpose: a live account lists the zones in a HashSet's iteration order.
             Set<String> unavailable = new HashSet<>();
             for (String zone : requested) {
@@ -419,16 +420,20 @@ public class DocDbService {
         return Ec2Service.modelledAvailabilityZones(region);
     }
 
+    /**
+     * The zones of a cluster's subnet group as RDS holds it, the default group included, which RDS
+     * builds from the default VPC's subnets; the region's when the group cannot be read.
+     */
     private List<String> subnetGroupZones(String subnetGroupName, String region) {
-        if (subnetGroupName == null || subnetGroupName.isBlank() || "default".equalsIgnoreCase(subnetGroupName)
-                || rdsService == null) {
+        if (rdsService == null) {
             return Ec2Service.modelledAvailabilityZones(region);
         }
+        String name = subnetGroupName == null || subnetGroupName.isBlank() ? "default" : subnetGroupName;
         try {
-            return subnetGroupZones(rdsService.getDbSubnetGroup(subnetGroupName, region), region);
+            return subnetGroupZones(rdsService.getDbSubnetGroup(name, region), region);
         } catch (AwsException e) {
-            LOG.debugv("Subnet group {0} of a DocDB cluster is gone; its zones are taken as the region's",
-                    subnetGroupName);
+            LOG.debugv("Subnet group {0} of a DocDB cluster cannot be read ({1}); its zones are taken as the "
+                    + "region's", name, e.getErrorCode());
             return Ec2Service.modelledAvailabilityZones(region);
         }
     }
