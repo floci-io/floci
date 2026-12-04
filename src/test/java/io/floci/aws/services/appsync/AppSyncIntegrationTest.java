@@ -219,11 +219,13 @@ class AppSyncIntegrationTest {
     void getIntrospectionSchema() {
         given()
             .header("Authorization", AUTH)
+            .queryParam("format", "SDL")
         .when()
             .get("/v1/apis/" + apiId + "/schema")
         .then()
             .statusCode(200)
-            .body("schema.definition", containsString("type Query"));
+            .contentType("application/octet-stream")
+            .body(containsString("type Query"), not(containsString("\"definition\"")));
     }
 
     // ── API Keys ─────────────────────────────────────────────────────────────
