@@ -5,6 +5,8 @@ import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -71,6 +73,32 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
             delegate.delete(key);
         }
         delegate.delete(prefix() + key);
+    }
+
+    /**
+     * Applies the batch in the request's Region as one delegate batch, each key prefixed with the Region as
+     * {@link #put} and {@link #delete} store it. In the default Region they also drop a key's regionless copy,
+     * and so does this: a deleted key's always, a put key's when one is stored. A batch that drops one is a
+     * delegate batch of puts and deletes together, which a WAL delegate rejects.
+     */
+    @Override
+    public void apply(StorageBatch<String, V> batch) {
+        String prefix = prefix();
+        Map<String, V> puts = new LinkedHashMap<>();
+        Set<String> deletes = new LinkedHashSet<>();
+        for (String key : batch.deletes()) {
+            deletes.add(prefix + key);
+            if (regionlessHere(key)) {
+                deletes.add(key);
+            }
+        }
+        batch.puts().forEach((key, value) -> {
+            puts.put(prefix + key, value);
+            if (regionlessHere(key) && delegate.get(key).isPresent()) {
+                deletes.add(key);
+            }
+        });
+        delegate.apply(StorageBatch.of(puts, deletes));
     }
 
     @Override

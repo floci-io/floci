@@ -52,9 +52,14 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     }
 
     @Override
-    public synchronized void putAllAtomically(Map<K, V> entries) {
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.putAll(Map.copyOf(entries));
+        // Applied in Map.copyOf / Set.copyOf order, so the file written from the map is laid out as before.
+        candidate.keySet().removeAll(Set.copyOf(batch.deletes()));
+        candidate.putAll(Map.copyOf(batch.puts()));
         store = candidate;
         dirty.set(true);
     }
@@ -67,17 +72,6 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     @Override
     public synchronized void delete(K key) {
         store.remove(key);
-        dirty.set(true);
-    }
-
-    @Override
-    public synchronized void deleteAllAtomically(Set<K> keys) {
-        if (keys.isEmpty()) {
-            return;
-        }
-        ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.keySet().removeAll(Set.copyOf(keys));
-        store = candidate;
         dirty.set(true);
     }
 

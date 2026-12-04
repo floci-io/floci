@@ -167,16 +167,26 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
         putAllForAccount(prefix(), entries);
     }
 
+    /** Applies the batch in the request's account: both halves are prefixed and applied as one delegate batch. */
     @Override
-    public void putAllAtomically(Map<String, V> entries) {
-        putAllAtomicallyForAccount(prefix(), entries);
+    public void apply(StorageBatch<String, V> batch) {
+        applyForAccount(prefix(), batch);
+    }
+
+    private void applyForAccount(String accountId, StorageBatch<String, V> batch) {
+        String prefix = accountId + "/";
+        Map<String, V> prefixedPuts = new LinkedHashMap<>();
+        batch.puts().forEach((key, value) -> prefixedPuts.put(prefix + key, value));
+        Set<String> prefixedDeletes = new LinkedHashSet<>();
+        batch.deletes().forEach(key -> prefixedDeletes.add(prefix + key));
+        delegate.apply(StorageBatch.of(prefixedPuts, prefixedDeletes));
+        if (!prefixedPuts.isEmpty()) {
+            trackOwner(accountId);
+        }
     }
 
     public void putAllAtomicallyForAccount(String accountId, Map<String, V> entries) {
-        Map<String, V> prefixedEntries = new LinkedHashMap<>();
-        entries.forEach((key, value) -> prefixedEntries.put(accountId + "/" + key, value));
-        delegate.putAllAtomically(prefixedEntries);
-        trackOwner(accountId);
+        applyForAccount(accountId, StorageBatch.puts(entries));
     }
 
     @Override
@@ -643,11 +653,6 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
         delegate.delete(accountId + "/" + key);
     }
 
-    @Override
-    public void deleteAllAtomically(Set<String> keys) {
-        deleteAllAtomicallyForAccounts(Map.of(prefix(), keys));
-    }
-
     /**
      * Deletes matching values in one commit, including unprefixed legacy
      * keys only for the configured default account. Does not migrate or rewrite survivors.
@@ -675,13 +680,13 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
                 }
             }
         }
-        delegate.deleteAllAtomically(rawKeys);
+        delegate.apply(StorageBatch.deletes(rawKeys));
     }
 
     public void deleteAllAtomicallyForAccounts(Map<String, Set<String>> keysByAccount) {
         Set<String> rawKeys = new LinkedHashSet<>();
         keysByAccount.forEach((account, keys) -> keys.forEach(key -> rawKeys.add(account + "/" + key)));
-        delegate.deleteAllAtomically(rawKeys);
+        delegate.apply(StorageBatch.deletes(rawKeys));
     }
 
     /** Whether the delegate only retains values in memory, without persistence or serialization. */
