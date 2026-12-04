@@ -39,6 +39,15 @@ public interface StorageBackend<K, V> {
 
     void delete(K key);
 
+    /**
+     * Revoke a credential immediately, even if the backend cannot persist the deletion.
+     * Backends with write-through durability may override this to remove the in-memory value
+     * and log a failed write without interrupting credential retirement.
+     */
+    default void deleteForRevocation(K key) {
+        delete(key);
+    }
+
     /** Remove keys as one storage commit, with the same durability guarantees as atomic puts. */
     default void deleteAllAtomically(Set<K> keys) {
         throw new UnsupportedOperationException("Atomic deletions are not supported by this backend");

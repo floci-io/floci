@@ -6275,9 +6275,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         if (accountId != null && !accountId.isBlank()
                 && sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
-            aware.deleteForAccount(accountId, sessionAccessKeyId);
+            aware.deleteForAccountForRevocation(accountId, sessionAccessKeyId);
         } else {
-            sessions.delete(sessionAccessKeyId);
+            sessions.deleteForRevocation(sessionAccessKeyId);
         }
         LOG.debugv("Unregistered session {0} from account {1}", sessionAccessKeyId, accountId);
     }

@@ -6,6 +6,7 @@ import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.jboss.logging.Logger;
 
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -181,10 +182,17 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
 
     @Override
     public Optional<V> get(String key) {
-        String prefixedKey = prefixed(key);
+        String accountId = prefix();
+        String prefixedKey = accountId + "/" + key;
         Optional<V> result = delegate.get(prefixedKey);
         if (result.isPresent() || hasAccountPrefix(key)) {
             return result;
+        }
+        // Unprefixed data predates account-aware storage and belongs to the configured default
+        // account. Never let another account claim or read it, including while a failed write
+        // leaves the legacy key in place.
+        if (!defaultAccountId.equals(accountId)) {
+            return Optional.empty();
         }
         // Backward-compat: try un-prefixed key (pre-multi-account data) and migrate on read. The
         // migration is a write (put then delete), so it runs under the same monitor the explicit-account
@@ -198,9 +206,14 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
             }
             result = delegate.get(key);
             if (result.isPresent()) {
-                delegate.put(prefixedKey, result.get());
-                trackOwner(prefix());
-                delegate.delete(key);
+                try {
+                    delegate.put(prefixedKey, result.get());
+                    trackOwner(accountId);
+                    delegate.delete(key);
+                } catch (UncheckedIOException exception) {
+                    LOG.warnv(exception,
+                            "Could not migrate legacy storage key {0}; returning its existing value", key);
+                }
             }
             return result;
         }
@@ -209,6 +222,17 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
     @Override
     public void delete(String key) {
         delegate.delete(prefixed(key));
+    }
+
+    /** Delete a caller credential from the current account, honoring immediate revocation. */
+    @Override
+    public void deleteForRevocation(String key) {
+        delegate.deleteForRevocation(prefixed(key));
+    }
+
+    /** Delete a caller credential from an explicit account namespace. */
+    public void deleteForAccountForRevocation(String accountId, String key) {
+        delegate.deleteForRevocation(accountId + "/" + key);
     }
 
     @Override
@@ -798,15 +822,35 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
      * Like {@link #findAnyAccount}, but also reports the owning account so a cross-account
      * <em>mutation</em> can write the value back to its owner's partition (via
      * {@link #putForAccount}) instead of forking a phantom copy into the caller's partition.
-     * The caller's own hit, including un-prefixed data that {@link #get} migrates, is owned by the
-     * current account context; any other hit is owned by the account whose partition holds it.
+     * The caller's own prefixed hit is owned by the current account; an un-prefixed legacy hit is
+     * owned by {@code defaultAccountId}; any other hit is owned by the account whose partition holds it.
      */
     public Optional<OwnedEntry<V>> findAnyAccountEntry(String key) {
         String callerAccount = prefix();
         Optional<V> own = delegate.get(callerAccount + "/" + key);
-        // get locks the store on a miss, so call it only when there is legacy data to migrate
-        if (own.isEmpty() && delegate.get(key).isPresent()) {
-            own = get(key);
+        if (!hasAccountPrefix(key)) {
+            Optional<V> defaultEntry = delegate.get(defaultAccountId + "/" + key);
+            if (defaultEntry.isPresent()) {
+                // Once the default account has written the scoped key, an older raw copy must not
+                // hide that value from global-namespace lookups (for example, an S3 bucket lookup).
+                removeStaleLegacyEntry(key);
+                if (callerAccount.equals(defaultAccountId) || own.isEmpty()) {
+                    return Optional.of(new OwnedEntry<>(defaultAccountId, defaultEntry.get()));
+                }
+            }
+        }
+        if (own.isEmpty() && !hasAccountPrefix(key)) {
+            Optional<V> legacy = delegate.get(key);
+            if (legacy.isPresent()) {
+                if (callerAccount.equals(defaultAccountId)) {
+                    // The default account may migrate its own pre-account entry in place.
+                    own = get(key);
+                } else {
+                    // Global-namespace lookups may find a legacy resource, but it remains owned
+                    // by the default account rather than being claimed by the caller.
+                    return Optional.of(new OwnedEntry<>(defaultAccountId, legacy.get()));
+                }
+            }
         }
         if (own.isPresent()) {
             return Optional.of(new OwnedEntry<>(callerAccount, own.get()));
@@ -821,6 +865,16 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
             }
         }
         return Optional.empty();
+    }
+
+    private void removeStaleLegacyEntry(String key) {
+        try {
+            if (delegate.get(key).isPresent()) {
+                delegate.delete(key);
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not remove stale legacy storage key {0}; its scoped value remains authoritative", key);
+        }
     }
 
     /**
