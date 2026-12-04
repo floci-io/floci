@@ -29,6 +29,7 @@ import static io.floci.aws.services.elasticache.ElastiCacheTestConnections.openS
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -125,6 +126,18 @@ class ElastiCacheOTelMetricsDockerNightlyIntegrationTest {
                 .body("data.result[0].metric.'valkey.role'", equalTo("primary"))
                 .body("data.result[0].metric.'@resource.aws.elasticache.node.id'", equalTo(GROUP_ID + "-001"))
                 .body("data.result[0].metric.'@instrumentation.cloudwatch.solution'", equalTo("vended"));
+        for (String series : List.of("\"system.network.io\", \"network.io.direction\"=\"receive\"",
+                "\"system.memory.usage\", \"system.memory.state\"=\"free\"",
+                "\"process.cpu.time\", \"cpu.mode\"=\"user\", \"thread.type\"=\"main\"")) {
+            promQl().queryParam("query", "{" + series + ", \"@resource.aws.elasticache.replication_group.id\"=\""
+                            + GROUP_ID + "\"}")
+                    .queryParam("time", MINUTE.getEpochSecond())
+                    .get("/api/v1/query")
+                    .then().statusCode(200)
+                    .body("data.result", hasSize(1))
+                    .body("data.result[0].value[1]", not(equalTo("0")))
+                    .body("data.result[0].metric.'valkey.role'", equalTo("primary"));
+        }
     }
 
     @Test

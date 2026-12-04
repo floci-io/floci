@@ -22,10 +22,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -46,14 +48,17 @@ class ElastiCacheOTelMetricsPublisherTest {
     private static final Instant QUARTER = Instant.parse("2026-12-04T10:00:15.100Z");
     private static final String INFO = """
             uptime_in_seconds:60\r
+            process_id:1\r
             role:master\r
+            used_cpu_user_main_thread:0.500000\r
             connected_clients:2\r
             tracking_clients:0\r
             """;
     private static final EngineNode PRIMARY = new EngineNode("carts-0001-001", "carts-0001", "127.0.0.1", 16379,
-            "carts-0001-001");
+            "carts-0001-001", "container-1");
     private static final EngineNode SECOND = new EngineNode("carts-0002-001", "carts-0002", "127.0.0.1", 16380,
-            "carts-0002-001");
+            "carts-0002-001", "container-2");
+    private static final NodeHost HOST = new NodeHost(3, 512L << 20, 0, 4096, 40, 8192, 60);
 
     private final ElastiCacheService elastiCache = mock(ElastiCacheService.class);
     private final ElastiCacheProxyManager proxies = mock(ElastiCacheProxyManager.class);
@@ -65,6 +70,11 @@ class ElastiCacheOTelMetricsPublisherTest {
         reads.add(node.nodeId());
         credentialsRead.add(credentials);
         return new ValkeyNodeReader.Reading(ValkeyInfo.parse(INFO), Map.of());
+    };
+    private final List<String> hostReads = new ArrayList<>();
+    private ElastiCacheOTelMetricsPublisher.HostReader hostReader = (node, processId) -> {
+        hostReads.add(node.containerId() + " " + processId);
+        return HOST;
     };
 
     @Test
@@ -110,6 +120,53 @@ class ElastiCacheOTelMetricsPublisherTest {
         assertEquals(ElastiCacheOTelMetricsTable.table().rows().stream().map(Row::metric).collect(Collectors.toSet()),
                 ElastiCacheOTelMetricsPublisher.selected(ElastiCacheOTelMetricsTable.table(),
                         new ResourceMetricsConfiguration(ARN, null, MINUTE, MINUTE)));
+    }
+
+    @Test
+    void eachNodesHostIsReadInItsContainerOnTheMinuteForTheProcessItsServerReports() {
+        running("valkey", PRIMARY, SECOND);
+
+        publisher().publish(MINUTE);
+
+        assertEquals(List.of("container-1 1", "container-2 1"), hostReads);
+        assertTrue(emitted().stream().allMatch(metrics -> names(metrics).contains("system.network.io")));
+    }
+
+    @Test
+    void aNodeWhoseHostCannotBeReadEmitsItsOtherMetrics() {
+        running("valkey", PRIMARY);
+        hostReader = (node, processId) -> {
+            throw new IOException("cat: not found");
+        };
+
+        publisher().publish(MINUTE);
+
+        Set<String> names = names(emitted().getFirst());
+        assertTrue(names.contains("valkey.clients.connected"));
+        assertFalse(names.contains("system.memory.usage"));
+    }
+
+    @Test
+    void noHostIsReadOnAQuarterThatSelectsNoHostMetric() {
+        running("valkey", PRIMARY);
+        configured(List.of(new ResourceMetricSelection(List.of("valkey.clients.tracking"))));
+
+        publisher().publish(QUARTER);
+
+        assertTrue(hostReads.isEmpty());
+        assertEquals(1, emitted().size());
+    }
+
+    @Test
+    void noHostIsReadForSelectedMetricsThatNeedNoFile() {
+        running("valkey", PRIMARY);
+        configured(List.of(new ResourceMetricSelection(List.of("process.cpu.time",
+                "system.network.allowance_exceeded"))));
+
+        publisher().publish(QUARTER);
+
+        assertTrue(hostReads.isEmpty());
+        assertEquals(Set.of("process.cpu.time", "system.network.allowance_exceeded"), names(emitted().getFirst()));
     }
 
     @Test
@@ -182,7 +239,8 @@ class ElastiCacheOTelMetricsPublisherTest {
 
     private ElastiCacheOTelMetricsPublisher publisher() {
         return new ElastiCacheOTelMetricsPublisher(elastiCache, proxies, configurations, otlp, true,
-                (node, credentials) -> reader.read(node, credentials), Clock.systemUTC(),
+                (node, credentials) -> reader.read(node, credentials),
+                (node, processId) -> hostReader.read(node, processId), Clock.systemUTC(),
                 mock(ScheduledExecutorService.class));
     }
 
@@ -204,6 +262,11 @@ class ElastiCacheOTelMetricsPublisherTest {
     }
 
     @SuppressWarnings("unchecked")
+    private static Set<String> names(OtlpResourceMetrics metrics) {
+        return metrics.scopes().stream().flatMap(scope -> scope.metrics().stream())
+                .map(OtlpResourceMetrics.Metric::name).collect(Collectors.toSet());
+    }
+
     private List<OtlpResourceMetrics> emitted() {
         ArgumentCaptor<List<OtlpResourceMetrics>> request = ArgumentCaptor.forClass(List.class);
         verify(otlp).publish(eq(ACCOUNT), eq(REGION), request.capture());

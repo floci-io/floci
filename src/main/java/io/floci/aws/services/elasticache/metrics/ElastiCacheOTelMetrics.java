@@ -20,8 +20,11 @@ import java.util.regex.Pattern;
  * The OpenTelemetry metrics one node of a Valkey replication group emits, read from its server's {@code INFO} as the
  * ElastiCache user guide's metrics reference gives them ({@link ElastiCacheOTelMetricsTable}). "The {@code valkey.*}
  * metrics are reported by the cache engine through the INFO command, and the INFO field column gives the field that
- * each metric is collected from"; the {@code system.*} and {@code process.*} metrics, which the operating system
- * reports, are not read here.
+ * each metric is collected from". "The {@code system.*} and {@code process.*} metrics are reported by the operating
+ * system: {@code system.*} metrics describe the host as a whole, and {@code process.*} metrics describe the Valkey
+ * process specifically": they are read from the kernel's own files ({@link NodeHost}), but for the main thread's CPU
+ * time, which the server reports in {@code INFO} as the kernel gives it. The network rates and bandwidth limit are not
+ * emitted.
  *
  * <p>A vended metric is emitted "at 60-second granularity" and a metric a resource metrics configuration selects at
  * 15-second granularity, a selected vended metric included: "Selecting a metric that is already vended raises its
@@ -50,6 +53,20 @@ final class ElastiCacheOTelMetrics {
     private static final String COMMAND_TYPE = "valkey.command.type";
     private static final String COMMAND_CATEGORY = "valkey.command.category";
     private static final String ROLE = "valkey.role";
+    private static final String CPU_TIME = "process.cpu.time";
+    private static final String CPU_MODE = "cpu.mode";
+    private static final String THREAD_TYPE = "thread.type";
+    private static final String DIRECTION = "network.io.direction";
+    /**
+     * "The number of packets that were queued or dropped because a network allowance was exceeded", and Floci sets no
+     * allowance on a node's network.
+     */
+    private static final String ALLOWANCE_EXCEEDED = "system.network.allowance_exceeded";
+    private static final String ALLOWANCE_REASON = "network.allowance_exceeded.reason";
+    private static final List<String> HOST_PREFIXES = List.of("system.", "process.");
+    /** The host metrics read from the kernel's files ({@link NodeHost}), rather than from INFO or set to 0. */
+    private static final Set<String> READ_FROM_FILES = Set.of("process.paging.faults", "system.memory.usage",
+            "system.paging.usage", "system.network.io", "system.network.packet.count");
     private static final String SECONDS = "s";
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
     private static final Pattern PLACEHOLDER = Pattern.compile("^(?<prefix>[^<]*)<[^>]+>(?:: (?<field>.+))?$");
@@ -83,12 +100,22 @@ final class ElastiCacheOTelMetrics {
     }
 
     /**
-     * The metrics {@code node} emits at {@code timeUnixNano}, read from {@code info}: those {@code selected}, as
-     * detailed, and, when {@code vendedDue}, the vended ones not selected; null when there are none. {@code commands}
-     * classifies each command the server reports by its {@code cmdstat_} name.
+     * Whether a metric read from the kernel's files is due, so the node's host must be read: one {@code selected},
+     * or, when {@code vendedDue}, a vended one.
+     */
+    static boolean hostFilesDue(Table table, Set<String> selected, boolean vendedDue) {
+        return table.rows().stream().anyMatch(row -> READ_FROM_FILES.contains(row.metric())
+                && (selected.contains(row.metric()) || row.vended() && vendedDue));
+    }
+
+    /**
+     * The metrics {@code node} emits at {@code timeUnixNano}, read from {@code info} and {@code host}, null when its
+     * host could not be read: those {@code selected}, as detailed, and, when {@code vendedDue}, the vended ones not
+     * selected; null when there are none. {@code commands} classifies each command the server reports by its
+     * {@code cmdstat_} name.
      */
     static OtlpResourceMetrics metrics(Table table, Node node, ValkeyInfo info, Map<String, CommandClass> commands,
-                                       Set<String> selected, boolean vendedDue, long timeUnixNano) {
+                                       NodeHost host, Set<String> selected, boolean vendedDue, long timeUnixNano) {
         long startUnixNano = timeUnixNano - parseLong(info.field("uptime_in_seconds")) * NANOS_PER_SECOND;
         String role = info.field("role");
         Map<String, String> roleAttribute = "master".equals(role) ? Map.of(ROLE, "primary")
@@ -97,12 +124,13 @@ final class ElastiCacheOTelMetrics {
         Map<String, List<Metric>> tiers = new LinkedHashMap<>();
         for (Row row : table.rows()) {
             String tier = selected.contains(row.metric()) ? DETAILED : row.vended() && vendedDue ? VENDED : null;
-            if (tier == null || row.instrument() == null || !row.metric().startsWith(ENGINE_PREFIX)
-                    || row.metric().startsWith(THREADED_PREFIX) && !threaded) {
+            if (tier == null || row.instrument() == null || row.metric().startsWith(THREADED_PREFIX) && !threaded) {
                 continue;
             }
+            List<Sample> samples = row.metric().startsWith(ENGINE_PREFIX) ? samples(table, row, info, commands)
+                    : isHost(row.metric()) ? hostSamples(table, row, info, host) : List.of();
             List<Point> points = new ArrayList<>();
-            for (Sample sample : samples(table, row, info, commands)) {
+            for (Sample sample : samples) {
                 Map<String, String> attributes = new LinkedHashMap<>(row.fixedValues());
                 attributes.putAll(sample.attributes());
                 attributes.putAll(roleAttribute);
@@ -174,6 +202,52 @@ final class ElastiCacheOTelMetrics {
             samples.add(new Sample(attributes, value));
         }
         return samples;
+    }
+
+    /**
+     * The values of a host metric: the main thread's CPU time in each mode, from the server's
+     * {@code used_cpu_user_main_thread} and {@code used_cpu_sys_main_thread}, no packet over an allowance for each
+     * reason, and the rest from {@code host}, none when it is null.
+     */
+    private static List<Sample> hostSamples(Table table, Row row, ValkeyInfo info, NodeHost host) {
+        if (CPU_TIME.equals(row.metric())) {
+            List<Sample> samples = new ArrayList<>();
+            addCpuTime(samples, row, info, "user", "used_cpu_user_main_thread");
+            addCpuTime(samples, row, info, "system", "used_cpu_sys_main_thread");
+            return samples;
+        }
+        if (ALLOWANCE_EXCEEDED.equals(row.metric())) {
+            return table.values().getOrDefault(ALLOWANCE_REASON, List.of()).stream()
+                    .map(reason -> new Sample(Map.of(ALLOWANCE_REASON, reason), 0)).toList();
+        }
+        if (host == null || !READ_FROM_FILES.contains(row.metric())) {
+            return List.of();
+        }
+        return switch (row.metric()) {
+            case "process.paging.faults" ->
+                    List.of(new Sample(Map.of("system.paging.fault.type", "major"), host.majorFaults()));
+            case "system.memory.usage" -> List.of(new Sample(Map.of(), host.availableBytes()));
+            case "system.paging.usage" -> List.of(new Sample(Map.of(), host.swapUsedBytes()));
+            case "system.network.io" -> directions(host.receivedBytes(), host.transmittedBytes());
+            case "system.network.packet.count" -> directions(host.receivedPackets(), host.transmittedPackets());
+            default -> List.of();
+        };
+    }
+
+    private static void addCpuTime(List<Sample> samples, Row row, ValkeyInfo info, String mode, String field) {
+        Double seconds = value(row, field, info.field(field));
+        if (seconds != null) {
+            samples.add(new Sample(Map.of(CPU_MODE, mode, THREAD_TYPE, "main"), seconds));
+        }
+    }
+
+    private static List<Sample> directions(long received, long transmitted) {
+        return List.of(new Sample(Map.of(DIRECTION, "receive"), received),
+                new Sample(Map.of(DIRECTION, "transmit"), transmitted));
+    }
+
+    private static boolean isHost(String metric) {
+        return HOST_PREFIXES.stream().anyMatch(metric::startsWith);
     }
 
     /**

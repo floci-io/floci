@@ -91,7 +91,7 @@ class ElastiCacheOTelMetricsPromQlIntegrationTest {
     private void emit(Instant time, long uptime, long processed, long sets) {
         otlpMetrics.publish(ACCOUNT, REGION, List.of(ElastiCacheOTelMetrics.metrics(ElastiCacheOTelMetricsTable.table(),
                 NODE, ValkeyInfo.parse(INFO.formatted(uptime, processed, sets)),
-                Map.of("set", new CommandClass("write", "string")), Set.of(), true,
+                Map.of("set", new CommandClass("write", "string")), null, Set.of(), true,
                 time.toEpochMilli() * 1_000_000L)));
     }
 

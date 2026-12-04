@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfigurati
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.ElastiCacheService.EngineNode;
 import io.floci.aws.services.elasticache.ElastiCacheService.RunningGroup;
+import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation.RespError;
 import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetricsTable.Row;
 import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetricsTable.Table;
@@ -45,7 +46,9 @@ import java.util.concurrent.TimeUnit;
  * minute, and reads each node whose metrics are due, as {@link ElastiCacheService#runningGroups} lists them: every
  * node of a cluster-mode group, and the primary of a group without cluster mode, whose replicas share its engine in
  * Floci. A node is read straight from its server, signed in as the backend's administrator once its proxy has turned
- * the default user off. A node that cannot be read misses that tick.
+ * the default user off. A node that cannot be read misses that tick. When a metric read from the kernel's files is due,
+ * those files are read in the node's container ({@link NodeHost}); a node whose host cannot be read, as in an image with no
+ * {@code cat}, emits its other metrics.
  *
  * <p>Off unless {@code floci.services.elasticache.otel-metrics-enabled} is true, with CloudWatch's metrics service on.
  */
@@ -64,6 +67,7 @@ public class ElastiCacheOTelMetricsPublisher {
     private final VendedOtlpMetrics otlpMetrics;
     private final boolean enabled;
     private final NodeReader reader;
+    private final HostReader hostReader;
     private final Clock clock;
     private final ScheduledExecutorService scheduler;
     private long lastTick = Long.MIN_VALUE;
@@ -73,14 +77,22 @@ public class ElastiCacheOTelMetricsPublisher {
         ValkeyNodeReader.Reading read(EngineNode node, List<String> credentials) throws IOException;
     }
 
+    /** Reads what the operating system reports of a node whose server runs as {@code processId}. */
+    interface HostReader {
+        NodeHost read(EngineNode node, long processId) throws IOException;
+    }
+
     @Inject
     public ElastiCacheOTelMetricsPublisher(ElastiCacheService elastiCache, ElastiCacheProxyManager proxies,
                                            ResourceMetricsConfigurationService configurations,
-                                           VendedOtlpMetrics otlpMetrics, EmulatorConfig config) {
+                                           VendedOtlpMetrics otlpMetrics, ElastiCacheContainerManager containers,
+                                           EmulatorConfig config) {
         this(elastiCache, proxies, configurations, otlpMetrics,
                 config.services().elasticache().enabled() && config.services().elasticache().otelMetricsEnabled()
                         && config.services().cloudwatchmetrics().enabled(),
-                readerOf(new ValkeyNodeReader()), Clock.systemUTC(),
+                readerOf(new ValkeyNodeReader()),
+                (node, processId) -> NodeHost.parse(containers.readFiles(node.containerId(), NodeHost.files(processId))),
+                Clock.systemUTC(),
                 Executors.newSingleThreadScheduledExecutor(task -> {
                     Thread thread = new Thread(task, "elasticache-otel-metrics-publisher");
                     thread.setDaemon(true);
@@ -90,7 +102,7 @@ public class ElastiCacheOTelMetricsPublisher {
 
     ElastiCacheOTelMetricsPublisher(ElastiCacheService elastiCache, ElastiCacheProxyManager proxies,
                                     ResourceMetricsConfigurationService configurations, VendedOtlpMetrics otlpMetrics,
-                                    boolean enabled, NodeReader reader, Clock clock,
+                                    boolean enabled, NodeReader reader, HostReader hostReader, Clock clock,
                                     ScheduledExecutorService scheduler) {
         this.elastiCache = elastiCache;
         this.proxies = proxies;
@@ -98,6 +110,7 @@ public class ElastiCacheOTelMetricsPublisher {
         this.otlpMetrics = otlpMetrics;
         this.enabled = enabled;
         this.reader = reader;
+        this.hostReader = hostReader;
         this.clock = clock;
         this.scheduler = scheduler;
     }
@@ -167,6 +180,7 @@ public class ElastiCacheOTelMetricsPublisher {
     private void publish(Table table, RunningGroup running, Set<String> selected, boolean vendedDue,
                          long timeUnixNano) {
         ReplicationGroup group = running.group();
+        boolean hostFilesDue = ElastiCacheOTelMetrics.hostFilesDue(table, selected, vendedDue);
         List<OtlpResourceMetrics> resources = new ArrayList<>();
         for (EngineNode node : running.nodes()) {
             ValkeyNodeReader.Reading reading;
@@ -180,7 +194,8 @@ public class ElastiCacheOTelMetricsPublisher {
             OtlpResourceMetrics metrics = ElastiCacheOTelMetrics.metrics(table, new ElastiCacheOTelMetrics.Node(
                             running.accountId(), group.getRegion(), group.getArn(), group.getReplicationGroupId(),
                             node.shardId(), node.nodeId(), group.getEngine(), group.getEngineVersion()),
-                    reading.info(), reading.commands(), selected, vendedDue, timeUnixNano);
+                    reading.info(), reading.commands(), hostFilesDue ? readHost(node, reading.info(), group) : null,
+                    selected, vendedDue, timeUnixNano);
             if (metrics != null) {
                 resources.add(metrics);
             }
@@ -204,6 +219,24 @@ public class ElastiCacheOTelMetricsPublisher {
                 throw e;
             }
             return reader.read(node, current);
+        }
+    }
+
+    /**
+     * What the operating system reports of {@code node}, whose server gives its process id in {@code info}; null when
+     * it cannot be read, so the node emits its other metrics.
+     */
+    private NodeHost readHost(EngineNode node, ValkeyInfo info, ReplicationGroup group) {
+        String processId = info.field("process_id");
+        if (node.containerId() == null || processId == null) {
+            return null;
+        }
+        try {
+            return hostReader.read(node, Long.parseLong(processId));
+        } catch (IOException | RuntimeException e) {
+            LOG.debugv("Could not read the host of node {0} of replication group {1}; its host metrics miss this "
+                    + "tick: {2}", node.nodeId(), group.getReplicationGroupId(), e.getMessage());
+            return null;
         }
     }
 

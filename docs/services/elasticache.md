@@ -406,8 +406,26 @@ are read by polling each node's server with `INFO`.
 Only nodes with a running engine emit: every node of a cluster-mode group, and the primary of a group
 without cluster mode, whose replicas share its engine. Redis OSS groups, serverless caches and
 Memcached emit none, as on AWS. Once a user group's session has turned the backend's default user
-off, the metrics are read as the backend's administrator. The `system.*` and `process.*` host
-metrics are not emitted yet.
+off, the metrics are read as the backend's administrator.
+
+The `system.*` and `process.*` host metrics are read from the kernel's own files in the node's
+container whenever one is due:
+
+- `process.paging.faults` is the server process's major page faults, from `/proc/<pid>/stat`, for the
+  process id the server reports in `INFO`.
+- `system.memory.usage` is the memory available without swapping, which counts the caches the kernel
+  can free, and `system.paging.usage` is the swap in use, both from `/proc/meminfo`. That file gives the
+  Docker host whole, which is the node's host in Floci.
+- `system.network.io` and `system.network.packet.count` are the bytes and packets each way on every
+  interface of the node but the loopback, from `/proc/net/dev`.
+- `process.cpu.time` is the main thread's, as the page reports it, from the server's
+  `used_cpu_user_main_thread` and `used_cpu_sys_main_thread`.
+- `system.network.allowance_exceeded` is always 0 for each reason, since Floci sets no allowance on a
+  node's network.
+
+The files are read with `cat`, so a backend image with none, as a shell-less one can be, emits no
+metric read from them. `system.network.io.rate`, `system.network.packet.rate` and
+`system.network.bandwidth.limit` are not emitted yet.
 
 ## Snapshots
 
