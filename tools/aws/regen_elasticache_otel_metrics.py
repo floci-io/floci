@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate src/main/resources/aws/elasticache-otel-metrics.json, the OpenTelemetry metrics ElastiCache emits for
 node-based Valkey replication groups, from the ElastiCache user guide's "OpenTelemetry metrics reference for Amazon
-ElastiCache" page.
+ElastiCache" page, and the baseline bandwidth of each node type, from its "Supported node types" page.
 
 The page gives the instrumentation scope the metrics are emitted under, as the scope's PromQL labels:
 
@@ -22,12 +22,24 @@ Description table that the paragraph before it names the attribute of ("The `val
 one of the following values.").
 
 This script copies the scope's name and version, each metric row with its tier, type, unit, INFO field (null for a
-host metric and for a "-" cell) and additional attributes, and each attribute's values, as the page gives them. A
-section, table or row worded otherwise is refused, so a reworded page fails rather than dropping a metric. Nothing in
-the output is written by hand.
+host metric and for a "-" cell) and additional attributes, and each attribute's values, as the page gives them.
 
-The page is live rather than a pinned dependency, so `--check` is offline and reads the vendored file's shape, and
-`--verify` reads the page again.
+`system.network.bandwidth.limit` is "The baseline network bandwidth for the node's instance type", which the node
+types page gives in its "Current Generation (Valkey)" section, one table per family:
+
+    Instance type     Minimum supported Valkey version   ...   Baseline bandwidth (Gbps)   Burst bandwidth (Gbps)   ...
+    cache.m8g.large   7.2                                ...   0.937                       12.5                     ...
+
+    https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html
+
+Only the Valkey section is read, the engine that emits the metric: the Memcached section gives cache.r5.12xlarge 20
+Gbps where the Valkey and Redis OSS sections give 12. Each node type's baseline is copied in Gbps, as the page gives it.
+
+A section, table or row worded otherwise is refused, so a reworded page fails rather than dropping a metric or a node
+type. Nothing in the output is written by hand.
+
+The pages are live rather than a pinned dependency, so `--check` is offline and reads the vendored file's shape, and
+`--verify` reads the pages again.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_elasticache_otel_metrics.py           # rewrite the vendored file (online)
@@ -48,6 +60,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/elasticache-otel-metrics.json"
 PAGE = "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/otel-metrics-reference.html"
+NODE_TYPES_PAGE = "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html"
+VALKEY_NODE_TYPES_SECTION = "CacheNodes.CurrentGen-Valkey"
+NODE_TYPE_COLUMN = "Instance type"
+BASELINE_COLUMN = "Baseline bandwidth (Gbps)"
+NODE_TYPE_RE = re.compile(r"^cache\.[a-z0-9-]+\.[a-z0-9]+$")
+GBPS_RE = re.compile(r"^\d+(?:\.\d+)?$")
 FETCH_TIMEOUT_SECONDS = 60
 
 SCOPE_SECTION = "otel-metrics-reference.common-attributes.instrumentation-scope-attributes"
@@ -85,12 +103,12 @@ def code(cell: str) -> str | None:
     return html.unescape(re.sub(r"</?span>", "", found.group(1))) if found else None
 
 
-def section(page: str, section_id: str, heading: str) -> str:
+def section(page: str, section_id: str, heading: str, url: str = PAGE) -> str:
     """The markup of the section whose heading carries the id, up to the next heading of its level or the page's end."""
     body = page.split('<div id="main-col-footer"', 1)[0]
     found = re.search(r'<(?P<level>h[23]) id="' + re.escape(section_id) + r'"[^>]*>.*?</(?P=level)>', body, re.S)
     if found is None:
-        raise ValueError(f"{PAGE} has no {heading} section: its layout changed")
+        raise ValueError(f"{url} has no {heading} section: its layout changed")
     rest = body[found.end():]
     following = re.search(r"<h[2" + ("3" if found.group("level") == "h3" else "") + r"]\b", rest)
     return rest[:following.start()] if following else rest
@@ -218,21 +236,47 @@ def attribute_values(title: str, name: str, cell: str) -> list[str]:
     return [html.unescape(value) for value in CODE_RE.findall(cell)]
 
 
-def build(page: str) -> dict:
+def read_baseline_bandwidths(page: str) -> dict[str, int | float]:
+    """Each Valkey node type's baseline bandwidth in Gbps, from the node types page's Valkey tables."""
+    found = tables(section(page, VALKEY_NODE_TYPES_SECTION, "Current Generation (Valkey)", NODE_TYPES_PAGE))
+    if not found:
+        raise ValueError(f"{NODE_TYPES_PAGE} has no Valkey node type table: its layout changed")
+    bandwidths: dict[str, int | float] = {}
+    for _, header, rows in found:
+        if header[:1] != [NODE_TYPE_COLUMN] or BASELINE_COLUMN not in header or not rows:
+            raise ValueError(f"{NODE_TYPES_PAGE} heads a Valkey node type table {header}, without its "
+                             f"{NODE_TYPE_COLUMN} first and its {BASELINE_COLUMN}: its layout changed")
+        column = header.index(BASELINE_COLUMN)
+        for cells in rows:
+            row = [text(cell) for cell in cells]
+            if len(row) != len(header) or not NODE_TYPE_RE.match(row[0]) or not GBPS_RE.match(row[column]):
+                raise ValueError(f"{NODE_TYPES_PAGE} has a row {row} among the Valkey node types, which is not a node "
+                                 f"type with its baseline bandwidth: its layout changed")
+            if row[0] in bandwidths:
+                raise ValueError(f"{NODE_TYPES_PAGE} lists {row[0]} twice among the Valkey node types: its layout "
+                                 f"changed")
+            bandwidths[row[0]] = float(row[column]) if "." in row[column] else int(row[column])
+    return bandwidths
+
+
+def build(page: str, node_types_page: str) -> dict:
     metrics, values = read_metrics(page)
     return {
         "_source": {
             "page": PAGE,
+            "nodeTypesPage": NODE_TYPES_PAGE,
             "generator": "tools/aws/regen_elasticache_otel_metrics.py",
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The instrumentation scope ElastiCache emits its OpenTelemetry metrics under, each metric with its "
                     "tier, type, unit, the INFO field it is collected from (null for a host metric and where the page "
                     "gives none) and its additional attributes, each named and, where the page fixes it, with its "
-                    "value, and the values each attribute takes, copied as the page gives them.",
+                    "value, and the values each attribute takes, copied as the page gives them; and the baseline "
+                    "bandwidth in Gbps of each node type the node types page lists for Valkey.",
         },
         "scope": read_scope(page),
         "metrics": metrics,
         "attributeValues": values,
+        "baselineBandwidthGbps": read_baseline_bandwidths(node_types_page),
     }
 
 
@@ -261,12 +305,17 @@ def check(vendored: dict) -> list[str]:
                                                and all(isinstance(value, str) for value in listed)
                                                for listed in values.values()):
         problems.append("the file does not list each attribute's values")
+    bandwidths = vendored.get("baselineBandwidthGbps")
+    if not isinstance(bandwidths, dict) or not bandwidths or not all(
+            isinstance(name, str) and NODE_TYPE_RE.match(name) and isinstance(gbps, (int, float))
+            and not isinstance(gbps, bool) and gbps > 0 for name, gbps in bandwidths.items()):
+        problems.append("the file does not give each node type's baseline bandwidth")
     return problems
 
 
-def stale(vendored: dict, page: str) -> bool:
-    """Whether the page now gives something other than the vendored file, its date aside."""
-    built = build(page)
+def stale(vendored: dict, page: str, node_types_page: str) -> bool:
+    """Whether the pages now give something other than the vendored file, its date aside."""
+    built = build(page, node_types_page)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
@@ -281,6 +330,11 @@ def render(document: dict) -> str:
     values = list(document["attributeValues"].items())
     lines.extend(f"    {json.dumps(name)}: {json.dumps(listed)}{',' if v + 1 < len(values) else ''}"
                  for v, (name, listed) in enumerate(values))
+    lines.append("  },")
+    lines.append('  "baselineBandwidthGbps": {')
+    bandwidths = list(document["baselineBandwidthGbps"].items())
+    lines.extend(f"    {json.dumps(name)}: {json.dumps(gbps)}{',' if b + 1 < len(bandwidths) else ''}"
+                 for b, (name, gbps) in enumerate(bandwidths))
     lines.extend(["  }", "}"])
     return "\n".join(lines) + "\n"
 
@@ -308,15 +362,16 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
             print(f"{args.output.name}: {len(vendored['metrics'])} metrics are well formed")
             return 0
         page = fetch(PAGE)
+        node_types_page = fetch(NODE_TYPES_PAGE)
         if args.verify:
             vendored = json.loads(args.output.read_text(encoding="utf-8"))
-            if stale(vendored, page):
+            if stale(vendored, page, node_types_page):
                 print(f"error: {args.output.name} no longer says what the ElastiCache user guide does: run "
                       f"make elasticache-otel-metrics-sync", file=sys.stderr)
                 return 1
             print(f"{args.output.name} matches the ElastiCache user guide")
             return 0
-        built = build(page)
+        built = build(page, node_types_page)
     except OSError as e:
         print(f"error: could not read a source ({e})", file=sys.stderr)
         return 2
@@ -325,8 +380,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         return 1
     args.output.write_text(render(built), encoding="utf-8")
     shown = args.output.relative_to(REPO_ROOT) if args.output.is_relative_to(REPO_ROOT) else args.output
-    print(f"wrote {shown} ({len(built['metrics'])} metrics, {len(built['attributeValues'])} attributes' values) "
-          f"from {PAGE}")
+    print(f"wrote {shown} ({len(built['metrics'])} metrics, {len(built['attributeValues'])} attributes' values, "
+          f"{len(built['baselineBandwidthGbps'])} node types' baseline bandwidth) from {PAGE} and {NODE_TYPES_PAGE}")
     return 0
 
 

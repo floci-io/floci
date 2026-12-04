@@ -33,7 +33,7 @@ class ElastiCacheOTelMetricsTest {
     private static final Table TABLE = ElastiCacheOTelMetricsTable.table();
     private static final String ARN = "arn:aws:elasticache:ap-south-2:246824682468:replicationgroup:orders";
     private static final Node NODE = new Node("246824682468", "ap-south-2", ARN, "orders", "orders-0001",
-            "orders-001", "valkey", "8.1");
+            "orders-001", "valkey", "8.1", "cache.r7g.large");
     private static final long NANOS = Instant.parse("2026-12-04T10:00:00Z").toEpochMilli() * 1_000_000L;
     private static final long STARTED = NANOS - 3_600L * 1_000_000_000L;
     /** INFO everything of a primary, its fields as Valkey's INFO reference gives them. */
@@ -290,6 +290,19 @@ class ElastiCacheOTelMetricsTest {
                 reason("conntrack"), 0.0), values(metric(metrics, "system.network.allowance_exceeded")));
         assertNull(metric(metrics, "system.network.io.rate"));
         assertNull(metric(metrics, "system.network.packet.rate"));
+        assertEquals(new Metric("system.network.bandwidth.limit", "By/s", Instrument.GAUGE, List.of(
+                new Point(Map.of("valkey.role", "primary"), STARTED, NANOS, 117_125_000))),
+                metric(metrics, "system.network.bandwidth.limit"), "cache.r7g.large's 0.937 Gbps");
+    }
+
+    @Test
+    void aNodeTypeTheNodeTypesPageDoesNotListHasNoBandwidthLimit() {
+        Node unlisted = new Node("246824682468", "ap-south-2", ARN, "orders", "orders-0001", "orders-001", "valkey",
+                "8.1", "cache.x99.huge");
+
+        OtlpResourceMetrics metrics = ElastiCacheOTelMetrics.metrics(TABLE, unlisted, ValkeyInfo.parse(PRIMARY),
+                COMMANDS, null, Map.of(), Set.of(), true, NANOS);
+
         assertNull(metric(metrics, "system.network.bandwidth.limit"));
     }
 

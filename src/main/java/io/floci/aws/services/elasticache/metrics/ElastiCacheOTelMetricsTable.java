@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,8 @@ final class ElastiCacheOTelMetricsTable {
     static final String RESOURCE_NAME = "aws/elasticache-otel-metrics.json";
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** A gigabit a second, 10^9 bits, in bytes. */
+    private static final BigDecimal BYTES_PER_SECOND_PER_GBPS = BigDecimal.valueOf(125_000_000);
     private static final Map<String, Instrument> INSTRUMENTS = Map.of("Counter", Instrument.COUNTER,
             "UpDownCounter", Instrument.UP_DOWN_COUNTER, "Gauge", Instrument.GAUGE,
             "ExponentialHistogram", Instrument.EXPONENTIAL_HISTOGRAM);
@@ -41,8 +44,12 @@ final class ElastiCacheOTelMetricsTable {
                List<String> attributes, Map<String, String> fixedValues) {
     }
 
-    /** The scope's name and version, the metrics, and each attribute's values. */
-    record Table(String scopeName, String scopeVersion, List<Row> rows, Map<String, List<String>> values) {
+    /**
+     * The scope's name and version, the metrics, each attribute's values, and each node type's baseline bandwidth in
+     * bytes a second, the page's Gbps of decimal gigabits a second.
+     */
+    record Table(String scopeName, String scopeVersion, List<Row> rows, Map<String, List<String>> values,
+                 Map<String, Double> bandwidthLimits) {
     }
 
     private static final class Holder {
@@ -92,6 +99,9 @@ final class ElastiCacheOTelMetricsTable {
         Map<String, List<String>> values = new LinkedHashMap<>();
         root.path("attributeValues").properties().forEach(attribute -> values.put(attribute.getKey(),
                 attribute.getValue().valueStream().map(JsonNodes::asText).toList()));
-        return new Table(scopeName, scopeVersion, List.copyOf(rows), Map.copyOf(values));
+        Map<String, Double> bandwidthLimits = new LinkedHashMap<>();
+        root.path("baselineBandwidthGbps").properties().forEach(nodeType -> bandwidthLimits.put(nodeType.getKey(),
+                nodeType.getValue().decimalValue().multiply(BYTES_PER_SECOND_PER_GBPS).doubleValue()));
+        return new Table(scopeName, scopeVersion, List.copyOf(rows), Map.copyOf(values), Map.copyOf(bandwidthLimits));
     }
 }

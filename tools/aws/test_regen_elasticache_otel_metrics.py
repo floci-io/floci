@@ -47,6 +47,14 @@ REASONS = ('<p>The <code class="code">valkey.acl.denied.reason</code> attribute 
            'class="code">auth</code></td><td tabindex="-1">Authentication failures.</td></tr></table>')
 
 
+VALKEY_HEAD = ("<thead><tr><th>Instance type</th><th>Minimum supported Valkey version</th><th>Enhanced I/O</th>"
+               "<th>Baseline bandwidth (Gbps)</th><th>Burst bandwidth (Gbps)</th><th>Memory (GiB)</th></tr></thead>")
+LARGE = ('<tr><td tabindex="-1">cache.m8g.large</td><td tabindex="-1">7.2</td><td tabindex="-1">Yes</td>'
+         '<td tabindex="-1">0.937</td><td tabindex="-1">12.5</td><td tabindex="-1">6.79</td></tr>')
+EIGHT = ('<tr><td tabindex="-1">cache.m8g.8xlarge</td><td tabindex="-1">7.2</td><td tabindex="-1">Yes</td>'
+         '<td tabindex="-1">15</td><td tabindex="-1">N/A</td><td tabindex="-1">124.65</td></tr>')
+
+
 def table(head: str, *rows: str) -> str:
     return f'<div class="table-container"><table id="d0e1">{head}{"".join(rows)}</table></div>'
 
@@ -65,9 +73,20 @@ def page(*areas: str, scope: str = table(SCOPE_HEAD, SCOPE_ROWS)) -> str:
             '<div id="main-col-footer"><h2 id="otel-metrics-reference.footer">Footer</h2></div>')
 
 
+def nodes(*tables: str) -> str:
+    """A node types page whose Valkey section holds the tables, a Memcached section before it that is not read."""
+    body = "".join(tables) if tables else table(VALKEY_HEAD, LARGE)
+    memcached = table(VALKEY_HEAD.replace("Valkey", "Memcached"), LARGE.replace(">0.937<", ">20<"))
+    return ('<div id="main-col-body"><h1>Supported node types</h1>'
+            f'<h2 id="CacheNodes.CurrentGen-Memcached">Current Generation (Memcached)</h2>{memcached}'
+            f'<h2 id="CacheNodes.CurrentGen-Valkey">Current Generation (Valkey)</h2><p><b>General</b></p>{body}'
+            f'<h2 id="CacheNodes.CurrentGen-Redis">Current Generation (Redis OSS)</h2>{memcached}</div>'
+            '<div id="main-col-footer"><h2 id="CacheNodes.footer">Footer</h2></div>')
+
+
 def test_each_row_is_copied_with_its_tier_type_unit_info_field_and_attributes():
     built = r.build(page(area("clients", table(ENGINE_HEAD, CONNECTED, CALLS, THROTTLED), table(TYPES), REASONS),
-                         area("host-memory", table(HOST_HEAD, MEMORY))))
+                         area("host-memory", table(HOST_HEAD, MEMORY))), nodes())
     assert built["scope"] == {"name": "cloudwatch.aws/elasticache", "version": "1.0.0"}
     assert built["metrics"] == [
         {"metric": "valkey.clients.connected", "tier": "Vended", "type": "UpDownCounter", "unit": "{client}",
@@ -111,27 +130,51 @@ def test_each_row_is_copied_with_its_tier_type_unit_info_field_and_attributes():
 ])
 def test_a_reworded_page_is_refused(built, problem):
     with pytest.raises(ValueError, match=problem):
-        r.build(built)
+        r.build(built, nodes())
+
+
+def test_each_valkey_node_types_baseline_is_copied_in_gbps_and_no_other_engines():
+    built = r.build(page(), nodes(table(VALKEY_HEAD, LARGE), table(VALKEY_HEAD, EIGHT)))
+    assert built["baselineBandwidthGbps"] == {"cache.m8g.large": 0.937, "cache.m8g.8xlarge": 15}
+
+
+@pytest.mark.parametrize("node_types, problem", [
+    (nodes().replace('id="CacheNodes.CurrentGen-Valkey"', 'id="valkey"'), "has no Current Generation"),
+    (nodes("<p>None.</p>"), "has no Valkey node type table"),
+    (nodes(table(VALKEY_HEAD.replace("Baseline bandwidth", "Bandwidth"), LARGE)), "without its Instance type"),
+    (nodes(table(VALKEY_HEAD)), "without its Instance type"),
+    (nodes(table(VALKEY_HEAD, LARGE.replace(">0.937<", ">Up to 10<"))), "which is not a node type with its"),
+    (nodes(table(VALKEY_HEAD, LARGE.replace(">cache.m8g.large<", ">m8g.large<"))), "which is not a node type with"),
+    (nodes(table(VALKEY_HEAD, LARGE), table(VALKEY_HEAD, LARGE)), "lists cache.m8g.large twice"),
+])
+def test_a_reworded_node_types_page_is_refused(node_types, problem):
+    with pytest.raises(ValueError, match=problem):
+        r.build(page(), node_types)
 
 
 def test_stale_compares_everything_but_the_date():
-    built = r.build(page())
-    assert not r.stale(dict(built, _source={"retrieved": "2000-01-01"}), page())
-    assert r.stale(built, page(area("clients", table(ENGINE_HEAD, CONNECTED.replace(">Vended<", ">Detailed only<")))))
+    built = r.build(page(), nodes())
+    assert not r.stale(dict(built, _source={"retrieved": "2000-01-01"}), page(), nodes())
+    assert r.stale(built, page(area("clients", table(ENGINE_HEAD, CONNECTED.replace(">Vended<", ">Detailed only<")))),
+                   nodes())
+    assert r.stale(built, page(), nodes(table(VALKEY_HEAD, LARGE.replace(">0.937<", ">1.0<"))))
 
 
 def test_check_names_a_row_without_its_tier_type_unit_or_attributes():
-    built = r.build(page())
+    built = r.build(page(), nodes())
     assert r.check(built) == []
     built["metrics"][0]["tier"] = "Free"
     assert r.check(built) == ["valkey.clients.connected is not a metric with its tier, type, unit, INFO field and "
                               "attributes"]
     assert r.check({"scope": {"name": "n", "version": "v"}, "metrics": []}) == ["the file lists no metric"]
-    assert r.check(dict(r.build(page()), scope={})) == ["the file gives no instrumentation scope name and version"]
+    assert r.check(dict(r.build(page(), nodes()), scope={})) == [
+        "the file gives no instrumentation scope name and version"]
+    assert r.check(dict(r.build(page(), nodes()), baselineBandwidthGbps={"cache.m8g.large": "0.937"})) == [
+        "the file does not give each node type's baseline bandwidth"]
 
 
 def test_the_rendered_file_reads_back_as_built():
-    built = r.build(page(area("clients", table(ENGINE_HEAD, CONNECTED, CALLS), table(TYPES), REASONS)))
+    built = r.build(page(area("clients", table(ENGINE_HEAD, CONNECTED, CALLS), table(TYPES), REASONS)), nodes())
     assert json.loads(r.render(built)) == built
 
 
@@ -143,3 +186,5 @@ def test_the_vendored_file_is_what_its_generator_writes():
     assert vendored["scope"] == {"name": "cloudwatch.aws/elasticache", "version": "1.0.0"}
     assert {"metric": "valkey.memory.used", "tier": "Vended", "type": "UpDownCounter", "unit": "By",
             "infoField": "used_memory", "attributes": []} in vendored["metrics"]
+    assert vendored["baselineBandwidthGbps"]["cache.r7g.large"] == 0.937
+    assert vendored["baselineBandwidthGbps"]["cache.r5.12xlarge"] == 12

@@ -208,7 +208,8 @@ public class ElastiCacheOTelMetricsPublisher {
             }
             OtlpResourceMetrics metrics = ElastiCacheOTelMetrics.metrics(table, new ElastiCacheOTelMetrics.Node(
                             running.accountId(), group.getRegion(), group.getArn(), group.getReplicationGroupId(),
-                            node.shardId(), node.nodeId(), group.getEngine(), group.getEngineVersion()),
+                            node.shardId(), node.nodeId(), group.getEngine(), group.getEngineVersion(),
+                            group.getCacheNodeType()),
                     reading.info(), reading.commands(), hostFilesDue ? readHost(node, reading.info(), group) : null,
                     drainRates(node, ratesDue, timeUnixNano), selected, vendedDue, timeUnixNano);
             if (metrics != null) {
