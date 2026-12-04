@@ -315,17 +315,10 @@ public class WebSocketIntegrationInvoker {
         if (integrationAuthorizer == null) {
             return;
         }
-        JsonNode context;
-        try {
-            context = objectMapper.readTree(eventJson).path("requestContext");
-        } catch (JacksonException e) {
-            throw new IllegalStateException("The route event is not JSON", e);
-        }
         String account = regionResolver.getAccountId();
         String functionRegion = LambdaArnUtils.resolve(functionName).region();
         String region = functionRegion != null ? functionRegion : apiRegion;
-        String sourceArn = AwsArnUtils.Arn.of("execute-api", region, account, JsonNodes.asText(context.path("apiId"))
-                + "/" + JsonNodes.asText(context.path("stage")) + "/" + routeKey).toString();
+        String sourceArn = routeSourceArn(eventJson, region, routeKey);
         String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
                 region, account);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
@@ -334,6 +327,23 @@ public class WebSocketIntegrationInvoker {
             throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
                     + " for integration " + integration.getIntegrationId(), 403);
         }
+    }
+
+    /**
+     * The route's execute-api ARN, which names the API, the stage and the route. A policy of an integrated
+     * resource matches it as {@code aws:SourceArn}, and it is built in the Region the call is authorized in,
+     * which for a Lambda integration is the function's when its reference names one.
+     */
+    private String routeSourceArn(String eventJson, String region, String routeKey) {
+        JsonNode context;
+        try {
+            context = objectMapper.readTree(eventJson).path("requestContext");
+        } catch (JacksonException e) {
+            throw new IllegalStateException("The route event is not JSON", e);
+        }
+        return AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
+                JsonNodes.asText(context.path("apiId")) + "/" + JsonNodes.asText(context.path("stage"))
+                        + "/" + routeKey).toString();
     }
 
     /**
@@ -387,15 +397,8 @@ public class WebSocketIntegrationInvoker {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
             return true;
         }
-        JsonNode context;
-        try {
-            context = objectMapper.readTree(eventJson).path("requestContext");
-        } catch (JacksonException e) {
-            throw new IllegalStateException("The route event is not JSON", e);
-        }
         String account = regionResolver.getAccountId();
-        String sourceArn = AwsArnUtils.Arn.of("execute-api", apiRegion, account, JsonNodes.asText(context.path("apiId"))
-                + "/" + JsonNodes.asText(context.path("stage")) + "/" + routeKey).toString();
+        String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
         for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
             if (!integrationAuthorizer.mayCall(credentials, check.getKey(), check.getValue(), queueRegion, sourceArn,

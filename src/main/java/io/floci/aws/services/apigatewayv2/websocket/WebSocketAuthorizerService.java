@@ -144,9 +144,10 @@ public class WebSocketAuthorizerService {
             return AuthorizerResult.error();
         }
 
-        // The authorizer is invoked as API Gateway itself, so its function policy has to allow that
+        // The authorizer is invoked either as API Gateway itself, decided by the function policy, or as the role
+        // the authorizer names, decided by that role, as for an integration with or without credentialsArn
         String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, stageName);
-        if (!mayInvokeAuthorizer(functionName, region, methodArn)) {
+        if (!mayInvokeAuthorizer(functionName, region, methodArn, authorizer.getAuthorizerCredentialsArn())) {
             LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
             return AuthorizerResult.error();
         }
@@ -235,13 +236,14 @@ public class WebSocketAuthorizerService {
     }
 
     /**
-     * Whether API Gateway may invoke the authorizer function. An authorizer names no role, so the function policy
-     * alone decides, as for an integration without {@code credentialsArn}. The source is the API's {@code $connect}
-     * ARN, which is what the event reports as its {@code methodArn}, in the function's Region when its reference
-     * names one, since Lambda authorizes the call in the Region it is invoked in. A refusal fails the authorizer,
-     * which refuses the upgrade, and the function is not invoked.
+     * Whether API Gateway may invoke the authorizer function. An authorizer without {@code authorizerCredentialsArn}
+     * is decided by the function policy alone, and one with it calls as that role, which has to trust API Gateway and
+     * be allowed the invocation, as for an integration with or without {@code credentialsArn}. The source is the API's
+     * {@code $connect} ARN, which is what the event reports as its {@code methodArn}, in the function's Region when
+     * its reference names one, since Lambda authorizes the call in the Region it is invoked in. A refusal fails the
+     * authorizer, which refuses the upgrade, and the function is not invoked.
      */
-    private boolean mayInvokeAuthorizer(String functionName, String region, String methodArn) {
+    private boolean mayInvokeAuthorizer(String functionName, String region, String methodArn, String credentialsArn) {
         if (integrationAuthorizer == null) {
             return true;
         }
@@ -250,8 +252,8 @@ public class WebSocketAuthorizerService {
         String invokeRegion = functionRegion != null ? functionRegion : region;
         String sourceArn = AwsArnUtils.Arn.of("execute-api", invokeRegion, api.accountId(), api.resource()).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, api.partition(), invokeRegion, api.accountId());
-        return integrationAuthorizer.mayCall(null, "lambda:InvokeFunction", functionArn, invokeRegion, sourceArn,
-                api.accountId());
+        return integrationAuthorizer.mayCall(credentialsArn, "lambda:InvokeFunction", functionArn, invokeRegion,
+                sourceArn, api.accountId());
     }
 
     /**
