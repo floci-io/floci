@@ -378,6 +378,32 @@ public class ElastiCacheContainerManager implements ShutdownHook {
     private static final String CLI = "C=$(command -v valkey-cli || command -v redis-cli); ";
 
     /**
+     * The files at {@code paths} in the container, one after the other, as {@code cat} prints them, run with no shell.
+     * The kernel's {@code /proc} files report no size, so they are read this way rather than copied out of the
+     * container.
+     *
+     * @throws IOException when the command cannot run, as in an image with no {@code cat}, or fails
+     */
+    public String readFiles(String containerId, List<String> paths) throws IOException {
+        String[] cmd = new String[paths.size() + 1];
+        cmd[0] = "cat";
+        for (int i = 0; i < paths.size(); i++) {
+            cmd[i + 1] = paths.get(i);
+        }
+        ContainerExec.Result result;
+        try {
+            result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, 10);
+        } catch (RuntimeException e) {
+            throw new IOException("cannot run cat in container " + containerId + ": " + e.getMessage(), e);
+        }
+        if (result.timedOut() || result.exitCode() != 0) {
+            throw new IOException("cat in container " + containerId + " exited " + result.exitCode() + ": "
+                    + result.summary());
+        }
+        return result.stdout();
+    }
+
+    /**
      * A snapshot of the dataset: the server's RDB file, written by SAVE, base64 encoded so it
      * travels through the exec's text output. The CLI exits 0 on an error reply too, so the reply
      * itself must be OK: a SAVE refused while a BGSAVE runs would otherwise hand back the previous

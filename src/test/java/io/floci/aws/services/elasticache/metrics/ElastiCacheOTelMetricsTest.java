@@ -75,6 +75,15 @@ class ElastiCacheOTelMetricsTest {
             errorstat_ERR:count=3\r
             errorstat_WRONGTYPE:count=1\r
             """;
+    /** The primary, with its main thread's CPU time as Valkey's INFO gives it, in seconds. */
+    private static final String PRIMARY_WITH_CPU = PRIMARY + """
+            \r
+            # CPU\r
+            used_cpu_sys_main_thread:1.250000\r
+            used_cpu_user_main_thread:2.500000\r
+            """;
+    /** A host as its kernel reports it: 3 major faults, 512 MiB available, 1 MiB of swap in use, and its traffic. */
+    private static final NodeHost HOST = new NodeHost(3, 512L << 20, 1L << 20, 4096, 40, 8192, 60);
     private static final Map<String, CommandClass> COMMANDS = Map.of(
             "set", new CommandClass("write", "string"),
             "get", new CommandClass("read", "string"),
@@ -256,18 +265,77 @@ class ElastiCacheOTelMetricsTest {
     }
 
     @Test
-    void theHostMetricsAreNotReadFromInfo() {
-        assertNull(emit(PRIMARY, Set.of("system.memory.usage", "process.cpu.time"), false));
+    void theHostMetricsAreTheKernelsAndTheMainThreadsCpuTime() {
+        OtlpResourceMetrics metrics = emit(PRIMARY_WITH_CPU, HOST, Set.of(), true);
+
+        assertEquals(new Metric("process.cpu.time", "s", Instrument.COUNTER, List.of(
+                new Point(Map.of("cpu.mode", "user", "thread.type", "main", "valkey.role", "primary"), STARTED, NANOS,
+                        2.5),
+                new Point(Map.of("cpu.mode", "system", "thread.type", "main", "valkey.role", "primary"), STARTED,
+                        NANOS, 1.25))), metric(metrics, "process.cpu.time"));
+        assertEquals(Map.of(Map.of("system.paging.fault.type", "major", "valkey.role", "primary"), 3.0),
+                values(metric(metrics, "process.paging.faults")));
+        assertEquals(Map.of(Map.of("system.memory.state", "free", "valkey.role", "primary"), 536_870_912.0),
+                values(metric(metrics, "system.memory.usage")));
+        assertEquals(Instrument.UP_DOWN_COUNTER, metric(metrics, "system.memory.usage").instrument());
+        assertEquals(Map.of(Map.of("system.paging.state", "used", "valkey.role", "primary"), 1_048_576.0),
+                values(metric(metrics, "system.paging.usage")));
+        assertEquals(Map.of(direction("receive"), 4096.0, direction("transmit"), 8192.0),
+                values(metric(metrics, "system.network.io")));
+        assertEquals(Map.of(direction("receive"), 40.0, direction("transmit"), 60.0),
+                values(metric(metrics, "system.network.packet.count")));
+        assertEquals(Map.of(reason("bandwidth_in"), 0.0, reason("bandwidth_out"), 0.0, reason("pps"), 0.0,
+                reason("conntrack"), 0.0), values(metric(metrics, "system.network.allowance_exceeded")));
+        assertNull(metric(metrics, "system.network.io.rate"));
+        assertNull(metric(metrics, "system.network.packet.rate"));
+        assertNull(metric(metrics, "system.network.bandwidth.limit"));
+    }
+
+    @Test
+    void aHostThatCouldNotBeReadLeavesOutWhatItWouldReport() {
+        OtlpResourceMetrics metrics = emit(PRIMARY_WITH_CPU, null, Set.of(), true);
+
+        assertEquals(2, metric(metrics, "process.cpu.time").points().size());
+        assertEquals(4, metric(metrics, "system.network.allowance_exceeded").points().size());
+        for (String name : List.of("process.paging.faults", "system.memory.usage", "system.paging.usage",
+                "system.network.io", "system.network.packet.count")) {
+            assertNull(metric(metrics, name), name);
+        }
+    }
+
+    @Test
+    void theHostsFilesAreDueOnTheMinuteOrWhenAMetricReadFromThemIsSelected() {
+        assertTrue(ElastiCacheOTelMetrics.hostFilesDue(TABLE, Set.of(), true));
+        assertFalse(ElastiCacheOTelMetrics.hostFilesDue(TABLE, Set.of(), false));
+        assertFalse(ElastiCacheOTelMetrics.hostFilesDue(TABLE, Set.of("valkey.clients.connected"), false));
+        assertFalse(ElastiCacheOTelMetrics.hostFilesDue(TABLE, Set.of("process.cpu.time"), false), "read from INFO");
+        assertFalse(ElastiCacheOTelMetrics.hostFilesDue(TABLE, Set.of("system.network.allowance_exceeded"), false),
+                "always 0");
+        assertTrue(ElastiCacheOTelMetrics.hostFilesDue(TABLE, Set.of("system.network.io"), false));
+        assertEquals(Set.of("system.network.io"), names(emit(PRIMARY_WITH_CPU, HOST, Set.of("system.network.io"),
+                false).scopes().getFirst()));
+    }
+
+    private static Map<String, String> direction(String direction) {
+        return Map.of("network.io.direction", direction, "valkey.role", "primary");
+    }
+
+    private static Map<String, String> reason(String reason) {
+        return Map.of("network.allowance_exceeded.reason", reason, "valkey.role", "primary");
     }
 
     private static OtlpResourceMetrics emit(String info, Set<String> selected, boolean vendedDue) {
-        return ElastiCacheOTelMetrics.metrics(TABLE, NODE, ValkeyInfo.parse(info), COMMANDS, selected, vendedDue,
-                NANOS);
+        return emit(info, null, selected, vendedDue);
+    }
+
+    private static OtlpResourceMetrics emit(String info, NodeHost host, Set<String> selected, boolean vendedDue) {
+        return ElastiCacheOTelMetrics.metrics(TABLE, NODE, ValkeyInfo.parse(info), COMMANDS, host, selected,
+                vendedDue, NANOS);
     }
 
     private static Metric metric(Table table, String info, Map<String, CommandClass> commands, Set<String> selected) {
-        return metric(ElastiCacheOTelMetrics.metrics(table, NODE, ValkeyInfo.parse(info), commands, selected, false,
-                NANOS), selected.iterator().next());
+        return metric(ElastiCacheOTelMetrics.metrics(table, NODE, ValkeyInfo.parse(info), commands, null, selected,
+                false, NANOS), selected.iterator().next());
     }
 
     private static Metric metric(OtlpResourceMetrics metrics, String name) {
