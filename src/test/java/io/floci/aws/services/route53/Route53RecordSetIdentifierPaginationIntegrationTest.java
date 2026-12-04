@@ -7,6 +7,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.route53.model.Change;
 import software.amazon.awssdk.services.route53.model.ChangeAction;
+import software.amazon.awssdk.services.route53.model.InvalidInputException;
 import software.amazon.awssdk.services.route53.model.ListResourceRecordSetsResponse;
 import software.amazon.awssdk.services.route53.model.RRType;
 import software.amazon.awssdk.services.route53.model.ResourceRecord;
@@ -18,6 +19,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -78,6 +80,25 @@ class Route53RecordSetIdentifierPaginationIntegrationTest {
                 assertFalse(third.isTruncated(), "the last page named another page: " + third.nextRecordName());
             } finally {
                 recordSets.reversed().forEach(recordSet -> change(client, zoneId, ChangeAction.DELETE, recordSet));
+                client.deleteHostedZone(request -> request.id(zoneId));
+            }
+        }
+    }
+
+    @Test
+    void startRecordTypeWithoutAStartRecordNameIsRejectedAsInvalidInput() {
+        try (Route53Client client = AwsTestClients.create(Route53Client.builder(), "test", Region.US_EAST_1)) {
+            String zoneName = "type-only-" + UUID.randomUUID() + ".example.test.";
+            String zoneId = client.createHostedZone(request -> request.name(zoneName).callerReference(zoneName))
+                    .hostedZone().id();
+            ResourceRecordSet recordSet = simple(Z + "." + zoneName, "198.51.100.9");
+            change(client, zoneId, ChangeAction.CREATE, recordSet);
+            try {
+                InvalidInputException error = assertThrows(InvalidInputException.class, () -> client
+                        .listResourceRecordSets(request -> request.hostedZoneId(zoneId).startRecordType(RRType.A)));
+                assertEquals("InvalidInput", error.awsErrorDetails().errorCode());
+            } finally {
+                change(client, zoneId, ChangeAction.DELETE, recordSet);
                 client.deleteHostedZone(request -> request.id(zoneId));
             }
         }

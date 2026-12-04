@@ -656,6 +656,12 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
      */
     public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName, String startType,
                                                           String startIdentifier, int maxItems) {
+        // The API reference makes the two start parameters a pair: specifying type without
+        // specifying name is an InvalidInput error, not a listing of the whole zone.
+        if (blankToNull(startType) != null && blankToNull(startName) == null) {
+            throw new AwsException("InvalidInput", "", 400);
+        }
+
         getHostedZone(zoneId);
         List<ResourceRecordSet> records = new ArrayList<>(
                 recordStore.get(zoneId).orElse(List.of()));
