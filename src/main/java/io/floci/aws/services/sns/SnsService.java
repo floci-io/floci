@@ -1241,13 +1241,16 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private String confirmOnTopic(String topicArn, String token, String region) {
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
-                sub.getAttributes().put("PendingConfirmation", "false");
-                sub.getAttributes().remove("ConfirmationToken");
-                subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
-                LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
-                return sub.getSubscriptionArn();
+        // Held with topic deletion so a confirmation cannot write a subscription back after its topic is gone.
+        synchronized (this) {
+            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+                if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
+                    sub.getAttributes().put("PendingConfirmation", "false");
+                    sub.getAttributes().remove("ConfirmationToken");
+                    subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
+                    LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
+                    return sub.getSubscriptionArn();
+                }
             }
         }
         throw new AwsException("AuthorizationError", "Token is invalid for this topic.", 403);
@@ -1835,8 +1838,7 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
         }
         if (READ_ONLY_SUBSCRIPTION_ATTRIBUTES.contains(attributeName)) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: AttributeName " + attributeName + " cannot be set.", 400);
+            throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
         }
         String key = subKey(region, subscriptionArn);
         // Held with topic deletion so an update cannot write a subscription back after its topic is gone.
@@ -3242,23 +3244,26 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    private String subscriptionConfirmationBody(Subscription subscription, String topicArn, String region) {
+        String token = subscription.getAttributes().get("ConfirmationToken");
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("Type", "SubscriptionConfirmation");
+        node.put("MessageId", UUID.randomUUID().toString());
+        node.put("TopicArn", topicArn);
+        node.put("Timestamp", MESSAGE_TIMESTAMP.format(Instant.now()));
+        node.put("Message", "You have chosen to subscribe to the topic " + topicArn
+                + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
+        node.put("SubscribeURL", baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token);
+        node.put("Token", token);
+        messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
+                "SigningCertURL");
+        return objectMapper.writeValueAsString(node);
+    }
+
     private void sendSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
         if (httpClient == null) return;
         try {
-            String token = subscription.getAttributes().get("ConfirmationToken");
-            String subscribeUrl = baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token;
-            String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
-            ObjectNode node = objectMapper.createObjectNode();
-            node.put("Type", "SubscriptionConfirmation");
-            node.put("MessageId", UUID.randomUUID().toString());
-            node.put("TopicArn", topicArn);
-            node.put("Timestamp", timestamp);
-            node.put("Message", "You have chosen to subscribe to the topic " + topicArn + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
-            node.put("SubscribeURL", subscribeUrl);
-            node.put("Token", token);
-            messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
-                    "SigningCertURL");
-            String body = objectMapper.writeValueAsString(node);
+            String body = subscriptionConfirmationBody(subscription, topicArn, region);
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getEndpoint()))
@@ -3281,23 +3286,11 @@ public class SnsService implements Resettable, ResourceProvider {
             return;
         }
         try {
-            String token = subscription.getAttributes().get("ConfirmationToken");
-            ObjectNode node = objectMapper.createObjectNode();
-            node.put("Type", "SubscriptionConfirmation");
-            node.put("MessageId", UUID.randomUUID().toString());
-            node.put("TopicArn", topicArn);
-            node.put("Timestamp", MESSAGE_TIMESTAMP.format(Instant.now()));
-            node.put("Message", "You have chosen to subscribe to the topic " + topicArn
-                    + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
-            node.put("SubscribeURL", baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn
-                    + "&Token=" + token);
-            node.put("Token", token);
-            messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
-                    "SigningCertURL");
+            String body = subscriptionConfirmationBody(subscription, topicArn, region);
             String queueRegion = AwsArnUtils.isArn(subscription.getEndpoint())
                     ? extractRegionFromArn(subscription.getEndpoint()) : region;
             boolean fifoQueue = subscription.getEndpoint().endsWith(".fifo");
-            sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), objectMapper.writeValueAsString(node),
+            sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), body,
                     null, fifoQueue ? "SubscriptionConfirmation" : null,
                     fifoQueue ? UUID.randomUUID().toString() : null, Map.of(), null,
                     ServicePrincipals.of("sns"), queueRegion != null ? queueRegion : region);
