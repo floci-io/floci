@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.concurrent.CountDownLatch;
@@ -15,9 +16,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 
+import static io.floci.aws.testing.DynamoDbRequests.awaitCompletedExport;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -128,7 +130,7 @@ class DynamoDbImportIntegrationTest {
                 """.formatted(TABLE_ARN_PREFIX + "RoundTripSource", BUCKET_NAME))
             .then().statusCode(200)
             .extract().jsonPath().getString("ExportDescription.ExportArn");
-        assertEquals("COMPLETED", pollExport(exportArn));
+        awaitCompletedExport(exportArn);
 
         String exportId = exportArn.substring(exportArn.lastIndexOf('/') + 1);
         String dataPrefix = "roundtrip/AWSDynamoDB/" + exportId + "/data/";
@@ -482,31 +484,10 @@ class DynamoDbImportIntegrationTest {
     }
 
     private String pollUntilDone(String importArn) {
-        return pollStatus(() -> describeImport(importArn), "ImportTableDescription.ImportStatus");
-    }
-
-    private String pollExport(String exportArn) {
-        return pollStatus(() -> dynamo("DescribeExport", "{\"ExportArn\": \"" + exportArn + "\"}"),
-                "ExportDescription.ExportStatus");
-    }
-
-    private String pollStatus(Supplier<Response> call, String statusPath) {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String status = call.get().then().statusCode(200).extract().jsonPath().getString(statusPath);
-            if (!"IN_PROGRESS".equals(status)) {
-                return status;
-            }
-            sleep(100);
-        }
-        return "TIMEOUT";
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        return await().alias("DescribeImport for " + importArn)
+                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                .until(() -> describeImport(importArn).then().statusCode(200)
+                                .extract().<String>path("ImportTableDescription.ImportStatus"),
+                        status -> !"IN_PROGRESS".equals(status) && !"CANCELLING".equals(status));
     }
 }
