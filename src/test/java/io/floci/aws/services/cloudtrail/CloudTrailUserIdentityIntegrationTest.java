@@ -5,6 +5,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.DelegationRequestService;
+import io.floci.aws.testing.CloudTrailLogFiles;
+import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -23,7 +25,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -32,12 +33,10 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.zip.GZIPInputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -403,25 +402,22 @@ class CloudTrailUserIdentityIntegrationTest {
     }
 
     private XmlPath sts(String accessKeyId, String sessionToken, String action, String... params) {
-        RequestSpecification request = given().port(baseUri.getPort())
-                .header("Authorization", auth(accessKeyId, "sts"))
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("Version", "2011-06-15");
-        if (sessionToken != null) {
-            request = request.header("X-Amz-Security-Token", sessionToken);
-        }
-        for (int i = 0; i < params.length; i += 2) {
-            request = request.formParam(params[i], params[i + 1]);
-        }
-        return request.when().post("/").then().statusCode(200).extract().xmlPath();
+        return query("sts", "2011-06-15", accessKeyId, sessionToken, action, params)
+                .statusCode(200).extract().xmlPath();
     }
 
     private ValidatableResponse iam(String accessKeyId, String sessionToken, String action,
                                     String... params) {
+        return query("iam", "2010-05-08", accessKeyId, sessionToken, action, params);
+    }
+
+    /** A Query-protocol call to {@code service}, signed as {@code accessKeyId} with its session token, if any. */
+    private ValidatableResponse query(String service, String version, String accessKeyId, String sessionToken,
+                                      String action, String... params) {
         RequestSpecification request = given().port(baseUri.getPort())
-                .header("Authorization", auth(accessKeyId, "iam"))
+                .header("Authorization", auth(accessKeyId, service))
                 .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("Version", "2010-05-08");
+                .formParam("Action", action).formParam("Version", version);
         if (sessionToken != null) {
             request = request.header("X-Amz-Security-Token", sessionToken);
         }
@@ -441,13 +437,10 @@ class CloudTrailUserIdentityIntegrationTest {
      */
     private JsonNode historyIdentity(String account, String accessKeyId, String sessionToken) {
         iam(accessKeyId, sessionToken, "ListRoles");
-        String events = given().port(baseUri.getPort())
-                .header("Authorization", auth(account, "cloudtrail"))
-                .header("X-Amz-Target", "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"LookupAttributes\":[{\"AttributeKey\":\"AccessKeyId\",\"AttributeValue\":\""
-                        + accessKeyId + "\"}]}")
-                .when().post("/").then().statusCode(200).extract().asString();
+        String events = CloudTrailRequests.invokeCloudTrail(auth(account, "cloudtrail"), "LookupEvents",
+                        "{\"LookupAttributes\":[{\"AttributeKey\":\"AccessKeyId\",\"AttributeValue\":\""
+                                + accessKeyId + "\"}]}")
+                .then().statusCode(200).extract().asString();
         for (JsonNode event : MAPPER.readTree(events).path("Events")) {
             if ("ListRoles".equals(event.path("EventName").asString())) {
                 return MAPPER.readTree(event.path("CloudTrailEvent").asString()).path("userIdentity");
@@ -473,30 +466,15 @@ class CloudTrailUserIdentityIntegrationTest {
     }
 
     private void cloudTrail(String action, String body) {
-        given().port(baseUri.getPort())
-                .header("Authorization", auth(ACCOUNT, "cloudtrail"))
-                .header("X-Amz-Target", "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101." + action)
-                .contentType("application/x-amz-json-1.1")
-                .body(body)
-                .when().post("/")
-                .then().statusCode(200);
+        CloudTrailRequests.invokeCloudTrail(auth(ACCOUNT, "cloudtrail"), action, body).then().statusCode(200);
     }
 
+    /** The one record the trail delivered to {@code logs} of a request on the object {@code key}. */
     private JsonNode record(String logs, String key) throws IOException {
         writer.flushNow();
-        List<JsonNode> found = new ArrayList<>();
-        List<String> files = s3(ACCOUNT).queryParam("list-type", "2").when().get("/" + logs)
-                .then().statusCode(200).extract().xmlPath().getList("ListBucketResult.Contents.Key");
-        for (String file : files) {
-            byte[] gz = s3(ACCOUNT).when().get("/" + logs + "/" + file).then().statusCode(200).extract().asByteArray();
-            try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(gz))) {
-                for (JsonNode record : MAPPER.readTree(in.readAllBytes()).path("Records")) {
-                    if (key.equals(record.path("requestParameters").path("key").asString())) {
-                        found.add(record);
-                    }
-                }
-            }
-        }
+        List<JsonNode> found = CloudTrailLogFiles.records(logs, auth(ACCOUNT, "s3")).stream()
+                .filter(record -> key.equals(record.path("requestParameters").path("key").asString()))
+                .toList();
         assertThat(key + " in " + found, found, hasSize(1));
         return found.getFirst();
     }
