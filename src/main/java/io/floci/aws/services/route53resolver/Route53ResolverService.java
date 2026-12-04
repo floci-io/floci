@@ -90,18 +90,14 @@ public class Route53ResolverService {
             "resourceid", "ResourceId",
             "validationstatus", "ValidationStatus");
 
-    /**
-     * The endpoint fields the endpoint listing filters on, keyed as the normalized filter name.
-     * {@code SecurityGroupIds}, which AWS also lists, is deliberately absent: an endpoint stores
-     * its groups as a list, and one text value compared against that list matches nothing, which
-     * would refuse every endpoint rather than filter on membership.
-     */
+    /** The endpoint fields the endpoint listing filters on, keyed as the normalized filter name. */
     private static final Map<String, String> ENDPOINT_FILTER_FIELDS = Map.of(
             "creatorrequestid", "CreatorRequestId",
             "direction", "Direction",
             "hostvpcid", "HostVPCId",
             "ipaddresscount", "IpAddressCount",
             "name", "Name",
+            "securitygroupids", "SecurityGroupIds",
             "status", "Status");
 
     /** The association fields the association listing filters on, keyed as the normalized filter name. */
@@ -1216,9 +1212,10 @@ public class Route53ResolverService {
 
     /**
      * The records matching every filter of {@code filters}, a record matching a filter when its field equals any of
-     * the filter's values. A filter name is read case-insensitively and without underscores, so the legacy
-     * upper-case form ({@code CREATOR_REQUEST_ID}) works too, and a name {@code fields} does not list filters
-     * nothing. A field {@code domainField} accepts compares as a domain name.
+     * the filter's values, or, for a field holding a list, when one of its members does. A filter name is read
+     * case-insensitively and without underscores, so the legacy upper-case form ({@code CREATOR_REQUEST_ID}) works
+     * too, and a name {@code fields} does not list filters nothing. A field {@code domainField} accepts compares as a
+     * domain name.
      */
     private List<ObjectNode> filtered(List<ObjectNode> records, JsonNode filters, Map<String, String> fields,
                                       Predicate<String> domainField) {
@@ -1256,14 +1253,28 @@ public class Route53ResolverService {
                 continue;
             }
             boolean domain = domainField.test(field);
-            matching = matching.stream()
-                    .filter(record -> values.stream().anyMatch(value -> domain
-                            ? DnsLookupHelper.normalizeTarget(value)
-                                    .equalsIgnoreCase(DnsLookupHelper.normalizeTarget(text(record, field)))
-                            : value.equals(text(record, field))))
-                    .toList();
+            matching = matching.stream().filter(record -> matches(record, field, values, domain)).toList();
         }
         return matching;
+    }
+
+    /**
+     * Whether {@code record}'s {@code field} answers {@code values}. A list field, such as an endpoint's
+     * {@code SecurityGroupIds}, answers when one of its members equals a value, which is how AWS reads that filter:
+     * the value names an endpoint having the group. Any other field answers when its text equals a value, and a
+     * domain field is compared after both sides are normalized.
+     */
+    private boolean matches(ObjectNode record, String field, List<String> values, boolean domain) {
+        JsonNode stored = record.path(field);
+        if (stored.isArray()) {
+            List<String> members = new ArrayList<>();
+            stored.forEach(member -> members.add(JsonNodes.asText(member)));
+            return values.stream().anyMatch(members::contains);
+        }
+        String held = text(record, field);
+        return values.stream().anyMatch(value -> domain
+                ? DnsLookupHelper.normalizeTarget(value).equalsIgnoreCase(DnsLookupHelper.normalizeTarget(held))
+                : value.equals(held));
     }
 
     /**
@@ -1284,13 +1295,14 @@ public class Route53ResolverService {
 
     /**
      * One page of {@code items} under {@code member}, cursored by {@code cursor} through {@link Pagination#paginate},
-     * with a {@code NextToken} only when another page remains. An invalid token is the modeled
-     * {@code InvalidNextTokenException}.
+     * with a {@code NextToken} only when another page remains. A token the listing did not mint is the modeled
+     * {@code InvalidNextTokenException}, and AWS says which token it could not read and why: an invalid version.
      */
     private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
                                 String namespace, String member, BiConsumer<ArrayNode, T> write) {
         PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace,
-                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken: " + token, 400));
+                token -> new AwsException("InvalidNextTokenException", "[RSLVR-00302] Invalid next token: \""
+                        + token + "\", invalid version.", 400));
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode page = result.putArray(member);
         for (T item : paged.items()) {

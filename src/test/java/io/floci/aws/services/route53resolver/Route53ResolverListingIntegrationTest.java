@@ -64,6 +64,24 @@ class Route53ResolverListingIntegrationTest {
     }
 
     @Test
+    void listResolverEndpointsFiltersBySecurityGroup() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String both = createEndpoint("grp-a-" + suffix, "INBOUND", 2,
+                "sg-" + suffix + "-one", "sg-" + suffix + "-two");
+        String single = createEndpoint("grp-b-" + suffix, "INBOUND", 2, "sg-" + suffix + "-three");
+        try {
+            // AWS matches an endpoint that has the group among its several, not one whose list equals the value.
+            assertEquals(List.of(both), endpointIds(filter("SecurityGroupIds", "sg-" + suffix + "-two")));
+            assertEquals(Set.of(both, single), Set.copyOf(endpointIds(filter("SecurityGroupIds",
+                    "sg-" + suffix + "-one", "sg-" + suffix + "-three"))));
+            assertEquals(List.of(), endpointIds(filter("SecurityGroupIds", "sg-" + suffix + "-absent")));
+        } finally {
+            deleteEndpoint(both);
+            deleteEndpoint(single);
+        }
+    }
+
+    @Test
     void listResolverEndpointsPagesWithMaxResultsAndNextToken() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         List<String> created = List.of(createEndpoint("page-a-" + suffix, "INBOUND", 2),
@@ -103,7 +121,9 @@ class Route53ResolverListingIntegrationTest {
                     .body("message", equalTo("MaxResults must be an integer between 1 and 100"));
         }
         raw("ListResolverEndpoints", "{\"NextToken\":\"no-such-token\"}").statusCode(400)
-                .body("__type", equalTo("InvalidNextTokenException"));
+                .body("__type", equalTo("InvalidNextTokenException"))
+                // AWS names the token it could not read and says its version is invalid.
+                .body("message", equalTo("[RSLVR-00302] Invalid next token: \"no-such-token\", invalid version."));
     }
 
     @Test
@@ -190,6 +210,10 @@ class Route53ResolverListingIntegrationTest {
     }
 
     private static String createEndpoint(String name, String direction, int ipCount) {
+        return createEndpoint(name, direction, ipCount, "sg-abc123");
+    }
+
+    private static String createEndpoint(String name, String direction, int ipCount, String... securityGroups) {
         StringBuilder addresses = new StringBuilder();
         for (int i = 0; i < ipCount; i++) {
             if (i > 0) {
@@ -198,8 +222,8 @@ class Route53ResolverListingIntegrationTest {
             addresses.append("{\"SubnetId\":\"subnet-").append(i).append("\"}");
         }
         return raw("CreateResolverEndpoint", "{\"Name\":\"" + name + "\",\"Direction\":\"" + direction
-                + "\",\"CreatorRequestId\":\"" + name + "\",\"SecurityGroupIds\":[\"sg-abc123\"],"
-                + "\"IpAddresses\":[" + addresses + "]}").statusCode(200).extract().path("ResolverEndpoint.Id");
+                + "\",\"CreatorRequestId\":\"" + name + "\",\"SecurityGroupIds\":[" + quoted(securityGroups)
+                + "],\"IpAddresses\":[" + addresses + "]}").statusCode(200).extract().path("ResolverEndpoint.Id");
     }
 
     private static String hostVpcOf(String endpointId) {
@@ -208,9 +232,7 @@ class Route53ResolverListingIntegrationTest {
     }
 
     private static String createRule(String name, String domain) {
-        return raw("CreateResolverRule", "{\"CreatorRequestId\":\"" + name + "\",\"Name\":\"" + name
-                + "\",\"RuleType\":\"SYSTEM\",\"DomainName\":\"" + domain + "\"}")
-                .statusCode(200).extract().path("ResolverRule.Id");
+        return Route53ResolverRequests.createRule(name, "SYSTEM", domain, AUTH_HEADER);
     }
 
     private static String associate(String ruleId, String name, String vpcId) {
@@ -232,11 +254,16 @@ class Route53ResolverListingIntegrationTest {
 
     /** One filter, in the shape AWS models it: a name and the values any of which matches. */
     private static String filter(String name, String... values) {
-        StringBuilder quoted = new StringBuilder();
+        return "{\"Name\":\"" + name + "\",\"Values\":[" + quoted(values) + "]}";
+    }
+
+    /** {@code values} as the inside of a JSON array: each one quoted, joined by commas. */
+    private static String quoted(String... values) {
+        StringBuilder json = new StringBuilder();
         for (String value : values) {
-            quoted.append(quoted.length() == 0 ? "" : ",").append('"').append(value).append('"');
+            json.append(json.length() == 0 ? "" : ",").append('"').append(value).append('"');
         }
-        return "{\"Name\":\"" + name + "\",\"Values\":[" + quoted + "]}";
+        return json.toString();
     }
 
     private static String maxResults(int value) {
