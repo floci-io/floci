@@ -23,6 +23,7 @@ import io.vertx.ext.web.RoutingContext;
 import io.vertx.ext.web.handler.BodyHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
 
 import java.net.URLDecoder;
@@ -68,6 +69,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final EmulatorConfig config;
     private final Ec2InstanceCredentials credentials;
     private final Clock clock;
+    private final Provider<Ec2Service> ec2Service;
 
     /** IMDSv2: token value → Instance */
     private final Map<String, SessionToken> tokens = new ConcurrentHashMap<>();
@@ -89,8 +91,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     @Inject
     public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
-                             InstanceConnectKeys instanceConnect) {
-        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect);
+                             InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
+        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service);
+    }
+
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
+                      InstanceConnectKeys instanceConnect) {
+        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, null);
     }
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock) {
@@ -99,11 +106,17 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
                       InstanceConnectKeys instanceConnect) {
+        this(vertx, config, iamService, clock, instanceConnect, null);
+    }
+
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
+                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
         this.vertx = vertx;
         this.config = config;
         this.credentials = new Ec2InstanceCredentials(iamService);
         this.clock = clock;
         this.instanceConnect = instanceConnect;
+        this.ec2Service = ec2Service;
     }
 
     /** EC2 Instance Connect's signing material, for installing its trust anchor in guests; empty in tests. */
@@ -280,14 +293,15 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         // blocks of its subnet and VPC. Each answers 404 for an interface without IPv6.
         router.get("/latest/meta-data/ipv6")
                 .handler(ctx -> handleText(ctx, Ec2MetadataServer::primaryIpv6));
-        router.get("/latest/meta-data/network/interfaces/macs").handler(this::handleMacListing);
-        router.get("/latest/meta-data/network/interfaces/macs/").handler(this::handleMacListing);
+        router.get("/latest/meta-data/network/interfaces/macs").blockingHandler(this::handleMacListing);
+        router.get("/latest/meta-data/network/interfaces/macs/").blockingHandler(this::handleMacListing);
         router.get("/latest/meta-data/network/interfaces/macs/:mac/ipv6s")
                 .handler(ctx -> handleInterfaceIpv6(ctx, InstanceNetworkInterface::getIpv6Addresses));
         router.get("/latest/meta-data/network/interfaces/macs/:mac/subnet-ipv6-cidr-blocks")
                 .handler(ctx -> handleInterfaceIpv6(ctx, InstanceNetworkInterface::getSubnetIpv6CidrBlocks));
         router.get("/latest/meta-data/network/interfaces/macs/:mac/vpc-ipv6-cidr-blocks")
                 .handler(ctx -> handleInterfaceIpv6(ctx, InstanceNetworkInterface::getVpcIpv6CidrBlocks));
+        router.get("/latest/meta-data/network/interfaces/macs/*").blockingHandler(this::handleNetworkMetadata);
 
         router.get("/latest/meta-data/placement/availability-zone").handler(ctx -> handleText(ctx,
                 this::availabilityZone));
@@ -464,6 +478,10 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     }
 
     private void handleMacListing(RoutingContext ctx) {
+        if (ec2Service != null) {
+            handleNetworkMetadata(ctx);
+            return;
+        }
         Instance inst = resolveInstance(ctx);
         if (inst == null) {
             return;
@@ -516,6 +534,37 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             }
         }
         return Optional.empty();
+    }
+
+    private void handleNetworkMetadata(RoutingContext ctx) {
+        Instance instance = resolveInstance(ctx);
+        if (instance == null) {
+            return;
+        }
+        Map<String, Map<String, String>> interfaces = ec2Service == null ? Map.of()
+                : ec2Service.get().networkMetadata(instance);
+        String path = ctx.normalizedPath().substring("/latest/meta-data/network/interfaces/macs".length());
+        String value = null;
+        if (path.isEmpty() || "/".equals(path)) {
+            value = String.join("\n", interfaces.keySet().stream().sorted().map(mac -> mac + "/").toList());
+        } else {
+            String[] parts = path.substring(1).split("/", -1);
+            Map<String, String> fields = interfaces.entrySet().stream()
+                    .filter(entry -> entry.getKey().equalsIgnoreCase(parts[0]))
+                    .map(Map.Entry::getValue).findFirst().orElse(null);
+            if (fields != null) {
+                if (parts.length == 1 || (parts.length == 2 && parts[1].isEmpty())) {
+                    value = String.join("\n", fields.keySet().stream().sorted().toList());
+                } else if (parts.length == 2) {
+                    value = fields.get(parts[1]);
+                }
+            }
+        }
+        if (value == null || value.isBlank()) {
+            ctx.response().setStatusCode(404).end("not-available");
+        } else {
+            ctx.response().putHeader("content-type", "text/plain").end(value);
+        }
     }
 
     private void handleSecurityGroups(RoutingContext ctx) {
