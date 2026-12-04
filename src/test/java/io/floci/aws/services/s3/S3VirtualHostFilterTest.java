@@ -41,6 +41,15 @@ class S3VirtualHostFilterTest {
     private static final Set<String> DEFAULT_SUFFIXES =
             S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty());
 
+    @Test
+    void claimsOnlyNamesTheVirtualHostFilterRoutes() {
+        S3VirtualHostFilter filter = new S3VirtualHostFilter(Optional.empty(), Optional.empty());
+
+        assertTrue(filter.claims("tasks.localhost"));
+        assertTrue(filter.claims("tasks.s3.us-east-1.localhost"));
+        assertFalse(filter.claims("tasks.example.com"));
+    }
+
     // --- extractBucket with baseHostname ---
 
     @ParameterizedTest

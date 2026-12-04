@@ -217,6 +217,31 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
     }
 
     @Test
+    void claimsUseTheUserCertificateSnapshotWithoutRereadingIt() throws Exception {
+        Path userCert = tempDir.resolve("user.crt");
+        Files.writeString(userCert, ca.issueServerCertificate("floci", List.of("floci"), TlsKeyAlgorithm.RSA_2048, null)
+                .certificatePem());
+        when(config.tls().certPath()).thenReturn(Optional.of(userCert.toString()));
+        TlsCertificateManager m = manager();
+        assertTrue(m.claims("floci"));
+
+        Files.delete(userCert);
+
+        assertTrue(m.claims("floci"), "the published snapshot is read without file IO");
+        assertFalse(m.claims("localhost"));
+    }
+
+    @Test
+    void claimsFollowManagedCertificateReissues() {
+        TlsCertificateManager m = manager();
+        assertFalse(m.claims(NEW_HOST));
+
+        m.ensureHost(NEW_HOST);
+
+        assertTrue(m.claims(NEW_HOST));
+    }
+
+    @Test
     void servesNothingWhenAUserProvidedCertificateCannotBeRead() {
         when(config.tls().certPath()).thenReturn(Optional.of(tempDir.resolve("missing.crt").toString()));
 

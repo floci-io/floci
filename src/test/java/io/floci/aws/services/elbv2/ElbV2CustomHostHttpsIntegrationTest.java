@@ -6,6 +6,12 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
+import io.floci.aws.services.cloudfront.model.Distribution;
+import io.floci.aws.services.cloudfront.model.DistributionConfig;
+import io.floci.aws.services.cloudfront.model.Origin;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -32,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -64,6 +71,12 @@ class ElbV2CustomHostHttpsIntegrationTest {
 
     @Inject
     TlsProxyServer proxy;
+
+    @Inject
+    CloudFrontService cloudFrontService;
+
+    @Inject
+    S3Service s3Service;
 
     @ConfigProperty(name = "floci.tls.aws-https-port")
     int port;
@@ -241,6 +254,64 @@ class ElbV2CustomHostHttpsIntegrationTest {
         }
     }
 
+
+    @Test
+    void cloudFrontAliasStaysWithFlociWhileUnregisteredNameFallsBack() throws Exception {
+        HttpServer cloudFrontOrigin = target("cloudfront");
+        String alias = "cdn-" + Long.toString(System.nanoTime(), 36) + ".example.com";
+        Distribution created = null;
+        try {
+            created = createCloudFrontDistribution(alias, cloudFrontOrigin.getAddress().getPort());
+
+            HttpResult response = request(alias, alias, "/");
+            assertEquals(200, response.statusCode(), response.raw());
+            assertTrue(response.body().contains("cloudfront"), response.raw());
+            assertRoutes(200, "frontend", request(OTHER_HOST, OTHER_HOST, "/"));
+        } finally {
+            if (created != null) {
+                cloudFrontService.removeDistribution(created.getId());
+            }
+            stopTarget(cloudFrontOrigin);
+        }
+    }
+
+    @Test
+    void bucketNameDoesNotBlockAnUnrelatedCustomNameFallback() throws Exception {
+        boolean existed = s3Service.bucketExists("tasks");
+        if (!existed) {
+            s3Service.createBucket("tasks", "us-east-1");
+        }
+        try {
+            assertRoutes(200, "frontend", request(OTHER_HOST, OTHER_HOST, "/"));
+        } finally {
+            if (!existed) {
+                s3Service.deleteBucket("tasks");
+            }
+        }
+    }
+
+    private Distribution createCloudFrontDistribution(String alias, int originPort) {
+        Origin origin = new Origin();
+        origin.setId("cloudfront-origin");
+        origin.setDomainName("127.0.0.1");
+        Map<String, Object> originConfig = new LinkedHashMap<>();
+        originConfig.put("HTTPPort", String.valueOf(originPort));
+        originConfig.put("HTTPSPort", "443");
+        originConfig.put("OriginProtocolPolicy", "http-only");
+        origin.setCustomOriginConfig(originConfig);
+        DefaultCacheBehavior behavior = new DefaultCacheBehavior();
+        behavior.setTargetOriginId("cloudfront-origin");
+        behavior.setViewerProtocolPolicy("allow-all");
+        DistributionConfig config = new DistributionConfig();
+        config.setEnabled(true);
+        config.setAliases(List.of(alias));
+        config.setOrigins(List.of(origin));
+        config.setDefaultCacheBehavior(behavior);
+        Distribution distribution = new Distribution();
+        distribution.setConfig(config);
+        return cloudFrontService.createDistribution(distribution, Map.of());
+    }
+
     private static void assertRoutes(int statusCode, String body, HttpResult response) {
         assertEquals(statusCode, response.statusCode(), response.raw());
         assertEquals(body, response.body(), response.raw());
@@ -385,6 +456,7 @@ class ElbV2CustomHostHttpsIntegrationTest {
             Map<String, String> overrides = new HashMap<>(new SelfSignedTlsProfile().getConfigOverrides());
             overrides.put("quarkus.http.test-port", "4510");
             overrides.put("quarkus.http.test-ssl-port", "4511");
+            overrides.put("floci.services.cloudfront.allowed-private-origin-hosts", "127.0.0.1");
             return overrides;
         }
     }
