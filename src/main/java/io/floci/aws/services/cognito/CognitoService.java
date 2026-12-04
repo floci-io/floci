@@ -18,9 +18,11 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.tls.ServerNameClaimSource;
+import io.floci.aws.core.common.tls.ServerNameSnapshot;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -114,7 +116,7 @@ import java.util.regex.Pattern;
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
 @ApplicationScoped
-public class CognitoService implements ResourceProvider, StoredResourceArns, ServerNameClaimSource {
+public class CognitoService implements ResourceProvider, StoredResourceArns, ServerNameClaimSource, Resettable {
     private static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
     private static final Duration MIN_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofMinutes(5);
     private static final Duration MAX_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofDays(1);
@@ -193,6 +195,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
     private final StorageBackend<String, ResourceServer> resourceServerStore;
     private final Object resourceServerCreateLock = new Object();
     private final StorageBackend<String, UserPoolDomain> domainStore;
+    /** Hostnames this service owns; written outside the TLS proxy event loop. */
+    private final ServerNameSnapshot claimedHostnames = new ServerNameSnapshot();
     private final StorageBackend<String, IdentityProvider> identityProviderStore;
     private final StorageBackend<String, CognitoUser> userStore;
     private final StorageBackend<String, CognitoGroup> groupStore;
@@ -446,6 +450,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
         this.authFlowHandler = new CognitoAuthFlowHandler(this, lambdaService, regionResolver, clock);
         this.webAuthn = new CognitoWebAuthn(clock);
+        refreshClaimedHostnames();
     }
 
     // ──────────────────────────── User Pools ────────────────────────────
@@ -1946,6 +1951,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
                 registerCertificateUse(userPoolDomain.getCertificateArn(), userPoolDomain);
             }
             domainStore.put(domain, userPoolDomain);
+            refreshClaimedHostnames();
         }
         // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
         // A prefix domain is served under amazoncognito.com on AWS, not by Floci; a custom domain is.
@@ -1954,6 +1960,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
         }
         LOG.infov("Created User Pool Domain: {0} for pool {1}", domain, userPoolId);
         return userPoolDomain;
+    }
+
+    /** Storage is wiped before this runs, so the published hostname claims go with it. */
+    @Override
+    public void clear() {
+        claimedHostnames.clear();
     }
 
     public UserPoolDomain describeUserPoolDomain(String domain) {
@@ -1967,7 +1979,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
     /** Whether a user-pool custom domain is this name, including one too ambiguous to route. */
     @Override
     public boolean claims(String hostname) {
-        return !findDomains(hostname).isEmpty();
+        return claimedHostnames.claims(hostname);
+    }
+
+    /** Rebuilds the immutable claim snapshot after a domain write or a store restore. */
+    private synchronized void refreshClaimedHostnames() {
+        claimedHostnames.replace(allDomains().stream().map(UserPoolDomain::getDomain).toList(), List.of());
     }
 
     /**
@@ -2083,6 +2100,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
         }
         userPoolDomain.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         domainStore.put(domain, userPoolDomain);
+        refreshClaimedHostnames();
         if (certificateChanged) {
             acmService.removeInUseBy(previousCertificateArn,
                     cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), CERTIFICATE_REGION);
@@ -2097,6 +2115,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns, Ser
             throw new AwsException("ResourceNotFoundException", "Domain does not exist", 400);
         }
         domainStore.delete(domain);
+        refreshClaimedHostnames();
         if (userPoolDomain.isCustomDomain()) {
             acmService.removeInUseBy(userPoolDomain.getCertificateArn(),
                     cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), CERTIFICATE_REGION);
