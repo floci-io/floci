@@ -557,6 +557,10 @@ returns HTTP 404.
 | `DeleteMetricStream` | Delete a metric stream |
 | `StartMetricStreams` | Move metric streams to `running` |
 | `StopMetricStreams` | Move metric streams to `stopped` |
+| `StartOTelEnrichment` | Start OTel enrichment in the Region (see [OTel enrichment](#otel-enrichment)) |
+| `GetOTelEnrichment` | Read the Region's OTel enrichment status and configuration |
+| `UpdateOTelEnrichment` | Replace the filters and tag setting of running OTel enrichment |
+| `StopOTelEnrichment` | Stop OTel enrichment in the Region |
 | `PutDashboard` | Create a dashboard, or replace its body when the name is taken (tags apply on create only) |
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
@@ -911,6 +915,44 @@ its query returns one series and ends in a comparison with a number (`avg(...) >
 series' value and the number as the threshold, as the guide asks of a PromQL alarm that triggers
 scaling. Floci runs no Lambda alarm actions and sends no EventBridge alarm events, for PromQL alarms
 as for the others.
+
+### OTel enrichment {#otel-enrichment}
+
+`StartOTelEnrichment`, `GetOTelEnrichment`, `UpdateOTelEnrichment` and `StopOTelEnrichment` keep one
+enrichment configuration per account and Region, as the user guide scopes it, over Query, JSON and
+CBOR. Floci stores the configuration only: vended metrics are not enriched with resource labels yet.
+
+Resource tag enrichment is the default (`EnableTagEnrichment` omitted or `true`), and it reads tags
+through [resource tags for telemetry](observabilityadmin.md), which must run in the same Region first.
+Without it `StartOTelEnrichment` answers `ValidationError` (400) with `Before calling this operation, you
+must enable resource tags on telemetry for your account.`, the API reference's own sentence, as AWS
+documents the prerequisite but no message for it. `EnableTagEnrichment` `false` needs nothing.
+`UpdateOTelEnrichment` does not check the prerequisite, which AWS documents for the start only, and
+stopping resource tags for telemetry leaves running enrichment as it is.
+
+A start while enrichment runs changes nothing and answers the running configuration. An update
+replaces `IncludeFilters` and `ExcludeFilters` as a pair, so a list it leaves out is cleared, and keeps
+the stored `EnableTagEnrichment` when it leaves that out; while enrichment is stopped it answers
+`ResourceNotFoundException` (404) `OTel enrichment is not enabled for this account`, as AWS does. A
+stop drops the configuration, and a stop while stopped changes nothing. While stopped,
+`GetOTelEnrichment` answers `Status` `Stopped` alone; while running it adds the filters, `CreatedAt`,
+`UpdatedAt` and `EnableTagEnrichment`, an empty filter list being left out.
+
+A selector's `Namespace` must be 1 to 255 characters and not start with a colon, its `MetricNames`
+1 to 255 characters each, and each list holds at most 100 entries, refused with AWS's
+`1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy
+constraint: Member must satisfy regular expression pattern: [^:].*` form. More than 100 selectors
+across both lists is refused with `A maximum of 100 filters is allowed across IncludeFilters and
+ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. A selector
+naming metrics without a `Namespace` is refused as a null namespace, over Query as over JSON and CBOR,
+rather than read as no selector. Over JSON, a filter list or `MetricNames` sent as a structure or a
+scalar is refused with `SerializationException` (`Start of structure or map found where not expected.`,
+`Expected list or null`), and `EnableTagEnrichment` sent as a string is read as the boolean it names
+(`"false"`, `"no"`, `"0"` and the like) or refused with `STRING_VALUE can not be converted to an
+Boolean`, as the JSON deserializers recorded elsewhere in Floci answer: CloudWatch's own wording is not
+recorded, and a malformed update changes nothing. Over Query, a
+character in a namespace or metric name that XML 1.0 cannot carry is written as U+FFFD, here and in
+`GetMetricStream`'s filters.
 
 ### Composite alarm evaluation
 

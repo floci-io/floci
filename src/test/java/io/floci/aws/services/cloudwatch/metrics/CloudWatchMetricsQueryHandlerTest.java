@@ -48,7 +48,7 @@ class CloudWatchMetricsQueryHandlerTest {
     // The alarm cases below never reach a dashboard operation; the handler simply routes both.
     private final CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(
             metricsService, mock(CloudWatchDashboardsService.class),
-            mock(CloudWatchMetricStreamsService.class));
+            mock(CloudWatchMetricStreamsService.class), null);
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
