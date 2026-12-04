@@ -1018,7 +1018,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             Integration prior = apiGatewayV2Service.getIntegration(region, apiId, r.getPhysicalId());
             r.getAttributes().put(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR,
-                    integrationConnectionSnapshot(region, apiId, prior, req));
+                    integrationConnectionSnapshot(region, apiId, prior, req,
+                            ctx.changes(INTEGRATION, props).dropped()));
             // Restore the tracked fields if a later part of this update fails.
             try {
                 // A connection removed from the template is removed here too. INTERNET is the AWS default.
@@ -1072,8 +1073,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * leaves out, so only a value that is set and differs counts as a change.
      */
     private String integrationConnectionSnapshot(String region, String apiId, Integration prior,
-                                                 Map<String, Object> req) {
+                                                 Map<String, Object> req, Set<String> dropped) {
         boolean otherFieldChanged = changes(req.get("integrationType"), prior.getIntegrationType())
+                || removes(dropped, "Description", prior.getDescription())
+                || removes(dropped, "PassthroughBehavior", prior.getPassthroughBehavior())
+                || removes(dropped, "ContentHandlingStrategy", prior.getContentHandlingStrategy())
                 || changes(req.get("integrationUri"), prior.getIntegrationUri())
                 || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion())
                 || changes(req.get("description"), prior.getDescription())
@@ -1101,6 +1105,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     // UpdateIntegration applies PassthroughBehavior and ContentHandlingStrategy on WebSocket APIs only.
     private boolean isWebSocket(String region, String apiId) {
         return "WEBSOCKET".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
+    }
+
+    private static boolean removes(Set<String> dropped, String property, String current) {
+        return current != null && dropped.contains(property);
     }
 
     private static boolean changes(Object requested, String current) {

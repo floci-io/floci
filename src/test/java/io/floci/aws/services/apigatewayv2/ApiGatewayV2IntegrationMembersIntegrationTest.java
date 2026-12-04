@@ -57,6 +57,28 @@ class ApiGatewayV2IntegrationMembersIntegrationTest {
     }
 
     @Test
+    void aNonStringMemberIsRefusedAndChangesNothing() {
+        String apiId = given().contentType(ContentType.JSON)
+                .body("{\"name\":\"int-members-bad\",\"protocolType\":\"WEBSOCKET\","
+                        + "\"routeSelectionExpression\":\"$request.body.action\"}")
+                .when().post("/v2/apis").then().statusCode(201).extract().path("apiId");
+        String integrations = "/v2/apis/" + apiId + "/integrations";
+        String integrationId = given().contentType(ContentType.JSON)
+                .body("{\"integrationType\":\"MOCK\",\"passthroughBehavior\":\"WHEN_NO_MATCH\"}")
+                .when().post(integrations).then().statusCode(201).extract().path("integrationId");
+
+        given().contentType(ContentType.JSON)
+                .body("{\"passthroughBehavior\":\"NEVER\",\"contentHandlingStrategy\":123}")
+                .when().patch(integrations + "/" + integrationId).then().statusCode(400);
+        given().contentType(ContentType.JSON)
+                .body("{\"integrationType\":\"MOCK\",\"passthroughBehavior\":123}")
+                .when().post(integrations).then().statusCode(400);
+
+        given().when().get(integrations + "/" + integrationId).then().statusCode(200)
+                .body("passthroughBehavior", equalTo("WHEN_NO_MATCH"));
+    }
+
+    @Test
     void json11ReturnsPassthroughBehaviorContentHandlingAndDefaultConnectionType() {
         String apiId = given().contentType(AMZ_JSON)
                 .header("X-Amz-Target", "AmazonApiGatewayV2.CreateApi").header("Authorization", AUTH)

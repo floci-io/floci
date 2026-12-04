@@ -1234,6 +1234,24 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void rollbackOfAnUpdateRemovingASavedMemberReportsFailure() throws Exception {
+        Integration prior = priorVpcLinkIntegration();
+        prior.setDescription("d");
+        stubIntegrationUpdate(prior);
+        StackResource integration = provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
+                mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1"}
+                        """), engine(), REGION, "000000000000", "test-stack", "int-1",
+                Map.of("IntegrationId", "int-1"), event -> { }, mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","Description":"d"}
+                        """));
+
+        assertFalse(provisioner.rollbackUpdate(integration), "the removed Description has no rollback");
+    }
+
+    @Test
     void httpIntegrationIgnoredMembersDoNotBlockRollbackReporting() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
         stubApiProtocol("HTTP");
