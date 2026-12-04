@@ -1172,11 +1172,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         String accountId = regionResolver.getAccountId();
 
         if (accessKeyId == null) {
-            identity.put("type", "IAMUser");
-            identity.put("principalId", "AIDA" + repeat('A', 17));
-            identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "root"));
-            identity.put("accountId", accountId);
-            identity.put("accessKeyId", "");
+            principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
+                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, "");
             identity.put("userName", "root");
             return identity;
         }
@@ -1197,21 +1194,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_USER -> {
-                    identity.put("type", "IAMUser");
-                    identity.put("principalId", caller.userId());
-                    identity.put("arn", caller.callerArn());
-                    identity.put("accountId", callerAccount);
-                    identity.put("accessKeyId", accessKeyId);
+                    principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
                     identity.put("userName", caller.userName());
                     sessionContext(identity, caller, null);
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_ASSUMED_ROLE -> {
-                    identity.put("type", "AssumedRole");
-                    identity.put("principalId", caller.userId());
-                    identity.put("arn", caller.callerArn());
-                    identity.put("accountId", callerAccount);
-                    identity.put("accessKeyId", accessKeyId);
+                    principal(identity, "AssumedRole", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
                     ObjectNode issuer = mapper.createObjectNode();
                     issuer.put("type", "Role");
                     String userId = caller.userId() == null ? "" : caller.userId();
@@ -1228,11 +1219,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_FEDERATED_USER -> {
-                    identity.put("type", "FederatedUser");
-                    identity.put("principalId", caller.userId());
-                    identity.put("arn", caller.callerArn());
-                    identity.put("accountId", callerAccount);
-                    identity.put("accessKeyId", accessKeyId);
+                    principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
                     sessionContext(identity, caller, origin == null ? null : federationIssuer(origin));
                     return identity;
                 }
@@ -1242,13 +1230,20 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             }
         }
 
-        identity.put("type", "IAMUser");
-        identity.put("principalId", "AIDA" + repeat('A', 17));
-        identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"));
-        identity.put("accountId", accountId);
-        identity.put("accessKeyId", accessKeyId);
+        principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
+                regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"), accountId, accessKeyId);
         identity.put("userName", "anonymous");
         return identity;
+    }
+
+    /** The fields every {@code userIdentity} type carries, in the order CloudTrail writes them. */
+    private static void principal(ObjectNode identity, String type, String principalId, String arn,
+                                  String accountId, String accessKeyId) {
+        identity.put("type", type);
+        identity.put("principalId", principalId);
+        identity.put("arn", arn);
+        identity.put("accountId", accountId);
+        identity.put("accessKeyId", accessKeyId);
     }
 
     /**
@@ -1256,11 +1251,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * the userName field contains your account alias"; without one there is no {@code userName}.
      */
     private ObjectNode rootIdentity(ObjectNode identity, String accountId, String accessKeyId) {
-        identity.put("type", "Root");
-        identity.put("principalId", accountId);
-        identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "root"));
-        identity.put("accountId", accountId);
-        identity.put("accessKeyId", accessKeyId);
+        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, "root"),
+                accountId, accessKeyId);
         accountAlias(accountId).ifPresent(alias -> identity.put("userName", alias));
         return identity;
     }
