@@ -140,8 +140,11 @@
       "BatchUpdateWorkloadEstimateUsage": "bcm-pricing-calculator:UpdateWorkloadEstimateUsage"
     },
     "bedrock": {
+      "Converse": "bedrock:InvokeModel",
+      "ConverseStream": "bedrock:InvokeModelWithResponseStream",
       "InvokeModelWithBidirectionalStream": "bedrock:InvokeModel",
-      "RetrieveAndGenerateStream": "bedrock:RetrieveAndGenerate"
+      "RetrieveAndGenerateStream": "bedrock:RetrieveAndGenerate",
+      "StartAsyncInvoke": "bedrock:InvokeModel"
     },
     "budgets": {
       "CreateBudget": "budgets:ModifyBudget",

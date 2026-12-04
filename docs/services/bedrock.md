@@ -124,8 +124,11 @@ generated tables like other services' requests: `GetGuardrail` on the guardrail 
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
 application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
-from those tags. The tables do not read the model an `InvokeModel` or
-`InvokeModelWithResponseStream` request names, so those two are checked on the account's
+from those tags. `Converse` is checked as `bedrock:InvokeModel` and `ConverseStream` as
+`bedrock:InvokeModelWithResponseStream`, the actions their API reference pages say they require:
+neither operation is an IAM action of its own, so a policy naming `bedrock:Converse` grants
+nothing. The tables do not read the model an `InvokeModel` or `InvokeModelWithResponseStream`
+request names, so those two actions are checked on the account's
 `marketplace/model-endpoint/all-access` resource, the one type of their actions that names no
 model.
 
