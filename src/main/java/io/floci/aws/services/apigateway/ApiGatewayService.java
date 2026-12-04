@@ -18,6 +18,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -102,7 +103,7 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class ApiGatewayService implements ResourceProvider, Resettable, PassedRoleLookup {
+public class ApiGatewayService implements ResourceProvider, Resettable, PassedRoleLookup, ServerNameClaimSource {
 
     /** The only partition where API Gateway offers edge-optimized APIs and custom domain names. */
     private static final Set<String> EDGE_OPTIMIZED_PARTITIONS = Set.of("aws");
@@ -3794,6 +3795,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     // ──────────────────────────── Custom Domain Resolution ────────────────────────────
+
+    /** Whether an API Gateway custom domain, or its generated regional hostname, is this name. */
+    @Override
+    public boolean claims(String hostname) {
+        return findDomainByName(hostname) != null || findDomainByRegionalHostname(hostname) != null;
+    }
 
     public record CustomDomainRoute(String accountId, String region, String domainName) {}
 

@@ -23,6 +23,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -116,7 +117,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class S3Service implements Resettable, ResourceProvider {
+public class S3Service implements Resettable, ResourceProvider, ServerNameClaimSource {
     private static final int MAX_LIST_BUCKETS = 10000;
 
     private String ownerId() {
@@ -8279,6 +8280,12 @@ public class S3Service implements Resettable, ResourceProvider {
         if (resolveBucket(bucketName).isEmpty()) {
             throw noSuchBucket();
         }
+    }
+
+    /** Whether a custom virtual-host name carries the name of an existing bucket. */
+    @Override
+    public boolean claims(String hostname) {
+        return S3VirtualHostFilter.extractBucketFromExisting(hostname, this) != null;
     }
 
     public boolean bucketExists(String bucketName) {

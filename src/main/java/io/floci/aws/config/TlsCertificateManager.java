@@ -4,6 +4,7 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.quarkus.tls.CertificateUpdatedEvent;
@@ -47,7 +48,7 @@ import java.util.regex.Pattern;
  * name to every client trusting the Floci CA.
  */
 @ApplicationScoped
-public class TlsCertificateManager implements Resettable {
+public class TlsCertificateManager implements Resettable, ServerNameClaimSource {
 
     private static final Logger LOG = Logger.getLogger(TlsCertificateManager.class);
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
@@ -143,6 +144,12 @@ public class TlsCertificateManager implements Resettable {
             LOG.warnv("TLS: could not read the certificate {0} to check it names {1}: {2}", certPath, name, e.getMessage());
             return false;
         }
+    }
+
+    /** Whether Floci's served certificate names {@code hostname}, configured or learned at runtime. */
+    @Override
+    public boolean claims(String hostname) {
+        return serves(hostname);
     }
 
     /** Every SAN on the served leaf, configured and learned, lower-cased. Empty when not managed. */

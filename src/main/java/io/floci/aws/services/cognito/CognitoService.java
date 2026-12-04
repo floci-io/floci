@@ -20,6 +20,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.tls.ServerNameClaimSource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -113,7 +114,7 @@ import java.util.regex.Pattern;
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
 @ApplicationScoped
-public class CognitoService implements ResourceProvider, StoredResourceArns {
+public class CognitoService implements ResourceProvider, StoredResourceArns, ServerNameClaimSource {
     private static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
     private static final Duration MIN_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofMinutes(5);
     private static final Duration MAX_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofDays(1);
@@ -1961,6 +1962,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         return domainStore.get(domain)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Domain does not exist", 400));
+    }
+
+    /** Whether a user-pool custom domain is this name, including one too ambiguous to route. */
+    @Override
+    public boolean claims(String hostname) {
+        return !findDomains(hostname).isEmpty();
     }
 
     /**
