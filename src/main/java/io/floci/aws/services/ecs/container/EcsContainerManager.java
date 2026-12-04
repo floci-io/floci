@@ -681,9 +681,21 @@ public class EcsContainerManager implements DnsClientVpcSource {
         } catch (Exception e) {
             EcsTaskHandle partial = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                     firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
-            cleanupStoppedTask(partial);
+            try {
+                cleanupStoppedTask(partial);
+            } catch (RuntimeException cleanupFailure) {
+                if (cleanupFailure != e) {
+                    e.addSuppressed(cleanupFailure);
+                }
+            }
             if (protectedNetwork != null) {
-                releaseTaskNetwork(task, region);
+                try {
+                    releaseTaskNetwork(task, region);
+                } catch (RuntimeException cleanupFailure) {
+                    if (cleanupFailure != e) {
+                        e.addSuppressed(cleanupFailure);
+                    }
+                }
             }
             if (!partial.allContainersRemoved() || partial.hasTaskVolumes() || partial.hasOpenLogStreams()
                     || partial.isNamespaceHelperPending()) {
@@ -1743,13 +1755,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 namespaceHelperRemoved = false;
                 cleanupFailure = appendCleanupFailure(cleanupFailure, e);
             }
-            try {
-                cleanupProtectedNetwork(handle);
-            } catch (RuntimeException e) {
-                cleanupFailure = appendCleanupFailure(cleanupFailure, e);
-            }
             if (namespaceHelperRemoved) {
                 try {
+                    cleanupProtectedNetwork(handle);
                     releaseTaskLinkLocalAddresses(handle.getTaskArn());
                 } catch (RuntimeException e) {
                     cleanupFailure = appendCleanupFailure(cleanupFailure, e);
