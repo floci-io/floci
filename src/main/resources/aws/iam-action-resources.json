@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_action_resources.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json",
-    "retrieved": "2026-11-23",
+    "retrieved": "2026-12-03",
     "note": "make iam-action-resources-verify checks every entry against AWS."
   },
   "actionResources": {
@@ -20,6 +20,9 @@
     ],
     "AssociateDelegationRequest": [
       "delegation-request"
+    ],
+    "AssociateWorkloadIdentityTemplate": [
+      "workload-identity-provider"
     ],
     "AttachGroupPolicy": [
       "group"
@@ -75,6 +78,15 @@
     ],
     "CreateVirtualMFADevice": [
       "mfa"
+    ],
+    "CreateWorkloadIdentityProvider": [
+      "workload-identity-provider"
+    ],
+    "CreateWorkloadIdentityProviderOutboundSigner": [
+      "workload-identity-provider"
+    ],
+    "CreateWorkloadIdentityTemplate": [
+      "workload-identity-template"
     ],
     "DeactivateMFADevice": [
       "user"
@@ -146,6 +158,21 @@
       "mfa",
       "sms-mfa"
     ],
+    "DeleteWorkloadIdentityProvider": [
+      "workload-identity-provider"
+    ],
+    "DeleteWorkloadIdentityProviderOutboundSigner": [
+      "workload-identity-provider"
+    ],
+    "DeleteWorkloadIdentityProviderResourcePolicy": [
+      "workload-identity-provider"
+    ],
+    "DeleteWorkloadIdentityTemplate": [
+      "workload-identity-template"
+    ],
+    "DeleteWorkloadIdentityTemplateAttestationPolicy": [
+      "workload-identity-template"
+    ],
     "DetachGroupPolicy": [
       "group"
     ],
@@ -155,15 +182,26 @@
     "DetachUserPolicy": [
       "user"
     ],
+    "DisableOrganizationLevelResources": [],
     "DisableOrganizationsRootCredentialsManagement": [],
     "DisableOrganizationsRootSessions": [],
     "DisableOutboundWebIdentityFederation": [],
+    "DisableWorkloadIdentityProviderOutboundSigner": [
+      "workload-identity-provider"
+    ],
+    "DisassociateWorkloadIdentityTemplate": [
+      "workload-identity-provider"
+    ],
     "EnableMFADevice": [
       "user"
     ],
+    "EnableOrganizationLevelResources": [],
     "EnableOrganizationsRootCredentialsManagement": [],
     "EnableOrganizationsRootSessions": [],
     "EnableOutboundWebIdentityFederation": [],
+    "EnableWorkloadIdentityProviderOutboundSigner": [
+      "workload-identity-provider"
+    ],
     "GenerateCredentialReport": [],
     "GenerateOrganizationsAccessReport": [
       "access-report"
@@ -254,6 +292,21 @@
     "GetUserPolicy": [
       "user"
     ],
+    "GetWorkloadIdentityProvider": [
+      "workload-identity-provider"
+    ],
+    "GetWorkloadIdentityProviderDeletionStatus": [
+      "workload-identity-provider"
+    ],
+    "GetWorkloadIdentityProviderResourcePolicy": [
+      "workload-identity-provider"
+    ],
+    "GetWorkloadIdentityTemplate": [
+      "workload-identity-template"
+    ],
+    "GetWorkloadIdentityTemplateAttestationPolicy": [
+      "workload-identity-template"
+    ],
     "ListAccessKeys": [
       "user"
     ],
@@ -342,8 +395,24 @@
     ],
     "ListUsers": [],
     "ListVirtualMFADevices": [],
+    "ListWorkloadIdentityProviderOutboundSigners": [
+      "workload-identity-provider"
+    ],
+    "ListWorkloadIdentityProviderTags": [
+      "workload-identity-provider"
+    ],
+    "ListWorkloadIdentityProviders": [],
+    "ListWorkloadIdentityTemplateTags": [
+      "workload-identity-template"
+    ],
+    "ListWorkloadIdentityTemplates": [
+      "workload-identity-provider"
+    ],
     "PassRole": [
       "role"
+    ],
+    "PassWorkloadIdentityTemplate": [
+      "workload-identity-template"
     ],
     "PutAccountProperties": [],
     "PutGroupPolicy": [
@@ -360,6 +429,12 @@
     ],
     "PutUserPolicy": [
       "user"
+    ],
+    "PutWorkloadIdentityProviderResourcePolicy": [
+      "workload-identity-provider"
+    ],
+    "PutWorkloadIdentityTemplateAttestationPolicy": [
+      "workload-identity-template"
     ],
     "RejectDelegationRequest": [
       "delegation-request"
@@ -417,6 +492,12 @@
     "TagUser": [
       "user"
     ],
+    "TagWorkloadIdentityProvider": [
+      "workload-identity-provider"
+    ],
+    "TagWorkloadIdentityTemplate": [
+      "workload-identity-template"
+    ],
     "UntagInstanceProfile": [
       "instance-profile"
     ],
@@ -440,6 +521,12 @@
     ],
     "UntagUser": [
       "user"
+    ],
+    "UntagWorkloadIdentityProvider": [
+      "workload-identity-provider"
+    ],
+    "UntagWorkloadIdentityTemplate": [
+      "workload-identity-template"
     ],
     "UpdateAccessKey": [
       "user"
@@ -486,6 +573,9 @@
     ],
     "UpdateUser": [
       "user"
+    ],
+    "UpdateWorkloadIdentityProviderOutboundSigner": [
+      "workload-identity-provider"
     ],
     "UploadCloudFrontPublicKey": [],
     "UploadSSHPublicKey": [
@@ -543,6 +633,12 @@
     ],
     "user": [
       "arn:${Partition}:iam::${Account}:user/${UserNameWithPath}"
+    ],
+    "workload-identity-provider": [
+      "arn:${Partition}:iam::${AccountOrOrganizationId}:workload-identity-provider/${WorkloadIdentityProviderName}"
+    ],
+    "workload-identity-template": [
+      "arn:${Partition}:iam::${AccountOrOrganizationId}:workload-identity-template/${WorkloadIdentityTemplateName}"
     ]
   },
   "readOnlyActions": [
@@ -585,6 +681,11 @@
     "GetServiceLinkedRoleDeletionStatus",
     "GetUser",
     "GetUserPolicy",
+    "GetWorkloadIdentityProvider",
+    "GetWorkloadIdentityProviderDeletionStatus",
+    "GetWorkloadIdentityProviderResourcePolicy",
+    "GetWorkloadIdentityTemplate",
+    "GetWorkloadIdentityTemplateAttestationPolicy",
     "ListAccessKeys",
     "ListAccountAliases",
     "ListAttachedGroupPolicies",
@@ -623,6 +724,11 @@
     "ListUserTags",
     "ListUsers",
     "ListVirtualMFADevices",
+    "ListWorkloadIdentityProviderOutboundSigners",
+    "ListWorkloadIdentityProviderTags",
+    "ListWorkloadIdentityProviders",
+    "ListWorkloadIdentityTemplateTags",
+    "ListWorkloadIdentityTemplates",
     "SimulateCustomPolicy",
     "SimulatePrincipalPolicy"
   ]

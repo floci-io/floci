@@ -694,8 +694,17 @@ public final class RequestResources {
         return overlaid;
     }
 
+    /**
+     * The members the table locates for the request, none for one a protocol other than REST carries, whose body or
+     * form holds every member under its name (an Athena request sent as JSON 1.1 names its {@code WorkGroup} in the
+     * body, where the REST-JSON model its SDKs use since botocore 1.44.17 puts it in the path).
+     */
     private static Map<String, String> locatedMembers(RequestResourceMembers.Table table, String operation,
                                                        ContainerRequestContext ctx) {
+        if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.protocol() != null && claim.protocol() != WireProtocol.REST) {
+            return Map.of();
+        }
         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
         return locatedMembers(table, operation, route.model(), route.located());
     }
