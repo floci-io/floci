@@ -439,6 +439,52 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void planQuery_missingPublicNamesDoNotShadowEmulatorEndpoints() {
+        DnsRecord.Soa soa = new DnsRecord.Soa("ns.localhost.floci.io hostmaster.localhost.floci.io 1 3600 600 86400 60");
+        DnsAnswer suffixMissing = DnsAnswer.nxDomain().withAuthority("localhost.floci.io.", soa, 60);
+        DnsAnswer childMissing = DnsAnswer.nxDomain().withAuthority("child.localhost.floci.io.", soa, 60);
+        DnsAnswer suffixNoData = DnsAnswer.noData().withAuthority("localhost.floci.io.", soa, 60);
+        DnsRecordSource missing = new DnsRecordSource() {
+            @Override
+            public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+                if (name.equals("localhost.floci.io")) {
+                    return Optional.of(suffixNoData);
+                }
+                if (name.endsWith(".child.localhost.floci.io")) {
+                    return Optional.of(childMissing);
+                }
+                return Optional.of(name.endsWith(".localhost.floci.io") ? suffixMissing : DnsAnswer.nxDomain());
+            }
+
+            @Override
+            public Optional<DnsAnswer> resolveIpv4(String name) {
+                return Optional.empty();
+            }
+        };
+        EmbeddedDnsServer dns = withRules(List.of(missing),
+                rules("vpc-a", forward("rule.localhost.floci.io", "10.1.0.53")), clientVpc("vpc-a"));
+
+        for (String name : List.of("cluster.dsql.us-east-1.localhost.floci.io",
+                "uploads.s3.localhost.floci.io", "sts.us-east-1.localhost.floci.io")) {
+            assertEquals(List.of(MY_IP), dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+            assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow());
+            for (int type : List.of(2, 6, 16)) {
+                assertEquals(suffixMissing, dns.planQuery(name, CLIENT, MY_IP, type).answer().orElseThrow());
+            }
+            assertEquals(suffixMissing,
+                    dns.planQuery(name, CLIENT, MY_IP, 1, false).answer().orElseThrow());
+        }
+        assertEquals(List.of(MY_IP),
+                dns.planQuery("localhost.floci.io", CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+        assertEquals(childMissing,
+                dns.planQuery("missing.child.localhost.floci.io", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(DnsAnswer.nxDomain(),
+                dns.planQuery("missing.example.test", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+                dns.planQuery("api.rule.localhost.floci.io", CLIENT, MY_IP, 1).ruleTargets());
+    }
+
+    @Test
     void planQuery_keepsResolvingWhenARuleSourceThrows() {
         DnsForwardingRuleSource failing = (accountId, region, vpcId) -> {
             throw new IllegalStateException("storage is down");
