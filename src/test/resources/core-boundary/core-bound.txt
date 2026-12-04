@@ -53,6 +53,8 @@ io.floci.aws.lifecycle.InitLifecycleState
 io.floci.aws.lifecycle.EmulatorLifecycle
 io.floci.aws.lifecycle.ShutdownHook
 io.floci.aws.lifecycle.ShutdownOrder
+io.floci.aws.lifecycle.StartupHook
+io.floci.aws.lifecycle.StartupOrder
 io.floci.aws.lifecycle.HealthController
 io.floci.aws.lifecycle.EmulatorInfoController
 io.floci.aws.lifecycle.InfoContributor

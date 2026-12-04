@@ -235,7 +235,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /**
      * Brings the data plane and health checks back up for state restored from disk. Invoked from
-     * {@code EmulatorLifecycle} once the bean is fully constructed, alongside the other services that
+     * {@link ElbV2StartupHook} once the bean is fully constructed, alongside the other services that
      * restore persisted runtime after {@code storageFactory.loadAll()}. Startup has no request, so each
      * account that stored anything is restored as itself rather than as the default account.
      */

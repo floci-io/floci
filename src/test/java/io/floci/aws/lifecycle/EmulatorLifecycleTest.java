@@ -8,27 +8,36 @@ import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
+import io.floci.aws.services.amazonmq.AmazonMqStartupHook;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
+import io.floci.aws.services.codeartifact.CodeArtifactStartupHook;
 import io.floci.aws.services.docdb.DocDbService;
+import io.floci.aws.services.docdb.DocDbStartupHook;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
+import io.floci.aws.services.ecs.EcsStartupHook;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
+import io.floci.aws.services.elasticache.ElastiCacheMemcachedStartupHook;
 import io.floci.aws.services.elasticache.ElastiCacheService;
+import io.floci.aws.services.elasticache.ElastiCacheStartupHook;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.elb.ElbClassicService;
+import io.floci.aws.services.elb.ElbClassicStartupHook;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.aws.services.elbv2.ElbV2StartupHook;
 import io.floci.aws.services.floci.ui.FlociUiManager;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsStartupHook;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsV2Service;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.lambda.DynamoDbStreamsEventSourcePoller;
@@ -36,13 +45,17 @@ import io.floci.aws.services.lambda.KinesisEventSourcePoller;
 import io.floci.aws.services.lambda.SqsEventSourcePoller;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.memorydb.MemoryDbService;
+import io.floci.aws.services.memorydb.MemoryDbStartupHook;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
 import io.floci.aws.services.mwaa.MwaaService;
+import io.floci.aws.services.mwaa.MwaaStartupHook;
 import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.neptune.NeptuneStartupHook;
 import io.floci.aws.services.neptune.container.NeptuneContainerManager;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
 import io.floci.aws.services.opensearch.OpenSearchService;
+import io.floci.aws.services.opensearch.OpenSearchStartupHook;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -51,8 +64,10 @@ import io.floci.aws.services.rds.integration.RdsIntegrationReplicator;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.sagemaker.SageMakerService;
+import io.floci.aws.services.sagemaker.SageMakerStartupHook;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
+import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
@@ -85,11 +100,14 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -184,6 +202,7 @@ class EmulatorLifecycleTest {
     @Mock private StepFunctionsService stepFunctionsService;
     @Mock private DurableExecutionService durableExecutionService;
     @Mock private Instance<ContainerTeardown> containerTeardowns;
+    @Mock private Instance<StartupHook> startupHooks;
     @Mock private Instance<ShutdownHook> shutdownHooks;
     // The services' shutdown hooks, with their real hook methods: what they stop is all a mock.
     private ElastiCacheProxyManager elastiCacheProxyManager;
@@ -269,19 +288,18 @@ class EmulatorLifecycleTest {
         List<ShutdownHook> hooks = allShutdownHooks().reversed();
         Mockito.lenient().when(shutdownHooks.iterator()).thenAnswer(ignored -> hooks.iterator());
 
+        // Listed backwards too, for the same reason.
+        List<StartupHook> startup = allStartupHooks().reversed();
+        Mockito.lenient().when(startupHooks.iterator()).thenAnswer(ignored -> startup.iterator());
+
         emulatorLifecycle = new EmulatorLifecycle(
                 storageFactory, serviceRegistry, config,
-                iamService, elastiCacheService, elastiCacheMemcachedService,
-                memoryDbService, docDbService, neptuneService,
-                amazonMqService, kinesisAnalyticsService,
-                openSearchService, mwaaService,
-                sageMakerService, rdsService, timestreamInfluxDbService,
-                elbV2Service, elbClassicService, ecsService,
+                iamService, rdsService,
                 initializationHooksRunner, sqsPoller, kinesisPoller, dynamodbStreamsPoller,
                 pipesService, ec2MetadataServer, ecsTaskRoleCredentialsServer, initLifecycleState,
                 schemaCreationWorker, stepFunctionsService, durableExecutionService, containerTeardowns,
-                shutdownHooks, persistentPathValidator,
-                dynamoDbRuntime, redshiftZeroEtlConsumer, eksService, codeArtifactService,
+                startupHooks, shutdownHooks, persistentPathValidator,
+                dynamoDbRuntime, redshiftZeroEtlConsumer, eksService,
                 cloudWatchMetricsService, rdsIntegrationLoader, rdsIntegrationReplicator);
         Mockito.lenient().when(containerTeardowns.iterator())
                 .thenReturn(Collections.emptyIterator());
@@ -446,6 +464,298 @@ class EmulatorLifecycleTest {
 
         assertEquals(SHUTDOWN_ORDER, calls);
         verify(broken, never()).onShutdown();
+    }
+
+    /** Every startup step, in the order onStart ran them before the services registered their own hooks. */
+    private static final List<String> STARTUP_ORDER = List.of(
+            "BOOT hooks",
+            "boot completed",
+            "persistent path validation",
+            "enabled services",
+            "storage load",
+            "CloudWatch metric key index",
+            "IAM Lambda execution-role sessions",
+            "IAM EC2 instance sessions",
+            "IAM ECS task-role sessions",
+            "AppSync orphans",
+            "AppSync schemas",
+            "Step Functions abandoned executions",
+            "Lambda durable executions",
+            "DynamoDB backend",
+            "SQS pollers",
+            "Kinesis pollers",
+            "DynamoDB Streams pollers",
+            "Pipes pollers",
+            "Redshift zero-ETL consumer",
+            "RDS runtime",
+            "RDS integration loads",
+            "RDS integration replication",
+            "MemoryDB",
+            "Timestream InfluxDB",
+            "ElastiCache",
+            "ElastiCache Memcached",
+            "SageMaker",
+            "Amazon MQ",
+            "Kinesis Analytics",
+            "OpenSearch",
+            "MWAA",
+            "DocumentDB",
+            "Neptune",
+            "ELBv2",
+            "ELB",
+            "ECS",
+            "CodeArtifact",
+            "EC2 metadata server",
+            "ECS task-role credentials server",
+            "start completed",
+            "ready completed");
+
+    /** The services' startup hooks, real beans around the mocked services, in the order they ran before. */
+    private List<StartupHook> allStartupHooks() {
+        return List.of(
+                new MemoryDbStartupHook(config, memoryDbService),
+                new TimestreamInfluxDbStartupHook(config, timestreamInfluxDbService),
+                new ElastiCacheStartupHook(config, elastiCacheService),
+                new ElastiCacheMemcachedStartupHook(config, elastiCacheMemcachedService),
+                new SageMakerStartupHook(config, sageMakerService),
+                new AmazonMqStartupHook(config, amazonMqService),
+                new KinesisAnalyticsStartupHook(config, kinesisAnalyticsService),
+                new OpenSearchStartupHook(config, openSearchService),
+                new MwaaStartupHook(config, mwaaService),
+                new DocDbStartupHook(config, docDbService),
+                new NeptuneStartupHook(config, neptuneService),
+                new ElbV2StartupHook(config, elbV2Service),
+                new ElbClassicStartupHook(config, elbClassicService),
+                new EcsStartupHook(config, ecsService),
+                new CodeArtifactStartupHook(config, codeArtifactService));
+    }
+
+    /** The services behind the startup hooks. */
+    private Object[] startupHookServices() {
+        return new Object[] {memoryDbService, timestreamInfluxDbService, elastiCacheService,
+                elastiCacheMemcachedService, sageMakerService, amazonMqService, kinesisAnalyticsService,
+                openSearchService, mwaaService, docDbService, neptuneService, elbV2Service, elbClassicService,
+                ecsService, codeArtifactService};
+    }
+
+    /** Turns on every service with a startup step, so every step of {@link #STARTUP_ORDER} has work to do. */
+    private void enableEveryStartupStep() {
+        stubStorageConfig();
+        // Lenient: a test that fails the startup part-way never reaches the later steps' settings.
+        Mockito.lenient().when(lambdaServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(memoryDbServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(timestreamInfluxDbServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(elastiCacheServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(sageMakerServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(amazonMqServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(kinesisAnalyticsServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(openSearchServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(mwaaServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(docDbServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(neptuneServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(elbv2ServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(elbServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(ecsServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(codeArtifactServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(ec2ServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(ec2ServiceConfig.mock()).thenReturn(false);
+        Mockito.lenient().when(ecsTaskRoleCredentialsConfig.enabled()).thenReturn(true);
+    }
+
+    /**
+     * Records each startup step's call in {@code calls}, under the name of the step in {@link #STARTUP_ORDER}. The
+     * restores that report their failures in the background complete with {@code restoreResult}.
+     */
+    private void recordStartupSteps(List<String> calls, CompletableFuture<Void> restoreResult) throws Exception {
+        Mockito.lenient().doAnswer(record(calls, "BOOT hooks")).when(initializationHooksRunner)
+                .run(InitializationHook.BOOT);
+        Mockito.lenient().doAnswer(record(calls, "boot completed")).when(initLifecycleState).markBootCompleted();
+        Mockito.lenient().doAnswer(record(calls, "persistent path validation")).when(persistentPathValidator)
+                .validateAtBoot();
+        Mockito.lenient().doAnswer(record(calls, "enabled services")).when(serviceRegistry).logEnabledServices();
+        Mockito.lenient().doAnswer(record(calls, "storage load")).when(storageFactory).loadAll();
+        Mockito.lenient().doAnswer(record(calls, "CloudWatch metric key index")).when(cloudWatchMetricsService)
+                .buildMetricKeyIndex();
+        Mockito.lenient().when(iamService.sweepOrphanedLambdaExecutionRoleSessions())
+                .thenAnswer(recordReturning(calls, "IAM Lambda execution-role sessions", 0));
+        Mockito.lenient().when(iamService.sweepOrphanedEc2InstanceSessions())
+                .thenAnswer(recordReturning(calls, "IAM EC2 instance sessions", 0));
+        Mockito.lenient().when(iamService.sweepOrphanedEcsTaskRoleSessions())
+                .thenAnswer(recordReturning(calls, "IAM ECS task-role sessions", 0));
+        Mockito.lenient().doAnswer(record(calls, "AppSync orphans")).when(schemaCreationWorker).recoverOrphans();
+        Mockito.lenient().doAnswer(record(calls, "AppSync schemas")).when(schemaCreationWorker).rehydrateSchemas();
+        Mockito.lenient().doAnswer(record(calls, "Step Functions abandoned executions")).when(stepFunctionsService)
+                .abortAbandonedExecutions();
+        Mockito.lenient().doAnswer(record(calls, "Lambda durable executions")).when(durableExecutionService)
+                .recoverAfterRestart();
+        Mockito.lenient().doAnswer(record(calls, "DynamoDB backend")).when(dynamoDbRuntime).start();
+        Mockito.lenient().doAnswer(record(calls, "SQS pollers")).when(sqsPoller).startPersistedPollers();
+        Mockito.lenient().doAnswer(record(calls, "Kinesis pollers")).when(kinesisPoller).startPersistedPollers();
+        Mockito.lenient().doAnswer(record(calls, "DynamoDB Streams pollers")).when(dynamodbStreamsPoller)
+                .startPersistedPollers();
+        Mockito.lenient().doAnswer(record(calls, "Pipes pollers")).when(pipesService).startPersistedPollers();
+        Mockito.lenient().doAnswer(record(calls, "Redshift zero-ETL consumer")).when(redshiftZeroEtlConsumer)
+                .startPersistedIntegrations();
+        Mockito.lenient().doAnswer(record(calls, "RDS runtime")).when(rdsService).restorePersistedRuntime();
+        Mockito.lenient().doAnswer(record(calls, "RDS integration loads")).when(rdsIntegrationLoader)
+                .resumeInterruptedLoads();
+        Mockito.lenient().doAnswer(record(calls, "RDS integration replication")).when(rdsIntegrationReplicator)
+                .resumeReplication();
+        Mockito.lenient().when(memoryDbService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "MemoryDB", restoreResult));
+        Mockito.lenient().doAnswer(record(calls, "Timestream InfluxDB")).when(timestreamInfluxDbService)
+                .restorePersistedRuntime();
+        Mockito.lenient().when(elastiCacheService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "ElastiCache", restoreResult));
+        Mockito.lenient().when(elastiCacheMemcachedService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "ElastiCache Memcached", restoreResult));
+        Mockito.lenient().doAnswer(record(calls, "SageMaker")).when(sageMakerService).restorePersistedRuntime();
+        Mockito.lenient().when(amazonMqService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "Amazon MQ", restoreResult));
+        Mockito.lenient().when(kinesisAnalyticsService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "Kinesis Analytics", restoreResult));
+        Mockito.lenient().when(openSearchService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "OpenSearch", restoreResult));
+        Mockito.lenient().when(mwaaService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "MWAA", restoreResult));
+        Mockito.lenient().when(docDbService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "DocumentDB", restoreResult));
+        Mockito.lenient().when(neptuneService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "Neptune", restoreResult));
+        Mockito.lenient().doAnswer(record(calls, "ELBv2")).when(elbV2Service).restorePersistedRuntime();
+        Mockito.lenient().doAnswer(record(calls, "ELB")).when(elbClassicService).restorePersistedRuntime();
+        Mockito.lenient().doAnswer(record(calls, "ECS")).when(ecsService).restorePersistedRuntime();
+        Mockito.lenient().doAnswer(record(calls, "CodeArtifact")).when(codeArtifactService).seedRootPackageGroups();
+        Mockito.lenient().when(ec2MetadataServer.start()).thenAnswer(recordReturning(calls,
+                "EC2 metadata server", CompletableFuture.<Void>completedFuture(null)));
+        Mockito.lenient().when(ecsTaskRoleCredentialsServer.start()).thenAnswer(recordReturning(calls,
+                "ECS task-role credentials server", CompletableFuture.<Void>completedFuture(null)));
+        Mockito.lenient().when(initializationHooksRunner.hasHooks(InitializationHook.START)).thenReturn(false);
+        Mockito.lenient().when(initializationHooksRunner.hasHooks(InitializationHook.READY)).thenReturn(false);
+        Mockito.lenient().doAnswer(record(calls, "start completed")).when(initLifecycleState).markStartCompleted();
+        Mockito.lenient().doAnswer(record(calls, "ready completed")).when(initLifecycleState).markReadyCompleted();
+    }
+
+    private static <T> Answer<T> recordReturning(List<String> calls, String step, T result) {
+        return ignored -> {
+            calls.add(step);
+            return result;
+        };
+    }
+
+    @Test
+    void runsTheServicesStartupHooksAndItsOwnStepsInTodaysOrder() throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+
+        emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
+
+        assertEquals(STARTUP_ORDER, calls);
+    }
+
+    @Test
+    void ordersTheStartupHooksTheSameWhateverOrderCdiListsThemIn() throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+        List<StartupHook> shuffled = new ArrayList<>(allStartupHooks());
+        Collections.shuffle(shuffled, new Random(42));
+        when(startupHooks.iterator()).thenAnswer(ignored -> shuffled.iterator());
+
+        emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
+
+        assertEquals(STARTUP_ORDER, calls);
+    }
+
+    @Test
+    void aDisabledServicesStartupHookLeavesTheServiceUntouched() throws Exception {
+        stubStorageConfig();
+        // Every service the hooks start is disabled; setUp leaves these two on.
+        when(timestreamInfluxDbServiceConfig.enabled()).thenReturn(false);
+        when(codeArtifactServiceConfig.enabled()).thenReturn(false);
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+
+        emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
+        for (StartupHook hook : allStartupHooks()) {
+            hook.onStartup();
+        }
+
+        Mockito.verifyNoInteractions(startupHookServices());
+        List<String> expected = new ArrayList<>(STARTUP_ORDER);
+        expected.removeAll(List.of("MemoryDB", "Timestream InfluxDB", "ElastiCache", "ElastiCache Memcached",
+                "SageMaker", "Amazon MQ", "Kinesis Analytics", "OpenSearch", "MWAA", "DocumentDB", "Neptune", "ELBv2",
+                "ELB", "ECS", "CodeArtifact",
+                // Off in setUp too, and unrelated to the hooks.
+                "Lambda durable executions", "EC2 metadata server", "ECS task-role credentials server"));
+        assertEquals(expected, calls);
+    }
+
+    /** A restore that throws on the boot thread fails the startup, as it did, and no later step runs. */
+    @Test
+    void aStartupHookThatThrowsFailsTheStartupBeforeTheLaterSteps() throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+        doThrow(new IllegalStateException("corrupt load balancer record")).when(elbV2Service).restorePersistedRuntime();
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        assertEquals("corrupt load balancer record", failure.getMessage());
+        assertEquals(STARTUP_ORDER.subList(0, STARTUP_ORDER.indexOf("ELBv2")), calls);
+    }
+
+    /**
+     * A restore that reports its failures through its future only catches what fails in the background: one that
+     * throws before handing back a future fails the startup, as it did.
+     */
+    @Test
+    void aBackgroundRestoreThatThrowsBeforeReturningFailsTheStartup() throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.completedFuture(null));
+        doThrow(new IllegalStateException("no MemoryDB store")).when(memoryDbService).restorePersistedRuntime();
+
+        assertThrows(IllegalStateException.class, () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        assertEquals(STARTUP_ORDER.subList(0, STARTUP_ORDER.indexOf("MemoryDB")), calls);
+    }
+
+    /**
+     * The restores that must not stop Floci starting log their failure under the lifecycle's category, with the
+     * messages and levels they always had, and every later step still runs.
+     */
+    @Test
+    void theRestoresThatMayFailLogTheirFailureAndTheStartupGoesOn() throws Exception {
+        enableEveryStartupStep();
+        List<String> calls = new ArrayList<>();
+        recordStartupSteps(calls, CompletableFuture.failedFuture(new IllegalStateException("boom")));
+        doAnswer(ignored -> {
+            calls.add("SageMaker");
+            throw new IllegalStateException("Could not restore SageMaker endpoint demo");
+        }).when(sageMakerService).restorePersistedRuntime();
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(EmulatorLifecycle.class,
+                () -> emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class)));
+
+        assertEquals(STARTUP_ORDER, calls);
+        List<String> failures = records.stream()
+                .filter(r -> r.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(r -> r.getLevel().getName() + " " + LogCapture.formatted(r))
+                .toList();
+        assertEquals(List.of(
+                "WARN MemoryDB runtime restoration failed",
+                "WARN ElastiCache replication group restore failed: boom",
+                "WARN ElastiCache Memcached restore failed: boom",
+                "ERROR Failed to restore persisted SageMaker endpoints at startup",
+                "ERROR Failed to restore persisted Amazon MQ brokers at startup",
+                "ERROR Failed to restore persisted Kinesis Analytics V2 applications at startup",
+                "ERROR Failed to restore persisted OpenSearch domains at startup",
+                "ERROR Failed to restore persisted MWAA environments at startup",
+                "ERROR Failed to restore persisted DocumentDB clusters at startup",
+                "ERROR Failed to restore persisted Neptune clusters at startup"), failures);
     }
 
     private void stubStorageConfig() {

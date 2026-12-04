@@ -8,38 +8,23 @@ import io.floci.aws.core.storage.PersistentPathValidator;
 import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
-import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.aws.services.codeartifact.CodeArtifactService;
-import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
-import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.eks.EksService;
-import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
-import io.floci.aws.services.elasticache.ElastiCacheService;
-import io.floci.aws.services.elb.ElbClassicService;
-import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsV2Service;
 import io.floci.aws.services.lambda.DynamoDbStreamsEventSourcePoller;
 import io.floci.aws.services.lambda.KinesisEventSourcePoller;
 import io.floci.aws.services.lambda.SqsEventSourcePoller;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
-import io.floci.aws.services.memorydb.MemoryDbService;
-import io.floci.aws.services.mwaa.MwaaService;
-import io.floci.aws.services.neptune.NeptuneService;
-import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationLoader;
 import io.floci.aws.services.rds.integration.RdsIntegrationReplicator;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
-import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
-import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
@@ -85,21 +70,7 @@ public class EmulatorLifecycle {
     private final ServiceRegistry serviceRegistry;
     private final EmulatorConfig config;
     private final IamService iamService;
-    private final ElastiCacheService elastiCacheService;
-    private final ElastiCacheMemcachedService elastiCacheMemcachedService;
-    private final MemoryDbService memoryDbService;
-    private final DocDbService docDbService;
-    private final NeptuneService neptuneService;
-    private final AmazonMqService amazonMqService;
-    private final KinesisAnalyticsV2Service kinesisAnalyticsService;
-    private final OpenSearchService openSearchService;
-    private final MwaaService mwaaService;
-    private final SageMakerService sageMakerService;
     private final RdsService rdsService;
-    private final TimestreamInfluxDbService timestreamInfluxDbService;
-    private final ElbV2Service elbV2Service;
-    private final EcsService ecsService;
-    private final ElbClassicService elbClassicService;
     private final InitializationHooksRunner initializationHooksRunner;
     private final SqsEventSourcePoller sqsPoller;
     private final KinesisEventSourcePoller kinesisPoller;
@@ -112,10 +83,10 @@ public class EmulatorLifecycle {
     private final StepFunctionsService stepFunctionsService;
     private final DurableExecutionService durableExecutionService;
     private final Instance<ContainerTeardown> containerTeardowns;
+    private final Instance<StartupHook> startupHooks;
     private final Instance<ShutdownHook> shutdownHooks;
     private final PersistentPathValidator persistentPathValidator;
     private final EksService eksService;
-    private final CodeArtifactService codeArtifactService;
     private final CloudWatchMetricsService cloudWatchMetricsService;
     private final DynamoDbRuntime dynamoDbRuntime;
     private final RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer;
@@ -128,21 +99,7 @@ public class EmulatorLifecycle {
     public EmulatorLifecycle(StorageFactory storageFactory, ServiceRegistry serviceRegistry,
                              EmulatorConfig config,
                              IamService iamService,
-                             ElastiCacheService elastiCacheService,
-                             ElastiCacheMemcachedService elastiCacheMemcachedService,
-                             MemoryDbService memoryDbService,
-                             DocDbService docDbService,
-                             NeptuneService neptuneService,
-                             AmazonMqService amazonMqService,
-                             KinesisAnalyticsV2Service kinesisAnalyticsService,
-                             OpenSearchService openSearchService,
-                             MwaaService mwaaService,
-                             SageMakerService sageMakerService,
                              RdsService rdsService,
-                             TimestreamInfluxDbService timestreamInfluxDbService,
-                             ElbV2Service elbV2Service,
-                             ElbClassicService elbClassicService,
-                             EcsService ecsService,
                              InitializationHooksRunner initializationHooksRunner,
                              SqsEventSourcePoller sqsPoller,
                              KinesisEventSourcePoller kinesisPoller,
@@ -155,12 +112,12 @@ public class EmulatorLifecycle {
                              StepFunctionsService stepFunctionsService,
                              DurableExecutionService durableExecutionService,
                              Instance<ContainerTeardown> containerTeardowns,
+                             Instance<StartupHook> startupHooks,
                              Instance<ShutdownHook> shutdownHooks,
                              PersistentPathValidator persistentPathValidator,
                              DynamoDbRuntime dynamoDbRuntime,
                              RedshiftDynamoDbZeroEtlConsumer redshiftZeroEtlConsumer,
                              EksService eksService,
-                             CodeArtifactService codeArtifactService,
                              CloudWatchMetricsService cloudWatchMetricsService,
                              RdsIntegrationLoader rdsIntegrationLoader,
                              RdsIntegrationReplicator rdsIntegrationReplicator) {
@@ -168,21 +125,7 @@ public class EmulatorLifecycle {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.iamService = iamService;
-        this.elastiCacheService = elastiCacheService;
-        this.elastiCacheMemcachedService = elastiCacheMemcachedService;
-        this.memoryDbService = memoryDbService;
-        this.docDbService = docDbService;
-        this.neptuneService = neptuneService;
-        this.amazonMqService = amazonMqService;
-        this.kinesisAnalyticsService = kinesisAnalyticsService;
-        this.openSearchService = openSearchService;
-        this.mwaaService = mwaaService;
-        this.sageMakerService = sageMakerService;
         this.rdsService = rdsService;
-        this.timestreamInfluxDbService = timestreamInfluxDbService;
-        this.elbV2Service = elbV2Service;
-        this.elbClassicService = elbClassicService;
-        this.ecsService = ecsService;
         this.initializationHooksRunner = initializationHooksRunner;
         this.sqsPoller = sqsPoller;
         this.kinesisPoller = kinesisPoller;
@@ -195,10 +138,10 @@ public class EmulatorLifecycle {
         this.stepFunctionsService = stepFunctionsService;
         this.durableExecutionService = durableExecutionService;
         this.containerTeardowns = containerTeardowns;
+        this.startupHooks = startupHooks;
         this.shutdownHooks = shutdownHooks;
         this.persistentPathValidator = persistentPathValidator;
         this.eksService = eksService;
-        this.codeArtifactService = codeArtifactService;
         this.cloudWatchMetricsService = cloudWatchMetricsService;
         this.dynamoDbRuntime = dynamoDbRuntime;
         this.redshiftZeroEtlConsumer = redshiftZeroEtlConsumer;
@@ -218,154 +161,116 @@ public class EmulatorLifecycle {
                 ? "policy enforcement enabled"
                 : "policy enforcement disabled (set FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true to enforce)");
 
+        for (StartupStep step : startupSteps()) {
+            step.action().run();
+        }
+    }
+
+    /**
+     * Every startup step in the order {@link #onStart} runs them: this class's own steps merged with the
+     * {@link StartupHook} beans, sorted by {@link StartupOrder} value.
+     *
+     * <p>A step's failure fails the startup, as it always has; the steps that must not stop the emulator, such as
+     * a restore that fails in the background, catch and log their own failures. A hook bean that cannot be created
+     * fails the startup too, since the service behind it would have failed the same way when its step ran.
+     */
+    List<StartupStep> startupSteps() {
+        List<StartupStep> steps = new ArrayList<>();
         // BOOT hooks run before service initialization — scripts cannot use AWS APIs yet.
-        try {
-            initializationHooksRunner.run(InitializationHook.BOOT);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Boot hook execution interrupted", e);
-        } catch (IOException e) {
-            throw new IllegalStateException("Boot hook execution failed", e);
-        }
-        initLifecycleState.markBootCompleted();
-
-        persistentPathValidator.validateAtBoot();
-
-        serviceRegistry.logEnabledServices();
-        storageFactory.loadAll();
-        cloudWatchMetricsService.buildMetricKeyIndex();
-        int sweptSessions = iamService.sweepOrphanedLambdaExecutionRoleSessions();
-        if (sweptSessions > 0) {
-            LOG.infov("Removed {0} orphaned Lambda execution-role session(s)", sweptSessions);
-        }
-        int sweptEc2Sessions = iamService.sweepOrphanedEc2InstanceSessions();
-        if (sweptEc2Sessions > 0) {
-            LOG.infov("Removed {0} orphaned EC2 instance session(s)", sweptEc2Sessions);
-        }
-        int sweptEcsTaskRoleSessions = iamService.sweepOrphanedEcsTaskRoleSessions();
-        if (sweptEcsTaskRoleSessions > 0) {
-            LOG.infov("Removed {0} orphaned ECS task-role session(s)", sweptEcsTaskRoleSessions);
-        }
-        schemaCreationWorker.recoverOrphans();
-        schemaCreationWorker.rehydrateSchemas();
-        stepFunctionsService.abortAbandonedExecutions();
-        if (config.services().lambda().enabled()) {
-            durableExecutionService.recoverAfterRestart();
-        }
-
-        // The selected DynamoDB backend is ready before any persisted stream consumer reads it.
-        dynamoDbRuntime.start();
-        sqsPoller.startPersistedPollers();
-        kinesisPoller.startPersistedPollers();
-        dynamodbStreamsPoller.startPersistedPollers();
-        pipesService.startPersistedPollers();
-        redshiftZeroEtlConsumer.startPersistedIntegrations();
-        rdsService.restorePersistedRuntime();
-        rdsIntegrationLoader.resumeInterruptedLoads();
-        rdsIntegrationReplicator.resumeReplication();
-        if (config.services().memorydb().enabled()) {
-            memoryDbService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.warnv(ex, "MemoryDB runtime restoration failed");
-                return null;
-            });
-        }
-        if (config.services().timestreamInfluxdb().enabled()) {
-            timestreamInfluxDbService.restorePersistedRuntime();
-        }
-        if (config.services().elasticache().enabled()) {
-            elastiCacheService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.warnv("ElastiCache replication group restore failed: {0}", ex.getMessage());
-                return null;
-            });
-            elastiCacheMemcachedService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.warnv("ElastiCache Memcached restore failed: {0}", ex.getMessage());
-                return null;
-            });
-        }
-        if (config.services().sagemaker().enabled()) {
-            // Restores every endpoint it can and throws the ones it could not, which must not stop Floci starting.
+        steps.add(new StartupStep(StartupOrder.BOOT + 10, "BOOT hooks", () -> {
             try {
-                sageMakerService.restorePersistedRuntime();
-            } catch (RuntimeException e) {
-                LOG.error("Failed to restore persisted SageMaker endpoints at startup", e);
+                initializationHooksRunner.run(InitializationHook.BOOT);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Boot hook execution interrupted", e);
+            } catch (IOException e) {
+                throw new IllegalStateException("Boot hook execution failed", e);
             }
-        }
-        if (config.services().amazonmq().enabled()) {
-            // Starts the brokers' containers in the background, failing the future with the ones it could not.
-            amazonMqService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted Amazon MQ brokers at startup", ex);
-                return null;
-            });
-        }
-        if (config.services().kinesisAnalytics().enabled()) {
-            // Starts the applications' Flink clusters in the background, failing the future with the ones it could not.
-            kinesisAnalyticsService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted Kinesis Analytics V2 applications at startup", ex);
-                return null;
-            });
-        }
-        if (config.services().opensearch().enabled()) {
-            // Starts the domains' containers in the background, failing the future with the ones it could not.
-            openSearchService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted OpenSearch domains at startup", ex);
-                return null;
-            });
-        }
-        if (config.services().mwaa().enabled()) {
-            // Starts the environments' containers in the background, failing the future with the ones it could not.
-            mwaaService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted MWAA environments at startup", ex);
-                return null;
-            });
-        }
-        if (config.services().docdb().enabled()) {
-            // Starts the clusters' containers in the background, failing the future with the ones it could not.
-            docDbService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted DocumentDB clusters at startup", ex);
-                return null;
-            });
-        }
-        if (config.services().neptune().enabled()) {
-            // Starts the clusters' containers and proxies in the background, failing the future with the ones it could not.
-            neptuneService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted Neptune clusters at startup", ex);
-                return null;
-            });
-        }
-        if (config.services().elbv2().enabled()) {
-            elbV2Service.restorePersistedRuntime();
-        }
-        if (config.services().elb().enabled()) {
-            elbClassicService.restorePersistedRuntime();
-        }
-        // After the load balancers: the reconciler registers the tasks it starts as their targets.
-        if (config.services().ecs().enabled()) {
-            ecsService.restorePersistedRuntime();
-        }
-        if (config.services().codeartifact().enabled()) {
-            codeArtifactService.seedRootPackageGroups();
-        }
+            initLifecycleState.markBootCompleted();
+        }));
+        steps.add(new StartupStep(StartupOrder.BOOT + 20, "persistent path validation",
+                persistentPathValidator::validateAtBoot));
+        steps.add(new StartupStep(StartupOrder.BOOT + 30, "enabled services", serviceRegistry::logEnabledServices));
+        steps.add(new StartupStep(StartupOrder.STORAGE_LOAD, "storage load", storageFactory::loadAll));
+        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 10, "CloudWatch metric key index",
+                cloudWatchMetricsService::buildMetricKeyIndex));
+        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 20, "IAM orphaned sessions", () -> {
+            int sweptSessions = iamService.sweepOrphanedLambdaExecutionRoleSessions();
+            if (sweptSessions > 0) {
+                LOG.infov("Removed {0} orphaned Lambda execution-role session(s)", sweptSessions);
+            }
+            int sweptEc2Sessions = iamService.sweepOrphanedEc2InstanceSessions();
+            if (sweptEc2Sessions > 0) {
+                LOG.infov("Removed {0} orphaned EC2 instance session(s)", sweptEc2Sessions);
+            }
+            int sweptEcsTaskRoleSessions = iamService.sweepOrphanedEcsTaskRoleSessions();
+            if (sweptEcsTaskRoleSessions > 0) {
+                LOG.infov("Removed {0} orphaned ECS task-role session(s)", sweptEcsTaskRoleSessions);
+            }
+        }));
+        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 30, "AppSync schemas", () -> {
+            schemaCreationWorker.recoverOrphans();
+            schemaCreationWorker.rehydrateSchemas();
+        }));
+        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 40, "Step Functions abandoned executions",
+                stepFunctionsService::abortAbandonedExecutions));
+        steps.add(new StartupStep(StartupOrder.STATE_RECOVERY + 50, "Lambda durable executions", () -> {
+            if (config.services().lambda().enabled()) {
+                durableExecutionService.recoverAfterRestart();
+            }
+        }));
+        // The selected DynamoDB backend is ready before any persisted stream consumer reads it.
+        steps.add(new StartupStep(StartupOrder.BACKENDS, "DynamoDB backend", dynamoDbRuntime::start));
+        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 10, "SQS pollers", sqsPoller::startPersistedPollers));
+        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 20, "Kinesis pollers",
+                kinesisPoller::startPersistedPollers));
+        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 30, "DynamoDB Streams pollers",
+                dynamodbStreamsPoller::startPersistedPollers));
+        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 40, "Pipes pollers",
+                pipesService::startPersistedPollers));
+        steps.add(new StartupStep(StartupOrder.STREAM_CONSUMERS + 50, "Redshift zero-ETL consumer",
+                redshiftZeroEtlConsumer::startPersistedIntegrations));
+        steps.add(new StartupStep(StartupOrder.RUNTIME_RESTORE + 10, "RDS runtime",
+                rdsService::restorePersistedRuntime));
+        steps.add(new StartupStep(StartupOrder.RUNTIME_RESTORE + 20, "RDS integration loads",
+                rdsIntegrationLoader::resumeInterruptedLoads));
+        steps.add(new StartupStep(StartupOrder.RUNTIME_RESTORE + 30, "RDS integration replication",
+                rdsIntegrationReplicator::resumeReplication));
+        steps.add(new StartupStep(StartupOrder.SERVERS + 10, "EC2 metadata server", () -> {
+            if (isMetadataServerNeeded()) {
+                metadataServerStarted = ec2MetadataServer.start().exceptionally(ex -> {
+                    LOG.warnv("EC2 IMDS server failed to start: {0}", ex.getMessage());
+                    return null;
+                });
+            }
+        }));
+        steps.add(new StartupStep(StartupOrder.SERVERS + 20, "ECS task-role credentials server", () -> {
+            if (config.services().ecs().taskRoleCredentials().enabled()) {
+                ecsTaskRoleCredentialsServer.start().exceptionally(ex -> {
+                    LOG.warnv("ECS task-role credentials server failed to start: {0}", ex.getMessage());
+                    return null;
+                });
+            }
+        }));
+        steps.add(new StartupStep(StartupOrder.READY, "readiness", () -> {
+            boolean hasStart = initializationHooksRunner.hasHooks(InitializationHook.START);
+            boolean hasReady = initializationHooksRunner.hasHooks(InitializationHook.READY);
+            if (!hasStart && !hasReady) {
+                initLifecycleState.markStartCompleted();
+                initLifecycleState.markReadyCompleted();
+                logReady();
+            }
+        }));
 
-        if (isMetadataServerNeeded()) {
-            metadataServerStarted = ec2MetadataServer.start().exceptionally(ex -> {
-                LOG.warnv("EC2 IMDS server failed to start: {0}", ex.getMessage());
-                return null;
-            });
+        for (StartupHook hook : startupHooks) {
+            steps.add(new StartupStep(hook.startupOrder(), hook.startupHookName(), hook::onStartup));
         }
-        if (config.services().ecs().taskRoleCredentials().enabled()) {
-            ecsTaskRoleCredentialsServer.start().exceptionally(ex -> {
-                LOG.warnv("ECS task-role credentials server failed to start: {0}", ex.getMessage());
-                return null;
-            });
-        }
+        steps.sort(Comparator.comparingInt(StartupStep::order).thenComparing(StartupStep::name));
+        return steps;
+    }
 
-        boolean hasStart = initializationHooksRunner.hasHooks(InitializationHook.START);
-        boolean hasReady = initializationHooksRunner.hasHooks(InitializationHook.READY);
-        if (!hasStart && !hasReady) {
-            initLifecycleState.markStartCompleted();
-            initLifecycleState.markReadyCompleted();
-            logReady();
-        }
+    /** One startup step: where it runs, the name it is known by, and what it does. */
+    record StartupStep(int order, String name, Runnable action) {
     }
 
     void onHttpStart(@ObservesAsync HttpServerStart event) {
