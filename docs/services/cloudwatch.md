@@ -957,6 +957,10 @@ fails puts the previous filters back, without the checks a new request gets, sin
 when written. The resource is one per account and Region: `Ref` and
 `AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
 runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
+The resource schema's model validation comes first and fails with `InvalidRequest`: more than 100
+selectors in a list (`Model validation failed (#/IncludeFilters: expected maximum item count: 100,
+found: 101)`), more than 100 `MetricNames`, and a selector or a metric name given twice in one list
+(`array items are not unique`).
 
 A selector's `Namespace` must be 1 to 255 characters and not start with a colon, its `MetricNames`
 1 to 255 characters each, and each list holds at most 100 entries, refused with AWS's
@@ -1060,7 +1064,10 @@ created, and the old one is deleted once the update completes. A stack update th
 previous selections back. A create for an ARN that has a configuration fails with `AlreadyExists`, as
 CloudFormation's resource handler contract requires of a create, and leaves that configuration as it
 is. `CreatedAt` and `UpdatedAt` are read-only, so a template that sets either fails with `InvalidRequest`. A
-configuration already deleted with its replication group is taken as deleted.
+configuration already deleted with its replication group is taken as deleted. The resource schema's
+model validation also fails with `InvalidRequest` before anything is configured: a `MetricSelections`
+the template gives holds exactly one selection (`Model validation failed (#/MetricSelections: expected
+maximum item count: 1, found: 2)`), and its `IncludeMetrics` 1 to 500 names.
 
 ### Composite alarm evaluation
 
