@@ -139,6 +139,10 @@ class CfnReplacementIntegrationTest {
         String app = appConfigApplication("replacement-orders");
         String nameParam = json("'Name': {'Type': 'String', 'Default': 'repl-name-@V@'}");
         String iotThingName = json("'ThingName': {'Ref': 'Name'}");
+        String iotAuthorizer = json("'AuthorizerFunctionArn': "
+                + "{'Fn::Sub': 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:auth'},"
+                + " 'SigningDisabled': true");
+        String namedIotAuthorizer = iotAuthorizer + json(", 'AuthorizerName': 'repl-iot-authorizer'");
         String iotPolicy = json("'PolicyName': {'Ref': 'Name'},"
                 + " 'PolicyDocument': {'Version': '2012-10-17',"
                 + " 'Statement': [{'Effect': 'Allow', 'Action': 'iot:Connect', 'Resource': '*'}]}");
@@ -209,6 +213,11 @@ class CfnReplacementIntegrationTest {
                         iotPolicy, iotPolicy, "True", false, null),
                 createOnlyRow("IoT thing ThingName removed", "", "", "AWS::IoT::Thing",
                         "\"ThingName\": \"repl-iot-named\"", "", "True", false, null),
+                createOnlyRow("IoT authorizer AuthorizerName removed", "", "", "AWS::IoT::Authorizer",
+                        namedIotAuthorizer, iotAuthorizer, "True", false, null),
+                createOnlyRow("IoT authorizer AuthorizerName resolved to NoValue", "", "", "AWS::IoT::Authorizer",
+                        namedIotAuthorizer, iotAuthorizer + json(", 'AuthorizerName': {'Ref': 'AWS::NoValue'}"),
+                        "True", false, null),
                 createOnlyRow("CloudWatch composite alarm AlarmName", "", nameParam,
                         "AWS::CloudWatch::CompositeAlarm", alarmByRef, alarmByRef, "True", false, null),
                 createOnlyRow("CloudWatch composite alarm AlarmName removed", "", "", "AWS::CloudWatch::CompositeAlarm",
