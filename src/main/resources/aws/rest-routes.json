@@ -5221,6 +5221,25 @@
         "UpdateTableMigration": {"method": "POST", "requestUri": "/update-table-migration"}
       }
     },
+    "s3tables-iceberg-rest": {
+      "credentialScope": "s3tables",
+      "apiVersion": "apache-iceberg-1.6.1",
+      "documented": {"page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html", "definitions": ["https://raw.githubusercontent.com/apache/iceberg/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"], "notChecked": ["createTable: s3tables:PutTableData", "loadTable: s3tables:GetTableData", "updateTable: s3tables:PutTableData, s3tables:GetTableData"], "retrieved": "2026-12-03"},
+      "operations": {
+        "CreateNamespace": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces", "located": {"tableBucketARN": "{prefix}"}},
+        "CreateTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables", "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}},
+        "DeleteNamespace": {"method": "DELETE", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}", "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}},
+        "DeleteTable": {"method": "DELETE", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables/{table}", "located": {"name": "{table}", "namespace": "{namespace}", "tableBucketARN": "{prefix}"}},
+        "GetNamespace": {"method": "GET", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}", "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}, "alternatives": [{"method": "HEAD", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}", "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}}]},
+        "GetTable": {"method": "HEAD", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables/{table}", "located": {"name": "{table}", "namespace": "{namespace}", "tableBucketARN": "{prefix}"}},
+        "GetTableBucket": {"method": "GET", "requestUri": "/iceberg/v1/config", "located": {"tableBucketARN": "?warehouse"}},
+        "GetTableMetadataLocation": {"method": "GET", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables/{table}", "located": {"name": "{table}", "namespace": "{namespace}", "tableBucketARN": "{prefix}"}},
+        "ListNamespaces": {"method": "GET", "requestUri": "/iceberg/v1/{prefix}/namespaces", "located": {"tableBucketARN": "{prefix}"}},
+        "ListTables": {"method": "GET", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables", "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}},
+        "RenameTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/tables/rename", "located": {"tableBucketARN": "{prefix}"}, "resource": "{prefix}/table/*"},
+        "UpdateTableMetadataLocation": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables/{table}", "located": {"name": "{table}", "namespace": "{namespace}", "tableBucketARN": "{prefix}"}}
+      }
+    },
     "s3vectors": {
       "credentialScope": "s3vectors",
       "apiVersion": "2025-07-15",

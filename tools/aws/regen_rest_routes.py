@@ -38,10 +38,11 @@ each is authorized under the credential scope its own model signs requests for, 
 
 An endpoint no botocore model describes is read from the AWS page that documents it (`DOCUMENTED`):
 the table the page gives each operation, its REST path, IAM action and CloudTrail event, and the
-operation's definition in the OpenAPI specification the row links, which gives its method and path.
-Nothing in it is typed by hand. Reading the page needs the network, so a regeneration carries those
-routes over from the vendored file, `--fetch-documented` reads them again, and `--verify` checks the
-vendored ones against the page.
+operation's definition in the OpenAPI specification the row links, which gives its method and path;
+or the one table a page lists every operation in, each row's route checked against the specification
+the endpoint names. Nothing in it is typed by hand. Reading the page needs the network, so a
+regeneration carries those routes over from the vendored file, `--fetch-documented` reads them again,
+and `--verify` checks the vendored ones against the page.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
@@ -118,10 +119,31 @@ SHARED_ROUTES: dict[str, frozenset[str]] = {
 # serves the Apache Iceberg REST catalog's operations; the page's "AWS Glue extensions API" rows are routes Floci
 # does not serve. A row is the Glue operation its CloudTrail event names, which has to be its IAM action too, and the
 # endpoint is authorized under the one namespace its rows' IAM actions share.
-DOCUMENTED: dict[str, dict[str, str]] = {
+#
+# A page that lists its operations in one table (`columns`, each read by its heading) gives each row's REST path
+# under the endpoint's `root` and the IAM actions it needs, and links no definition: its rows are checked against the
+# `definition` instead, each method and path the page gives having to be one it defines. A row is the operation of its
+# first IAM action, which has to be its first CloudTrail event too; the actions after it, which AWS also requires, are
+# recorded as not checked. Amazon S3 Tables' Iceberg REST endpoint is one, and `members` says where a request of it
+# carries the members its S3 Tables operation is checked on, each route taking the first source it holds: a label of
+# its path, or a query parameter its definition declares. Its `{prefix}` is the table bucket's ARN, and GetConfig
+# names the bucket as its `warehouse`. `resources` names the resource an operation is checked on where its route
+# carries too few of them: renameTable names the table in its body alone, which nothing reads from another API's
+# request, so it is checked on the tables of the bucket its `{prefix}` names.
+DOCUMENTED: dict[str, dict] = {
     "glue-iceberg-rest": {
         "page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html",
         "type": "Iceberg REST Catalog API",
+    },
+    "s3tables-iceberg-rest": {
+        "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html",
+        "columns": {"operation": "Iceberg REST operation", "path": "REST path", "actions": "S3 Tables IAM action",
+                    "events": "CloudTrail EventName"},
+        "root": "/iceberg",
+        "definition": "https://raw.githubusercontent.com/apache/iceberg/apache-iceberg-1.6.1/open-api/"
+                      "rest-catalog-open-api.yaml",
+        "members": {"tableBucketARN": ["{prefix}", "?warehouse"], "namespace": ["{namespace}"], "name": ["{table}"]},
+        "resources": {"RenameTable": "{prefix}/table/*"},
     },
 }
 
@@ -138,12 +160,16 @@ LEGACY: dict[str, str] = {
 DEFINITION_LINK = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/blob/([^/\s]+)/(\S+?)\\?#L(\d+)")
 DEFINITION_METHOD = re.compile(r"^    (get|post|put|delete|head|patch|options):\s*$")
 DEFINITION_PATH = re.compile(r"^  (/\S*):\s*$")
+DEFINITION_PARAMETER = re.compile(r"^        - name:\s*(\S+)\s*$")
+DEFINITION_IN_QUERY = re.compile(r"^          in:\s*query\s*$")
 PAGE_ROUTE = re.compile(r"^([A-Z]+)\s*(/\S*)$")
 DEFINITION_KEY = re.compile(r"^(\s*)(?:'([^']*)'|\"([^\"]*)\"|([^\s:'\"-][^:]*)):\s*(\S.*)?$")
 DEFINITION_REF = re.compile(r"^\s*\$ref:\s*'#/components/(responses|schemas)/([A-Za-z0-9_.-]+)'\s*$")
 DEFINITION_ITEM = re.compile(r"^\s*-\s*(\S+)\s*$")
 # An Apache Iceberg REST catalog error, the specification's ErrorModel, names these members, the ones a refusal fills.
 ERROR_MODEL_MEMBERS = ("message", "type", "code")
+# A definition named directly: https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>.
+RAW_DEFINITION = re.compile(r"https://raw\.githubusercontent\.com/[^/\s]+/[^/\s]+/([^/\s]+)/\S+")
 
 
 def access_denied_status(model: dict) -> int | None:
@@ -206,6 +232,23 @@ def documented_rows(page: str) -> list[dict[str, str]]:
         fields = {row[0]: row[1] for row in table if len(row) == 2}
         if "Operation name" in fields:
             rows.append(fields)
+    return rows
+
+
+def column_rows(page: str, headings: list[str]) -> list[dict[str, str]]:
+    """The rows of the page's tables headed by every one of `headings`, in its order, each as its heading's cells
+    mapped to its own. A row with more or fewer cells than its heading, as one spanning cells would have, is refused
+    rather than read as another row's."""
+    parser = PageTables()
+    parser.feed(page)
+    rows = []
+    for table in parser.tables:
+        if not table or not set(headings) <= set(table[0]):
+            continue
+        for row in table[1:]:
+            if len(row) != len(table[0]):
+                raise SystemExit(f"error: a row of the table headed {table[0]} has {len(row)} cells: {row}")
+            rows.append(dict(zip(table[0], row)))
     return rows
 
 
@@ -318,6 +361,27 @@ def definition_items(lines: list[str], index: int | None) -> list[str]:
         return []
     return [match.group(1) for match in (DEFINITION_ITEM.match(line) for line in lines[index + 1:block_end(lines, index)])
             if match is not None]
+def defined_routes(definition: str) -> dict[tuple[str, str], set[str]]:
+    """The method and path of every operation an OpenAPI definition defines, each with the query parameters it declares
+    in place."""
+    routes = {}
+    path = route = parameter = None
+    for line in definition.split("\n"):
+        defined = DEFINITION_PATH.match(line)
+        if defined is not None:
+            path, route = defined.group(1), None
+            continue
+        method = DEFINITION_METHOD.match(line)
+        if method is not None and path is not None:
+            route = (method.group(1).upper(), path)
+            routes[route] = set()
+            continue
+        named = DEFINITION_PARAMETER.match(line)
+        if named is not None:
+            parameter = named.group(1)
+        elif route is not None and parameter is not None and DEFINITION_IN_QUERY.match(line):
+            routes[route].add(parameter)
+    return routes
 
 
 def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list[str] | None, bool]:
@@ -363,7 +427,9 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
     operation, its first row in the page's order the route and the others its alternatives, with their method where
     it is not the route's. Where the page's REST path differs from the definition its row links, the definition's
     method and path are taken and the difference recorded. The endpoint is authorized under the namespace its rows' IAM
-    actions share."""
+    actions share. A page that lists its operations in one table is read by `build_tabulated`."""
+    if "columns" in spec:
+        return build_tabulated(spec, fetch)
     rows = [row for row in documented_rows(fetch(spec["page"])) if row.get("Type") == spec["type"]]
     if not rows:
         raise SystemExit(f"error: {spec['page']} documents no operation of type {spec['type']!r}")
@@ -420,6 +486,79 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
     }
 
 
+def build_tabulated(spec: dict, fetch=fetch_url) -> dict:
+    """The routes of a documented endpoint whose page lists its operations in one table, authorized under the namespace
+    its rows' IAM actions share: one per operation of a row's first IAM action, its first row in the page's order the
+    route and the others its alternatives, each under the endpoint's root at the path the page gives, which its
+    definition has to define for the method the page gives, and each saying where it locates the members `members`
+    names. The IAM actions a row gives after its first are recorded as not checked."""
+    columns = spec["columns"]
+    rows = column_rows(fetch(spec["page"]), list(columns.values()))
+    if not rows:
+        raise SystemExit(f"error: {spec['page']} lists no operation under the headings {sorted(columns.values())}")
+    namespaces = {action.strip().split(":", 1)[0] for row in rows for action in row[columns["actions"]].split(",")}
+    if len(namespaces) != 1:
+        raise SystemExit(f"error: {spec['page']} gives its operations IAM actions of more than one namespace "
+                         f"{sorted(namespaces)}")
+    scope = namespaces.pop()
+    reference = RAW_DEFINITION.fullmatch(spec["definition"])
+    if reference is None:
+        raise SystemExit(f"error: {spec['definition']!r} is not a raw definition on GitHub")
+    defined = defined_routes(fetch(spec["definition"]))
+    operations: dict[str, dict] = {}
+    unchecked = []
+    for row in rows:
+        name = row[columns["operation"]]
+        actions = [action.strip() for action in row[columns["actions"]].split(",")]
+        events = [event.strip() for event in row[columns["events"]].split(",")]
+        if actions[0] != events[0]:
+            raise SystemExit(f"error: {name} on {spec['page']}: its first IAM action {actions[0]!r} is not its first "
+                             f"CloudTrail event {events[0]!r}")
+        match = PAGE_ROUTE.match(row[columns["path"]].strip())
+        if match is None or (match.group(1), match.group(2)) not in defined:
+            raise SystemExit(f"error: {name} on {spec['page']}: {row[columns['path']]!r} is no route "
+                             f"{spec['definition']} defines")
+        method, path = match.groups()
+        located = route_members(spec["members"], path, defined[(method, path)])
+        if len(actions) > 1:
+            unchecked.append(f"{name}: {', '.join(actions[1:])}")
+        operation = actions[0].split(":", 1)[1]
+        route = {"requestUri": spec["root"] + path, "located": located}
+        if operation not in operations:
+            operations[operation] = {"method": method, **route}
+        elif method == operations[operation]["method"]:
+            operations[operation].setdefault("alternatives", []).append(route)
+        else:
+            operations[operation].setdefault("alternatives", []).append({"method": method, **route})
+    for operation, resource in spec.get("resources", {}).items():
+        route = operations.get(operation)
+        label = re.match(r"\{[^{}/+]+}", resource)
+        if route is None or label is None or label.group(0) not in route["requestUri"] or "alternatives" in route:
+            raise SystemExit(f"error: {spec['page']} lists no one route of {operation} {resource!r} names a label of")
+        route["resource"] = resource
+    return {
+        "credentialScope": scope,
+        "apiVersion": reference.group(1),
+        "documented": {"page": spec["page"], "definitions": [spec["definition"]], "notChecked": unchecked,
+                       "retrieved": date.today().isoformat()},
+        "operations": dict(sorted(operations.items())),
+    }
+
+
+def route_members(members: dict[str, list[str]], path: str, query: set[str]) -> dict[str, str]:
+    """Where a route of `path` locates each member: the first of its sources the route holds, a label of its path or
+    one of the `query` parameters its definition declares; a member none of whose sources it holds it does not
+    locate."""
+    labels = set(re.findall(r"\{[^}]+}", path))
+    located = {}
+    for member, sources in members.items():
+        source = next((source for source in sources if source in labels or source[1:] in query
+                       and source.startswith("?")), None)
+        if source is not None:
+            located[member] = source
+    return dict(sorted(located.items()))
+
+
 def carried_documented(current: str) -> dict[str, dict]:
     """The documented endpoints' routes the vendored file holds, each the endpoint `DOCUMENTED` reads from the same
     page, with the routes a request can match."""
@@ -432,6 +571,9 @@ def carried_documented(current: str) -> dict[str, dict]:
         if not model.get("credentialScope") or model.get("documented", {}).get("page") != spec["page"]:
             raise SystemExit(f"error: the vendored routes of {name} are not read from {spec['page']}: run with "
                              f"--fetch-documented")
+        if "definition" in spec and model["documented"].get("definitions") != [spec["definition"]]:
+            raise SystemExit(f"error: the vendored routes of {name} are not checked against {spec['definition']}: "
+                             f"run with --fetch-documented")
         operations = model.get("operations")
         if not operations or not all(isinstance(route, dict) and route.get("method") in METHODS
                                      and str(route.get("requestUri", "")).startswith("/")

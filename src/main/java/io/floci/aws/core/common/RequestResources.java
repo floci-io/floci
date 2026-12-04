@@ -227,12 +227,27 @@ public final class RequestResources {
         if (resources == null) {
             return List.of();
         }
+        String routeResource = IamActionRegistry.routeMembers(operation, ctx).resource();
+        if (routeResource != null) {
+            return routeResource(routeResource, labels);
+        }
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
         Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
         return resources.isEmpty() ? List.of()
                 : named(operation, resources, formats(table, operation), form, body, partition, region, accountId,
                         stored, signer(resources, ctx, stored));
+    }
+
+    /**
+     * The resource a route is checked on in place of the ones its operation's members name, its label given the value
+     * the request's path gives it ({@code {prefix}/table/*} the tables of the bucket the prefix names); none when the
+     * path gives the label none.
+     */
+    private static List<String> routeResource(String resource, Map<String, String> labels) {
+        int close = resource.indexOf('}');
+        String value = labels.get(resource.substring(1, close));
+        return value == null || value.isEmpty() ? List.of() : List.of(value + resource.substring(close + 1));
     }
 
     /**
@@ -732,6 +747,9 @@ public final class RequestResources {
             return Map.of();
         }
         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
+        if (route.documented()) {
+            return route.located();
+        }
         return locatedMembers(table, operation, route.modelKey(), route.located());
     }
 

@@ -785,3 +785,185 @@ def test_vendored_documented_routes_read_from_another_page_or_malformed_are_refu
     malformed["operations"]["GetCatalog"] = {"method": "FETCH", "requestUri": "/iceberg/v1/config"}
     with pytest.raises(SystemExit, match="malformed"):
         r.carried_documented(r.render(r.build({}, "test", {"glue-iceberg-rest": malformed})))
+
+
+S3TABLES_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html"
+S3TABLES = {
+    "page": S3TABLES_PAGE,
+    "columns": {"operation": "Iceberg REST operation", "path": "REST path", "actions": "S3 Tables IAM action",
+                "events": "CloudTrail EventName"},
+    "root": "/iceberg",
+    "definition": RAW,
+    "members": {"tableBucketARN": ["{prefix}", "?warehouse"], "namespace": ["{namespace}"], "name": ["{table}"]},
+}
+
+
+# The definition S3 Tables' rows are checked against: GetConfig declares its `warehouse` query parameter in place.
+S3TABLES_DEFINITION = "\n".join(DEFINITION_LINES[:4] + [
+    "      parameters:",
+    "        - name: warehouse",
+    "          in: query",
+    "          required: false",
+] + DEFINITION_LINES[4:])
+RENAMING = S3TABLES_DEFINITION + "\n" + "\n".join([
+    "  /v1/{prefix}/tables/rename:",
+    "    post:",
+    "      operationId: renameTable",
+])
+
+
+def listed(*rows: tuple[str, str, str, str]) -> str:
+    """A page listing the operations in one table, its cells in code as the S3 User Guide sets them, with a brace
+    in a span of its own."""
+    heading = "".join(f"<th>{cell}</th>" for cell in S3TABLES["columns"].values())
+    body = "".join("<tr>" + "".join(f'<td><p><code class="code">{cell.replace("{", "<span>{</span>")}</code></p></td>'
+                                    for cell in row) + "</tr>" for row in rows)
+    return f"<html><body><table><thead><tr>{heading}</tr></thead>{body}</table></body></html>"
+
+
+LISTED = listed(
+    ("getConfig", "GET /v1/config", "s3tables:GetTableBucket", "s3tables:GetTableBucket"),
+    ("listNamespaces", "GET /v1/{prefix}/namespaces", "s3tables:ListNamespaces", "s3tables:ListNamespaces"),
+    ("loadNamespaceMetadata", "GET /v1/{prefix}/namespaces/{namespace}", "s3tables:GetNamespace",
+     "s3tables:GetNamespace"),
+    ("createTable", "POST /v1/{prefix}/namespaces/{namespace}/tables", "s3tables:CreateTable, s3tables:PutTableData",
+     "s3tables:CreateTable, s3tables:PutObject"),
+    ("loadTable", "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+     "s3tables:GetTableMetadataLocation, s3tables:GetTableData", "s3tables:GetTableMetadataLocation, s3tables:GetObject"),
+    ("tableExists", "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}", "s3tables:GetTable",
+     "s3tables:GetTable"),
+    ("dropNamespace", "DELETE /v1/{prefix}/namespaces/{namespace}", "s3tables:DeleteNamespace",
+     "s3tables:DeleteNamespace"),
+)
+
+
+def test_a_page_listing_its_operations_in_one_table_gives_each_its_first_actions_route_and_members():
+    model = r.build_documented(S3TABLES, fetcher({S3TABLES_PAGE: LISTED, RAW: S3TABLES_DEFINITION}))
+
+    assert model["credentialScope"] == "s3tables"
+    assert model["apiVersion"] == "apache-iceberg-1.6.1"
+    namespace = {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}
+    table = {"name": "{table}", **namespace}
+    assert model["operations"] == {
+        # GetConfig names its bucket in its query, the others in their path.
+        "GetTableBucket": {"method": "GET", "requestUri": "/iceberg/v1/config",
+                           "located": {"tableBucketARN": "?warehouse"}},
+        "ListNamespaces": {"method": "GET", "requestUri": "/iceberg/v1/{prefix}/namespaces",
+                           "located": {"tableBucketARN": "{prefix}"}},
+        "GetNamespace": {"method": "GET", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}",
+                         "located": namespace},
+        "CreateTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables",
+                        "located": namespace},
+        "GetTableMetadataLocation": {"method": "GET",
+                                     "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                                     "located": table},
+        "GetTable": {"method": "HEAD", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+                     "located": table},
+        "DeleteNamespace": {"method": "DELETE", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}",
+                            "located": namespace},
+    }
+    assert model["documented"]["page"] == S3TABLES_PAGE
+    assert model["documented"]["definitions"] == [RAW]
+    assert model["documented"]["notChecked"] == ["createTable: s3tables:PutTableData",
+                                                 "loadTable: s3tables:GetTableData"]
+
+
+def test_a_listed_operation_of_one_action_on_two_routes_has_the_second_as_its_alternative():
+    page = listed(
+        ("loadNamespaceMetadata", "GET /v1/{prefix}/namespaces/{namespace}", "s3tables:GetNamespace",
+         "s3tables:GetNamespace"),
+        ("dropNamespace", "DELETE /v1/{prefix}/namespaces/{namespace}", "s3tables:GetNamespace",
+         "s3tables:GetNamespace"),
+    )
+    model = r.build_documented(S3TABLES, fetcher({S3TABLES_PAGE: page, RAW: S3TABLES_DEFINITION}))
+    assert model["operations"]["GetNamespace"]["alternatives"] == [
+        {"method": "DELETE", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}",
+         "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}}]
+
+
+@pytest.mark.parametrize("row, refusal", [
+    (("listNamespaces", "GET /v1/{prefix}/namespaces", "s3tables:ListNamespaces", "s3tables:GetNamespace"),
+     "is not its first CloudTrail event"),
+    (("renameTable", "POST /v1/{prefix}/tables/rename", "s3tables:RenameTable", "s3tables:RenameTable"),
+     "is no route"),
+    (("listNamespaces", "PUT /v1/{prefix}/namespaces", "s3tables:ListNamespaces", "s3tables:ListNamespaces"),
+     "is no route"),
+])
+def test_a_listed_row_whose_actions_or_route_the_page_and_definition_do_not_bear_out_is_refused(row, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        r.build_documented(S3TABLES, fetcher({S3TABLES_PAGE: listed(row), RAW: S3TABLES_DEFINITION}))
+
+
+def test_a_listed_endpoint_whose_rows_give_actions_of_two_namespaces_is_refused():
+    page = listed(
+        ("listNamespaces", "GET /v1/{prefix}/namespaces", "s3tables:ListNamespaces", "s3tables:ListNamespaces"),
+        ("loadNamespaceMetadata", "GET /v1/{prefix}/namespaces/{namespace}", "glue:GetDatabase", "glue:GetDatabase"),
+    )
+    with pytest.raises(SystemExit, match="more than one namespace"):
+        r.build_documented(S3TABLES, fetcher({S3TABLES_PAGE: page, RAW: S3TABLES_DEFINITION}))
+
+
+def test_a_page_with_no_table_under_the_headings_is_refused():
+    with pytest.raises(SystemExit, match="lists no operation"):
+        r.build_documented(S3TABLES, fetcher({S3TABLES_PAGE: page(), RAW: S3TABLES_DEFINITION}))
+
+
+def test_verify_compares_a_listed_endpoint_with_its_page(monkeypatch):
+    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": S3TABLES})
+    pages = fetcher({S3TABLES_PAGE: LISTED, RAW: S3TABLES_DEFINITION})
+    vendored = r.carried_documented(r.render(r.build({}, "test",
+                                                     {"s3tables-iceberg-rest": r.build_documented(S3TABLES, pages)})))
+    assert r.verify_documented(vendored, pages) == 0
+    moved = LISTED.replace("s3tables:GetTableData", "s3tables:GetTableObject")
+    assert r.verify_documented(vendored, fetcher({S3TABLES_PAGE: moved, RAW: S3TABLES_DEFINITION})) == 1
+
+
+def test_a_definition_gives_each_route_the_query_parameters_it_declares_in_place():
+    defined = r.defined_routes(S3TABLES_DEFINITION)
+    assert defined[("GET", "/v1/config")] == {"warehouse"}
+    assert defined[("GET", "/v1/{prefix}/namespaces")] == set()
+    assert ("HEAD", "/v1/{prefix}/namespaces/{namespace}/tables/{table}") in defined
+
+
+def test_a_route_locates_a_member_in_a_query_parameter_only_where_its_definition_declares_it():
+    members = S3TABLES["members"]
+    assert r.route_members(members, "/v1/config", {"warehouse"}) == {"tableBucketARN": "?warehouse"}
+    assert r.route_members(members, "/v1/config", set()) == {}
+    assert r.route_members(members, "/v1/{prefix}/namespaces", {"warehouse"}) == {"tableBucketARN": "{prefix}"}
+
+
+def test_a_listed_operation_is_checked_on_the_resource_the_endpoint_names_for_it():
+    spec = dict(S3TABLES, resources={"RenameTable": "{prefix}/table/*"})
+    rename = ("renameTable", "POST /v1/{prefix}/tables/rename", "s3tables:RenameTable", "s3tables:RenameTable")
+    model = r.build_documented(spec, fetcher({S3TABLES_PAGE: listed(rename), RAW: RENAMING}))
+    assert model["operations"]["RenameTable"] == {
+        "method": "POST", "requestUri": "/iceberg/v1/{prefix}/tables/rename",
+        "located": {"tableBucketARN": "{prefix}"}, "resource": "{prefix}/table/*"}
+
+
+@pytest.mark.parametrize("resources", [
+    {"RenameTable": "{namespace}/table/*"},
+    {"RenameTable": "table/*"},
+    {"DropTable": "{prefix}/table/*"},
+])
+def test_a_resource_naming_no_listed_operation_or_no_label_of_its_route_is_refused(resources):
+    spec = dict(S3TABLES, resources=resources)
+    rename = ("renameTable", "POST /v1/{prefix}/tables/rename", "s3tables:RenameTable", "s3tables:RenameTable")
+    with pytest.raises(SystemExit, match="names a label of"):
+        r.build_documented(spec, fetcher({S3TABLES_PAGE: listed(rename), RAW: RENAMING}))
+
+
+def test_a_listed_row_spanning_cells_is_refused():
+    spanning = LISTED.replace("<td><p><code class=\"code\">getConfig</code></p></td>", "", 1)
+    with pytest.raises(SystemExit, match="has 3 cells"):
+        r.build_documented(S3TABLES, fetcher({S3TABLES_PAGE: spanning, RAW: S3TABLES_DEFINITION}))
+
+
+def test_vendored_routes_checked_against_another_definition_are_not_carried(monkeypatch):
+    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": S3TABLES})
+    pages = fetcher({S3TABLES_PAGE: LISTED, RAW: S3TABLES_DEFINITION})
+    vendored = r.render(r.build({}, "test", {"s3tables-iceberg-rest": r.build_documented(S3TABLES, pages)}))
+    newer = RAW.replace("apache-iceberg-1.6.1", "apache-iceberg-1.7.0")
+    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": dict(S3TABLES, definition=newer)})
+    with pytest.raises(SystemExit, match="not checked against"):
+        r.carried_documented(vendored)

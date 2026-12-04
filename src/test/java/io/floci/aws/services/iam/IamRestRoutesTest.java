@@ -19,6 +19,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,6 +100,43 @@ class IamRestRoutesTest {
                 "\"requestUri\": \"/things/\", \"alternatives\": [{\"requestUri\": \"/other\", "
                         + "\"located\": {\"member\": \"header\"}}]");
         assertThrows(IllegalStateException.class, () -> routes(alternative));
+    }
+
+    /**
+     * A route may say where it locates members, as S3 Tables' Iceberg REST endpoint names its table bucket as its
+     * {@code {prefix}}: in a label of its own path or in its query. A label its path does not hold is refused.
+     */
+    @Test
+    void aRouteLocatesMembersInALabelOfItsOwnPathOrInItsQuery() {
+        String getThing = "\"GetThing\": {\"method\": \"GET\", \"requestUri\": \"/things/{ThingName}\"";
+        IamRestRoutes located = routes(ROUTES.replace(getThing,
+                getThing + ", \"located\": {\"name\": \"{ThingName}\", \"owner\": \"?owner\"}"));
+        assertEquals(Map.of("name", "{ThingName}", "owner", "?owner"),
+                located.match("svc", "GET", "/things/web", null).orElseThrow().located());
+        assertEquals(Map.of(), routes.match("svc", "GET", "/things/web", null).orElseThrow().located());
+
+        assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                getThing + ", \"located\": {\"name\": \"{Other}\"}")));
+        assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                getThing + ", \"located\": \"{ThingName}\"")));
+    }
+
+    /**
+     * A route may name the resource it is checked on in place of the ones its operation's members name, as S3 Tables'
+     * Iceberg rename is checked on the tables of the bucket its {@code {prefix}} names: a label of its own path and
+     * what follows it. One naming no label, a label its path does not hold, or nothing after the label is refused.
+     */
+    @Test
+    void aRouteNamesTheResourceItIsCheckedOnByALabelOfItsOwnPath() {
+        String getThing = "\"GetThing\": {\"method\": \"GET\", \"requestUri\": \"/things/{ThingName}\"";
+        IamRestRoutes named = routes(ROUTES.replace(getThing, getThing + ", \"resource\": \"{ThingName}/part/*\""));
+        assertEquals("{ThingName}/part/*", named.match("svc", "GET", "/things/web", null).orElseThrow().resource());
+        assertNull(routes.match("svc", "GET", "/things/web", null).orElseThrow().resource());
+
+        for (String resource : List.of("\"part/*\"", "\"{Other}/part/*\"", "\"{ThingName}\"", "{}")) {
+            assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                    getThing + ", \"resource\": " + resource)), resource);
+        }
     }
 
     private final IamRestRoutes routes = routes(ROUTES);

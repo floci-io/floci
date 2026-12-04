@@ -211,7 +211,8 @@ public class IamActionRegistry {
     /**
      * Whether a request of the credential scope is taken by a route of a model AWS documents on a page of its own
      * rather than in botocore, as Glue's Iceberg REST endpoint is: such a request is another API's, Apache Iceberg's
-     * REST catalog, so it carries none of its operation's members, and one its body gives was added by the caller.
+     * REST catalog, so its body carries none of its operation's members, and one it gives was added by the caller. The
+     * route's own path and query may carry them (S3 Tables' {@code {prefix}}), as {@link #routeMembers} says.
      */
     public static boolean takenByDocumentedRoute(String credentialScope, ContainerRequestContext ctx) {
         IamRestRoutes routes = IamRestRoutes.vendored();
@@ -301,11 +302,15 @@ public class IamActionRegistry {
      * ({@code located}; absent entries keep the operation's model locations) and the botocore model whose route it is
      * ({@code model}), which tells apart the clients of an operation several serve, with the API version of that model
      * the route is of ({@code apiVersion}): its latest, or an older one an SDK built on it still sends, which the rows
-     * of the generated table read for its API alone name, and the key the generated tables give that API version under
-     * ({@code modelKey}): the model's name for its latest, {@code <model>@<apiVersion>} for an older one.
+     * of the generated table read for its API alone name, the key the generated tables give that API version under
+     * ({@code modelKey}): the model's name for its latest, {@code <model>@<apiVersion>} for an older one, whether the
+     * model is one AWS documents on a page of its own ({@code documented}), whose request carries the operation's
+     * members only where its route locates them, and the resource the route is checked on in place of the ones they
+     * name ({@code resource}, a label of its path and what follows it; null for none).
      */
-    public record RouteMembers(Map<String, String> located, String model, String apiVersion, String modelKey) {
-        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null);
+    public record RouteMembers(Map<String, String> located, String model, String apiVersion, String modelKey,
+                               boolean documented, String resource) {
+        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null, false, null);
     }
 
     /**
@@ -335,7 +340,8 @@ public class IamActionRegistry {
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .filter(match -> match.operation().equals(operation.substring(separator + 1)))
-                .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey()))
+                .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey(),
+                        match.documented(), match.resource()))
                 .orElse(RouteMembers.NONE);
     }
 
