@@ -754,11 +754,8 @@ public class AutoScalingQueryHandler {
     }
 
     private static void appendEnabledMetricsXml(XmlBuilder xml, List<String> enabledMetrics) {
-        if (enabledMetrics == null || enabledMetrics.isEmpty()) {
-            return;
-        }
         xml.start("EnabledMetrics");
-        for (String metric : enabledMetrics) {
+        for (String metric : enabledMetrics == null ? List.<String>of() : enabledMetrics) {
             xml.start("member")
                .elem("Metric", metric)
                .elem("Granularity", AutoScalingService.METRICS_GRANULARITY)
