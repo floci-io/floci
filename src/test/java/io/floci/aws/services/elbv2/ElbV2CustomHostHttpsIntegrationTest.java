@@ -8,6 +8,7 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -30,6 +31,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -45,10 +47,11 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** HTTPS ALB routing when the HTTP Host header is a custom domain rather than the load balancer DNS name. */
 @QuarkusTest
-@TestProfile(SelfSignedTlsProfile.class)
+@TestProfile(ElbV2CustomHostHttpsIntegrationTest.Profile.class)
 class ElbV2CustomHostHttpsIntegrationTest {
 
     private static final String AUTH =
@@ -127,6 +130,115 @@ class ElbV2CustomHostHttpsIntegrationTest {
         assertRoutes(200, "backend", request(loadBalancerDns, OTHER_HOST, "/health"));
         assertRoutes(200, "backend", request(API_HOST, API_HOST, "/"));
         assertRoutes(200, "frontend", request(OTHER_HOST, OTHER_HOST, "/"));
+    }
+
+    @Test
+    void apiGatewayCustomDomainStaysWithFlociWhileUnregisteredNameFallsBack() throws Exception {
+        String gatewayHost = "gateway-" + Long.toString(System.nanoTime(), 36) + ".example.com";
+        String apiId = null;
+        boolean domainCreated = false;
+        boolean mappingCreated = false;
+        try {
+            apiId = given()
+                    .contentType("application/json")
+                    .body("{\"name\":\"alb-claim-test-api\"}")
+                .when()
+                    .post("/restapis")
+                .then()
+                    .statusCode(201)
+                    .extract().path("id");
+            String rootId = given()
+                .when()
+                    .get("/restapis/" + apiId + "/resources")
+                .then()
+                    .statusCode(200)
+                    .extract().path("item[0].id");
+            String resourceId = given()
+                    .contentType("application/json")
+                    .body("{\"pathPart\":\"items\"}")
+                .when()
+                    .post("/restapis/" + apiId + "/resources/" + rootId)
+                .then()
+                    .statusCode(201)
+                    .extract().path("id");
+            given()
+                    .contentType("application/json")
+                    .body("{\"authorizationType\":\"NONE\"}")
+                .when()
+                    .put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
+                .then()
+                    .statusCode(201);
+            given()
+                    .contentType("application/json")
+                    .body("{\"responseParameters\":{}}")
+                .when()
+                    .put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/responses/200")
+                .then()
+                    .statusCode(201);
+            given()
+                    .contentType("application/json")
+                    .body("{\"type\":\"MOCK\",\"requestTemplates\":{\"application/json\":\"{\\\"statusCode\\\": 200}\"}}")
+                .when()
+                    .put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration")
+                .then()
+                    .statusCode(201);
+            given()
+                    .contentType("application/json")
+                    .body("{\"selectionPattern\":\"\",\"responseTemplates\":{\"application/json\":"
+                            + "\"{\\\"message\\\":\\\"custom-domain-works\\\"}\"}}")
+                .when()
+                    .put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration/responses/200")
+                .then()
+                    .statusCode(201);
+            String deploymentId = given()
+                    .contentType("application/json")
+                    .body("{\"description\":\"v1\"}")
+                .when()
+                    .post("/restapis/" + apiId + "/deployments")
+                .then()
+                    .statusCode(201)
+                    .extract().path("id");
+            given()
+                    .contentType("application/json")
+                    .body("{\"stageName\":\"prod\",\"deploymentId\":\"" + deploymentId + "\"}")
+                .when()
+                    .post("/restapis/" + apiId + "/stages")
+                .then()
+                    .statusCode(201);
+            given()
+                    .contentType("application/json")
+                    .body("{\"domainName\":\"" + gatewayHost + "\","
+                            + "\"regionalCertificateArn\":\"arn:aws:acm:us-east-1:123456789012:certificate/alb-claim\","
+                            + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}")
+                .when()
+                    .post("/domainnames")
+                .then()
+                    .statusCode(201);
+            domainCreated = true;
+            given()
+                    .contentType("application/json")
+                    .body("{\"basePath\":\"(none)\",\"restApiId\":\"" + apiId + "\",\"stage\":\"prod\"}")
+                .when()
+                    .post("/domainnames/" + gatewayHost + "/basepathmappings")
+                .then()
+                    .statusCode(201);
+            mappingCreated = true;
+
+            HttpResult response = request(gatewayHost, gatewayHost, "/items");
+            assertEquals(200, response.statusCode(), response.raw());
+            assertTrue(response.body().contains("custom-domain-works"), response.raw());
+            assertRoutes(200, "frontend", request(OTHER_HOST, OTHER_HOST, "/"));
+        } finally {
+            if (mappingCreated) {
+                given().when().delete("/domainnames/" + gatewayHost + "/basepathmappings/(none)");
+            }
+            if (domainCreated) {
+                given().when().delete("/domainnames/" + gatewayHost);
+            }
+            if (apiId != null) {
+                given().when().delete("/restapis/" + apiId);
+            }
+        }
     }
 
     private static void assertRoutes(int statusCode, String body, HttpResult response) {
@@ -263,6 +375,17 @@ class ElbV2CustomHostHttpsIntegrationTest {
         @Override
         public X509Certificate[] getAcceptedIssuers() {
             return new X509Certificate[0];
+        }
+    }
+
+    /** TLS as outside tests: the proxy's HTTP and HTTPS backends stay on 4510 and 4511. */
+    public static final class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            Map<String, String> overrides = new HashMap<>(new SelfSignedTlsProfile().getConfigOverrides());
+            overrides.put("quarkus.http.test-port", "4510");
+            overrides.put("quarkus.http.test-ssl-port", "4511");
+            return overrides;
         }
     }
 }
