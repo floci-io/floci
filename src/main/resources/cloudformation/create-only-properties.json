@@ -238,6 +238,9 @@
     "DashboardName"
   ],
   "AWS::CloudWatch::OTelEnrichment": [],
+  "AWS::CloudWatch::ResourceMetricsConfiguration": [
+    "ResourceArn"
+  ],
   "AWS::CodeBuild::Project": [
     "Name"
   ],

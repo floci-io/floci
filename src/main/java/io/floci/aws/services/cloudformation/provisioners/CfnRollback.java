@@ -174,6 +174,20 @@ public final class CfnRollback {
     public static final String DASHBOARD_UPDATE_SNAPSHOT_ATTR = "__FlociDashboardUpdateSnapshot";
 
     /**
+     * The OTel enrichment filters an in-place update replaced, or the fact that it wrote none, so a failed stack
+     * update can put them back. Written and spent by {@code CloudWatchOTelEnrichmentCfnProvisioner}.
+     */
+    public static final String OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR = "__FlociOTelEnrichmentUpdateSnapshot";
+
+    /**
+     * The configuration an in-place update replaced the selections of, so a failed stack update can put them back; an
+     * update that wrote nothing keeps none. Written and spent by
+     * {@code CloudWatchResourceMetricsConfigurationCfnProvisioner}.
+     */
+    public static final String RESOURCE_METRICS_CONFIGURATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociResourceMetricsConfigurationUpdateSnapshot";
+
+    /**
      * The tags an EKS cluster carried before an in-place update changed them, so a failed stack
      * update can put them back. Written and spent by {@code EksCfnProvisioner}.
      */

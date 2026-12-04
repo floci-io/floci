@@ -47,6 +47,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlarmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
@@ -141,6 +142,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
+import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -307,6 +309,7 @@ final class CfnProvisionerFixture {
         private FlowLogService flowLogService;
         private CloudWatchDashboardsService cloudWatchDashboardsService;
         private OTelEnrichmentService otelEnrichmentService;
+        private ResourceMetricsConfigurationService resourceMetricsConfigurationService;
         private ObservabilityAdminService observabilityAdminService;
         private CloudWatchLogsMetricFilterService logsMetricFilterService;
         private IotAuthorizerService iotAuthorizerService;
@@ -455,6 +458,10 @@ final class CfnProvisionerFixture {
             }
             if (otelEnrichmentService != null) {
                 discovered.add(new CloudWatchOTelEnrichmentCfnProvisioner(otelEnrichmentService));
+            }
+            if (resourceMetricsConfigurationService != null) {
+                discovered.add(new CloudWatchResourceMetricsConfigurationCfnProvisioner(
+                        resourceMetricsConfigurationService));
             }
             if (observabilityAdminService != null) {
                 discovered.add(new ObservabilityAdminTelemetryEnrichmentCfnProvisioner(observabilityAdminService));
@@ -937,6 +944,11 @@ final class CfnProvisionerFixture {
 
         public Builder otelEnrichment(OTelEnrichmentService v) {
             this.otelEnrichmentService = v;
+            return this;
+        }
+
+        public Builder resourceMetricsConfigurations(ResourceMetricsConfigurationService v) {
+            this.resourceMetricsConfigurationService = v;
             return this;
         }
 
