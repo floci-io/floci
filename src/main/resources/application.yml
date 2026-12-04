@@ -435,6 +435,10 @@ floci:
     # connection before failing, for both pools. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.connectionRequestTimeoutSeconds: a value set here WINS over the annotation.
     connection-request-timeout-seconds: 30
+    # FLOCI_DOCKER_CONNECT_TIMEOUT: how long opening a connection to the Docker daemon may take before
+    # the call fails, for every pool, as a duration (30s, 500ms, 1m). Keep in step with the @WithDefault
+    # on EmulatorConfig.DockerConfig.connectTimeout: a value set here WINS over the annotation.
+    connect-timeout: 30s
     # FLOCI_DOCKER_API_TIMEOUT_SECONDS: how long a Docker call waits for the daemon's response before
     # failing; long-lived streams (waits, followed logs, exec output, pulls) are exempt. It bounds the
     # whole call: a request that is safe to repeat is not retried past it. Keep in step with
