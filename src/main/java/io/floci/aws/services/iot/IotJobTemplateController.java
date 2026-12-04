@@ -25,10 +25,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * REST-JSON routes for CreateJobTemplate, DescribeJobTemplate, ListJobTemplates and DeleteJobTemplate.
- * {@link IotDeviceManagementRouteFilter} moves requests signed for IoT under this controller's
+ * {@link IotPackageRouteFilter} moves requests signed for IoT under this controller's
  * internal prefix.
  */
-@Path(IotDeviceManagementRouteFilter.INTERNAL_PREFIX + "/job-templates")
+@Path(IotPackageRouteFilter.INTERNAL_PREFIX + "/job-templates")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotJobTemplateController {

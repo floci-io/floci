@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.iot.IotRequestBody.requireObject;
+import static io.floci.aws.services.iot.IotRequestBody.serializationError;
 import static io.floci.aws.services.iot.IotRequestBody.text;
 
 /** AWS IoT job templates, and the template a CreateJob request names. */
@@ -35,9 +37,26 @@ public class IotJobTemplateService {
     private static final Pattern DESCRIPTION_PATTERN = Pattern.compile("[^\\p{C}]+");
     private static final String RESOURCE_PREFIX = "jobtemplate/";
     private static final int MAX_PAGE = 250;
-    private static final List<String> SETTINGS = List.of("presignedUrlConfig", "jobExecutionsRolloutConfig",
-            "abortConfig", "timeoutConfig", "jobExecutionsRetryConfig", "maintenanceWindows",
-            "destinationPackageVersions");
+    /**
+     * The settings a template stores, each with the JSON types the CreateJobTemplate model gives it: a
+     * {@link Scalar}, a map of a structure's members, or a list holding the shape of its elements.
+     */
+    private static final Map<String, Object> SETTINGS = Map.of(
+            "presignedUrlConfig", Map.of("roleArn", Scalar.STRING, "expiresInSec", Scalar.INTEGER),
+            "jobExecutionsRolloutConfig", Map.of("maximumPerMinute", Scalar.INTEGER,
+                    "exponentialRate", Map.of("baseRatePerMinute", Scalar.INTEGER, "incrementFactor", Scalar.NUMBER,
+                            "rateIncreaseCriteria", Map.of("numberOfNotifiedThings", Scalar.INTEGER,
+                                    "numberOfSucceededThings", Scalar.INTEGER))),
+            "abortConfig", Map.of("criteriaList", List.of(Map.of("failureType", Scalar.STRING,
+                    "action", Scalar.STRING, "thresholdPercentage", Scalar.NUMBER,
+                    "minNumberOfExecutedThings", Scalar.INTEGER))),
+            "timeoutConfig", Map.of("inProgressTimeoutInMinutes", Scalar.INTEGER),
+            "jobExecutionsRetryConfig", Map.of("criteriaList", List.of(Map.of("failureType", Scalar.STRING,
+                    "numberOfRetries", Scalar.INTEGER))),
+            "maintenanceWindows", List.of(Map.of("startTime", Scalar.STRING, "durationInMinutes", Scalar.INTEGER)),
+            "destinationPackageVersions", List.of(Scalar.STRING));
+
+    private enum Scalar { STRING, INTEGER, NUMBER }
 
     private final StorageBackend<String, IotJobTemplate> store;
     private final IotService iotService;
@@ -87,9 +106,12 @@ public class IotJobTemplateService {
             throw invalid("documentSource must be 1 to 1350 characters");
         }
         ObjectNode settings = JsonNodeFactory.instance.objectNode();
-        SETTINGS.stream()
-                .filter(request::hasNonNull)
-                .forEach(member -> settings.set(member, request.get(member)));
+        SETTINGS.forEach((member, shape) -> {
+            if (request.hasNonNull(member)) {
+                requireShape(request.get(member), shape, member);
+                settings.set(member, request.get(member));
+            }
+        });
         synchronized (lock) {
             if (store.get(key(region, jobTemplateId)).isPresent()) {
                 throw new AwsException("ConflictException", "Job template " + jobTemplateId + " already exists", 409);
@@ -159,6 +181,32 @@ public class IotJobTemplateService {
             throw notFound("Job " + jobArn + " not found");
         }
         return job;
+    }
+
+    /** Fails as AWS fails to deserialize a value of the wrong JSON type; absent and null members pass. */
+    private static void requireShape(JsonNode value, Object shape, String path) {
+        if (value.isMissingNode() || value.isNull()) {
+            return;
+        }
+        if (shape instanceof Map<?, ?> members) {
+            if (!value.isObject()) {
+                throw serializationError(path, JsonNodeType.OBJECT);
+            }
+            members.forEach((name, member) -> requireShape(value.path((String) name), member, path + "." + name));
+        } else if (shape instanceof List<?> elements) {
+            if (!value.isArray()) {
+                throw serializationError(path, JsonNodeType.ARRAY);
+            }
+            for (JsonNode element : value) {
+                requireShape(element, elements.getFirst(), path + "[]");
+            }
+        } else if (shape == Scalar.STRING) {
+            if (!value.isString()) {
+                throw serializationError(path, JsonNodeType.STRING);
+            }
+        } else if (shape == Scalar.INTEGER ? !value.isIntegralNumber() : !value.isNumber()) {
+            throw serializationError(path, JsonNodeType.NUMBER);
+        }
     }
 
     private static String resourceName(String arn, String prefix, String member) {

@@ -115,6 +115,8 @@ public class IotService {
     private final Object shadowWriteLock = new Object();
     /** One lock for every UpdateThing and DeleteThing, so a merge, a version check and the write are one step. */
     private final Object thingWriteLock = new Object();
+    /** One lock for every thing group write, and for an indexing change that depends on which groups exist. */
+    private final Object thingGroupWriteLock = new Object();
 
     /** certificateId to the partition and key it was last found under; see {@link #findRegisteredCertificate}. */
     private final Map<String, CertificateLocation> certificateLocations = new ConcurrentHashMap<>();
@@ -329,10 +331,7 @@ public class IotService {
             }
             requireThingVersion(thing, expectedVersion);
             if (attributes != null) {
-                Map<String, String> updated = merge ? new HashMap<>(thing.getAttributes()) : new HashMap<>();
-                updated.putAll(attributes);
-                updated.values().removeIf(String::isEmpty);
-                thing.setAttributes(updated);
+                thing.setAttributes(updatedAttributes(thing.getAttributes(), attributes, merge));
             }
             if (thingTypeName != null || removeThingType) {
                 thing.setThingTypeName(thingTypeName);
@@ -1390,24 +1389,27 @@ public class IotService {
     }
 
     public IotThingGroup createThingGroup(String thingGroupName, JsonNode properties, String region) {
-        String key = thingGroupKey(region, thingGroupName);
-        IotThingGroup existing = thingGroupStore.get(key).orElse(null);
-        if (existing != null) {
-            if (!existing.dynamic()
-                    && Objects.equals(existing.getDescription(), JsonNodes.asText(properties.path("thingGroupDescription"), null))
-                    && existing.getAttributes().equals(parseAttributePayload(properties.path("attributePayload")))) {
-                return existing;
+        synchronized (thingGroupWriteLock) {
+            String key = thingGroupKey(region, thingGroupName);
+            IotThingGroup existing = thingGroupStore.get(key).orElse(null);
+            if (existing != null) {
+                if (!existing.dynamic()
+                        && Objects.equals(existing.getDescription(),
+                                JsonNodes.asText(properties.path("thingGroupDescription"), null))
+                        && existing.getAttributes().equals(parseAttributePayload(properties.path("attributePayload")))) {
+                    return existing;
+                }
+                throw new AwsException("ResourceAlreadyExistsException", "Thing group already exists: " + thingGroupName, 409);
             }
-            throw new AwsException("ResourceAlreadyExistsException", "Thing group already exists: " + thingGroupName, 409);
+            IotThingGroup group = new IotThingGroup();
+            group.setThingGroupName(thingGroupName);
+            group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
+            group.setThingGroupId(UUID.randomUUID().toString());
+            group.setCreationDate(Instant.now());
+            updateThingGroupProperties(group, properties);
+            thingGroupStore.put(key, group);
+            return group;
         }
-        IotThingGroup group = new IotThingGroup();
-        group.setThingGroupName(thingGroupName);
-        group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
-        group.setThingGroupId(UUID.randomUUID().toString());
-        group.setCreationDate(Instant.now());
-        updateThingGroupProperties(group, properties);
-        thingGroupStore.put(key, group);
-        return group;
     }
 
     public IotThingGroup describeThingGroup(String thingGroupName, String region) {
@@ -1422,80 +1424,87 @@ public class IotService {
     }
 
     public IotThingGroup createDynamicThingGroup(String thingGroupName, JsonNode request, String region) {
-        if (!THING_NAME_PATTERN.matcher(thingGroupName).matches()) {
-            throw new AwsException("InvalidRequestException", "Invalid thing group name: " + thingGroupName, 400);
-        }
-        JsonNode properties = request.path("thingGroupProperties");
-        IotThingGroup group = new IotThingGroup();
-        group.setThingGroupName(thingGroupName);
-        group.setQueryString(JsonNodes.asText(request.path("queryString"), null));
-        group.setIndexName(JsonNodes.asText(request.path("indexName"), IotFleetIndexingService.THINGS_INDEX));
-        group.setQueryVersion(JsonNodes.asText(request.path("queryVersion"), IotFleetIndexingService.QUERY_VERSION));
-        fleetIndexing.get().validateGroupQuery(group.getQueryString(), group.getIndexName(), group.getQueryVersion(),
-                region);
-        updateThingGroupProperties(group, properties);
-        String key = thingGroupKey(region, thingGroupName);
-        IotThingGroup existing = thingGroupStore.get(key).orElse(null);
-        if (existing != null) {
-            if (Objects.equals(existing.getQueryString(), group.getQueryString())
-                    && Objects.equals(existing.getIndexName(), group.getIndexName())
-                    && Objects.equals(existing.getQueryVersion(), group.getQueryVersion())
-                    && Objects.equals(existing.getDescription(), group.getDescription())
-                    && existing.getAttributes().equals(group.getAttributes())) {
-                return existing;
+        synchronized (thingGroupWriteLock) {
+            if (!THING_NAME_PATTERN.matcher(thingGroupName).matches()) {
+                throw new AwsException("InvalidRequestException", "Invalid thing group name: " + thingGroupName, 400);
             }
-            throw new AwsException("ResourceAlreadyExistsException", "Thing group already exists: " + thingGroupName, 409);
+            JsonNode properties = request.path("thingGroupProperties");
+            IotThingGroup group = new IotThingGroup();
+            group.setThingGroupName(thingGroupName);
+            group.setQueryString(JsonNodes.asText(request.path("queryString"), null));
+            group.setIndexName(JsonNodes.asText(request.path("indexName"), IotFleetIndexingService.THINGS_INDEX));
+            group.setQueryVersion(JsonNodes.asText(request.path("queryVersion"), IotFleetIndexingService.QUERY_VERSION));
+            fleetIndexing.get().validateGroupQuery(group.getQueryString(), group.getIndexName(), group.getQueryVersion(),
+                    region);
+            updateThingGroupProperties(group, properties);
+            String key = thingGroupKey(region, thingGroupName);
+            IotThingGroup existing = thingGroupStore.get(key).orElse(null);
+            if (existing != null) {
+                if (Objects.equals(existing.getQueryString(), group.getQueryString())
+                        && Objects.equals(existing.getIndexName(), group.getIndexName())
+                        && Objects.equals(existing.getQueryVersion(), group.getQueryVersion())
+                        && Objects.equals(existing.getDescription(), group.getDescription())
+                        && existing.getAttributes().equals(group.getAttributes())) {
+                    return existing;
+                }
+                throw new AwsException("ResourceAlreadyExistsException", "Thing group already exists: " + thingGroupName, 409);
+            }
+            group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
+            group.setThingGroupId(UUID.randomUUID().toString());
+            group.setCreationDate(Instant.now());
+            thingGroupStore.put(key, group);
+            return group;
         }
-        group.setThingGroupArn(regionResolver.buildArn("iot", region, "thinggroup/" + thingGroupName));
-        group.setThingGroupId(UUID.randomUUID().toString());
-        group.setCreationDate(Instant.now());
-        thingGroupStore.put(key, group);
-        return group;
     }
 
     /** Members of the request that are absent keep their value. */
     public IotThingGroup updateDynamicThingGroup(String thingGroupName, JsonNode request, Long expectedVersion,
                                                  String region) {
-        IotThingGroup group = describeThingGroup(thingGroupName, region);
-        requireDynamic(group);
-        requireVersion(group, expectedVersion);
-        JsonNode properties = request.path("thingGroupProperties");
-        if (!properties.isObject()) {
-            throw new AwsException("InvalidRequestException", "thingGroupProperties is required", 400);
-        }
-        String queryString = JsonNodes.asText(request.path("queryString"), group.getQueryString());
-        String indexName = JsonNodes.asText(request.path("indexName"), group.getIndexName());
-        String queryVersion = JsonNodes.asText(request.path("queryVersion"), group.getQueryVersion());
-        fleetIndexing.get().validateGroupQuery(queryString, indexName, queryVersion, region);
-        group.setQueryString(queryString);
-        group.setIndexName(indexName);
-        group.setQueryVersion(queryVersion);
-        if (properties.hasNonNull("thingGroupDescription")) {
-            group.setDescription(JsonNodes.asText(properties.path("thingGroupDescription"), null));
-        }
-        JsonNode attributePayload = properties.path("attributePayload");
-        if (attributePayload.isObject()) {
-            Map<String, String> attributes = parseAttributePayload(attributePayload);
-            if (JsonNodes.asBoolean(attributePayload.path("merge"), false)) {
-                Map<String, String> merged = new TreeMap<>(group.getAttributes());
-                merged.putAll(attributes);
-                merged.values().removeIf(String::isEmpty);
-                attributes = merged;
+        synchronized (thingGroupWriteLock) {
+            IotThingGroup group = describeThingGroup(thingGroupName, region);
+            requireDynamic(group);
+            requireVersion(group, expectedVersion);
+            JsonNode properties = request.path("thingGroupProperties");
+            if (!properties.isObject()) {
+                throw new AwsException("InvalidRequestException", "thingGroupProperties is required", 400);
             }
-            group.setAttributes(attributes);
+            String queryString = JsonNodes.asText(request.path("queryString"), group.getQueryString());
+            String indexName = JsonNodes.asText(request.path("indexName"), group.getIndexName());
+            String queryVersion = JsonNodes.asText(request.path("queryVersion"), group.getQueryVersion());
+            fleetIndexing.get().validateGroupQuery(queryString, indexName, queryVersion, region);
+            group.setQueryString(queryString);
+            group.setIndexName(indexName);
+            group.setQueryVersion(queryVersion);
+            if (properties.hasNonNull("thingGroupDescription")) {
+                group.setDescription(JsonNodes.asText(properties.path("thingGroupDescription"), null));
+            }
+            JsonNode attributePayload = properties.path("attributePayload");
+            if (attributePayload.isObject()) {
+                group.setAttributes(updatedAttributes(group.getAttributes(), parseAttributePayload(attributePayload),
+                        JsonNodes.asBoolean(attributePayload.path("merge"), false)));
+            }
+            group.setVersion(group.getVersion() + 1);
+            thingGroupStore.put(thingGroupKey(region, thingGroupName), group);
+            return group;
         }
-        group.setVersion(group.getVersion() + 1);
-        thingGroupStore.put(thingGroupKey(region, thingGroupName), group);
-        return group;
     }
 
     /** Deleting a group that does not exist succeeds: the operation models no not-found error. */
     public void deleteDynamicThingGroup(String thingGroupName, Long expectedVersion, String region) {
-        thingGroupStore.get(thingGroupKey(region, thingGroupName)).ifPresent(group -> {
-            requireDynamic(group);
-            requireVersion(group, expectedVersion);
-            thingGroupStore.delete(thingGroupKey(region, thingGroupName));
-        });
+        synchronized (thingGroupWriteLock) {
+            thingGroupStore.get(thingGroupKey(region, thingGroupName)).ifPresent(group -> {
+                requireDynamic(group);
+                requireVersion(group, expectedVersion);
+                thingGroupStore.delete(thingGroupKey(region, thingGroupName));
+            });
+        }
+    }
+
+    /** Runs a change with no thing group created, updated or deleted meanwhile. */
+    void withThingGroupWritesHeld(Runnable change) {
+        synchronized (thingGroupWriteLock) {
+            change.run();
+        }
     }
 
     boolean hasDynamicThingGroups(String region) {
@@ -1525,18 +1534,22 @@ public class IotService {
     }
 
     public IotThingGroup updateThingGroup(String thingGroupName, JsonNode properties, Long expectedVersion, String region) {
-        IotThingGroup group = requireStatic(thingGroupName, region);
-        requireVersion(group, expectedVersion);
-        updateThingGroupProperties(group, properties);
-        group.setVersion(group.getVersion() + 1);
-        thingGroupStore.put(thingGroupKey(region, thingGroupName), group);
-        return group;
+        synchronized (thingGroupWriteLock) {
+            IotThingGroup group = requireStatic(thingGroupName, region);
+            requireVersion(group, expectedVersion);
+            updateThingGroupProperties(group, properties);
+            group.setVersion(group.getVersion() + 1);
+            thingGroupStore.put(thingGroupKey(region, thingGroupName), group);
+            return group;
+        }
     }
 
     public void deleteThingGroup(String thingGroupName, String region) {
-        requireStatic(thingGroupName, region);
-        thingGroupStore.delete(thingGroupKey(region, thingGroupName));
-        thingGroupMembershipStore.delete(thingGroupMembershipKey(region, thingGroupName));
+        synchronized (thingGroupWriteLock) {
+            requireStatic(thingGroupName, region);
+            thingGroupStore.delete(thingGroupKey(region, thingGroupName));
+            thingGroupMembershipStore.delete(thingGroupMembershipKey(region, thingGroupName));
+        }
     }
 
     public void addThingToThingGroup(String thingGroupName, String thingName, String region) {
@@ -1563,16 +1576,18 @@ public class IotService {
     }
 
     public List<IotThingGroup> listThingGroupsForThing(String thingName, String region) {
-        describeThing(thingName, region);
+        Thing thing = describeThing(thingName, region);
         String prefix = "thing-group-membership:" + region + ":";
         Stream<IotThingGroup> staticGroups = thingGroupMembershipStore.keys().stream()
                 .filter(key -> key.startsWith(prefix) && thingGroupMembershipStore.get(key).orElse(Set.of()).contains(thingName))
                 .map(key -> key.substring(prefix.length()))
                 .map(groupName -> thingGroupStore.get(thingGroupKey(region, groupName)))
                 .flatMap(Optional::stream);
-        Stream<IotThingGroup> dynamicGroups = listThingGroups(region, null, null).items().stream()
+        List<IotThingGroup> dynamic = listThingGroups(region, null, null).items().stream()
                 .filter(IotThingGroup::dynamic)
-                .filter(group -> dynamicMembers(group, region).contains(thingName));
+                .toList();
+        Stream<IotThingGroup> dynamicGroups = dynamic.isEmpty() ? Stream.empty()
+                : fleetIndexing.get().groupsMatching(thing, dynamic, regionResolver.getAccountId(), region).stream();
         return Stream.concat(staticGroups, dynamicGroups)
                 .sorted(Comparator.comparing(IotThingGroup::getThingGroupName))
                 .toList();
@@ -2519,6 +2534,15 @@ public class IotService {
             attributesNode.properties().iterator().forEachRemaining(entry -> attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return attributes;
+    }
+
+    /** The attributes an update leaves: those sent, over the current ones when merging; an empty value removes one. */
+    private static Map<String, String> updatedAttributes(Map<String, String> current, Map<String, String> sent,
+                                                         boolean merge) {
+        Map<String, String> updated = merge ? new HashMap<>(current) : new HashMap<>();
+        updated.putAll(sent);
+        updated.values().removeIf(String::isEmpty);
+        return updated;
     }
 
     private String blankToNull(String value) {

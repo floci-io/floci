@@ -22,10 +22,10 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * REST-JSON routes for CreateDynamicThingGroup, UpdateDynamicThingGroup and DeleteDynamicThingGroup.
- * The other thing group operations serve dynamic groups too. {@link IotDeviceManagementRouteFilter}
+ * The other thing group operations serve dynamic groups too. {@link IotPackageRouteFilter}
  * moves requests signed for IoT under this controller's internal prefix.
  */
-@Path(IotDeviceManagementRouteFilter.INTERNAL_PREFIX + "/dynamic-thing-groups/{thingGroupName}")
+@Path(IotPackageRouteFilter.INTERNAL_PREFIX + "/dynamic-thing-groups/{thingGroupName}")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotDynamicThingGroupController {
