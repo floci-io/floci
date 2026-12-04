@@ -102,6 +102,9 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SMS_ATTRIBUTE_NAMES = Set.of("MonthlySpendLimit",
             "DeliveryStatusIAMRole", "DeliveryStatusSuccessSamplingRate", "DefaultSenderID",
             "DefaultSMSType", "UsageReportS3Bucket");
+    private static final Set<String> READ_ONLY_SUBSCRIPTION_ATTRIBUTES = Set.of("PendingConfirmation",
+            "ConfirmationToken", "ConfirmationWasAuthenticated", "SubscriptionArn", "TopicArn", "Protocol",
+            "Endpoint", "Owner");
     private static final Set<String> ARN_ENDPOINT_PROTOCOLS = Set.of("sqs", "lambda", "firehose");
     private static final Pattern SMS_SENDER_ID = Pattern.compile("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}");
     /** The format AWS accepts for a number it opts in or checks the opt-out status of. */
@@ -1164,9 +1167,8 @@ public class SnsService implements Resettable, ResourceProvider {
             requireLargePayloadProtocol(protocol);
         }
 
-        String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
-        boolean foreignQueue = "sqs".equals(protocol) && endpoint != null
-                && !subscriber.equals(topicOwner) && !subscriber.equals(endpointAccount(endpoint));
+        String queueOwner = "sqs".equals(protocol) && endpoint != null ? endpointAccount(endpoint) : null;
+        boolean foreignQueue = queueOwner != null && !subscriber.equals(queueOwner);
         Subscription subscription;
         synchronized (this) {
             if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
@@ -1817,6 +1819,10 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
                                              String attributeValue, String region) {
+        if (READ_ONLY_SUBSCRIPTION_ATTRIBUTES.contains(attributeName)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: AttributeName " + attributeName + " cannot be set.", 400);
+        }
         String key = subKey(region, subscriptionArn);
         // Held with topic deletion so an update cannot write a subscription back after its topic is gone.
         synchronized (this) {
@@ -3273,8 +3279,13 @@ public class SnsService implements Resettable, ResourceProvider {
             node.put("Token", token);
             messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
                     "SigningCertURL");
+            String queueRegion = AwsArnUtils.isArn(subscription.getEndpoint())
+                    ? extractRegionFromArn(subscription.getEndpoint()) : region;
+            boolean fifoQueue = subscription.getEndpoint().endsWith(".fifo");
             sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), objectMapper.writeValueAsString(node),
-                    null, null, null, Map.of(), null, ServicePrincipals.of("sns"), region);
+                    null, fifoQueue ? "SubscriptionConfirmation" : null,
+                    fifoQueue ? UUID.randomUUID().toString() : null, Map.of(), null,
+                    ServicePrincipals.of("sns"), queueRegion != null ? queueRegion : region);
         } catch (RuntimeException e) {
             LOG.warnv("Failed to send SubscriptionConfirmation to queue {0}: {1}",
                     subscription.getEndpoint(), e.getMessage());

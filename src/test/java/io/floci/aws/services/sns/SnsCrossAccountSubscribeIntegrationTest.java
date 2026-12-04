@@ -199,4 +199,29 @@ class SnsCrossAccountSubscribeIntegrationTest {
             assertEquals(0, ownerSns.listSubscriptionsByTopic(r -> r.topicArn(topicArn)).subscriptions().size());
         }
     }
+
+    @Test
+    void aSubscriberCannotClearThePendingConfirmationOfAnotherAccountsQueue() {
+        try (SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
+             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String ownTopicArn = subscriberSns.createTopic(r -> r.name("xacct-own-topic-" + suffix)).topicArn();
+            String tenantQueueUrl = createQueue(tenantSqs, "xacct-pending-" + suffix);
+
+            String subscriptionArn = subscriberSns.subscribe(r -> r.topicArn(ownTopicArn).protocol("sqs")
+                    .endpoint(queueArn(tenantSqs, tenantQueueUrl))).subscriptionArn();
+
+            assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
+                    .attributes().get("PendingConfirmation"));
+            assertEquals(400, assertThrows(SnsException.class, () -> subscriberSns.setSubscriptionAttributes(
+                    r -> r.subscriptionArn(subscriptionArn).attributeName("PendingConfirmation")
+                            .attributeValue("false"))).statusCode());
+            subscriberSns.publish(r -> r.topicArn(ownTopicArn).message("must-wait"));
+            List<Message> received = tenantSqs.receiveMessage(r -> r.queueUrl(tenantQueueUrl)
+                    .maxNumberOfMessages(10).waitTimeSeconds(1)).messages();
+            assertEquals(1, received.size());
+            assertEquals("SubscriptionConfirmation", new ObjectMapper().readTree(received.get(0).body())
+                    .path("Type").asString());
+        }
+    }
 }
