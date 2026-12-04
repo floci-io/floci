@@ -1209,10 +1209,16 @@ def derive(document: dict, data: Path) -> list[str]:
 
 def verify_role_sources() -> list[str]:
     """A vendored role source (`ROLE_SOURCES`) whose pages AWS has changed."""
+    return verify_vendored_sources(ROLE_SOURCES, ROLE_FETCHERS)
+
+
+def verify_vendored_sources(sources: dict[str, Path], fetchers: dict) -> list[str]:
+    """A vendored source whose pages AWS has changed: each namespace's file in `sources`, read against its pages by the
+    script in `fetchers` that writes it."""
     untrue: list[str] = []
-    for namespace, path in sorted(ROLE_SOURCES.items()):
+    for namespace, path in sorted(sources.items()):
         source = json.loads(path.read_text(encoding="utf-8"))
-        fetcher = ROLE_FETCHERS[namespace]
+        fetcher = fetchers[namespace]
         try:
             changed = fetcher.stale(source, *fetcher.fetch_all())
         except (OSError, ValueError) as e:

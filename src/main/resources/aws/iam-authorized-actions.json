@@ -153,6 +153,7 @@
       "DescribeBudget": "budgets:ViewBudget",
       "DescribeBudgetNotificationsForAccount": "budgets:ViewBudget",
       "DescribeBudgetPerformanceHistory": "budgets:ViewBudget",
+      "DescribeBudgetSpendForPrincipal": "budgets:ViewBudget",
       "DescribeBudgets": "budgets:ViewBudget",
       "DescribeNotificationsForBudget": "budgets:ViewBudget",
       "DescribeSubscribersForNotification": "budgets:ViewBudget",

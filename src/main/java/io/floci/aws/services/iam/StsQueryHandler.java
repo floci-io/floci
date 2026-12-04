@@ -742,16 +742,17 @@ public class StsQueryHandler {
         // mints: the guide lists "incoming transitive session tags" among the tags a principal
         // carries, and where a base role's tags are passed on by STS "the trust policy must also
         // allow sts:TagSession", the refusal naming that action as this one does.
-        String tagging = IamConditionContextResolver.taggingAction("sts:AssumeRole");
-        if (tagging == null || (requestTags(params).isEmpty() && inheritedTags.isEmpty())) {
+        if (requestTags(params).isEmpty() && inheritedTags.isEmpty()) {
             return null;
         }
-        for (Map<String, List<String>> context : trustContexts) {
-            if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
-                    callerAccount, context)) {
-                return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                        + " is not authorized to perform: " + tagging + " on resource: " + roleArn,
-                        AwsNamespaces.STS, 403);
+        for (String tagging : IamConditionContextResolver.taggingActions("sts:AssumeRole")) {
+            for (Map<String, List<String>> context : trustContexts) {
+                if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
+                        callerAccount, context)) {
+                    return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
+                            + " is not authorized to perform: " + tagging + " on resource: " + roleArn,
+                            AwsNamespaces.STS, 403);
+                }
             }
         }
         return null;

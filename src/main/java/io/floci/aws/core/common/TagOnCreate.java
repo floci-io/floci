@@ -19,15 +19,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The tagging action a request that tags what it creates also needs, and the tags it attaches.
+ * The tagging actions a request that tags what it creates also needs, and the tags it attaches.
  *
  * <p>AWS checks the service's tagging action as well as the operation's own when the request carries
  * tags: the SNS API reference has "To be able to tag a topic on creation, you must have the
  * {@code sns:CreateTopic} and {@code sns:TagResource} permissions." Which action each operation needs and
  * where its request carries the tags come from {@link TagOnCreateMembers}, generated from AWS's Service
  * Reference and botocore. The operation's own action is checked with the tags too, where the Service
- * Reference lists {@code aws:RequestTag} or {@code aws:TagKeys} for it. The operations in {@link #BY_HAND}
- * need one of several tagging actions, and {@code IamEnforcementFilter} checks them itself.
+ * Reference lists {@code aws:RequestTag} or {@code aws:TagKeys} for it. An operation the table gives several
+ * tagging actions needs every one of them, each checked as the one action of any other is. The operations in
+ * {@link #BY_HAND} need one of several tagging actions, and {@code IamEnforcementFilter} checks them itself.
  *
  * <p>The tags are read as the Floci handler that applies them reads them, so the check sees the tags the
  * resource gets: a form's tag list from 1 to the first number with no key, under the spellings the
@@ -49,14 +50,15 @@ final class TagOnCreate {
     }
 
     /**
-     * The tagging action a request needs, each set of tags it attaches as its handler reads them, the further
-     * sets it carries under spellings another handler might read, whether the action takes the CreateAction key,
-     * and whether the operation's own action takes the tags as well.
+     * The tagging actions a request needs, every one of them, each set of tags it attaches as its handler reads
+     * them, the further sets it carries under spellings another handler might read, whether a tagging action takes
+     * the CreateAction key, whether the operation's own action takes the tags as well, and whether AWS grants the
+     * tagging actions on any resource ({@code *}).
      */
-    record Tagging(String action, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
-                   boolean requestTags) {
+    record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
+                   boolean requestTags, boolean anyResource) {
 
-        /** Every set the tagging action is checked for, so no tag a handler might apply goes unchecked. */
+        /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
             List<TagSet> checked = new ArrayList<>(sets);
             checked.addAll(otherSpellings);
@@ -132,7 +134,7 @@ final class TagOnCreate {
                 other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
         return sets.isEmpty() && otherSpellings.isEmpty() ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
-                        entry.createAction(), entry.requestTags()));
+                        entry.createAction(), entry.requestTags(), entry.anyResource()));
     }
 
     /**
@@ -493,14 +495,14 @@ final class TagOnCreate {
     }
 
     /**
-     * The condition keys a set of tags is checked with on the tagging action: each tag as
-     * {@code aws:RequestTag/<key>}, their keys as {@code aws:TagKeys}, and, when the tagging action takes it,
-     * the operation as its namespace's {@code CreateAction} key.
+     * The condition keys a set of tags is checked with on one of the tagging actions, {@code action}: each tag as
+     * {@code aws:RequestTag/<key>}, their keys as {@code aws:TagKeys}, and, when a tagging action takes it, the
+     * operation as the action's namespace's {@code CreateAction} key.
      */
-    static Map<String, List<String>> conditionContext(Tagging tagging, TagSet set, String operation) {
+    static Map<String, List<String>> conditionContext(Tagging tagging, String action, TagSet set, String operation) {
         Map<String, List<String>> context = requestTagContext(set);
         if (tagging.createAction()) {
-            String namespace = tagging.action().substring(0, tagging.action().indexOf(':'));
+            String namespace = action.substring(0, action.indexOf(':'));
             context.put(namespace + ":CreateAction", List.of(operation.substring(operation.indexOf(':') + 1)));
         }
         return context;
@@ -540,12 +542,17 @@ final class TagOnCreate {
     }
 
     /**
-     * The resources a set of tags goes to: for a tag specification's, the ARN the table gives its type, in the
-     * request's partition, Region and account, as AWS checks the tagging action on the resource being tagged;
-     * otherwise {@code resources}, the ones the operation itself is checked on.
+     * The resources a set of tags goes to for {@code tagging}'s actions: {@code *} where AWS grants them on any
+     * resource ({@link Tagging#anyResource}), as the Aurora User Guide grants the two a data group's create needs;
+     * for a tag specification's, the ARN the table gives its type, in the request's partition, Region and account, as
+     * AWS checks the tagging action on the resource being tagged; otherwise {@code resources}, the ones the operation
+     * itself is checked on.
      */
-    static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
-                                  List<String> resources) {
+    static List<String> resources(Tagging tagging, String operation, TagSet set, String partition, String region,
+                                  String accountId, List<String> resources) {
+        if (tagging.anyResource()) {
+            return List.of("*");
+        }
         if (set.resourceType() == null) {
             return resources;
         }

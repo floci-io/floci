@@ -47,6 +47,26 @@ class RequestChecksTest {
                         "{\"applicationId\":\"a\",\"executionRoleArn\":\"" + role + "\",\"tags\":{\"team\":\"data\"}}"));
     }
 
+    /**
+     * A create whose tags need several tagging actions is checked for each with the tags, on the resource the page
+     * granting them names, as the Aurora User Guide has for a data group: "To add tags when you create a data group,
+     * grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". The create itself is checked on its cluster.
+     */
+    @Test
+    void aCreateWhoseTagsNeedSeveralTaggingActionsIsCheckedForEach() throws Exception {
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("data"), "aws:TagKeys", List.of("team"));
+        List<RequestChecks.Check> checks = checks("rds:CreateDataGroup", "{\"DBClusterIdentifier\":\"c\","
+                + "\"DataGroupIdentifier\":\"g\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}");
+        assertEquals(List.of("rds:CreateDataGroup", "rds:AddTagsToDataGroup", "rds:AddTagsToResource"),
+                checks.stream().map(RequestChecks.Check::action).distinct().toList());
+        assertEquals(List.of(tagged), checks.stream().map(RequestChecks.Check::context).distinct().toList());
+        assertEquals(List.of("arn:aws:rds:us-east-1:000000000000:cluster:c"), checks.stream()
+                .filter(check -> check.action().equals("rds:CreateDataGroup")).map(RequestChecks.Check::resource)
+                .toList());
+        assertEquals(List.of("*", "*"), checks.stream().filter(check -> !check.action().equals("rds:CreateDataGroup"))
+                .map(RequestChecks.Check::resource).toList());
+    }
+
     /** An operation whose passed roles are read by hand, from a request of its own, is refused rather than misread. */
     @Test
     void anOperationPassingRolesReadByHandIsNotReadFromABody() {

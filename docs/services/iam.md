@@ -3038,7 +3038,11 @@ developer guide asks permission to call that action's API on, which its own scri
 (`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API
 on the layer version". The resource is each value of the request's member holding botocore's ARN shape for its type
 (`LayerVersionArn`), so `CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on
-each layer version their `Layers` give, and a request giving none is not checked as it. CloudWatch's PromQL
+each layer version their `Layers` give, and a request giving none is not checked as it. RDS's
+`CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
+it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
+(`tools/aws/fetch_rds_cluster_group_permissions.py`): the Service Reference lists `cluster-group` for the action, and
+a group's ARN holds a resource ID the service mints, which the request does not carry. CloudWatch's PromQL
 operations, which neither botocore nor the Service Reference model, are authorized as the CloudWatch user guide's "IAM
 permissions for PromQL" table gives the paths of each, which its own script vendors
 (`tools/aws/fetch_cloudwatch_promql_permissions.py`) with the paths each operation's page gives as its valid URIs: an
@@ -3509,11 +3513,18 @@ As with passed roles, an operation Floci does not serve is in the table too.
   and does not make that shape valid CodeDeploy input.
 - CloudWatch Logs `CreateLogGroup`, which takes either of two tagging actions, is checked as described
   under CloudWatch Logs groups below.
+- RDS `CreateDataGroup`, which the Service Reference lists with `rds:AddTagsToDataGroup` and
+  `rds:AddTagsToResource`, needs both, each checked as any create's one tagging action is. The Service
+  Reference does not say whether a create's tags need one or both, so a vendored source,
+  `tools/aws/sources/rds-tag-actions.json`, written by `tools/aws/fetch_rds_tag_actions.py` from the
+  Aurora User Guide's prerequisites for data groups, gives them: "To add tags when you create a data
+  group, grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". Both are checked on `*`, where
+  that sentence grants them (the table's `anyResource`), not on the DB cluster the create itself is
+  checked on; the same section grants adding tags to a data group that exists "on data-group:*".
+  Floci does not serve data groups yet, so it is checked from the start once it does.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others),
-  EC2's `RequestSpotFleet`, whose tags are deeper in its configuration, and Athena's
-  `CreateSystemTableConfiguration` and SageMaker's `CreateClusterExtension`, which Floci does not
-  serve and the botocore it is pinned to does not have yet. A session's tags also need
+  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and
+  EC2's `RequestSpotFleet`, whose tags are deeper in its configuration. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
   keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
   creates with tags itself. A REST service is read once Floci routes its requests by operation, as

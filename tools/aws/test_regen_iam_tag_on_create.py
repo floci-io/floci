@@ -53,7 +53,7 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch):
     """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "QUERY_MEMBERS"):
+    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "QUERY_MEMBERS", "TAG_ACTION_SOURCES"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     return monkeypatch
@@ -329,6 +329,101 @@ def test_several_tagging_actions_must_be_checked_by_hand(corrections):
         "tagging": ["svc:TagResource", "svc:TagThing"], "byHand": "either action"}
 
 
+def tag_action_source(corrections, tmp_path, operations: list[dict]):
+    """A vendored source granted for svc, giving the tagging actions each of `operations` needs."""
+    path = tmp_path / "svc-tag-actions.json"
+    path.write_text(json.dumps({"_source": {"pages": ["https://example.com"],
+                                            "fetcher": "tools/aws/fetch_svc_tag_actions.py"},
+                                "operations": operations}), encoding="utf-8")
+    corrections.setattr(r, "TAG_ACTION_SOURCES", {"svc": path})
+
+
+def test_several_tagging_actions_a_vendored_source_says_the_tags_need_are_all_read(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagThing",
+                                                                                       "svc:TagResource"]}])
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing", request_tags=True), SIMPLE) == {
+        "tagging": ["svc:TagResource", "svc:TagThing"], "requestTags": True,
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    # Another operation listing several still needs its own answer.
+    with pytest.raises(ValueError, match="BY_HAND"):
+        r.entry_for("svc:CreateOther", upstream("svc:TagResource", "svc:TagThing"),
+                    {"svc": model({"CreateOther": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})})
+
+
+def test_tagging_actions_a_vendored_source_grants_on_any_resource_are_checked_on_any(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagThing",
+                                                                                       "svc:TagResource"],
+                                               "grantedOn": "*"}])
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing", request_tags=True), SIMPLE) == {
+        "tagging": ["svc:TagResource", "svc:TagThing"], "requestTags": True, "anyResource": True,
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+
+
+def test_a_document_checks_tags_on_any_resource_only_where_its_source_grants_them_there(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:A"]["tagging"] = ["svc:CreateTags", "svc:TagResource"]
+    document["operations"]["svc:A"]["anyResource"] = True
+    tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"]}])
+    assert r.validate(document) == ["svc:A is checked on any resource, while TAG_ACTION_SOURCES does not grant its "
+                                    "tagging actions on *"]
+    tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"],
+                                               "grantedOn": "*"}])
+    assert r.validate(document) == []
+    del document["operations"]["svc:A"]["anyResource"]
+    assert r.validate(document) == ["svc:A is not checked on any resource, while TAG_ACTION_SOURCES grants its "
+                                    "tagging actions on *"]
+    document["operations"]["svc:A"]["anyResource"] = False
+    assert r.validate(document) == ["svc:A carries an unknown field"]
+
+
+def test_a_vendored_source_giving_other_actions_than_the_reference_lists_fails(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource"]}])
+    with pytest.raises(ValueError, match="while the reference lists"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE)
+
+
+def test_a_vendored_source_outliving_the_reference_s_several_tagging_actions_fails(corrections, tmp_path):
+    write_models(tmp_path, SIMPLE)
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource",
+                                                                                       "svc:TagThing"]}])
+    with pytest.raises(ValueError, match="TAG_ACTION_SOURCES gives svc:CreateThing"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
+    corrections.setattr(r, "BY_HAND", {"svc:CreateThing": "either action"})
+    with pytest.raises(ValueError, match="both checked by hand and given"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource", "svc:TagThing"]},
+                           tagging={"TagResource": [], "TagThing": []})], "test", tmp_path, "botocore test")
+
+
+def test_a_document_reading_tags_for_several_actions_validates_only_as_its_source_gives_them(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:A"]["tagging"] = ["svc:CreateTags", "svc:TagResource"]
+    assert any("not one tagging action" in problem for problem in r.validate(document))
+    tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"]}])
+    assert r.validate(document) == []
+
+
+def test_verify_fails_when_a_vendored_source_s_page_says_something_else(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource"]}])
+
+    class Fetcher:
+        changed = False
+
+        @staticmethod
+        def fetch_all():
+            return ("<page>",)
+
+        @classmethod
+        def stale(cls, source, page):
+            return cls.changed
+
+    corrections.setattr(r, "TAG_ACTION_FETCHERS", {"svc": Fetcher})
+    assert r.verify_tag_action_sources() == []
+    Fetcher.changed = True
+    assert r.verify_tag_action_sources() == [
+        "https://example.com no longer give what svc-tag-actions.json holds for svc: run "
+        "tools/aws/fetch_svc_tag_actions.py"]
+
+
 def test_several_tagging_actions_need_no_hand_entry_when_the_request_cannot_be_read(corrections):
     models = {"svc": model({"CreateOther": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})}
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), models) == {
@@ -531,3 +626,8 @@ def test_the_vendored_file_is_well_formed():
         assert operations[operation] == {"tagging": ["es:AddTags"], "requestTags": True,
                                          "tags": [{"member": "TagList[]", "key": "Key", "value": "Value"}]}
     assert operations["logs:CreateLogGroup"].get("byHand")
+    # The Aurora User Guide: "To add tags when you create a data group, grant rds:AddTagsToResource and
+    # rds:AddTagsToDataGroup on *".
+    assert operations["rds:CreateDataGroup"]["tagging"] == ["rds:AddTagsToDataGroup", "rds:AddTagsToResource"]
+    assert operations["rds:CreateDataGroup"]["anyResource"] is True
+    assert operations["rds:CreateDataGroup"]["tags"] == [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
