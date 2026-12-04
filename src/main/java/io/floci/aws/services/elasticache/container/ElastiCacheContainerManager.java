@@ -15,6 +15,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -39,7 +41,7 @@ import java.util.function.BooleanSupplier;
  * In Docker mode, uses the container's internal network IP directly.
  */
 @ApplicationScoped
-public class ElastiCacheContainerManager {
+public class ElastiCacheContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheContainerManager.class);
     private static final int BACKEND_PORT = 6379;
@@ -465,6 +467,21 @@ public class ElastiCacheContainerManager {
 
     private String containerName(String groupId) {
         return ContainerStorageHelper.resourceName(config, "valkey", null, groupId);
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ElastiCache container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

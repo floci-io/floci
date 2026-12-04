@@ -17,6 +17,8 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -56,7 +58,7 @@ import java.util.regex.Pattern;
  * page can show a friendly message instead of a 500.
  */
 @ApplicationScoped
-public class FlociUiManager {
+public class FlociUiManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(FlociUiManager.class);
     private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
@@ -317,6 +319,21 @@ public class FlociUiManager {
     /** Host port the UI is published on. Valid once {@link #ensureStarted()} succeeds. */
     public int hostPort() {
         return hostPort;
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "Floci UI";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SHARED_CONTAINERS + 20;
+    }
+
+    @Override
+    public void onShutdown() {
+        shutdown();
     }
 
     /** Stops the container unless {@code keep-running-on-shutdown=true}. */
