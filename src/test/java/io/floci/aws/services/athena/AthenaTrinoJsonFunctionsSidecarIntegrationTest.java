@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.athena.TrinoSidecarQueries.row;
+import static io.floci.aws.services.athena.TrinoSidecarQueries.rows;
 import static io.floci.aws.services.athena.TrinoSidecarQueries.types;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -106,11 +107,10 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
 
     @Test
     void aCastToArrayOfJsonUnnestsIntoJsonValues() {
-        List<Map<String, Object>> rows = duck.query(TrinoSqlCompatibility.translate(
+        List<Map<String, Object>> rows = rows(duck,
                 "SELECT json_extract_scalar(item, '$.id') AS id "
                         + "FROM (VALUES ('[{\"id\":1},{\"id\":2}]')) AS t(col) "
-                        + "CROSS JOIN UNNEST(CAST(json_parse(col) AS ARRAY<JSON>)) AS u(item) ORDER BY id"),
-                TrinoSqlCompatibility.FUNCTION_MACROS);
+                        + "CROSS JOIN UNNEST(CAST(json_parse(col) AS ARRAY<JSON>)) AS u(item) ORDER BY id");
 
         assertEquals(List.of("1", "2"), rows.stream().map(r -> r.get("id")).toList());
     }
