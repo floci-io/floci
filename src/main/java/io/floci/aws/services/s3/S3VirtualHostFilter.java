@@ -27,6 +27,7 @@ import java.net.URI;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
@@ -338,6 +339,31 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         return bucketBeforeS3Qualifier(hostname);
+    }
+
+    /**
+     * Whether {@code host} is itself a bucketless S3 service endpoint rather than a virtual-hosted
+     * bucket name: {@code s3.localhost}, {@code s3.us-east-1.amazonaws.com}, the legacy dash forms,
+     * FIPS, website, dual-stack and acceleration variants. Those hosts carry path-style S3 traffic,
+     * so they are S3 names even though {@link #extractBucket} correctly finds no bucket in them.
+     */
+    static boolean isBareS3EndpointHost(String host, String baseHostname, Set<String> serviceHostSuffixes) {
+        if (host == null) {
+            return false;
+        }
+        String hostname = stripPort(host);
+        if (hostname.endsWith(".")) {
+            hostname = hostname.substring(0, hostname.length() - 1);
+        }
+        hostname = hostname.toLowerCase(Locale.ROOT);
+
+        String endpointPrefix = longestEndpointPrefix(hostname, baseHostname, serviceHostSuffixes);
+        if (endpointPrefix != null && isS3QualifierTail(endpointPrefix.split("\\.", -1), 0)) {
+            return true;
+        }
+        return AwsPartitions.stripKnownDnsSuffix(hostname)
+                .map(match -> isS3QualifierTail(match.prefix().split("\\.", -1), 0))
+                .orElse(false);
     }
 
     /** Whether the host names a configured endpoint rather than a bucket, including controller fallback paths. */

@@ -236,6 +236,22 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
     ) {
     }
 
+    private record VirtualHostSettings(String baseHostname, Set<String> serviceHostSuffixes) {
+        static VirtualHostSettings defaults() {
+            return new VirtualHostSettings(
+                    S3VirtualHostFilter.extractHostnameFromUrl("http://localhost:4566"),
+                    S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty()));
+        }
+
+        static VirtualHostSettings from(EmulatorConfig config) {
+            Optional<String> configuredHostname = config.hostname();
+            return new VirtualHostSettings(
+                    configuredHostname.orElseGet(() -> S3VirtualHostFilter.extractHostnameFromUrl(config.baseUrl())),
+                    S3VirtualHostFilter.buildServiceHostSuffixes(configuredHostname,
+                            LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes())));
+        }
+    }
+
     private final StorageBackend<String, Bucket> bucketStore;
     private final StorageBackend<String, S3Object> objectStore;
     private final StorageBackend<String, ObjectAnnotation> annotationStore;
@@ -363,9 +379,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
     private final IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
-    private String virtualHostBaseHostname = S3VirtualHostFilter.extractHostnameFromUrl("http://localhost:4566");
-    private Set<String> virtualHostServiceSuffixes =
-            S3VirtualHostFilter.buildServiceHostSuffixes(Optional.empty(), Optional.empty());
+    private final VirtualHostSettings virtualHostSettings;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -397,13 +411,9 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
                 config.effectiveBaseUrl(), objectMapper,
                 config.services().s3().enforceAuth(), config.services().iam().enforcementEnabled(), iamService,
                 config.services().s3().globalBucketNamespace(), clock,
-                config.services().s3().restoreCompletionDelaySeconds()
+                config.services().s3().restoreCompletionDelaySeconds(),
+                VirtualHostSettings.from(config)
         );
-        Optional<String> configuredHostname = config.hostname();
-        this.virtualHostBaseHostname = configuredHostname
-                .orElseGet(() -> S3VirtualHostFilter.extractHostnameFromUrl(config.baseUrl()));
-        this.virtualHostServiceSuffixes = S3VirtualHostFilter.buildServiceHostSuffixes(configuredHostname,
-                LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
     }
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -435,7 +445,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
                 null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false,
-                clock, restoreCompletionDelaySeconds);
+                clock, restoreCompletionDelaySeconds, VirtualHostSettings.defaults());
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -513,7 +523,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
                 dataRoot, inMemory, sqsService, snsService, lambdaService, lambdaServiceProvider,
                 lambdaInvoker, eventBridgeService, s3UpdatedEvent, regionResolver, baseUrl,
                 objectMapper, enforceAuth, enforceIam, iamService, globalBucketNamespace,
-                Clock.systemUTC(), 0);
+                Clock.systemUTC(), 0, VirtualHostSettings.defaults());
     }
 
     private S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -528,7 +538,8 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
                       Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
                       RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
                       boolean enforceAuth, boolean enforceIam, IamService iamService,
-                      boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds) {
+                      boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds,
+                      VirtualHostSettings virtualHostSettings) {
         this.bucketStore = bucketStore;
         this.objectStore = objectStore;
         this.annotationStore = annotationStore;
@@ -552,6 +563,7 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         this.policyEvaluator = new IamPolicyEvaluator(objectMapper);
         this.clock = clock;
         this.restoreCompletionDelaySeconds = Math.max(0, restoreCompletionDelaySeconds);
+        this.virtualHostSettings = virtualHostSettings;
         if (!inMemory) {
             try {
                 Files.createDirectories(dataRoot);
@@ -562,10 +574,17 @@ public class S3Service implements Resettable, ResourceProvider, ServerNameClaimS
         }
     }
 
-    /** Whether S3's virtual-host data plane routes this hostname. */
+    /**
+     * Whether S3 can route this hostname. SNI cannot see the later request's SigV4 credential, so
+     * this is the host-level union of the virtual-host forms, bare service endpoints, and custom
+     * names whose leading labels identify an existing bucket for a signed S3 request.
+     */
     @Override
     public boolean claims(String hostname) {
-        return S3VirtualHostFilter.extractBucket(hostname, virtualHostBaseHostname, virtualHostServiceSuffixes) != null;
+        VirtualHostSettings settings = virtualHostSettings;
+        return S3VirtualHostFilter.isBareS3EndpointHost(hostname, settings.baseHostname(), settings.serviceHostSuffixes())
+                || S3VirtualHostFilter.extractBucket(hostname, settings.baseHostname(), settings.serviceHostSuffixes()) != null
+                || S3VirtualHostFilter.extractBucketFromExisting(hostname, this) != null;
     }
 
     public void clear() {
