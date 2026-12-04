@@ -486,6 +486,8 @@ with no Region; a metric stream by its `Name` or each of its `Names`, as
 A Query list is read as the handler reads it, every member it numbers in the order of the numbers,
 past a gap and in the bare `AlarmNames.N` spelling too, so each alarm, dashboard or stream a request
 acts on is checked, and each tag it passes is an `aws:RequestTag/<key>`.
+The resource metrics configuration operations carry the `ResourceArn` they name as
+`cloudwatch:ResourceArn`, over Query, JSON and CBOR (see [IAM](iam.md)).
 
 JSON `PutMetricData` accepts a gzip-compressed body (`Content-Encoding: gzip`), which the AWS
 CLI, boto3 and the other SDKs that call CloudWatch over JSON send by default for any body of

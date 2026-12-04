@@ -35,6 +35,8 @@ it. `SERVICES` names, for each namespace, the keys read and where:
   pattern leaving a field out names nothing. PutEvents, CreateEventSource and UpdateEventSource take `events:source`
   too, and PutEvents `events:detail-type`, from what they put or name, which the guide's table does not describe, so
   they are not read there.
+- `cloudwatch`: a Create, Get, Update or DeleteResourceMetricsConfiguration request is checked with the ARN of the
+  resource it configures as `cloudwatch:ResourceArn`, from its `ResourceArn` member.
 - `sts`: an AssumeRole request is checked with the session name and external ID it passes as
   `sts:RoleSessionName` and `sts:ExternalId`, so the caller's identity-based policy can require them as a
   trust policy can; an AssumeRole without `ExternalId` names none. AssumeRoleWithWebIdentity carries
@@ -140,6 +142,12 @@ SERVICES = {
                                                                "checks it when AutoCreate is true, with the DbUser "
                                                                "of its own request",
         },
+    },
+    "cloudwatch": {
+        "model": "cloudwatch",
+        "request": {"cloudwatch:ResourceArn": "ResourceArn"},
+        "stored": (),
+        "not_in_request": {},
     },
     "route53": {
         "model": "route53",
@@ -402,6 +410,10 @@ def validate(document: dict) -> list[str]:
         problems.append(f"route53:ChangeResourceRecordSets does not give {record_name} the shape DNSName")
     if document.get("protocols", {}).get("route53") != "rest-xml":
         problems.append("route53 is not read as rest-xml")
+    if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
+            "ResourceArn"]:
+        problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
+                        "ResourceArn")
     return problems
 
 

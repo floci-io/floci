@@ -48,6 +48,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -234,6 +235,22 @@ class IamConditionContextResolverTest {
                 "redshift:GetClusterCredentials", formRequest("Action=GetClusterCredentials&DbUser=analyst")));
         assertNull(resolver.resolve("redshift", "redshift:GetClusterCredentials",
                 formRequest("Action=GetClusterCredentials")));
+    }
+
+    @Test
+    void aSmithyRpcV2CborRequestCarriesTheKeyItsMemberNamesInTheProtocolItArrivesIn() {
+        String arn = "arn:aws:elasticache:us-east-1:000000000000:replicationgroup:orders";
+        // A JSON or CBOR body, both read into the same tree.
+        ContainerRequestContext body = mock(ContainerRequestContext.class);
+        when(body.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"ResourceArn\":\"" + arn + "\"}"));
+
+        assertEquals(Map.of("cloudwatch:ResourceArn", List.of(arn)),
+                resolver.resolve("cloudwatch", "cloudwatch:GetResourceMetricsConfiguration", body));
+        assertEquals(Map.of("cloudwatch:ResourceArn", List.of(arn)), resolver.resolve("cloudwatch",
+                "cloudwatch:DeleteResourceMetricsConfiguration", formRequest("Action=DeleteResourceMetricsConfiguration"
+                        + "&ResourceArn=" + URLEncoder.encode(arn, StandardCharsets.UTF_8))));
+        assertNull(resolver.resolve("cloudwatch", "cloudwatch:CreateResourceMetricsConfiguration",
+                formRequest("Action=CreateResourceMetricsConfiguration")), "no ResourceArn, no key");
     }
 
     @Test

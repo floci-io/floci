@@ -4362,6 +4362,11 @@ floci populates:
   The actions and request members come from `request-condition-keys.json`, which
   `tools/aws/regen_request_condition_keys.py` generates from the Service Reference and pinned
   botocore. Regenerate with `make request-condition-keys-sync`.
+- `cloudwatch:ResourceArn`: the `ResourceArn` a `CreateResourceMetricsConfiguration`,
+  `GetResourceMetricsConfiguration`, `UpdateResourceMetricsConfiguration` or
+  `DeleteResourceMetricsConfiguration` request names, as given, over Query, JSON and CBOR alike, so a
+  policy can scope them with `ArnLike` to the resources it may configure. The actions and request members
+  come from the same `request-condition-keys.json`.
 - `redshift:DbUser`: the database user a `GetClusterCredentials` request names in `DbUser`, and the
   same value for the `redshift:CreateClusterUser` check its `AutoCreate` adds, as the value is given,
   so a policy can scope both actions to `dbuser:<cluster>/${redshift:DbUser}`. The actions and request
