@@ -171,7 +171,7 @@ public class WebSocketIntegrationInvoker {
         }
 
         return switch (integrationType) {
-            case "AWS_PROXY" -> invokeAwsProxy(region, integration, eventJson, stageVariables);
+            case "AWS_PROXY" -> invokeAwsProxy(region, integration, routeKey, eventJson, stageVariables);
             case "AWS" -> invokeAws(region, integration, routeKey, eventJson, stageVariables, requestTemplates,
                     responseTemplates);
             case "HTTP_PROXY" -> invokeHttpProxy(integration, eventJson, stageVariables);
@@ -187,7 +187,7 @@ public class WebSocketIntegrationInvoker {
     /**
      * Invoke a Lambda function via AWS_PROXY integration.
      */
-    private IntegrationResult invokeAwsProxy(String region, Integration integration,
+    private IntegrationResult invokeAwsProxy(String region, Integration integration, String routeKey,
                                              String eventJson, Map<String, String> stageVariables) {
         String uri = integration.getIntegrationUri();
         uri = substituteStageVariables(uri, stageVariables);
@@ -197,6 +197,8 @@ public class WebSocketIntegrationInvoker {
             LOG.warnv("Could not extract function name from integration URI: {0}", uri);
             return new IntegrationResult(500, null, "Invalid integration URI");
         }
+
+        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
 
         LOG.debugv("Invoking Lambda function {0} for AWS_PROXY integration", functionName);
 
@@ -270,6 +272,8 @@ public class WebSocketIntegrationInvoker {
             return new IntegrationResult(500, null, "Invalid integration URI");
         }
 
+        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
+
         // Apply request template transformation
         String transformedPayload = applyRequestTemplate(eventJson, effectiveRequestTemplates,
                 integration.getTemplateSelectionExpression(), stageVariables);
@@ -295,6 +299,41 @@ public class WebSocketIntegrationInvoker {
         }
 
         return new IntegrationResult(statusCode, body, functionError);
+    }
+
+    /**
+     * Whether API Gateway may invoke the function of a Lambda integration. As for the SQS integration, the source
+     * ARN names the API, the stage and the route, and an integration with {@code credentialsArn} calls as that
+     * role, which has to exist in the API's account, trust API Gateway and be allowed the invocation: a role
+     * without the grant is refused whatever the function policy says, and a role in another account is refused.
+     * An integration without it is decided by the function policy alone, whose {@code aws:SourceArn} condition is
+     * that same ARN. The Region is the function's when its reference names one, since Lambda authorizes the call
+     * in the Region it is invoked in. A refusal fails the route, which answers {@code Internal server error}.
+     */
+    private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
+                                     Map<String, String> stageVariables, String functionName) {
+        if (integrationAuthorizer == null) {
+            return;
+        }
+        JsonNode context;
+        try {
+            context = objectMapper.readTree(eventJson).path("requestContext");
+        } catch (JacksonException e) {
+            throw new IllegalStateException("The route event is not JSON", e);
+        }
+        String account = regionResolver.getAccountId();
+        String functionRegion = LambdaArnUtils.resolve(functionName).region();
+        String region = functionRegion != null ? functionRegion : apiRegion;
+        String sourceArn = AwsArnUtils.Arn.of("execute-api", region, account, JsonNodes.asText(context.path("apiId"))
+                + "/" + JsonNodes.asText(context.path("stage")) + "/" + routeKey).toString();
+        String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
+                region, account);
+        String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
+        if (!integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, region, sourceArn,
+                account)) {
+            throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
+                    + " for integration " + integration.getIntegrationId(), 403);
+        }
     }
 
     /**
