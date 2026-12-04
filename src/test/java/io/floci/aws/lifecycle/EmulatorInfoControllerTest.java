@@ -130,6 +130,45 @@ class EmulatorInfoControllerTest {
                 JacksonConfig.jsonMapper().writeValueAsString(info));
     }
 
+    // Catches: contributors of one section running in CDI's iteration order instead of by class name.
+    // Both contributors share a section and are handed over in reverse on purpose.
+    @Test
+    void info_runsTheContributorsOfOneSectionInClassNameOrder() {
+        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+
+        Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new BetaTrailingContributor(), new AlphaTrailingContributor()))
+                .info().getEntity();
+
+        List<?> keys = new ArrayList<>(info.keySet());
+        assertEquals(List.of("alpha", "beta"), keys.subList(keys.size() - 2, keys.size()));
+    }
+
+    static final class AlphaTrailingContributor implements InfoContributor {
+        @Override
+        public Section section() {
+            return Section.TRAILING;
+        }
+
+        @Override
+        public void contribute(Map<String, Object> body) {
+            body.put("alpha", 1);
+        }
+    }
+
+    static final class BetaTrailingContributor implements InfoContributor {
+        @Override
+        public Section section() {
+            return Section.TRAILING;
+        }
+
+        @Override
+        public void contribute(Map<String, Object> body) {
+            body.put("beta", 2);
+        }
+    }
+
     private EmulatorInfoController manifestController() {
         EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         return new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
