@@ -15,7 +15,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -84,26 +83,15 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
     }
 
     /**
-     * The selectors of the list {@code property}, the model having checked each against the schema; a list the
-     * template leaves out is empty. The schema's {@code uniqueItems} refuses a selector given twice.
+     * The selectors of the list {@code property}, the model having checked each against the schema, its
+     * {@code uniqueItems} included; a list the template leaves out is empty.
      */
     private static List<MetricStreamFilter> selectors(JsonNode resolved, String property) {
-        JsonNode list = resolved.path(property);
         List<MetricStreamFilter> selectors = new ArrayList<>();
-        Set<JsonNode> seen = new HashSet<>();
-        for (int i = 0; i < list.size(); i++) {
-            JsonNode selector = list.get(i);
-            if (!seen.add(selector)) {
-                throw CfnPropertyTypes.modelValidation("#/" + property + ": array items are not unique)");
-            }
+        for (JsonNode selector : resolved.path(property)) {
             List<String> names = new ArrayList<>();
-            JsonNode metricNames = selector.path("MetricNames");
-            for (JsonNode name : metricNames) {
+            for (JsonNode name : selector.path("MetricNames")) {
                 names.add(JsonNodes.asText(name));
-            }
-            if (Set.copyOf(names).size() != names.size()) {
-                throw CfnPropertyTypes.modelValidation("#/" + property + "/" + i + "/MetricNames: array items are"
-                        + " not unique)");
             }
             selectors.add(new MetricStreamFilter(JsonNodes.asText(selector.path("Namespace")), names));
         }

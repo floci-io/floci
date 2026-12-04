@@ -168,6 +168,26 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
     }
 
     @Test
+    void aMetricNameGivenTwiceAndMoreThanAHundredSelectorsFailModelValidation() {
+        JsonNode nameTwice = json("""
+                {"ExcludeFilters": [{"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesSent",
+                 "NumberOfMessagesSent"]}]}""");
+        StringBuilder selectors = new StringBuilder();
+        for (int i = 0; i < 101; i++) {
+            selectors.append(i == 0 ? "" : ",").append("{\"Namespace\": \"Namespace").append(i).append("\"}");
+        }
+        JsonNode tooMany = json("{\"IncludeFilters\": [" + selectors + "]}");
+
+        assertEquals("Model validation failed (#/ExcludeFilters/0/MetricNames: array items are not unique)",
+                assertThrows(AwsException.class,
+                        () -> provisioner.provision(resource(), nameTwice, standalone(null, null))).getMessage());
+        assertEquals("Model validation failed (#/IncludeFilters: expected maximum item count: 100, found: 101)",
+                assertThrows(AwsException.class,
+                        () -> provisioner.provision(resource(), tooMany, standalone(null, null))).getMessage());
+        verify(enrichments, never()).startIfStopped(anyString(), any(), any(), any());
+    }
+
+    @Test
     void aDeleteStopsEnrichmentInItsRegion() {
         provisioner.delete("AWS::CloudWatch::OTelEnrichment", ACCOUNT, "eu-west-1");
 

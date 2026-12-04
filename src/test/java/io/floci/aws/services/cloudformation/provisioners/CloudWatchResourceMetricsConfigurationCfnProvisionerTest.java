@@ -64,6 +64,27 @@ class CloudWatchResourceMetricsConfigurationCfnProvisionerTest {
     }
 
     @Test
+    void theSchemasListSizesFailModelValidationBeforeAnythingIsConfigured() {
+        JsonNode twoSelections = json("""
+                {"ResourceArn": "%s", "MetricSelections": [{"IncludeMetrics": ["valkey.memory.used"]},
+                 {"IncludeMetrics": ["valkey.clients.connected"]}]}""".formatted(GROUP));
+        JsonNode noMetrics = json("""
+                {"ResourceArn": "%s", "MetricSelections": [{"IncludeMetrics": []}]}""".formatted(GROUP));
+
+        AwsException tooMany = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), twoSelections, standalone(null, null)));
+        AwsException tooFew = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), noMetrics, standalone(null, null)));
+
+        assertEquals("InvalidRequest", tooMany.getErrorCode());
+        assertEquals("Model validation failed (#/MetricSelections: expected maximum item count: 1, found: 2)",
+                tooMany.getMessage());
+        assertEquals("Model validation failed (#/MetricSelections/0/IncludeMetrics: expected minimum item count: 1, "
+                + "found: 0)", tooFew.getMessage());
+        verifyNoInteractions(configurations);
+    }
+
+    @Test
     void aCreateForAConfiguredArnFailsAsAlreadyExists() {
         when(configurations.create(anyString(), anyString(), any())).thenThrow(new AwsException("ConflictException",
                 "This operation attempted to create a resource that already exists.", 409));
