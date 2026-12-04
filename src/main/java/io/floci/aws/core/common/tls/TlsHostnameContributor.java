@@ -14,6 +14,10 @@ import java.util.ServiceLoader;
  * than through injected configuration: at boot that lookup sees system properties and environment
  * variables only, and at run time the full configuration. An implementation needs a public
  * no-argument constructor and must not keep state between calls.
+ *
+ * <p>The native image builds without GraalVM's automatic service loader support, so an
+ * implementation is also annotated {@code @RegisterForReflection}, and the service file is listed
+ * under {@code quarkus.native.resources.includes}; otherwise {@code discover()} finds nothing there.
  */
 public interface TlsHostnameContributor {
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
@@ -14,6 +15,7 @@ import java.util.Optional;
  * Floci rather than letting a load balancer listener claim it. Registered in
  * {@code META-INF/services}.
  */
+@RegisterForReflection(methods = false, fields = false)
 public class IotTlsHostnameContributor implements TlsHostnameContributor {
 
     private static final Logger LOG = Logger.getLogger(IotTlsHostnameContributor.class);

@@ -117,6 +117,9 @@ quarkus:
         - META-INF/services/java.sql.Driver
         # OpenAPIParser discovers the Swagger 2.0 converter through ServiceLoader.
         - META-INF/services/io.swagger.v3.parser.core.extensions.SwaggerParserExtension
+        # TlsHostnameContributor.discover() finds the names services add to the server
+        # certificate through ServiceLoader, before CDI starts.
+        - META-INF/services/io.floci.aws.core.common.tls.TlsHostnameContributor
         - com/mysql/cj/util/TimeZoneMapping.properties
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.

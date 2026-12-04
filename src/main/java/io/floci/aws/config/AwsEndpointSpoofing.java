@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -21,6 +22,7 @@ import java.util.Set;
  * it is set as a system property or environment variable; see
  * {@link AwsEndpointSpoofingDnsSuffixSource} for the warning when it is set only in application.yml.
  */
+@RegisterForReflection(methods = false, fields = false)
 public class AwsEndpointSpoofing implements TlsHostnameContributor {
 
     static final String PROPERTY = "floci.dns.spoof-aws-endpoints";
