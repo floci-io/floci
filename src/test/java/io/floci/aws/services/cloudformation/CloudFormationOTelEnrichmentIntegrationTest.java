@@ -202,6 +202,16 @@ class CloudFormationOTelEnrichmentIntegrationTest {
                 assertReason(cfn, stack, "Enrichment", "UPDATE_FAILED",
                         "A maximum of 100 filters is allowed across IncludeFilters and ExcludeFilters combined.");
                 assertEquals(before.includeFilters(), cloudWatch.getOTelEnrichment(request -> { }).includeFilters());
+
+                // Two selectors for one namespace pass the schema's unique items, being different, and the service
+                // refuses them.
+                CfnStackWaits.updateStack(cfn, stack, template("""
+                        "IncludeFilters": [{"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesSent"]},
+                          {"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesReceived"]}]""", ""),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertReason(cfn, stack, "Enrichment", "UPDATE_FAILED", "rejects more than one selector for the "
+                        + "same namespace within a direction.");
+                assertEquals(before.includeFilters(), cloudWatch.getOTelEnrichment(request -> { }).includeFilters());
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }

@@ -953,7 +953,8 @@ when it is deleted. The resource has no tag setting, so enrichment starts with r
 and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
 same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
 place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
-fails puts the previous filters back. The resource is one per account and Region: `Ref` and
+fails puts the previous filters back, without the checks a new request gets, since they were accepted
+when written. The resource is one per account and Region: `Ref` and
 `AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
 runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
 
@@ -962,7 +963,12 @@ A selector's `Namespace` must be 1 to 255 characters and not start with a colon,
 `1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy
 constraint: Member must satisfy regular expression pattern: [^:].*` form. More than 100 selectors
 across both lists is refused with `A maximum of 100 filters is allowed across IncludeFilters and
-ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. A selector
+ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. Two selectors
+for the same namespace in one list are refused with `ValidationError` (400) and `The service enforces a
+combined cap of 100 selectors across IncludeFilters and ExcludeFilters, and rejects more than one
+selector for the same namespace within a direction.`, the `AWS::CloudWatch::OTelEnrichment` schema's
+own sentence, as AWS quotes no message for it. Namespaces match exactly and case-sensitively, and one
+namespace may sit in both lists, where `ExcludeFilters` wins. A selector
 naming metrics without a `Namespace` is refused as a null namespace, over Query as over JSON and CBOR,
 rather than read as no selector. Over JSON, a filter list or `MetricNames` sent as a structure or a
 scalar is refused with `SerializationException` (`Start of structure or map found where not expected.`,
