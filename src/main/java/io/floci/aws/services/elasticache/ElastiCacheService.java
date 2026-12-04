@@ -47,6 +47,7 @@ import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -166,6 +167,7 @@ public class ElastiCacheService implements ResourceProvider {
      * alone would let DeleteUserGroup remove a group that the new cache is about to use.
      */
     private final Map<String, Integer> reservedUserGroups = new HashMap<>();
+    private final Event<ReplicationGroupDeleted> groupDeleted;
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
@@ -177,8 +179,10 @@ public class ElastiCacheService implements ResourceProvider {
                               RegionResolver regionResolver,
                               KmsService kmsService,
                               CloudWatchLogsService logsService,
-                              ElastiCacheProvisioningIds provisioningIds) {
+                              ElastiCacheProvisioningIds provisioningIds,
+                              Event<ReplicationGroupDeleted> groupDeleted) {
         this.kmsService = kmsService;
+        this.groupDeleted = groupDeleted;
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
@@ -1403,6 +1407,7 @@ public class ElastiCacheService implements ResourceProvider {
                 }
             }
             groups.delete(groupId);
+            groupDeleted.fire(new ReplicationGroupDeleted(group.getArn()));
             LOG.infov("Replication group {0} deleted", groupId);
         }
     }
@@ -2167,6 +2172,44 @@ public class ElastiCacheService implements ResourceProvider {
                     group.getProxyPort(), number == primary));
         }
         return members;
+    }
+
+    /** A node whose engine runs: its ids, where its server listens, and the key of the proxy in front of it. */
+    public record EngineNode(String nodeId, String shardId, String host, int port, String proxyKey) {}
+
+    /** An available replication group of {@code accountId}, with the nodes whose engine runs. */
+    public record RunningGroup(String accountId, ReplicationGroup group, List<EngineNode> nodes) {}
+
+    /**
+     * Every available replication group, in every account and Region, that has a node whose engine runs: each node of
+     * a cluster-mode group, and the primary of a group without cluster mode, whose replicas share its engine.
+     */
+    public List<RunningGroup> runningGroups() {
+        List<RunningGroup> running = new ArrayList<>();
+        for (AccountEntry<ReplicationGroup> entry : groups.scanAllAccountEntries(k -> true)) {
+            ReplicationGroup group = entry.value();
+            if (group.getStatus() != ReplicationGroupStatus.AVAILABLE) {
+                continue;
+            }
+            List<EngineNode> nodes = new ArrayList<>();
+            String groupId = group.getReplicationGroupId();
+            if (group.isClusterEnabled() && !group.getClusterNodes().isEmpty()) {
+                for (ClusterNode node : group.getClusterNodes()) {
+                    if (node.getContainerHost() != null && node.getContainerPort() > 0) {
+                        nodes.add(new EngineNode(node.getMemberClusterId(), groupId + "-" + node.getNodeGroupId(),
+                                node.getContainerHost(), node.getContainerPort(), node.getMemberClusterId()));
+                    }
+                }
+            } else if (group.getContainerHost() != null && group.getContainerPort() > 0) {
+                memberCacheClusters(group).stream().filter(MemberCacheCluster::primary).findFirst().ifPresent(primary ->
+                        nodes.add(new EngineNode(primary.cacheClusterId(), groupId + "-0001",
+                                group.getContainerHost(), group.getContainerPort(), groupId)));
+            }
+            if (!nodes.isEmpty()) {
+                running.add(new RunningGroup(entry.accountId(), group, List.copyOf(nodes)));
+            }
+        }
+        return running;
     }
 
     /** A cluster-mode-disabled group's member numbers, in order: 1 to NumCacheClusters until a count change. */

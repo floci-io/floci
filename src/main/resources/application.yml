@@ -664,6 +664,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      otel-metrics-enabled: false   # FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED - emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
     memorydb:
       enabled: true
       mock: false

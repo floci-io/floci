@@ -2069,6 +2069,17 @@ public interface EmulatorConfig {
          * network. Empty = the main hostname.
          */
         Optional<String> clusterAnnounceHostname();
+
+        /**
+         * Emit the OpenTelemetry metrics of node-based Valkey replication groups to CloudWatch, as ElastiCache does:
+         * the vended metrics every 60 seconds while a group is available, and those a resource metrics
+         * configuration selects every 15 seconds. Off by default, unlike AWS, where the vended metrics need no
+         * action: every node adds a request of about 8 KB to CloudWatch's OTLP store each minute, and one of about
+         * 18 KB each 15 seconds when a configuration selects every metric, which the store keeps for 14 days, and
+         * reading them polls each node's server with {@code INFO}.
+         */
+        @WithDefault("false")
+        boolean otelMetricsEnabled();
     }
 
     interface MemoryDbServiceConfig {

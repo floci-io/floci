@@ -25,7 +25,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,7 +32,7 @@ import static org.mockito.Mockito.when;
 class CloudWatchOTelEnrichmentCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final String SNAPSHOT = "FlociOTelEnrichmentSnapshot";
+    private static final String SNAPSHOT = CfnRollback.OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR;
     private static final JsonNode SQS = json("""
             {"IncludeFilters": [{"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesSent"]}]}""");
 
@@ -102,11 +101,31 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        ArgumentCaptor<List<MetricStreamFilter>> calls = filters();
-        verify(enrichments, times(2)).update(eq(REGION), calls.capture(), eq(List.of()), isNull());
-        assertEquals(List.of("AWS/Lambda[]"), render(calls.getAllValues().get(1)), "the second write restores");
+        ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        assertEquals(List.of("AWS/Lambda[]"), render(restored.getValue()));
+        verify(enrichments).update(eq(REGION), any(), any(), isNull());
         assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
         assertEquals(UpdateCleanupResult.notApplicable(), provisioner.completeUpdate(resource));
+    }
+
+    /**
+     * A rollback puts back the filters the running enrichment held, even ones a rule added since would refuse, so the
+     * stack does not end up failing to roll back.
+     */
+    @Test
+    void aRollbackRestoresFiltersARuleAddedSinceWouldRefuse() {
+        when(enrichments.get(REGION)).thenReturn(Optional.of(enrichment(List.of(
+                new MetricStreamFilter("AWS/Lambda", List.of("Errors")),
+                new MetricStreamFilter("AWS/Lambda", List.of("Throttles"))))));
+        StackResource resource = resource();
+        provisioner.provision(resource, SQS, standalone(ACCOUNT, SQS));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        assertEquals(List.of("AWS/Lambda[Errors]", "AWS/Lambda[Throttles]"), render(restored.getValue()));
     }
 
     @Test

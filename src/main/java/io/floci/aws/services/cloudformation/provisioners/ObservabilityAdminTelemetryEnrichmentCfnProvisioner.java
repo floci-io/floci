@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
@@ -50,8 +49,7 @@ public class ObservabilityAdminTelemetryEnrichmentCfnProvisioner implements CfnR
         // Scope is the only property and it is create-only, so an update has nothing to change in place.
         if (!ctx.isUpdate() || ctx.changes(TYPE, props).requiresReplacement()) {
             if (!observabilityAdmin.startTelemetryEnrichmentIfStopped(region)) {
-                throw new AwsException("AlreadyExists", "Resource of type '" + TYPE + "' with identifier '" + scope
-                        + "' already exists.", 400);
+                throw CfnExceptions.alreadyExists(TYPE, scope);
             }
         }
         resource.setPhysicalId(scope);

@@ -20,6 +20,8 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.OTelEnrichment;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration.ResourceMetricSelection;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
@@ -34,6 +36,7 @@ import java.math.BigInteger;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -59,16 +62,19 @@ public class CloudWatchMetricsQueryHandler {
     private final CloudWatchDashboardsService dashboardsService;
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final OTelEnrichmentService otelEnrichment;
+    private final ResourceMetricsConfigurationService resourceMetrics;
 
     @Inject
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
-                                         OTelEnrichmentService otelEnrichment) {
+                                         OTelEnrichmentService otelEnrichment,
+                                         ResourceMetricsConfigurationService resourceMetrics) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.otelEnrichment = otelEnrichment;
+        this.resourceMetrics = resourceMetrics;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -104,6 +110,13 @@ public class CloudWatchMetricsQueryHandler {
             case "StartOTelEnrichment" -> handleStartOTelEnrichment(params, region);
             case "UpdateOTelEnrichment" -> handleUpdateOTelEnrichment(params, region);
             case "StopOTelEnrichment" -> handleStopOTelEnrichment(region);
+            case "CreateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
+                    resourceMetrics.create(region, params.getFirst("ResourceArn"), metricSelections(params)));
+            case "GetResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
+                    resourceMetrics.get(region, params.getFirst("ResourceArn")));
+            case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
+                    resourceMetrics.update(region, params.getFirst("ResourceArn"), metricSelections(params)));
+            case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(params, region);
             default -> AwsQueryResponse.error("UnsupportedOperation",
                     "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400);
         };
@@ -155,14 +168,7 @@ public class CloudWatchMetricsQueryHandler {
         Instant startTime = parseInstant(params.getFirst("StartTime"));
         Instant endTime = parseInstant(params.getFirst("EndTime"));
 
-        List<String> statistics = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String stat = params.getFirst("Statistics.member." + i);
-            if (stat == null) {
-                break;
-            }
-            statistics.add(stat);
-        }
+        List<String> statistics = memberValues(params, params.keySet(), "Statistics");
 
         List<CloudWatchMetricsService.Datapoint> datapoints =
                 metricsService.getMetricStatistics(namespace, metricName, dimensions,
@@ -234,10 +240,13 @@ public class CloudWatchMetricsQueryHandler {
     private List<CloudWatchMetricsService.MetricDataQuery> parseMetricDataQueries(
             MultivaluedMap<String, String> params) {
         List<CloudWatchMetricsService.MetricDataQuery> queries = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String prefix = "MetricDataQueries.member." + i;
+        for (Map.Entry<String, List<String>> query
+                : AwsQueryLists.keysByMember(params.keySet(), "MetricDataQueries").entrySet()) {
+            String prefix = query.getKey();
             String id = params.getFirst(prefix + ".Id");
-            if (id == null) break;
+            if (id == null) {
+                continue;
+            }
 
             String expression = params.getFirst(prefix + ".Expression");
             String label = params.getFirst(prefix + ".Label");
@@ -251,15 +260,8 @@ public class CloudWatchMetricsQueryHandler {
                 String msStat = params.getFirst(prefix + ".MetricStat.Stat");
                 String msUnit = params.getFirst(prefix + ".MetricStat.Unit");
 
-                List<Dimension> dims = new ArrayList<>();
-                for (int j = 1; ; j++) {
-                    String dimName = params.getFirst(
-                            prefix + ".MetricStat.Metric.Dimensions.member." + j + ".Name");
-                    if (dimName == null) break;
-                    String dimValue = params.getFirst(
-                            prefix + ".MetricStat.Metric.Dimensions.member." + j + ".Value");
-                    dims.add(new Dimension(dimName, dimValue));
-                }
+                List<Dimension> dims = parseDimensions(params, query.getValue(),
+                        prefix + ".MetricStat.Metric.Dimensions");
 
                 metricStat = new CloudWatchMetricsService.MetricStat(
                         msNamespace, msMetricName, dims, msPeriod, msStat, msUnit);
@@ -302,26 +304,54 @@ public class CloudWatchMetricsQueryHandler {
         return Response.ok(AwsQueryResponse.envelopeNoResult("PutCompositeAlarm", null)).build();
     }
 
-    private static List<String> alarmMembers(MultivaluedMap<String, String> params, String key) {
+    /**
+     * The values of the members of {@code list} among {@code keys}, every index the request numbered, in order, as
+     * {@link AwsQueryLists#members} reads them.
+     */
+    private static List<String> memberValues(MultivaluedMap<String, String> params, Collection<String> keys,
+                                             String list) {
         List<String> values = new ArrayList<>();
-        for (int i = 1; params.getFirst(key + ".member." + i) != null; i++) {
-            values.add(params.getFirst(key + ".member." + i));
+        for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(keys, list, null)) {
+            String value = params.getFirst(member.prefix());
+            if (value != null) {
+                values.add(value);
+            }
         }
         return values;
     }
 
-    private Response handleDescribeAlarms(MultivaluedMap<String, String> params, String region) {
-        List<String> alarmNames = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = params.getFirst("AlarmNames.member." + i);
-            if (name == null) break;
-            alarmNames.add(name);
+    /** The tags {@code Tags} carries, each member that has a key, in order. */
+    private static Map<String, String> parseTags(MultivaluedMap<String, String> params) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(params, "Tags", null)) {
+            String key = params.getFirst(member.prefix() + ".Key");
+            if (key != null) {
+                tags.put(key, params.getFirst(member.prefix() + ".Value"));
+            }
         }
+        return tags;
+    }
+
+    /** The dimensions {@code list} carries among {@code keys}, each member that has a name, in order. */
+    private static List<Dimension> parseDimensions(MultivaluedMap<String, String> params, Collection<String> keys,
+                                                   String list) {
+        List<Dimension> dimensions = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(keys, list, null)) {
+            String name = params.getFirst(member.prefix() + ".Name");
+            if (name != null) {
+                dimensions.add(new Dimension(name, params.getFirst(member.prefix() + ".Value")));
+            }
+        }
+        return dimensions;
+    }
+
+    private Response handleDescribeAlarms(MultivaluedMap<String, String> params, String region) {
+        List<String> alarmNames = memberValues(params, params.keySet(), "AlarmNames");
         String childrenOf = params.getFirst("ChildrenOfAlarmName");
         String parentsOf = params.getFirst("ParentsOfAlarmName");
         CloudWatchMetricsService.DescribedAlarms alarms = metricsService.describeAlarms(
                 new CloudWatchMetricsService.AlarmFilter(alarmNames, params.getFirst("AlarmNamePrefix"),
-                        alarmMembers(params, "AlarmTypes"), params.getFirst("StateValue"),
+                        memberValues(params, params.keySet(), "AlarmTypes"), params.getFirst("StateValue"),
                         params.getFirst("ActionPrefix"), childrenOf, parentsOf), region);
         boolean related = childrenOf != null || parentsOf != null;
 
@@ -361,12 +391,7 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     private Response handleDeleteAlarms(MultivaluedMap<String, String> params, String region) {
-        List<String> alarmNames = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = params.getFirst("AlarmNames.member." + i);
-            if (name == null) break;
-            alarmNames.add(name);
-        }
+        List<String> alarmNames = memberValues(params, params.keySet(), "AlarmNames");
         metricsService.deleteAlarms(alarmNames, region);
         return Response.ok(AwsQueryResponse.envelopeNoResult("DeleteAlarms", null)).build();
     }
@@ -394,7 +419,7 @@ public class CloudWatchMetricsQueryHandler {
 
     private Response handleDescribeAlarmHistory(MultivaluedMap<String, String> params, String region) {
         PaginatedResult<AlarmHistoryItem> page = metricsService.describeAlarmHistory(params.getFirst("AlarmName"),
-                params.getFirst("AlarmContributorId"), alarmMembers(params, "AlarmTypes"),
+                params.getFirst("AlarmContributorId"), memberValues(params, params.keySet(), "AlarmTypes"),
                 params.getFirst("HistoryItemType"),
                 parseInstant(params.getFirst("StartDate")), parseInstant(params.getFirst("EndDate")),
                 Pagination.parseMaxResults(params.getFirst("MaxRecords"), "MalformedInput"),
@@ -467,12 +492,7 @@ public class CloudWatchMetricsQueryHandler {
 
     private Response handleTagResource(MultivaluedMap<String, String> params, String region) {
         String arn = params.getFirst("ResourceARN");
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 1; ; i++) {
-            String key = params.getFirst("Tags.member." + i + ".Key");
-            if (key == null) break;
-            tags.put(key, params.getFirst("Tags.member." + i + ".Value"));
-        }
+        Map<String, String> tags = parseTags(params);
         if (CloudWatchDashboardsService.isDashboardArn(arn)) {
             dashboardsService.tagResource(arn, tags, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
@@ -488,12 +508,7 @@ public class CloudWatchMetricsQueryHandler {
 
     private Response handleUntagResource(MultivaluedMap<String, String> params, String region) {
         String arn = params.getFirst("ResourceARN");
-        List<String> keys = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String key = params.getFirst("TagKeys.member." + i);
-            if (key == null) break;
-            keys.add(key);
-        }
+        List<String> keys = memberValues(params, params.keySet(), "TagKeys");
         if (CloudWatchDashboardsService.isDashboardArn(arn)) {
             dashboardsService.untagResource(arn, keys, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
@@ -507,14 +522,7 @@ public class CloudWatchMetricsQueryHandler {
     // ──────────────────────────── Dashboards ────────────────────────────
 
     private Response handlePutDashboard(MultivaluedMap<String, String> params, String region) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 1; ; i++) {
-            String key = params.getFirst("Tags.member." + i + ".Key");
-            if (key == null) {
-                break;
-            }
-            tags.put(key, params.getFirst("Tags.member." + i + ".Value"));
-        }
+        Map<String, String> tags = parseTags(params);
         dashboardsService.putDashboard(params.getFirst("DashboardName"),
                 params.getFirst("DashboardBody"), tags, region);
         // DashboardValidationMessages is optional on the response shape, but AWS always
@@ -558,12 +566,7 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     private Response handleDeleteDashboards(MultivaluedMap<String, String> params, String region) {
-        List<String> names = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = params.getFirst("DashboardNames.member." + i);
-            if (name == null) break;
-            names.add(name);
-        }
+        List<String> names = memberValues(params, params.keySet(), "DashboardNames");
         dashboardsService.deleteDashboards(names, region);
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("DeleteDashboards", null)).build();
     }
@@ -581,15 +584,7 @@ public class CloudWatchMetricsQueryHandler {
         stream.setIncludeFilters(parseStreamFilters(params, "IncludeFilters"));
         stream.setExcludeFilters(parseStreamFilters(params, "ExcludeFilters"));
         stream.setStatisticsConfigurations(parseStatisticsConfigurations(params));
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 1; ; i++) {
-            String key = params.getFirst("Tags.member." + i + ".Key");
-            if (key == null) {
-                break;
-            }
-            tags.put(key, params.getFirst("Tags.member." + i + ".Value"));
-        }
-        stream.setTags(tags);
+        stream.setTags(parseTags(params));
 
         MetricStream stored = metricStreamsService.putMetricStream(stream, region);
         String xml = new XmlBuilder().elem("Arn", stored.getArn()).build();
@@ -681,6 +676,52 @@ public class CloudWatchMetricsQueryHandler {
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("StopOTelEnrichment", AwsNamespaces.CW)).build();
     }
 
+    private Response handleDeleteResourceMetricsConfiguration(MultivaluedMap<String, String> params, String region) {
+        resourceMetrics.delete(region, params.getFirst("ResourceArn"));
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("DeleteResourceMetricsConfiguration",
+                AwsNamespaces.CW)).build();
+    }
+
+    /**
+     * The selections a request carries, null when it leaves them out: "all available detailed metrics". Every index is
+     * read, gaps included, as Query lists are read elsewhere. A list sent empty, {@code MetricSelections=}, is an empty
+     * list, and so is a selection's {@code IncludeMetrics=}; a selection without {@code IncludeMetrics} has none.
+     */
+    private static List<ResourceMetricSelection> metricSelections(MultivaluedMap<String, String> params) {
+        List<AwsQueryLists.IndexedMember> members = AwsQueryLists.members(params, "MetricSelections", null);
+        if (members.isEmpty() && !params.containsKey("MetricSelections")) {
+            return null;
+        }
+        List<ResourceMetricSelection> selections = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember member : members) {
+            String includeMetrics = member.prefix() + ".IncludeMetrics";
+            List<AwsQueryLists.IndexedMember> names = AwsQueryLists.members(params, includeMetrics, null);
+            selections.add(new ResourceMetricSelection(names.isEmpty() && !params.containsKey(includeMetrics) ? null
+                    : names.stream().map(name -> params.getFirst(name.prefix())).toList()));
+        }
+        return selections;
+    }
+
+    /** A configuration in the model's member order, its selections left out when it names none. */
+    private static Response resourceMetricsConfigurationResponse(String action,
+                                                                 ResourceMetricsConfiguration configuration) {
+        XmlBuilder xml = new XmlBuilder().start("ResourceMetricsConfiguration")
+                .elem("ResourceArn", XmlBuilder.cleaned(configuration.resourceArn()))
+                .elem("CreatedAt", DateTimeFormatter.ISO_INSTANT.format(configuration.createdAt()))
+                .elem("UpdatedAt", DateTimeFormatter.ISO_INSTANT.format(configuration.updatedAt()));
+        if (configuration.metricSelections() != null) {
+            xml.start("MetricSelections");
+            for (ResourceMetricSelection selection : configuration.metricSelections()) {
+                xml.start("member").start("IncludeMetrics");
+                selection.includeMetrics().forEach(name -> xml.elem("member", XmlBuilder.cleaned(name)));
+                xml.end("IncludeMetrics").end("member");
+            }
+            xml.end("MetricSelections");
+        }
+        xml.end("ResourceMetricsConfiguration");
+        return Response.ok(AwsQueryResponse.envelope(action, AwsNamespaces.CW, xml.build())).build();
+    }
+
     /** The members a running enrichment answers with, an empty filter list being left out as AWS omits it. */
     private XmlBuilder otelEnrichmentXml(XmlBuilder xml, OTelEnrichment enrichment) {
         appendStreamFilters(xml, "IncludeFilters", enrichment.includeFilters());
@@ -696,15 +737,7 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     private List<String> parseNames(MultivaluedMap<String, String> params) {
-        List<String> names = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = params.getFirst("Names.member." + i);
-            if (name == null) {
-                break;
-            }
-            names.add(name);
-        }
-        return names;
+        return memberValues(params, params.keySet(), "Names");
     }
 
     /**
@@ -754,27 +787,19 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     /**
-     * The filters a list carries, up to the first member carrying neither a namespace nor a metric name. A member
+     * The filters a list carries: every member carrying a namespace or a metric name, whatever its index. A member
      * naming metrics without a namespace is a filter all the same, its namespace null, so the operation refuses it
      * rather than the list reading as empty.
      */
     private List<MetricStreamFilter> parseStreamFilters(MultivaluedMap<String, String> params, String prefix) {
         List<MetricStreamFilter> filters = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String base = prefix + ".member." + i;
+        for (Map.Entry<String, List<String>> filter : AwsQueryLists.keysByMember(params.keySet(), prefix).entrySet()) {
+            String base = filter.getKey();
             String namespace = params.getFirst(base + ".Namespace");
-            List<String> metricNames = new ArrayList<>();
-            for (int j = 1; ; j++) {
-                String metricName = params.getFirst(base + ".MetricNames.member." + j);
-                if (metricName == null) {
-                    break;
-                }
-                metricNames.add(metricName);
+            List<String> metricNames = memberValues(params, filter.getValue(), base + ".MetricNames");
+            if (namespace != null || !metricNames.isEmpty()) {
+                filters.add(new MetricStreamFilter(namespace, metricNames));
             }
-            if (namespace == null && metricNames.isEmpty()) {
-                break;
-            }
-            filters.add(new MetricStreamFilter(namespace, metricNames));
         }
         return filters;
     }
@@ -782,31 +807,25 @@ public class CloudWatchMetricsQueryHandler {
     private List<MetricStreamStatisticsConfiguration> parseStatisticsConfigurations(
             MultivaluedMap<String, String> params) {
         List<MetricStreamStatisticsConfiguration> configurations = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String base = "StatisticsConfigurations.member." + i;
-            if (params.getFirst(base + ".IncludeMetrics.member.1.Namespace") == null
-                    && params.getFirst(base + ".AdditionalStatistics.member.1") == null) {
-                break;
+        for (Map.Entry<String, List<String>> member
+                : AwsQueryLists.keysByMember(params.keySet(), "StatisticsConfigurations").entrySet()) {
+            String base = member.getKey();
+            List<MetricStreamStatisticsConfiguration.IncludeMetric> includeMetrics = new ArrayList<>();
+            for (AwsQueryLists.IndexedMember include
+                    : AwsQueryLists.members(member.getValue(), base + ".IncludeMetrics", null)) {
+                String namespace = params.getFirst(include.prefix() + ".Namespace");
+                if (namespace != null) {
+                    includeMetrics.add(new MetricStreamStatisticsConfiguration.IncludeMetric(namespace,
+                            params.getFirst(include.prefix() + ".MetricName")));
+                }
+            }
+            List<String> additionalStatistics = memberValues(params, member.getValue(),
+                    base + ".AdditionalStatistics");
+            if (includeMetrics.isEmpty() && additionalStatistics.isEmpty()) {
+                continue;
             }
             MetricStreamStatisticsConfiguration configuration = new MetricStreamStatisticsConfiguration();
-            List<MetricStreamStatisticsConfiguration.IncludeMetric> includeMetrics = new ArrayList<>();
-            for (int j = 1; ; j++) {
-                String namespace = params.getFirst(base + ".IncludeMetrics.member." + j + ".Namespace");
-                if (namespace == null) {
-                    break;
-                }
-                includeMetrics.add(new MetricStreamStatisticsConfiguration.IncludeMetric(namespace,
-                        params.getFirst(base + ".IncludeMetrics.member." + j + ".MetricName")));
-            }
             configuration.setIncludeMetrics(includeMetrics);
-            List<String> additionalStatistics = new ArrayList<>();
-            for (int j = 1; ; j++) {
-                String stat = params.getFirst(base + ".AdditionalStatistics.member." + j);
-                if (stat == null) {
-                    break;
-                }
-                additionalStatistics.add(stat);
-            }
             configuration.setAdditionalStatistics(additionalStatistics);
             configurations.add(configuration);
         }
@@ -898,17 +917,9 @@ public class CloudWatchMetricsQueryHandler {
                 datum.setMaximum(MetricNumberValidation.parse(params.getFirst(statsPrefix + "Maximum"), statsPrefix + "Maximum"));
             }
 
-            // Dimensions
-            List<Dimension> dims = new ArrayList<>();
-            for (int j = 1; ; j++) {
-                String dimName = params.getFirst(listPrefix + ".member." + i + ".Dimensions.member." + j + ".Name");
-                String dimValue = params.getFirst(listPrefix + ".member." + i + ".Dimensions.member." + j + ".Value");
-                if (dimName == null) {
-                    break;
-                }
-                dims.add(new Dimension(dimName, dimValue));
-            }
-            datum.setDimensions(dims);
+            // The datum's own keys, so a batch of many datums is not read again for each one's dimensions.
+            datum.setDimensions(parseDimensions(params, fieldsByDatum.get(memberPrefix).keySet(),
+                    memberPrefix + "Dimensions"));
 
             datums.addAll(MetricValues.fromQuery(fieldsByDatum.get(memberPrefix), memberPrefix, datum));
         }
@@ -916,16 +927,7 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     private List<Dimension> parseDimensionFilters(MultivaluedMap<String, String> params) {
-        List<Dimension> dims = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = params.getFirst("Dimensions.member." + i + ".Name");
-            String value = params.getFirst("Dimensions.member." + i + ".Value");
-            if (name == null) {
-                break;
-            }
-            dims.add(new Dimension(name, value));
-        }
-        return dims;
+        return parseDimensions(params, params.keySet(), "Dimensions");
     }
 
     private MetricAlarm parseAlarm(MultivaluedMap<String, String> params) {
@@ -946,15 +948,7 @@ public class CloudWatchMetricsQueryHandler {
         a.setComparisonOperator(params.getFirst("ComparisonOperator"));
         a.setTreatMissingData(params.getFirst("TreatMissingData"));
 
-        // Dimensions
-        List<Dimension> dims = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String name = params.getFirst("Dimensions.member." + i + ".Name");
-            String value = params.getFirst("Dimensions.member." + i + ".Value");
-            if (name == null) break;
-            dims.add(new Dimension(name, value));
-        }
-        a.setDimensions(dims);
+        a.setDimensions(parseDimensionFilters(params));
 
         return a;
     }
@@ -964,33 +958,31 @@ public class CloudWatchMetricsQueryHandler {
         alarm.setAlarmDescription(params.getFirst("AlarmDescription"));
         String actionsEnabled = params.getFirst("ActionsEnabled");
         alarm.setActionsEnabled(actionsEnabled == null || Boolean.parseBoolean(actionsEnabled));
-        alarm.setAlarmActions(alarmMembers(params, "AlarmActions"));
-        alarm.setOkActions(alarmMembers(params, "OKActions"));
-        alarm.setInsufficientDataActions(alarmMembers(params, "InsufficientDataActions"));
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 1; params.getFirst("Tags.member." + i + ".Key") != null; i++) {
-            tags.put(params.getFirst("Tags.member." + i + ".Key"), params.getFirst("Tags.member." + i + ".Value"));
-        }
-        alarm.setTags(tags);
+        alarm.setAlarmActions(memberValues(params, params.keySet(), "AlarmActions"));
+        alarm.setOkActions(memberValues(params, params.keySet(), "OKActions"));
+        alarm.setInsufficientDataActions(memberValues(params, params.keySet(), "InsufficientDataActions"));
+        alarm.setTags(parseTags(params));
     }
 
     private List<AlarmMetricDataQuery> parseAlarmMetricQueries(MultivaluedMap<String, String> params) {
         List<AlarmMetricDataQuery> queries = new ArrayList<>();
-        for (int index = 1; ; index++) {
-            String prefix = "Metrics.member." + index;
+        for (Map.Entry<String, List<String>> query
+                : AwsQueryLists.keysByMember(params.keySet(), "Metrics").entrySet()) {
+            String prefix = query.getKey();
             String id = params.getFirst(prefix + ".Id");
             if (id == null) {
-                break;
+                continue;
             }
             AlarmMetricDataQuery.MetricStat metricStat = null;
             String metricPrefix = prefix + ".MetricStat.Metric";
             if (params.getFirst(metricPrefix + ".Namespace") != null) {
                 List<AlarmMetricDataQuery.MetricDimension> dimensions = null;
-                for (int dimensionIndex = 1; ; dimensionIndex++) {
-                    String dimensionPrefix = metricPrefix + ".Dimensions.member." + dimensionIndex;
+                for (AwsQueryLists.IndexedMember dimension
+                        : AwsQueryLists.members(query.getValue(), metricPrefix + ".Dimensions", null)) {
+                    String dimensionPrefix = dimension.prefix();
                     String name = params.getFirst(dimensionPrefix + ".Name");
                     if (name == null) {
-                        break;
+                        continue;
                     }
                     if (dimensions == null) {
                         dimensions = new ArrayList<>();

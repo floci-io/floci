@@ -2761,6 +2761,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "subnet::" + accountIdOrDefault(ownerAccountId) + "::" + region + "::" + azSuffix);
     }
 
+    public static List<String> modelledAvailabilityZones(String region) {
+        return Arrays.stream(MODELLED_ZONE_SUFFIXES).map(suffix -> region + suffix).toList();
+    }
+
     public static boolean isModelledAvailabilityZone(String region, String zone) {
         return Arrays.stream(MODELLED_ZONE_SUFFIXES).anyMatch(suffix -> (region + suffix).equals(zone));
     }

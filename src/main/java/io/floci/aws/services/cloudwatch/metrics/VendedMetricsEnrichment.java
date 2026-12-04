@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.cloudwatch.metrics.OtlpDescriptors.keyValue;
+
 /**
  * CloudWatch's OTel enrichment of vended metrics: while it runs in an account's Region, each classic datapoint a
  * service publishes there, for a metric the user guide's "Supported resources and metrics" page lists
@@ -227,15 +229,5 @@ public class VendedMetricsEnrichment {
         for (Dimension dimension : datum.getDimensions()) {
             point.addRepeatedField(field, keyValue(dimension.name(), dimension.value()));
         }
-    }
-
-    private static DynamicMessage keyValue(String key, String value) {
-        return DynamicMessage.newBuilder(OtlpDescriptors.KV_KEY.getContainingType())
-                .setField(OtlpDescriptors.KV_KEY, key)
-                .setField(OtlpDescriptors.KV_VALUE, DynamicMessage.newBuilder(
-                                OtlpDescriptors.STRING_VALUE.getContainingType())
-                        .setField(OtlpDescriptors.STRING_VALUE, value)
-                        .build())
-                .build();
     }
 }

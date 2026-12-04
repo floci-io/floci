@@ -2984,7 +2984,12 @@ memory, a harness, a custom browser, a custom code interpreter or a browser prof
 credential provider's are checked on the runtime and on `*`, as the generated table reads them: their ARNs end in a
 `${Name}` beside another variable, which no generated reading fills. A capacity provider's operator role is passed to
 AgentCore and the roles of its instance profile to Amazon EC2, as AgentCore's API reference, its capacity provider
-sample and the IAM User Guide say.
+sample and the IAM User Guide say. Amazon MQ's routes are checked the same way: a broker by the id its path gives,
+whose whole ARN MQ gives, as a broker's ARN also carries the name it was created with (`broker:<name>:<id>`), and an
+`aws:ResourceTag` condition reads the tags MQ holds on it. Amazon Data Lifecycle Manager's routes are checked the same
+way: a lifecycle policy's tag routes on the policy the ARN in their path names, and an `aws:ResourceTag` condition reads
+the tags DLM holds on it. The routes naming a policy by its `PolicyId` are checked on `*`, as the generated table reads
+them: a policy's ARN ends in a `${ResourceName}`, a name, which the table fills from no id.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
@@ -3516,7 +3521,7 @@ As with passed roles, an operation Floci does not serve is in the table too.
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
   under the further spellings the RDS, DocumentDB, Neptune, ElastiCache and Redshift handlers read.
-  IAM's and STS's are read as those handlers read them, through the one Query list reader:
+  IAM's, STS's and CloudWatch's are read as those handlers read them, through the one Query list reader:
   `Tags.member.N` or the bare `Tags.N`, at every number sent, in the order of the numbers, so a key
   sent twice keeps the later number's value, as the resource does; an `AssumeRole` naming a key twice
   is refused (see [STS](sts.md#session-tags)).

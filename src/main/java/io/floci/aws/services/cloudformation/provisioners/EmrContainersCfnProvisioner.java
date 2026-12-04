@@ -113,12 +113,7 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(TYPE, props);
-        for (String readOnly : READ_ONLY) {
-            if (template.has(readOnly)) {
-                throw new AwsException("InvalidRequest",
-                        readOnly + " is a ReadOnly property which cannot be specified in the template", 400);
-            }
-        }
+        CfnExceptions.refuseReadOnly(template, READ_ONLY);
         Map<String, String> tags = new LinkedHashMap<>();
         template.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
         // A stack from before this type had a provisioner, or deployed while EMR on EKS was disabled, holds the

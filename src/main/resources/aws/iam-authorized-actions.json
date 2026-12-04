@@ -809,6 +809,10 @@
       "ListInvitations",
       "ListOrganizationAdminAccount"
     ],
+    "dlm": [
+      "CreateLifecyclePolicy",
+      "GetLifecyclePolicies"
+    ],
     "dsql": [
       "InjectError",
       "ListClusters"
@@ -1336,6 +1340,14 @@
       "UpdateResourceProfileDetections",
       "UpdateRevealConfiguration",
       "UpdateSensitivityInspectionTemplate"
+    ],
+    "mq": [
+      "CreateBroker",
+      "CreateConfiguration",
+      "DescribeBrokerEngineTypes",
+      "DescribeBrokerInstanceOptions",
+      "ListBrokers",
+      "ListConfigurations"
     ],
     "oam": [
       "CreateSink",

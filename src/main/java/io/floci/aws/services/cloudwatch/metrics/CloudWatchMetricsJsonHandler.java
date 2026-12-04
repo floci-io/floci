@@ -19,6 +19,8 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.OTelEnrichment;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration.ResourceMetricSelection;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
@@ -79,18 +81,21 @@ public class CloudWatchMetricsJsonHandler {
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final ObjectMapper objectMapper;
     private final OTelEnrichmentService otelEnrichment;
+    private final ResourceMetricsConfigurationService resourceMetrics;
 
     @Inject
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
                                         CloudWatchDashboardsService dashboardsService,
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper,
-                                        OTelEnrichmentService otelEnrichment) {
+                                        OTelEnrichmentService otelEnrichment,
+                                        ResourceMetricsConfigurationService resourceMetrics) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.objectMapper = objectMapper;
         this.otelEnrichment = otelEnrichment;
+        this.resourceMetrics = resourceMetrics;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -126,6 +131,13 @@ public class CloudWatchMetricsJsonHandler {
             case "StartOTelEnrichment" -> handleStartOTelEnrichment(request, region);
             case "UpdateOTelEnrichment" -> handleUpdateOTelEnrichment(request, region);
             case "StopOTelEnrichment" -> handleStopOTelEnrichment(region);
+            case "CreateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(resourceMetrics.create(
+                    region, resourceArn(request), metricSelections(request.path("MetricSelections"))));
+            case "GetResourceMetricsConfiguration" ->
+                    resourceMetricsConfigurationResponse(resourceMetrics.get(region, resourceArn(request)));
+            case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(resourceMetrics.update(
+                    region, resourceArn(request), metricSelections(request.path("MetricSelections"))));
+            case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(request, region);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported by CloudWatch JSON."))
                     .build();
@@ -957,6 +969,53 @@ public class CloudWatchMetricsJsonHandler {
     private Response handleStopOTelEnrichment(String region) {
         otelEnrichment.stop(region);
         return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteResourceMetricsConfiguration(JsonNode request, String region) {
+        resourceMetrics.delete(region, resourceArn(request));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private static String resourceArn(JsonNode request) {
+        return JsonNodes.asText(request.path("ResourceArn"), null);
+    }
+
+    /** The selections a request carries, null when it leaves them out: "all available detailed metrics". */
+    private static List<ResourceMetricSelection> metricSelections(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        List<ResourceMetricSelection> selections = new ArrayList<>();
+        for (JsonNode entry : listMember(node)) {
+            JsonNode metrics = entry.path("IncludeMetrics");
+            List<String> names = null;
+            if (!metrics.isMissingNode() && !metrics.isNull()) {
+                names = new ArrayList<>();
+                for (JsonNode name : listMember(metrics)) {
+                    names.add(JsonNodes.asText(name, null));
+                }
+            }
+            selections.add(new ResourceMetricSelection(names));
+        }
+        return selections;
+    }
+
+    /** A configuration in the model's member order, its selections left out when it names none. */
+    private Response resourceMetricsConfigurationResponse(ResourceMetricsConfiguration configuration) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("ResourceArn", configuration.resourceArn());
+        node.put("CreatedAt", EpochSeconds.fromMillis(configuration.createdAt().toEpochMilli()));
+        node.put("UpdatedAt", EpochSeconds.fromMillis(configuration.updatedAt().toEpochMilli()));
+        if (configuration.metricSelections() != null) {
+            ArrayNode selections = node.putArray("MetricSelections");
+            for (ResourceMetricSelection selection : configuration.metricSelections()) {
+                ArrayNode names = selections.addObject().putArray("IncludeMetrics");
+                selection.includeMetrics().forEach(names::add);
+            }
+        }
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("ResourceMetricsConfiguration", node);
+        return Response.ok(response).build();
     }
 
     /** The members a running enrichment answers with, an empty filter list being left out as AWS omits it. */

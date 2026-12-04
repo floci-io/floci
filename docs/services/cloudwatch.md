@@ -483,6 +483,9 @@ with no Region; a metric stream by its `Name` or each of its `Names`, as
 `arn:aws:cloudwatch:<region>:<account>:metric-stream/<name>`; and a tag call on its `ResourceARN`.
 `PutMetricData`, `GetMetricData`, `GetMetricStatistics`, `ListMetrics`, `ListDashboards` and
 `ListMetricStreams` name no resource and are checked on `*`, as is a `DescribeAlarms` naming no alarm.
+A Query list is read as the handler reads it, every member it numbers in the order of the numbers,
+past a gap and in the bare `AlarmNames.N` spelling too, so each alarm, dashboard or stream a request
+acts on is checked, and each tag it passes is an `aws:RequestTag/<key>`.
 
 JSON `PutMetricData` accepts a gzip-compressed body (`Content-Encoding: gzip`), which the AWS
 CLI, boto3 and the other SDKs that call CloudWatch over JSON send by default for any body of
@@ -561,6 +564,10 @@ returns HTTP 404.
 | `GetOTelEnrichment` | Read the Region's OTel enrichment status and configuration |
 | `UpdateOTelEnrichment` | Replace the filters and tag setting of running OTel enrichment |
 | `StopOTelEnrichment` | Stop OTel enrichment in the Region |
+| `CreateResourceMetricsConfiguration` | Create the detailed monitoring configuration of a resource (see [Resource metrics configuration](#resource-metrics-configuration)) |
+| `GetResourceMetricsConfiguration` | Read a resource's detailed monitoring configuration |
+| `UpdateResourceMetricsConfiguration` | Replace the metric selections of a resource's configuration |
+| `DeleteResourceMetricsConfiguration` | Delete a resource's detailed monitoring configuration |
 | `PutDashboard` | Create a dashboard, or replace its body when the name is taken (tags apply on create only) |
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
@@ -946,7 +953,8 @@ when it is deleted. The resource has no tag setting, so enrichment starts with r
 and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
 same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
 place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
-fails puts the previous filters back. The resource is one per account and Region: `Ref` and
+fails puts the previous filters back, without the checks a new request gets, since they were accepted
+when written. The resource is one per account and Region: `Ref` and
 `AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
 runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
 
@@ -955,7 +963,12 @@ A selector's `Namespace` must be 1 to 255 characters and not start with a colon,
 `1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy
 constraint: Member must satisfy regular expression pattern: [^:].*` form. More than 100 selectors
 across both lists is refused with `A maximum of 100 filters is allowed across IncludeFilters and
-ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. A selector
+ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. Two selectors
+for the same namespace in one list are refused with `ValidationError` (400) and `The service enforces a
+combined cap of 100 selectors across IncludeFilters and ExcludeFilters, and rejects more than one
+selector for the same namespace within a direction.`, the `AWS::CloudWatch::OTelEnrichment` schema's
+own sentence, as AWS quotes no message for it. Namespaces match exactly and case-sensitively, and one
+namespace may sit in both lists, where `ExcludeFilters` wins. A selector
 naming metrics without a `Namespace` is refused as a null namespace, over Query as over JSON and CBOR,
 rather than read as no selector. Over JSON, a filter list or `MetricNames` sent as a structure or a
 scalar is refused with `SerializationException` (`Start of structure or map found where not expected.`,
@@ -1006,6 +1019,48 @@ and the `ACUUtilization` and `CPUUtilization` a paused Aurora Serverless v2 inst
 `ServerlessDatabaseCapacity`, lists a cluster's `CPUUtilization` by `DBClusterIdentifier` and `Role`
 only, and the Redshift cluster metrics by `ClusterIdentifier` and `NodeID`, while Floci publishes
 them by the cluster's identifier alone.
+
+### Resource metrics configuration {#resource-metrics-configuration}
+
+`CreateResourceMetricsConfiguration`, `GetResourceMetricsConfiguration`,
+`UpdateResourceMetricsConfiguration` and `DeleteResourceMetricsConfiguration` keep the detailed
+monitoring configuration of one AWS resource, which "can have at most one
+ResourceMetricsConfiguration", keyed by the resource's ARN in the account's Region, over Query, JSON and
+CBOR. A replication group emits the metrics its configuration selects every 15 seconds once Floci emits
+ElastiCache's OpenTelemetry metrics, which is off by default: see
+[OpenTelemetry metrics](elasticache.md#opentelemetry-metrics) in the ElastiCache page.
+
+The one resource the guides document is an ElastiCache Valkey replication group, so an ARN of another
+type answers `ValidationError` (400) `Unsupported resource type`, and an ARN whose resource part names
+no type answers `ARN is missing resource type`, as AWS does, every operation alike. Over JSON the
+body's `__type` is `com.amazon.coral.validate#ValidationException`. The model is checked first, every
+violation listed in AWS's form: `ResourceArn` is 20 to 2048 characters matching
+`arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\d{12}:.+`, and `MetricSelections` holds exactly one
+selection whose `IncludeMetrics` lists 1 to 500 names of 1 to 255 characters each. So two selections
+are refused even for an ARN no configuration can take, with `1 validation error detected: Value
+'[ResourceMetricSelection(includeMetrics=[CPUUtilization]),
+ResourceMetricSelection(includeMetrics=[DiskReadOps])]' at 'metricSelections' failed to satisfy
+constraint: Member must have length less than or equal to 1`. AWS documents no refusal for an ARN
+that names no existing replication group, so Floci makes none.
+
+A create for an ARN that has a configuration answers `ConflictException` (409), and the other three
+operations answer `ResourceNotFoundException` (404) for one that has none. AWS quotes no message for
+either, so each message is its exception's documentation in the model. An update replaces the
+selections, and one without `MetricSelections` removes the filter, so that every detailed metric is
+collected and the configuration answers without `MetricSelections`. "When you delete a replication
+group, its resource metrics configuration is deleted automatically", and `DeleteReplicationGroup`
+does so in Floci.
+
+CloudFormation's `AWS::CloudWatch::ResourceMetricsConfiguration` creates the configuration of its
+`ResourceArn` and deletes it with the stack. `Ref` returns that ARN, and `CreatedAt` and `UpdatedAt`
+return the configuration's timestamps to the millisecond, as the API answers them. A change to
+`MetricSelections` updates the configuration in place, so a template that drops the list collects
+every detailed metric again. A change to `ResourceArn` replaces it: the new ARN's configuration is
+created, and the old one is deleted once the update completes. A stack update that fails puts the
+previous selections back. A create for an ARN that has a configuration fails with `AlreadyExists`, as
+CloudFormation's resource handler contract requires of a create, and leaves that configuration as it
+is. `CreatedAt` and `UpdatedAt` are read-only, so a template that sets either fails with `InvalidRequest`. A
+configuration already deleted with its replication group is taken as deleted.
 
 ### Composite alarm evaluation
 

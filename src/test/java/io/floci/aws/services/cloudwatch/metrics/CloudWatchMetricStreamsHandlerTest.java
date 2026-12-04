@@ -43,8 +43,8 @@ class CloudWatchMetricStreamsHandlerTest {
         CloudWatchDashboardsService dashboardsService =
                 new CloudWatchDashboardsService(new InMemoryStorage<>(), resolver);
         streamsService = new CloudWatchMetricStreamsService(new InMemoryStorage<>(), resolver);
-        queryHandler = new CloudWatchMetricsQueryHandler(metricsService, dashboardsService, streamsService, null);
-        jsonHandler = new CloudWatchMetricsJsonHandler(metricsService, dashboardsService, streamsService, MAPPER, null);
+        queryHandler = new CloudWatchMetricsQueryHandler(metricsService, dashboardsService, streamsService, null, null);
+        jsonHandler = new CloudWatchMetricsJsonHandler(metricsService, dashboardsService, streamsService, MAPPER, null, null);
     }
 
     private static MultivaluedMap<String, String> putParams(String name) {

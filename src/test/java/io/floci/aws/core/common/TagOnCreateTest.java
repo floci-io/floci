@@ -53,6 +53,15 @@ class TagOnCreateTest {
                 form("Name=t&Tags.member.99999999999999999999.Key=team")).orElseThrow().checked());
     }
 
+    /** CloudWatch's Query handler reads its tags through AwsQueryLists, so a tag past a gap is one the alarm gets. */
+    @Test
+    void cloudWatchsFormTagsAreReadPastAGapAsItsHandlerReadsThem() {
+        List<TagSet> sets = sets("cloudwatch:PutMetricAlarm", form("Action=PutMetricAlarm&AlarmName=a"
+                + "&Tags.member.4.Key=d&Tags.member.4.Value=4&Tags.member.1.Key=a&Tags.member.1.Value=1"));
+        assertEquals(List.of(set(Map.of("a", "1", "d", "4"))), sets);
+        assertEquals(List.of("a", "d"), sets.getFirst().tags().keySet().stream().toList());
+    }
+
     /**
      * A handler reads the SDK's own spelling, so a tag under another is not one the resource gets; the tagging
      * action is still checked for it, as another handler might apply it.

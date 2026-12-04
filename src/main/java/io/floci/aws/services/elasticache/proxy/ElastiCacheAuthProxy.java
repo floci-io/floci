@@ -127,6 +127,11 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
         return () -> passwordValidator.hasMembers() ? passwordValidator.accessString(name) : "on ~* &* +@all";
     }
 
+    /** As {@link ElastiCacheBackendAcl#administrator}, for the backend this proxy relays to. */
+    List<String> backendAdministrator() {
+        return backendAcl.administrator();
+    }
+
     /**
      * Applies the user's current access string to the backend user that its open sessions run as. A
      * failure is logged and the sessions keep their old permissions until the user authenticates again.

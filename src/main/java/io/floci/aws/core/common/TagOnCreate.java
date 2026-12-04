@@ -353,6 +353,8 @@ final class TagOnCreate {
             case "redshift:Tags" -> List.of(gap(member, "Tags.member", "Tags.Tag"));
             case "redshift:TagList" -> List.of(new Reading(List.of("TagList.Tag"), Numbering.EVERY,
                     member.key(), member.value()));
+            // CloudWatchMetricsQueryHandler.parseTags, through AwsQueryLists
+            case "cloudwatch:Tags" -> List.of(sharedReader(member, first.name()));
             default -> List.of(gap(member, sdkPrefix(first, ec2)));
         };
     }
