@@ -73,6 +73,24 @@ final class CfnPropertyTypes {
         return shape;
     }
 
+    /**
+     * The properties {@code props} of {@code resourceType}, resolved, as its resource handler receives them: template
+     * validation checks each property's type first, as {@link Reader} does, then the handler's model validation checks
+     * the members the schema requires and its string constraints, as {@link HandlerReader} does.
+     */
+    static JsonNode readValidated(String resourceType, JsonNode props, CloudFormationTemplateEngine engine) {
+        String properties = Holder.MODEL.operations().get(resourceType);
+        if (properties == null) {
+            throw notVendored(resourceType);
+        }
+        Reader types = new Reader(engine);
+        for (String property : Holder.MODEL.shapes().get(properties).members().keySet()) {
+            types.readProperty(resourceType, props, property);
+        }
+        types.finish();
+        return new HandlerReader(engine).read(resourceType, props);
+    }
+
     /** The shape the vendored shape {@code shapeName} declares for its member {@code member}. */
     static String memberShape(String shapeName, String member) {
         Shape owner = Holder.MODEL.shapes().get(shapeName);

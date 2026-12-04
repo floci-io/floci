@@ -66,6 +66,7 @@ order:
   - AWS::CloudFront
   - AWS::CloudWatch
   - AWS::Logs
+  - AWS::ObservabilityAdmin
   - AWS::WAFv2
   - AWS::Config
   - AWS::Bedrock
@@ -176,6 +177,7 @@ service_labels:
   AWS::KinesisFirehose: Kinesis Data Firehose
   AWS::Lambda: Lambda
   AWS::Logs: CloudWatch Logs
+  AWS::ObservabilityAdmin: CloudWatch Observability Admin
   AWS::ElastiCache: ElastiCache
   AWS::Organizations: Organizations
   AWS::Pipes: Pipes
@@ -203,6 +205,8 @@ service_labels:
 notes:
   AWS::S3::BucketPolicy: document stored on the bucket; S3 does not evaluate it
   AWS::SQS::QueuePolicy: accepted; policy not enforced
+  AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back
+  AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
   AWS::Lambda::Function: Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket
   AWS::Lambda::EventSourceMapping: 'SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored'
   AWS::Lambda::Alias: also what SAM's `AutoPublishAlias` expands into

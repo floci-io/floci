@@ -941,6 +941,15 @@ stop drops the configuration, and a stop while stopped changes nothing. While st
 `GetOTelEnrichment` answers `Status` `Stopped` alone; while running it adds the filters, `CreatedAt`,
 `UpdatedAt` and `EnableTagEnrichment`, an empty filter list being left out.
 
+CloudFormation's `AWS::CloudWatch::OTelEnrichment` starts enrichment when it is created and stops it
+when it is deleted. The resource has no tag setting, so enrichment starts with resource tag enrichment,
+and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
+same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
+place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
+fails puts the previous filters back. The resource is one per account and Region: `Ref` and
+`AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
+runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
+
 A selector's `Namespace` must be 1 to 255 characters and not start with a colon, its `MetricNames`
 1 to 255 characters each, and each list holds at most 100 entries, refused with AWS's
 `1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy

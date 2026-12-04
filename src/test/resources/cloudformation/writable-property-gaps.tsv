@@ -182,13 +182,12 @@ AWS::EC2::FlowLog	DeliverCrossAccountRole	accepted and ignored
 AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
+AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
 AWS::EC2::Instance	BlockDeviceMappings	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored
 AWS::EC2::Instance	CreditSpecification	accepted and ignored
 AWS::EC2::Instance	DisableApiTermination	accepted and ignored
 AWS::EC2::Instance	EbsOptimized	accepted and ignored
-AWS::EC2::Instance	ElasticGpuSpecifications	accepted and ignored
-AWS::EC2::Instance	ElasticInferenceAccelerators	accepted and ignored
 AWS::EC2::Instance	EnclaveOptions	accepted and ignored
 AWS::EC2::Instance	HibernationOptions	accepted and ignored
 AWS::EC2::Instance	HostId	accepted and ignored

@@ -20,6 +20,7 @@ Floci implements the REST JSON API of CloudWatch Observability Admin for the res
 - The view outlives a stop: a feature stopped and started again answers the view its first start created.
 - CloudWatch's `StartOTelEnrichment` with resource tag enrichment needs the feature running in the same Region; see [OTel enrichment](cloudwatch.md#otel-enrichment). Stopping the feature leaves CloudWatch enrichment that already runs as it is.
 - `GetTelemetryEnrichmentStatus` for a feature never started in the Region answers `ResourceNotFoundException` (404), the operation's modeled answer before the first start. Stopping a feature that is stopped, or was never started, answers `Stopped` and changes nothing, so a feature never started still reads as never started.
+- CloudFormation's `AWS::ObservabilityAdmin::TelemetryEnrichment` starts the feature in the stack's Region when it is created and stops it when it is deleted. `Scope` must be `ACCOUNT`, the only value AWS supports; `Ref` returns it and `Status` returns `RUNNING`. A create while the feature already runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
 - Floci changes the feature's state at once, so it is never caught between `Running` and `Stopped`, is never `Impaired`, and no request answers `ConflictException`.
 
 ## IAM
