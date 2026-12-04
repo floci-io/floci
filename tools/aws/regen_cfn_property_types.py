@@ -50,8 +50,8 @@ ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/Cloudformat
 FETCH_TIMEOUT_SECONDS = 60
 
 # The resource types whose provisioners read their properties through CfnPropertyTypes.
-RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment", "AWS::DSQL::Cluster",
-                  "AWS::EC2::Instance",
+RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
+                  "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
                   "AWS::EC2::LaunchTemplate", "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
                   "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
                   "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",

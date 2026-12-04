@@ -8,6 +8,7 @@
   "operations": {
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
+    "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
@@ -155,6 +156,46 @@
     },
     "AWS::CloudWatch::OTelEnrichment/Status": {
       "type": "string"
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::CloudWatch::ResourceMetricsConfiguration.ResourceArn",
+        "MetricSelections": "AWS::CloudWatch::ResourceMetricsConfiguration.MetricSelections",
+        "CreatedAt": "String",
+        "UpdatedAt": "String"
+      },
+      "required": [
+        "ResourceArn"
+      ]
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration.MetricSelections": {
+      "type": "list",
+      "member": "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection"
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration.ResourceArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\\d{12}:.+$"
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection": {
+      "type": "structure",
+      "members": {
+        "IncludeMetrics": "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics"
+      },
+      "required": [
+        "IncludeMetrics"
+      ]
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics": {
+      "type": "list",
+      "member": "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics[]"
+    },
+    "AWS::CloudWatch::ResourceMetricsConfiguration/ResourceMetricSelection.IncludeMetrics[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "AWS::DSQL::Cluster": {
       "type": "structure",

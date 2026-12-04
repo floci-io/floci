@@ -37,7 +37,7 @@ import java.util.Set;
 public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::CloudWatch::OTelEnrichment";
-    private static final String SNAPSHOT = "FlociOTelEnrichmentSnapshot";
+    private static final String SNAPSHOT = CfnRollback.OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR;
     private static final String RUNNING = "RUNNING";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -76,8 +76,7 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
             }
             resource.getAttributes().put(SNAPSHOT, snapshot);
         } else if (enrichments.startIfStopped(region, include, exclude, null).isEmpty()) {
-            throw new AwsException("AlreadyExists", "Resource of type '" + TYPE + "' with identifier '"
-                    + ctx.accountId() + "' already exists.", 400);
+            throw CfnExceptions.alreadyExists(TYPE, ctx.accountId());
         }
         resource.setPhysicalId(ctx.accountId());
         resource.getAttributes().put("AccountId", ctx.accountId());

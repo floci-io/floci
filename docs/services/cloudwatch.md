@@ -1040,6 +1040,17 @@ collected and the configuration answers without `MetricSelections`. "When you de
 group, its resource metrics configuration is deleted automatically", and `DeleteReplicationGroup`
 does so in Floci.
 
+CloudFormation's `AWS::CloudWatch::ResourceMetricsConfiguration` creates the configuration of its
+`ResourceArn` and deletes it with the stack. `Ref` returns that ARN, and `CreatedAt` and `UpdatedAt`
+return the configuration's timestamps to the millisecond, as the API answers them. A change to
+`MetricSelections` updates the configuration in place, so a template that drops the list collects
+every detailed metric again. A change to `ResourceArn` replaces it: the new ARN's configuration is
+created, and the old one is deleted once the update completes. A stack update that fails puts the
+previous selections back. A create for an ARN that has a configuration fails with `AlreadyExists`, as
+CloudFormation's resource handler contract requires of a create, and leaves that configuration as it
+is. `CreatedAt` and `UpdatedAt` are read-only, so a template that sets either fails with `InvalidRequest`. A
+configuration already deleted with its replication group is taken as deleted.
+
 ### Composite alarm evaluation
 
 A composite alarm is evaluated when it is created, when `PutCompositeAlarm` updates it, and when

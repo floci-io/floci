@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 class CloudWatchOTelEnrichmentCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final String SNAPSHOT = "FlociOTelEnrichmentSnapshot";
+    private static final String SNAPSHOT = CfnRollback.OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR;
     private static final JsonNode SQS = json("""
             {"IncludeFilters": [{"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesSent"]}]}""");
 
