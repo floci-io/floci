@@ -681,21 +681,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
         } catch (Exception e) {
             EcsTaskHandle partial = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                     firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
-            try {
-                cleanupStoppedTask(partial);
-            } catch (RuntimeException cleanupFailure) {
-                if (cleanupFailure != e) {
-                    e.addSuppressed(cleanupFailure);
-                }
-            }
+            cleanupStoppedTask(partial);
             if (protectedNetwork != null) {
-                try {
-                    releaseTaskNetwork(task, region);
-                } catch (RuntimeException cleanupFailure) {
-                    if (cleanupFailure != e) {
-                        e.addSuppressed(cleanupFailure);
-                    }
-                }
+                releaseTaskNetwork(task, region);
             }
             if (!partial.allContainersRemoved() || partial.hasTaskVolumes() || partial.hasOpenLogStreams()
                     || partial.isNamespaceHelperPending()) {
@@ -1707,76 +1695,36 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return;
         }
         boolean allRemoved = true;
-        RuntimeException cleanupFailure = null;
         for (Map.Entry<String, String> entry : handle.getContainerIds().entrySet()) {
             // A container that survived removal still holds its link-local address, which must not
             // go to the next task.
-            try {
-                if (lifecycleManager.stopAndConfirmRemoved(entry.getValue(), null, 5, true,
-                        () -> unregisterContainerDns(handle.getTaskArn(), entry.getValue()))) {
-                    handle.recordContainerRemoved(entry.getKey());
+            if (lifecycleManager.stopAndConfirmRemoved(entry.getValue(), null, 5, true,
+                    () -> unregisterContainerDns(handle.getTaskArn(), entry.getValue()))) {
+                handle.recordContainerRemoved(entry.getKey());
+                unregisterContainerDns(handle.getTaskArn(), entry.getValue());
+            } else {
+                if (getExitCodeIfStopped(entry.getValue()) != null) {
                     unregisterContainerDns(handle.getTaskArn(), entry.getValue());
-                } else {
-                    if (getExitCodeIfStopped(entry.getValue()) != null) {
-                        unregisterContainerDns(handle.getTaskArn(), entry.getValue());
-                    }
-                    allRemoved = false;
                 }
-            } catch (RuntimeException e) {
                 allRemoved = false;
-                cleanupFailure = appendCleanupFailure(cleanupFailure, e);
             }
         }
-        for (String dockerId : new ArrayList<>(handle.getLogStreamsByContainerId().keySet())) {
-            try {
-                finalizeLogStream(handle, dockerId);
-            } catch (RuntimeException e) {
-                cleanupFailure = appendCleanupFailure(cleanupFailure, e);
-            }
-        }
-        try {
-            revokeTaskRoleCredentials(handle.getTaskArn());
-        } catch (RuntimeException e) {
-            cleanupFailure = appendCleanupFailure(cleanupFailure, e);
-        }
+        new ArrayList<>(handle.getLogStreamsByContainerId().keySet())
+                .forEach(dockerId -> finalizeLogStream(handle, dockerId));
+        revokeTaskRoleCredentials(handle.getTaskArn());
         if (allRemoved) {
-            try {
-                removeTaskVolumes(handle);
-            } catch (RuntimeException e) {
-                cleanupFailure = appendCleanupFailure(cleanupFailure, e);
-            }
-            boolean namespaceHelperRemoved = true;
+            removeTaskVolumes(handle);
             try {
                 removeNamespaceHelper(handle);
+                cleanupProtectedNetwork(handle);
             } catch (RuntimeException e) {
                 // The handle now says the helper is pending, so the caller keeps it and the removal is
                 // retried; its address stays reserved until then, the cheaper mistake.
                 LOG.warnv(e, "Could not remove the network namespace helper of ECS task {0}", handle.getTaskArn());
-                namespaceHelperRemoved = false;
-                cleanupFailure = appendCleanupFailure(cleanupFailure, e);
+                return;
             }
-            if (namespaceHelperRemoved) {
-                try {
-                    cleanupProtectedNetwork(handle);
-                    releaseTaskLinkLocalAddresses(handle.getTaskArn());
-                } catch (RuntimeException e) {
-                    cleanupFailure = appendCleanupFailure(cleanupFailure, e);
-                }
-            }
+            releaseTaskLinkLocalAddresses(handle.getTaskArn());
         }
-        if (cleanupFailure != null) {
-            throw cleanupFailure;
-        }
-    }
-
-    private static RuntimeException appendCleanupFailure(RuntimeException first, RuntimeException next) {
-        if (first == null) {
-            return next;
-        }
-        if (first != next) {
-            first.addSuppressed(next);
-        }
-        return first;
     }
 
     /**
@@ -1902,18 +1850,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private void removeTaskVolumes(EcsTaskHandle handle) {
-        RuntimeException failure = null;
         for (String volumeName : handle.getTaskVolumeNames()) {
-            try {
-                if (lifecycleManager.removeVolume(volumeName)) {
-                    handle.recordTaskVolumeRemoved(volumeName);
-                }
-            } catch (RuntimeException e) {
-                failure = appendCleanupFailure(failure, e);
+            if (lifecycleManager.removeVolume(volumeName)) {
+                handle.recordTaskVolumeRemoved(volumeName);
             }
-        }
-        if (failure != null) {
-            throw failure;
         }
     }
 

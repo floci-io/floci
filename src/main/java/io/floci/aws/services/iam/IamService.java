@@ -3134,7 +3134,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void deleteAccessKey(String userName, String accessKeyId) {
         synchronized (accessKeyLock) {
             AccessKey key = userAccessKey(userName, accessKeyId);
-            accessKeys.deleteForRevocation(key.getAccessKeyId());
+            accessKeys.delete(key.getAccessKeyId());
         }
     }
 

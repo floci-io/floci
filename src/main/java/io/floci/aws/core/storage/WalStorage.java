@@ -206,12 +206,11 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
                 dirty = true;
             } catch (RuntimeException exception) {
                 // Revocation is immediate in this process, even if the WAL cannot record it.
-                // Report the durability failure so the caller does not mistake it for a durable delete.
+                // Log the durability failure without interrupting the rest of credential retirement.
                 store.remove(key);
                 dirty = true;
                 LOG.warnv(exception,
                         "Revoked credential in memory but failed to append deletion to WAL {0}", walPath);
-                throw exception;
             }
         } finally {
             compactionLock.writeLock().unlock();

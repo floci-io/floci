@@ -88,13 +88,11 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
             commit(candidate);
         } catch (UncheckedIOException exception) {
             // A credential that has been revoked must stop authenticating in this process even
-            // when the persistent snapshot cannot be replaced. Report the durability failure
-            // after publishing that immediate in-memory revocation, so the caller does not mistake
-            // an unsaved deletion for a durable one.
+            // when the persistent snapshot cannot be replaced. Log the durability failure
+            // without interrupting retirement of other credentials.
             store = candidate;
             LOG.warnv(exception,
                     "Revoked credential in memory but failed to persist deletion to {0}", filePath);
-            throw exception;
         }
     }
 

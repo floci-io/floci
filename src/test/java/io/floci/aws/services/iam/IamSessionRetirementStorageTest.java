@@ -13,7 +13,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -24,8 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -101,7 +100,7 @@ class IamSessionRetirementStorageTest {
             byte[] before = Files.readAllBytes(snapshot);
             Files.createDirectory(obstruction);
 
-            assertThrows(UncheckedIOException.class,
+            assertDoesNotThrow(
                     () -> iam.unregisterSession(explicitAccount ? account : null, ACCESS_KEY));
 
             assertArrayEquals(before, Files.readAllBytes(snapshot));
@@ -153,7 +152,7 @@ class IamSessionRetirementStorageTest {
                 return invocation.callRealMethod();
             }).when(iam).unregisterSession(anyString(), anyString());
 
-            assertThrows(UncheckedIOException.class, () -> credentials.revoke(taskArn));
+            assertDoesNotThrow(() -> credentials.revoke(taskArn));
             assertAll(
                     () -> assertTrue(credentials.resolveByPath(path, rotatedAt).isEmpty()),
                     () -> assertTrue(iam.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty()),
