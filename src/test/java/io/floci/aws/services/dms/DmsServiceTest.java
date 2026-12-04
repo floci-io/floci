@@ -864,8 +864,9 @@ class DmsServiceTest {
         assertEquals(List.of("cert-a", "cert-b"), certificateIds(mapper.createObjectNode()));
         assertEquals(List.of("cert-b"), certificateIds(certificateFilter("certificate-id", "cert-b")));
         assertEquals(List.of("cert-a"), certificateIds(certificateFilter("certificate-arn", first)));
-        assertFault("ResourceNotFoundFault",
-                () -> service.describeCertificates(certificateFilter("certificate-id", "cert-c"), REGION));
+        assertEquals("No Certificates found matching provided filters", assertFault("ResourceNotFoundFault",
+                () -> service.describeCertificates(certificateFilter("certificate-id", "cert-c"), REGION))
+                .getMessage());
         assertFault("InvalidParameterValueException",
                 () -> service.describeCertificates(certificateFilter("certificate-owner", ACCOUNT_ID), REGION));
         assertEquals(List.of(), service.describeCertificates(mapper.createObjectNode(), "eu-west-1").items());
@@ -886,7 +887,21 @@ class DmsServiceTest {
                 .path("CertificateIdentifier").asString());
         assertEquals(List.of(), service.describeCertificates(mapper.createObjectNode(), REGION).items());
         assertEquals(Map.of(), service.storedTags(arn));
-        assertFault("ResourceNotFoundFault", () -> service.deleteCertificate(delete, REGION));
+        assertEquals("Certificate for " + arn + " not found.",
+                assertFault("ResourceNotFoundFault", () -> service.deleteCertificate(delete, REGION)).getMessage());
+    }
+
+    @Test
+    void certificateNotFoundMessagesLeaveOtherKindsUnchanged() {
+        ObjectNode filter = mapper.createObjectNode();
+        filter.putArray("Filters").addObject().put("Name", "endpoint-id").putArray("Values").add("missing");
+
+        assertEquals("No Endpoint found matching provided filters.", assertFault("ResourceNotFoundFault",
+                () -> service.describeEndpoints(filter, REGION)).getMessage());
+        String missing = "arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":endpoint:MISSING";
+        assertEquals("Resource " + missing + " not found.", assertFault("ResourceNotFoundFault",
+                () -> service.deleteEndpoint(mapper.createObjectNode().put("EndpointArn", missing), REGION))
+                .getMessage());
     }
 
     @Test
@@ -935,8 +950,10 @@ class DmsServiceTest {
         return certificate.getAttributes().path("CertificateArn").asString();
     }
 
-    private static void assertFault(String code, Executable call) {
-        assertEquals(code, assertThrows(AwsException.class, call).getErrorCode());
+    private static AwsException assertFault(String code, Executable call) {
+        AwsException fault = assertThrows(AwsException.class, call);
+        assertEquals(code, fault.getErrorCode());
+        return fault;
     }
 
     /**

@@ -427,7 +427,7 @@ public class DmsService implements Resettable {
     }
 
     public PaginatedResult<DmsResource> describeCertificates(JsonNode request, String region) {
-        return describe(certificates, request, region);
+        return describe(certificates, request, region, "No Certificates found matching provided filters");
     }
 
     /** A value that is not a certificate ARN is a parameter error here, not the not-found other deletes answer. */
@@ -436,7 +436,15 @@ public class DmsService implements Resettable {
         if (requested != null && !requested.isBlank() && !isCertificateArn(requested)) {
             throw invalidParameter("Invalid value " + requested + " for CertificateArn");
         }
-        Found found = requireByArn(certificates, request, certificates.arnMember(), region);
+        Found found;
+        try {
+            found = requireByArn(certificates, request, certificates.arnMember(), region);
+        } catch (AwsException e) {
+            if ("ResourceNotFoundFault".equals(e.getErrorCode())) {
+                throw new AwsException("ResourceNotFoundFault", "Certificate for " + requested + " not found.", 400);
+            }
+            throw e;
+        }
         String arn = arnOf(certificates, found.resource());
         if (regionScan(endpoints, region).stream().anyMatch(endpoint -> arn.equals(member(endpoint, "CertificateArn")))) {
             throw invalidState("Certificate " + arn + " is being used for one or more endpoints.");
@@ -696,6 +704,10 @@ public class DmsService implements Resettable {
      * treat as gone; an unfiltered describe of nothing is an empty list.
      */
     private PaginatedResult<DmsResource> describe(Kind kind, JsonNode request, String region) {
+        return describe(kind, request, region, "No " + kind.label() + " found matching provided filters.");
+    }
+
+    private PaginatedResult<DmsResource> describe(Kind kind, JsonNode request, String region, String noMatch) {
         Integer maxRecords = maxRecords(request);
         String marker = text(request, "Marker");
         Map<String, List<String>> filters = filters(request, kind.filters().keySet());
@@ -707,8 +719,7 @@ public class DmsService implements Resettable {
                                         .anyMatch(value::equalsIgnoreCase))))
                 .toList();
         if (!filters.isEmpty() && matching.isEmpty()) {
-            throw new AwsException("ResourceNotFoundFault",
-                    "No " + kind.label() + " found matching provided filters.", 400);
+            throw new AwsException("ResourceNotFoundFault", noMatch, 400);
         }
         return Pagination.paginate(matching, resource -> member(resource, kind.idMember()),
                 maxRecords, marker, DEFAULT_MAX_RECORDS, MAXIMUM_MAX_RECORDS, "InvalidParameterValueException",
