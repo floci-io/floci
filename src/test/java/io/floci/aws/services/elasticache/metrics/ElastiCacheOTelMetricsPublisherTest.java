@@ -1,0 +1,212 @@
+package io.floci.aws.services.elasticache.metrics;
+
+import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
+import io.floci.aws.services.cloudwatch.metrics.VendedOtlpMetrics;
+import io.floci.aws.services.cloudwatch.metrics.model.OtlpResourceMetrics;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration.ResourceMetricSelection;
+import io.floci.aws.services.elasticache.ElastiCacheService;
+import io.floci.aws.services.elasticache.ElastiCacheService.EngineNode;
+import io.floci.aws.services.elasticache.ElastiCacheService.RunningGroup;
+import io.floci.aws.services.elasticache.container.ValkeyClusterFormation.RespError;
+import io.floci.aws.services.elasticache.metrics.ElastiCacheOTelMetricsTable.Row;
+import io.floci.aws.services.elasticache.model.ReplicationGroup;
+import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** When the publisher reads each node, and what it emits for a replication group. */
+class ElastiCacheOTelMetricsPublisherTest {
+
+    private static final String ACCOUNT = "135791357913";
+    private static final String REGION = "eu-south-2";
+    private static final String ARN = "arn:aws:elasticache:eu-south-2:135791357913:replicationgroup:carts";
+    private static final Instant MINUTE = Instant.parse("2026-12-04T10:00:00.100Z");
+    private static final Instant QUARTER = Instant.parse("2026-12-04T10:00:15.100Z");
+    private static final String INFO = """
+            uptime_in_seconds:60\r
+            role:master\r
+            connected_clients:2\r
+            tracking_clients:0\r
+            """;
+    private static final EngineNode PRIMARY = new EngineNode("carts-0001-001", "carts-0001", "127.0.0.1", 16379,
+            "carts-0001-001");
+    private static final EngineNode SECOND = new EngineNode("carts-0002-001", "carts-0002", "127.0.0.1", 16380,
+            "carts-0002-001");
+
+    private final ElastiCacheService elastiCache = mock(ElastiCacheService.class);
+    private final ElastiCacheProxyManager proxies = mock(ElastiCacheProxyManager.class);
+    private final ResourceMetricsConfigurationService configurations = mock(ResourceMetricsConfigurationService.class);
+    private final VendedOtlpMetrics otlp = mock(VendedOtlpMetrics.class);
+    private final List<String> reads = new ArrayList<>();
+    private final List<List<String>> credentialsRead = new ArrayList<>();
+    private ElastiCacheOTelMetricsPublisher.NodeReader reader = (node, credentials) -> {
+        reads.add(node.nodeId());
+        credentialsRead.add(credentials);
+        return new ValkeyNodeReader.Reading(ValkeyInfo.parse(INFO), Map.of());
+    };
+
+    @Test
+    void theVendedMetricsOfEveryNodeAreEmittedOnTheMinuteAsOneRequest() {
+        running("valkey", PRIMARY, SECOND);
+
+        publisher().publish(MINUTE);
+
+        List<OtlpResourceMetrics> emitted = emitted();
+        assertEquals(List.of("carts-0001-001", "carts-0002-001"), emitted.stream()
+                .map(metrics -> metrics.resource().get("aws.elasticache.node.id")).toList());
+        assertEquals(Instant.parse("2026-12-04T10:00:00Z").toEpochMilli() * 1_000_000L, emitted.getFirst().scopes()
+                .getFirst().metrics().getFirst().points().getFirst().timeUnixNano(), "stamped with the quarter");
+        assertEquals("vended", emitted.getFirst().scopes().getFirst().attributes().get("cloudwatch.solution"));
+    }
+
+    @Test
+    void noNodeIsReadBetweenMinutesWithoutAConfiguration() {
+        running("valkey", PRIMARY);
+
+        publisher().publish(QUARTER);
+
+        assertTrue(reads.isEmpty());
+        verify(otlp, never()).publish(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aConfigurationsMetricsAreEmittedEveryQuarterAsDetailed() {
+        running("valkey", PRIMARY);
+        configured(List.of(new ResourceMetricSelection(List.of("valkey.clients.tracking"))));
+
+        publisher().publish(QUARTER);
+
+        OtlpResourceMetrics emitted = emitted().getFirst();
+        assertEquals(1, emitted.scopes().size());
+        assertEquals("detailed", emitted.scopes().getFirst().attributes().get("cloudwatch.solution"));
+        assertEquals(List.of("valkey.clients.tracking"), emitted.scopes().getFirst().metrics().stream()
+                .map(OtlpResourceMetrics.Metric::name).toList());
+    }
+
+    @Test
+    void aConfigurationWithoutSelectionsSelectsEveryMetric() {
+        assertEquals(ElastiCacheOTelMetricsTable.table().rows().stream().map(Row::metric).collect(Collectors.toSet()),
+                ElastiCacheOTelMetricsPublisher.selected(ElastiCacheOTelMetricsTable.table(),
+                        new ResourceMetricsConfiguration(ARN, null, MINUTE, MINUTE)));
+    }
+
+    @Test
+    void aGroupOfAnotherEngineEmitsNothing() {
+        running("redis", PRIMARY);
+
+        publisher().publish(MINUTE);
+
+        assertTrue(reads.isEmpty());
+        verify(otlp, never()).publish(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aQuarterIsEmittedOnceHoweverOftenItsTickRuns() {
+        running("valkey", PRIMARY);
+        ElastiCacheOTelMetricsPublisher publisher = publisher();
+
+        publisher.publish(MINUTE);
+        publisher.publish(MINUTE.plusSeconds(5));
+
+        verify(otlp, times(1)).publish(eq(ACCOUNT), eq(REGION), any());
+    }
+
+    @Test
+    void aNodeThatCannotBeReadMissesTheTickAndTheOthersStillEmit() {
+        running("valkey", PRIMARY, SECOND);
+        ElastiCacheOTelMetricsPublisher.NodeReader working = reader;
+        reader = (node, credentials) -> {
+            if (node == PRIMARY) {
+                throw new IOException("Connection refused");
+            }
+            return working.read(node, credentials);
+        };
+
+        publisher().publish(MINUTE);
+
+        assertEquals(List.of("carts-0002-001"), emitted().stream()
+                .map(metrics -> metrics.resource().get("aws.elasticache.node.id")).toList());
+    }
+
+    @Test
+    void aNodeIsReadAsItsBackendsAdministratorOnceItsProxyTurnedTheDefaultUserOff() {
+        running("valkey", PRIMARY);
+        when(proxies.backendAdministrator(PRIMARY.proxyKey())).thenReturn(List.of("floci-admin", "secret"));
+
+        publisher().publish(MINUTE);
+
+        assertEquals(List.of(List.of("floci-admin", "secret")), credentialsRead);
+    }
+
+    @Test
+    void aRefusalForWantOfCredentialsTheProxyHasJustSetIsRetriedWithThem() {
+        running("valkey", PRIMARY);
+        when(proxies.backendAdministrator(PRIMARY.proxyKey())).thenReturn(List.of(),
+                List.of("floci-admin", "secret"));
+        ElastiCacheOTelMetricsPublisher.NodeReader working = reader;
+        reader = (node, credentials) -> {
+            if (credentials.isEmpty()) {
+                credentialsRead.add(credentials);
+                throw new RespError("NOAUTH Authentication required.");
+            }
+            return working.read(node, credentials);
+        };
+
+        publisher().publish(MINUTE);
+
+        assertEquals(List.of(List.of(), List.of("floci-admin", "secret")), credentialsRead);
+        assertEquals(1, emitted().size());
+    }
+
+    private ElastiCacheOTelMetricsPublisher publisher() {
+        return new ElastiCacheOTelMetricsPublisher(elastiCache, proxies, configurations, otlp, true,
+                (node, credentials) -> reader.read(node, credentials), Clock.systemUTC(),
+                mock(ScheduledExecutorService.class));
+    }
+
+    private void running(String engine, EngineNode... nodes) {
+        ReplicationGroup group = new ReplicationGroup();
+        group.setReplicationGroupId("carts");
+        group.setArn(ARN);
+        group.setRegion(REGION);
+        group.setEngine(engine);
+        group.setEngineVersion("8.1");
+        when(elastiCache.runningGroups()).thenReturn(List.of(new RunningGroup(ACCOUNT, group, List.of(nodes))));
+        when(configurations.find(ACCOUNT, REGION, ARN)).thenReturn(Optional.empty());
+        when(proxies.backendAdministrator(anyString())).thenReturn(List.of());
+    }
+
+    private void configured(List<ResourceMetricSelection> selections) {
+        when(configurations.find(ACCOUNT, REGION, ARN)).thenReturn(Optional.of(
+                new ResourceMetricsConfiguration(ARN, selections, MINUTE, MINUTE)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<OtlpResourceMetrics> emitted() {
+        ArgumentCaptor<List<OtlpResourceMetrics>> request = ArgumentCaptor.forClass(List.class);
+        verify(otlp).publish(eq(ACCOUNT), eq(REGION), request.capture());
+        return request.getValue();
+    }
+}

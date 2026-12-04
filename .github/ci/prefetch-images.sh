@@ -237,6 +237,8 @@ if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDo
     || grep -q '/docdb/' "$SHARD_FILE"; then
     configured_image docdb default-image
 fi
+# ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image.
+starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2

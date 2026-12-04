@@ -76,6 +76,10 @@
 # enrichment republishes as OpenTelemetry time series, is generated from the CloudWatch user guide's
 # "Supported resources and metrics" page by tools/aws/regen_cloudwatch_otel_enrichment.py
 # (make cloudwatch-otel-enrichment-sync).
+# src/main/resources/aws/elasticache-otel-metrics.json, the OpenTelemetry metrics ElastiCache emits for
+# node-based Valkey replication groups, is generated from the ElastiCache user guide's "OpenTelemetry
+# metrics reference for Amazon ElastiCache" page by tools/aws/regen_elasticache_otel_metrics.py
+# (make elasticache-otel-metrics-sync).
 
 PYTHON ?= python3
 
@@ -121,7 +125,8 @@ PREFIX ?= $(HOME)/.local
         iam-tag-on-create-verify iam-tag-on-create-test iam-request-resources-sync iam-request-resources-check \
         iam-request-resources-verify iam-request-resources-test iam-data-verify \
         cloudtrail-s3-data-events-sync cloudtrail-s3-data-events-check cloudtrail-s3-data-events-verify \
-        cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify
+        cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
+        elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify
 
 help: ## List the targets below
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -557,6 +562,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(MAKE) --no-print-directory cloudtrail-s3-data-events-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
+	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
 	@$(MAKE) --no-print-directory iam-passed-roles-check
 	@$(MAKE) --no-print-directory iam-passed-network-connectors-check
 	@$(MAKE) --no-print-directory iam-tag-on-create-check
@@ -713,12 +719,14 @@ CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-eve
 	tools/aws/test_regen_cloudtrail_s3_data_events.py
 CLOUDWATCH_OTEL_ENRICHMENT_PATHS := src/main/resources/aws/cloudwatch-otel-enrichment.json \
 	tools/aws/regen_cloudwatch_otel_enrichment.py tools/aws/test_regen_cloudwatch_otel_enrichment.py
+ELASTICACHE_OTEL_METRICS_PATHS := src/main/resources/aws/elasticache-otel-metrics.json \
+	tools/aws/regen_elasticache_otel_metrics.py tools/aws/test_regen_elasticache_otel_metrics.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -769,10 +777,13 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(CLOUDWATCH_OTEL_ENRICHMENT_PATHS)" "the metrics CloudWatch's OTel enrichment republishes"; then \
 		$(MAKE) --no-print-directory cloudwatch-otel-enrichment-verify || otelenrichment=$$?; \
 	fi; \
+	if covers "$(ELASTICACHE_OTEL_METRICS_PATHS)" "the OpenTelemetry metrics ElastiCache emits"; then \
+		$(MAKE) --no-print-directory elasticache-otel-metrics-verify || elasticacheotel=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
-			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ]; then \
+			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -803,6 +814,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$routes -ne 0 ]; then echo "       the REST routes AWS documents, see its message above"; fi; \
 		if [ $$cloudtrail -ne 0 ]; then echo "       the names CloudTrail records S3 data events under, see its message above"; fi; \
 		if [ $$otelenrichment -ne 0 ]; then echo "       the metrics CloudWatch's OTel enrichment republishes, see its message above"; fi; \
+		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
 		exit 1; \
 	fi
 
@@ -1081,3 +1093,17 @@ cloudwatch-otel-enrichment-check: ## CI gate (offline): the vendored OTel enrich
 
 cloudwatch-otel-enrichment-verify: ## CI gate (online): the vendored OTel enrichment table must still be what the CloudWatch user guide gives
 	$(PYTHON) tools/aws/regen_cloudwatch_otel_enrichment.py --verify
+
+elasticache-otel-metrics-sync: ## Regenerate src/main/resources/aws/elasticache-otel-metrics.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py
+
+elasticache-otel-metrics-check: ## CI gate (offline): the vendored ElastiCache OpenTelemetry metrics table must be well formed
+	@$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/elasticache-otel-metrics.json is malformed."; \
+		echo "       Run 'make elasticache-otel-metrics-sync' and commit the result."; \
+		exit 1; \
+	}
+
+elasticache-otel-metrics-verify: ## CI gate (online): the vendored ElastiCache OpenTelemetry metrics table must still be what the ElastiCache user guide gives
+	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py --verify
