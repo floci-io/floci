@@ -55,9 +55,14 @@ class LambdaAliasRoutingClearIntegrationTest {
                 """.formatted(FN, zipBase64()))
         .when().post("/2015-03-31/functions").then().statusCode(201);
         given().contentType("application/json").body("{}")
-        .when().post("/2015-03-31/functions/" + FN + "/versions").then().statusCode(201);
+        .when().post("/2015-03-31/functions/" + FN + "/versions").then().statusCode(201)
+            .body("Version", equalTo("1"));
+        // publishing an unchanged function returns version 1 again
+        given().contentType("application/json").body("{\"Description\": \"second\"}")
+        .when().put("/2015-03-31/functions/" + FN + "/configuration").then().statusCode(200);
         given().contentType("application/json").body("{}")
-        .when().post("/2015-03-31/functions/" + FN + "/versions").then().statusCode(201);
+        .when().post("/2015-03-31/functions/" + FN + "/versions").then().statusCode(201)
+            .body("Version", equalTo("2"));
 
         given()
             .contentType("application/json")
