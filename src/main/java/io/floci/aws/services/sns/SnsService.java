@@ -1145,8 +1145,12 @@ public class SnsService implements Resettable, ResourceProvider {
             if (path == null) {
                 return null;
             }
-            // The account is the first path segment, as SQS itself reads a queue URL.
-            String trimmed = path.startsWith("/") ? path.substring(1) : path;
+            // SQS keys a queue by the last two segments of its path, /<account>/<name>, and reads the
+            // account from the first of them, so the consent check must read the URL the same way.
+            int last = path.lastIndexOf('/');
+            int previous = last > 0 ? path.lastIndexOf('/', last - 1) : -1;
+            String queuePath = previous > 0 ? path.substring(previous) : path;
+            String trimmed = queuePath.startsWith("/") ? queuePath.substring(1) : queuePath;
             int slash = trimmed.indexOf('/');
             String candidate = slash > 0 ? trimmed.substring(0, slash) : trimmed;
             return candidate.matches("\\d{12}") ? candidate : null;

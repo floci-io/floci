@@ -244,4 +244,21 @@ class SnsCrossAccountSubscribeIntegrationTest {
                     .statusCode());
         }
     }
+
+    @Test
+    void aQueueUrlWithAPathPrefixIsStillAnotherAccountsQueueAndPendsItsOwnersConfirmation() {
+        try (SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1);
+             SqsClient tenantSqs = AwsTestClients.create(SqsClient.builder(), OTHER_TENANT, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String ownTopicArn = subscriberSns.createTopic(r -> r.name("xacct-prefix-" + suffix)).topicArn();
+            String tenantQueueUrl = createQueue(tenantSqs, "xacct-prefix-" + suffix);
+            String prefixedUrl = tenantQueueUrl.replace("/" + OTHER_TENANT + "/", "/sqs/" + OTHER_TENANT + "/");
+
+            String subscriptionArn = subscriberSns.subscribe(
+                    r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(prefixedUrl)).subscriptionArn();
+
+            assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
+                    .attributes().get("PendingConfirmation"));
+        }
+    }
 }
