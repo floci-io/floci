@@ -432,8 +432,12 @@ Each running node's container is sampled through its Docker stats stream, which 
 once a second, and each sample and the one before it give the bytes and packets per second each way,
 summed over the interfaces Docker reports for the container. A data point has delta temporality and
 covers the time since the metric's previous one, at most 120 rates each way; read it with
-`histogram_quantile`, `histogram_count` or `histogram_sum`. `system.network.bandwidth.limit` is not
-emitted yet.
+`histogram_quantile`, `histogram_count` or `histogram_sum`.
+
+`system.network.bandwidth.limit` is "The baseline network bandwidth for the node's instance type", in
+bytes a second: the baseline the "Supported node types" page gives the group's node type for Valkey,
+in Gbps of 10^9 bits. A `cache.r7g.large` node reports 117125000. A node type that page does not list
+for Valkey reports none.
 
 ## Snapshots
 

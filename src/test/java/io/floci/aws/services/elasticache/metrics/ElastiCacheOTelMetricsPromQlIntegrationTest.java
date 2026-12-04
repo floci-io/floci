@@ -35,7 +35,7 @@ class ElastiCacheOTelMetricsPromQlIntegrationTest {
     private static final String GROUP = "promql-orders";
     private static final String ARN = "arn:aws:elasticache:" + REGION + ":" + ACCOUNT + ":replicationgroup:" + GROUP;
     private static final Node NODE = new Node(ACCOUNT, REGION, ARN, GROUP, GROUP + "-0001", GROUP + "-001",
-            "valkey", "8.1");
+            "valkey", "8.1", "cache.r7g.large");
     private static final String INFO = """
             uptime_in_seconds:%d\r
             role:master\r

@@ -27,8 +27,9 @@ import java.util.regex.Pattern;
  * each metric is collected from". "The {@code system.*} and {@code process.*} metrics are reported by the operating
  * system: {@code system.*} metrics describe the host as a whole, and {@code process.*} metrics describe the Valkey
  * process specifically": they are read from the kernel's own files ({@link NodeHost}), but for the main thread's CPU
- * time, which the server reports in {@code INFO} as the kernel gives it, and the network rates, sampled once a second
- * ({@link NodeNetworkRates}). The bandwidth limit is not emitted.
+ * time, which the server reports in {@code INFO} as the kernel gives it, the network rates, sampled once a second
+ * ({@link NodeNetworkRates}), and the bandwidth limit, "The baseline network bandwidth for the node's instance type",
+ * from the node types page; a node type it does not list has none.
  *
  * <p>A vended metric is emitted "at 60-second granularity" and a metric a resource metrics configuration selects at
  * 15-second granularity, a selected vended metric included: "Selecting a metric that is already vended raises its
@@ -69,6 +70,7 @@ final class ElastiCacheOTelMetrics {
      */
     private static final String ALLOWANCE_EXCEEDED = "system.network.allowance_exceeded";
     private static final String ALLOWANCE_REASON = "network.allowance_exceeded.reason";
+    private static final String BANDWIDTH_LIMIT = "system.network.bandwidth.limit";
     private static final List<String> HOST_PREFIXES = List.of("system.", "process.");
     /** The host metrics read from the kernel's files ({@link NodeHost}), rather than from INFO or set to 0. */
     private static final Set<String> READ_FROM_FILES = Set.of("process.paging.faults", "system.memory.usage",
@@ -90,9 +92,9 @@ final class ElastiCacheOTelMetrics {
     private static final Map<String, Double> SECONDS_PER_UNIT = Map.of("usec", 1e-6, "eventloop_duration_sum", 1e-6,
             "eventloop_duration_cmd_sum", 1e-6, "total_active_defrag_time", 1e-3);
 
-    /** The node a reading comes from, and the replication group it belongs to. */
+    /** The node a reading comes from, the replication group it belongs to, and the group's node type. */
     record Node(String accountId, String region, String groupArn, String groupId, String shardId, String nodeId,
-                String engine, String engineVersion) {
+                String engine, String engineVersion, String nodeType) {
     }
 
     /** Whether a command reads or writes data, and the category it belongs to; null where it has none. */
@@ -158,7 +160,7 @@ final class ElastiCacheOTelMetrics {
                 }
             } else {
                 List<Sample> samples = row.metric().startsWith(ENGINE_PREFIX) ? samples(table, row, info, commands)
-                        : isHost(row.metric()) ? hostSamples(table, row, info, host) : List.of();
+                        : isHost(row.metric()) ? hostSamples(table, row, node, info, host) : List.of();
                 for (Sample sample : samples) {
                     points.add(new Point(attributes(row, sample.attributes(), roleAttribute), startUnixNano,
                             timeUnixNano, sample.value()));
@@ -252,9 +254,9 @@ final class ElastiCacheOTelMetrics {
     /**
      * The values of a host metric: the main thread's CPU time in each mode, from the server's
      * {@code used_cpu_user_main_thread} and {@code used_cpu_sys_main_thread}, no packet over an allowance for each
-     * reason, and the rest from {@code host}, none when it is null.
+     * reason, the baseline bandwidth of the node's type, and the rest from {@code host}, none when it is null.
      */
-    private static List<Sample> hostSamples(Table table, Row row, ValkeyInfo info, NodeHost host) {
+    private static List<Sample> hostSamples(Table table, Row row, Node node, ValkeyInfo info, NodeHost host) {
         if (CPU_TIME.equals(row.metric())) {
             List<Sample> samples = new ArrayList<>();
             addCpuTime(samples, row, info, "user", "used_cpu_user_main_thread");
@@ -264,6 +266,10 @@ final class ElastiCacheOTelMetrics {
         if (ALLOWANCE_EXCEEDED.equals(row.metric())) {
             return table.values().getOrDefault(ALLOWANCE_REASON, List.of()).stream()
                     .map(reason -> new Sample(Map.of(ALLOWANCE_REASON, reason), 0)).toList();
+        }
+        if (BANDWIDTH_LIMIT.equals(row.metric())) {
+            Double limit = node.nodeType() == null ? null : table.bandwidthLimits().get(node.nodeType());
+            return limit == null ? List.of() : List.of(new Sample(Map.of(), limit));
         }
         if (host == null || !READ_FROM_FILES.contains(row.metric())) {
             return List.of();

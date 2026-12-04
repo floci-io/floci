@@ -101,6 +101,8 @@ class ElastiCacheOTelMetricsPublisherTest {
         assertEquals(Instant.parse("2026-12-04T10:00:00Z").toEpochMilli() * 1_000_000L, emitted.getFirst().scopes()
                 .getFirst().metrics().getFirst().points().getFirst().timeUnixNano(), "stamped with the quarter");
         assertEquals("vended", emitted.getFirst().scopes().getFirst().attributes().get("cloudwatch.solution"));
+        assertEquals(8_000_000.0, metric(emitted.getFirst(), "system.network.bandwidth.limit").points().getFirst()
+                .value(), "the group's cache.t4g.micro, 0.064 Gbps");
     }
 
     @Test
@@ -312,6 +314,7 @@ class ElastiCacheOTelMetricsPublisherTest {
         group.setRegion(REGION);
         group.setEngine(engine);
         group.setEngineVersion("8.1");
+        group.setCacheNodeType("cache.t4g.micro");
         when(elastiCache.runningGroups()).thenReturn(List.of(new RunningGroup(ACCOUNT, group, List.of(nodes))));
         when(configurations.find(ACCOUNT, REGION, ARN)).thenReturn(Optional.empty());
         when(proxies.backendAdministrator(anyString())).thenReturn(List.of());
