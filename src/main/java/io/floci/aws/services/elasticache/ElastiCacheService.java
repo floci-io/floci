@@ -47,6 +47,7 @@ import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -166,6 +167,7 @@ public class ElastiCacheService implements ResourceProvider {
      * alone would let DeleteUserGroup remove a group that the new cache is about to use.
      */
     private final Map<String, Integer> reservedUserGroups = new HashMap<>();
+    private final Event<ReplicationGroupDeleted> groupDeleted;
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
@@ -177,8 +179,10 @@ public class ElastiCacheService implements ResourceProvider {
                               RegionResolver regionResolver,
                               KmsService kmsService,
                               CloudWatchLogsService logsService,
-                              ElastiCacheProvisioningIds provisioningIds) {
+                              ElastiCacheProvisioningIds provisioningIds,
+                              Event<ReplicationGroupDeleted> groupDeleted) {
         this.kmsService = kmsService;
+        this.groupDeleted = groupDeleted;
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
@@ -1403,6 +1407,7 @@ public class ElastiCacheService implements ResourceProvider {
                 }
             }
             groups.delete(groupId);
+            groupDeleted.fire(new ReplicationGroupDeleted(group.getArn()));
             LOG.infov("Replication group {0} deleted", groupId);
         }
     }

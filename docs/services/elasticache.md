@@ -131,6 +131,9 @@ without authentication relays these commands to the engine as sent.
 | `DeleteSnapshot` | Delete a snapshot and its RDB archive |
 <!-- floci:actions:end -->
 
+`DeleteReplicationGroup` also deletes the group's CloudWatch
+[resource metrics configuration](cloudwatch.md#resource-metrics-configuration), as AWS does.
+
 ### Serverless caches and user groups
 
 `CreateServerlessCache`, `DescribeServerlessCaches`, `ModifyServerlessCache` and

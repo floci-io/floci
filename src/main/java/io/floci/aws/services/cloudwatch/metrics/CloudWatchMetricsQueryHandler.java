@@ -20,6 +20,8 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.OTelEnrichment;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration;
+import io.floci.aws.services.cloudwatch.metrics.model.ResourceMetricsConfiguration.ResourceMetricSelection;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
@@ -59,16 +61,19 @@ public class CloudWatchMetricsQueryHandler {
     private final CloudWatchDashboardsService dashboardsService;
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final OTelEnrichmentService otelEnrichment;
+    private final ResourceMetricsConfigurationService resourceMetrics;
 
     @Inject
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
-                                         OTelEnrichmentService otelEnrichment) {
+                                         OTelEnrichmentService otelEnrichment,
+                                         ResourceMetricsConfigurationService resourceMetrics) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.otelEnrichment = otelEnrichment;
+        this.resourceMetrics = resourceMetrics;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -104,6 +109,13 @@ public class CloudWatchMetricsQueryHandler {
             case "StartOTelEnrichment" -> handleStartOTelEnrichment(params, region);
             case "UpdateOTelEnrichment" -> handleUpdateOTelEnrichment(params, region);
             case "StopOTelEnrichment" -> handleStopOTelEnrichment(region);
+            case "CreateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
+                    resourceMetrics.create(region, params.getFirst("ResourceArn"), metricSelections(params)));
+            case "GetResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
+                    resourceMetrics.get(region, params.getFirst("ResourceArn")));
+            case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
+                    resourceMetrics.update(region, params.getFirst("ResourceArn"), metricSelections(params)));
+            case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(params, region);
             default -> AwsQueryResponse.error("UnsupportedOperation",
                     "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400);
         };
@@ -679,6 +691,52 @@ public class CloudWatchMetricsQueryHandler {
     private Response handleStopOTelEnrichment(String region) {
         otelEnrichment.stop(region);
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("StopOTelEnrichment", AwsNamespaces.CW)).build();
+    }
+
+    private Response handleDeleteResourceMetricsConfiguration(MultivaluedMap<String, String> params, String region) {
+        resourceMetrics.delete(region, params.getFirst("ResourceArn"));
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("DeleteResourceMetricsConfiguration",
+                AwsNamespaces.CW)).build();
+    }
+
+    /**
+     * The selections a request carries, null when it leaves them out: "all available detailed metrics". Every index is
+     * read, gaps included, as Query lists are read elsewhere. A list sent empty, {@code MetricSelections=}, is an empty
+     * list, and so is a selection's {@code IncludeMetrics=}; a selection without {@code IncludeMetrics} has none.
+     */
+    private static List<ResourceMetricSelection> metricSelections(MultivaluedMap<String, String> params) {
+        List<AwsQueryLists.IndexedMember> members = AwsQueryLists.members(params, "MetricSelections", null);
+        if (members.isEmpty() && !params.containsKey("MetricSelections")) {
+            return null;
+        }
+        List<ResourceMetricSelection> selections = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember member : members) {
+            String includeMetrics = member.prefix() + ".IncludeMetrics";
+            List<AwsQueryLists.IndexedMember> names = AwsQueryLists.members(params, includeMetrics, null);
+            selections.add(new ResourceMetricSelection(names.isEmpty() && !params.containsKey(includeMetrics) ? null
+                    : names.stream().map(name -> params.getFirst(name.prefix())).toList()));
+        }
+        return selections;
+    }
+
+    /** A configuration in the model's member order, its selections left out when it names none. */
+    private static Response resourceMetricsConfigurationResponse(String action,
+                                                                 ResourceMetricsConfiguration configuration) {
+        XmlBuilder xml = new XmlBuilder().start("ResourceMetricsConfiguration")
+                .elem("ResourceArn", XmlBuilder.cleaned(configuration.resourceArn()))
+                .elem("CreatedAt", DateTimeFormatter.ISO_INSTANT.format(configuration.createdAt()))
+                .elem("UpdatedAt", DateTimeFormatter.ISO_INSTANT.format(configuration.updatedAt()));
+        if (configuration.metricSelections() != null) {
+            xml.start("MetricSelections");
+            for (ResourceMetricSelection selection : configuration.metricSelections()) {
+                xml.start("member").start("IncludeMetrics");
+                selection.includeMetrics().forEach(name -> xml.elem("member", XmlBuilder.cleaned(name)));
+                xml.end("IncludeMetrics").end("member");
+            }
+            xml.end("MetricSelections");
+        }
+        xml.end("ResourceMetricsConfiguration");
+        return Response.ok(AwsQueryResponse.envelope(action, AwsNamespaces.CW, xml.build())).build();
     }
 
     /** The members a running enrichment answers with, an empty filter list being left out as AWS omits it. */

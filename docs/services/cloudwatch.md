@@ -561,6 +561,10 @@ returns HTTP 404.
 | `GetOTelEnrichment` | Read the Region's OTel enrichment status and configuration |
 | `UpdateOTelEnrichment` | Replace the filters and tag setting of running OTel enrichment |
 | `StopOTelEnrichment` | Stop OTel enrichment in the Region |
+| `CreateResourceMetricsConfiguration` | Create the detailed monitoring configuration of a resource (see [Resource metrics configuration](#resource-metrics-configuration)) |
+| `GetResourceMetricsConfiguration` | Read a resource's detailed monitoring configuration |
+| `UpdateResourceMetricsConfiguration` | Replace the metric selections of a resource's configuration |
+| `DeleteResourceMetricsConfiguration` | Delete a resource's detailed monitoring configuration |
 | `PutDashboard` | Create a dashboard, or replace its body when the name is taken (tags apply on create only) |
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
@@ -1006,6 +1010,35 @@ and the `ACUUtilization` and `CPUUtilization` a paused Aurora Serverless v2 inst
 `ServerlessDatabaseCapacity`, lists a cluster's `CPUUtilization` by `DBClusterIdentifier` and `Role`
 only, and the Redshift cluster metrics by `ClusterIdentifier` and `NodeID`, while Floci publishes
 them by the cluster's identifier alone.
+
+### Resource metrics configuration {#resource-metrics-configuration}
+
+`CreateResourceMetricsConfiguration`, `GetResourceMetricsConfiguration`,
+`UpdateResourceMetricsConfiguration` and `DeleteResourceMetricsConfiguration` keep the detailed
+monitoring configuration of one AWS resource, which "can have at most one
+ResourceMetricsConfiguration", keyed by the resource's ARN in the account's Region, over Query, JSON and
+CBOR. Floci stores the configuration only: no detailed metrics are collected from the resource yet.
+
+The one resource the guides document is an ElastiCache Valkey replication group, so an ARN of another
+type answers `ValidationError` (400) `Unsupported resource type`, and an ARN whose resource part names
+no type answers `ARN is missing resource type`, as AWS does, every operation alike. Over JSON the
+body's `__type` is `com.amazon.coral.validate#ValidationException`. The model is checked first, every
+violation listed in AWS's form: `ResourceArn` is 20 to 2048 characters matching
+`arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\d{12}:.+`, and `MetricSelections` holds exactly one
+selection whose `IncludeMetrics` lists 1 to 500 names of 1 to 255 characters each. So two selections
+are refused even for an ARN no configuration can take, with `1 validation error detected: Value
+'[ResourceMetricSelection(includeMetrics=[CPUUtilization]),
+ResourceMetricSelection(includeMetrics=[DiskReadOps])]' at 'metricSelections' failed to satisfy
+constraint: Member must have length less than or equal to 1`. AWS documents no refusal for an ARN
+that names no existing replication group, so Floci makes none.
+
+A create for an ARN that has a configuration answers `ConflictException` (409), and the other three
+operations answer `ResourceNotFoundException` (404) for one that has none. AWS quotes no message for
+either, so each message is its exception's documentation in the model. An update replaces the
+selections, and one without `MetricSelections` removes the filter, so that every detailed metric is
+collected and the configuration answers without `MetricSelections`. "When you delete a replication
+group, its resource metrics configuration is deleted automatically", and `DeleteReplicationGroup`
+does so in Floci.
 
 ### Composite alarm evaluation
 
