@@ -802,9 +802,10 @@ public class ElbV2DataPlane implements Resettable {
 
     /**
      * The loopback port and identity of the HTTPS listener behind the TLS proxy that claims {@code serverName}
-     * on {@code port}, by the same selection as a Host header but without the sole-listener
-     * fallback. Inside Floci's endpoint suffixes, only a load balancer's generated DNS name
-     * can claim the connection.
+     * on {@code port}, by the same selection as a Host header. A custom domain that matches neither the
+     * load balancer's DNS name nor an alias still reaches a sole listener on the port, as it would reach
+     * the listener's address in AWS. Inside Floci's endpoint suffixes, only a load balancer's generated
+     * DNS name can claim the connection.
      */
     private ServerNameTarget serverNameTarget(int port, String serverName, boolean allowAliases) {
         PortState state = portStates.get(port);
@@ -817,7 +818,7 @@ public class ElbV2DataPlane implements Resettable {
             String arn = routing.hosts().get(serverName);
             return arn == null ? null : new ServerNameTarget(backend, arn);
         }
-        RoutedListener listener = resolveListener(routing, serverName, false);
+        RoutedListener listener = resolveListener(routing, serverName, true);
         return listener == null ? null : new ServerNameTarget(backend, listener.arn());
     }
 
