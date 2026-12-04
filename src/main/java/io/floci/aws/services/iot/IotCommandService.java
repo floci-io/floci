@@ -124,7 +124,7 @@ public class IotCommandService {
 
     public IotCommand getCommand(String commandId, String region) {
         requireId(commandId, "commandId");
-        return findCommand(commandId, region).orElseThrow(() -> notFound("Command " + commandId + " not found"));
+        return findCommand(commandId, region).orElseThrow(() -> notFound("Command " + commandId + " cannot be found."));
     }
 
     /** Newest first unless ASCENDING. Commands pending deletion are not listed. */
@@ -157,7 +157,7 @@ public class IotCommandService {
         synchronized (lock) {
             IotCommand command = getCommand(commandId, region);
             if (command.getDeletesAt() != null) {
-                throw conflict("Command " + commandId + " is pending deletion");
+                throw conflict("Failed to update command " + commandId + " as it's pending deletion.");
             }
             Instant now = clock.instant();
             if (displayName != null) {
@@ -177,8 +177,8 @@ public class IotCommandService {
     }
 
     /**
-     * Removes a command deprecated for at least the maximum timeout at once (204). Any other is marked
-     * pending deletion (202) and disappears when that time has passed. A missing command answers 204,
+     * Removes a command deprecated for at least the maximum timeout at once (204). Any other is deprecated
+     * and marked pending deletion (202), and disappears when that time has passed. A missing command answers 204,
      * as the operation models no not-found error.
      */
     public int deleteCommand(String commandId, String region) {
@@ -198,6 +198,8 @@ public class IotCommandService {
             }
             if (command.getDeletesAt() == null) {
                 command.setDeletesAt(deletesAt);
+                command.setDeprecated(true);
+                command.setDeprecatedAt(since);
                 command.setLastUpdatedAt(now);
                 commandStore.put(commandKey(region, commandId), command);
             }
@@ -248,7 +250,7 @@ public class IotCommandService {
         }
         return executionStore.get(executionKey(region, executionId))
                 .filter(execution -> execution.targetArn().equals(targetArn))
-                .orElseThrow(() -> notFound("Command execution " + executionId + " not found for " + targetArn));
+                .orElseThrow(() -> notFound("Command execution " + executionId + " cannot be found."));
     }
 
     /** Newest first unless ASCENDING. No device reports a start, so startedTimeFilter reads the creation time. */
@@ -261,12 +263,12 @@ public class IotCommandService {
         String targetArn = text(request.path("targetArn"), "targetArn");
         String commandArn = text(request.path("commandArn"), "commandArn");
         if (targetArn != null && commandArn != null) {
-            throw invalid("Only one of targetArn or commandArn can be provided");
+            throw bothProvided("targetArn", "commandArn");
         }
         TimeRange started = timeRange(request.path("startedTimeFilter"), "startedTimeFilter");
         TimeRange completed = timeRange(request.path("completedTimeFilter"), "completedTimeFilter");
         if (started != null && completed != null) {
-            throw invalid("Only one of startedTimeFilter or completedTimeFilter can be provided");
+            throw bothProvided("startedTimeFilter", "completedTimeFilter");
         }
         List<IotCommandExecution> matching = executions(region).stream()
                 .filter(execution -> namespace == null || namespace.equals(execution.namespace()))
@@ -282,9 +284,8 @@ public class IotCommandService {
     }
 
     /**
-     * Deletes an execution that has ended. AWS keeps an execution it timed out itself, still waiting
-     * for the device; here no device can report, so TIMED_OUT counts as ended. A missing execution
-     * succeeds.
+     * AWS deletes only an execution its device has ended: one still waiting, or timed out without a
+     * report, is refused. No device reports here, so every stored execution is. A missing one succeeds.
      */
     public void deleteCommandExecution(String executionId, String targetArn, String region) {
         requireId(executionId, "executionId");
@@ -292,14 +293,12 @@ public class IotCommandService {
             throw invalid("targetArn is required");
         }
         synchronized (lock) {
-            executionStore.get(executionKey(region, executionId))
+            boolean stored = executionStore.get(executionKey(region, executionId))
                     .filter(execution -> execution.targetArn().equals(targetArn))
-                    .ifPresent(execution -> {
-                        if (!TIMED_OUT.equals(status(execution))) {
-                            throw conflict("Command execution " + executionId + " has not ended");
-                        }
-                        executionStore.delete(executionKey(region, executionId));
-                    });
+                    .isPresent();
+            if (stored) {
+                throw invalid("Failed to delete command execution as it hasn't become terminal.");
+            }
         }
     }
 
@@ -321,13 +320,16 @@ public class IotCommandService {
     /** A command whose scheduled deletion is due is removed on the way. */
     private Optional<IotCommand> findCommand(String commandId, String region) {
         String key = commandKey(region, commandId);
-        Optional<IotCommand> command = commandStore.get(key);
-        if (command.isPresent() && command.get().getDeletesAt() != null
-                && !command.get().getDeletesAt().isAfter(clock.instant())) {
-            commandStore.delete(key);
-            return Optional.empty();
+        // Locked, so a command created again under this id cannot be taken for the expired one and removed.
+        synchronized (lock) {
+            Optional<IotCommand> command = commandStore.get(key);
+            if (command.isPresent() && command.get().getDeletesAt() != null
+                    && !command.get().getDeletesAt().isAfter(clock.instant())) {
+                commandStore.delete(key);
+                return Optional.empty();
+            }
+            return command;
         }
-        return command;
     }
 
     private IotCommand commandByArn(String commandArn, String region) {
@@ -409,6 +411,10 @@ public class IotCommandService {
             if (!declared.isArray()) {
                 throw serializationError("mandatoryParameters", JsonNodeType.ARRAY);
             }
+            if (declared.isEmpty()) {
+                throw violation("Value '[]' at 'mandatoryParameters' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1");
+            }
             for (JsonNode parameter : declared) {
                 if (!parameter.path("name").isString()) {
                     throw invalid("Every mandatory parameter needs a name");
@@ -479,7 +485,11 @@ public class IotCommandService {
 
     private static <T> PaginatedResult<T> paginate(List<T> items, Function<T, String> sortKey, Integer maxResults,
                                                    String nextToken) {
-        return Pagination.paginate(items, sortKey, maxResults, nextToken, MAX_PAGE, "ValidationException");
+        if (maxResults != null && (maxResults < 1 || maxResults > MAX_PAGE)) {
+            throw invalid("maxResults must be between 1 and " + MAX_PAGE);
+        }
+        return Pagination.paginate(items, sortKey, maxResults == null ? MAX_PAGE : maxResults, nextToken,
+                "iot-commands", token -> invalid("Next token is invalid."));
     }
 
     private static String label(JsonNode request, String member, int max) {
@@ -511,6 +521,11 @@ public class IotCommandService {
         if (!allowed.contains(value)) {
             throw violation(SmithyValidationErrors.notInEnum(value, member, allowed));
         }
+    }
+
+    private static AwsException bothProvided(String first, String second) {
+        return invalid("Both '" + first + "' and '" + second
+                + "' parameter values were provided. Only one valid parameter value is accepted.");
     }
 
     private static AwsException violation(String violation) {

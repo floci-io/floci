@@ -31,22 +31,19 @@ class IotCommandServiceTest {
             mock(IotService.class), new RegionResolver(REGION, ACCOUNT), clock);
 
     @Test
-    void anExecutionTimesOutAfterTenSecondsAndCanThenBeDeleted() throws Exception {
+    void anExecutionTimesOutAfterTenSecondsAndStaysUndeletable() throws Exception {
         String executionId = start(createCommand("reboot"), "{}");
 
         clock.advance(Duration.ofSeconds(9));
         assertEquals("CREATED", service.status(service.getCommandExecution(executionId, TARGET, REGION)));
-        assertEquals("ConflictException", assertThrows(AwsException.class,
-                () -> service.deleteCommandExecution(executionId, TARGET, REGION)).getErrorCode());
 
         clock.advance(Duration.ofSeconds(1));
         assertEquals("TIMED_OUT", service.status(service.getCommandExecution(executionId, TARGET, REGION)));
         assertEquals(1, service.listCommandExecutions(json("""
                 {"status": "TIMED_OUT", "completedTimeFilter": {"after": "2026-01-01T00:00"}}
                 """), null, null, REGION).items().size());
-        service.deleteCommandExecution(executionId, TARGET, REGION);
-        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
-                () -> service.getCommandExecution(executionId, TARGET, REGION)).getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.deleteCommandExecution(executionId, TARGET, REGION)).getErrorCode());
     }
 
     @Test

@@ -1,12 +1,12 @@
 package io.floci.aws.services.iot;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.iot.model.CommandExecutionStatus;
@@ -16,17 +16,20 @@ import software.amazon.awssdk.services.iot.model.CommandSummary;
 import software.amazon.awssdk.services.iot.model.ConflictException;
 import software.amazon.awssdk.services.iot.model.GetCommandExecutionResponse;
 import software.amazon.awssdk.services.iot.model.GetCommandResponse;
+import software.amazon.awssdk.services.iot.model.IotException;
 import software.amazon.awssdk.services.iot.model.ListCommandExecutionsResponse;
+import software.amazon.awssdk.services.iot.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iot.model.SortOrder;
 import software.amazon.awssdk.services.iot.model.ValidationException;
 
-import java.net.URI;
 import java.util.List;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,9 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 class IotCommandIntegrationTest {
-
-    @TestHTTPResource
-    URI endpoint;
 
     @Test
     void aCommandIsCreatedListedDeprecatedAndDeleted() {
@@ -97,13 +97,81 @@ class IotCommandIntegrationTest {
                     .sortOrder(SortOrder.ASCENDING))));
             assertThrows(ValidationException.class, () -> iot.listCommandExecutions(r -> r.targetArn(thingArn)
                     .commandArn(commandArn)));
-            assertThrows(ConflictException.class, () -> iot.deleteCommandExecution(r -> r.executionId(first)
+            assertThrows(ValidationException.class, () -> iot.deleteCommandExecution(r -> r.executionId(first)
                     .targetArn(thingArn)));
 
             iot.updateCommand(r -> r.commandId("collect").deprecated(true));
             start(account, commandArn, thingArn, "").then().statusCode(400)
                     .body(containsString("deprecated"));
         }
+    }
+
+    @Test
+    void refusalsAndSoftDeletionAnswerAsAwsDoes() {
+        String account = "111100000505";
+        try (IotClient iot = client(account)) {
+            assertEquals("Command absent cannot be found.",
+                    message(ResourceNotFoundException.class, () -> iot.getCommand(r -> r.commandId("absent"))));
+            String thingArn = iot.createThing(r -> r.thingName("worded")).thingArn();
+            String commandArn = iot.createCommand(r -> r.commandId("worded").payloadTemplate("{}")).commandArn();
+            String executionId = start(account, commandArn, thingArn, ", \"executionTimeoutSeconds\": 600")
+                    .then().statusCode(200).extract().path("executionId");
+
+            assertEquals("Failed to delete command execution as it hasn't become terminal.",
+                    message(ValidationException.class, () -> iot.deleteCommandExecution(r -> r
+                            .executionId(executionId).targetArn(thingArn))));
+            assertEquals("Command execution gone cannot be found.", message(ResourceNotFoundException.class,
+                    () -> iot.getCommandExecution(r -> r.executionId("gone").targetArn(thingArn))));
+            assertEquals("Both 'targetArn' and 'commandArn' parameter values were provided. "
+                            + "Only one valid parameter value is accepted.",
+                    message(ValidationException.class, () -> iot.listCommandExecutions(r -> r.targetArn(thingArn)
+                            .commandArn(commandArn))));
+            assertEquals("Both 'startedTimeFilter' and 'completedTimeFilter' parameter values were provided. "
+                            + "Only one valid parameter value is accepted.",
+                    message(ValidationException.class, () -> iot.listCommandExecutions(r -> r.targetArn(thingArn)
+                            .startedTimeFilter(f -> f.after("2026-01-01T00:00"))
+                            .completedTimeFilter(f -> f.after("2026-01-01T00:00")))));
+
+            assertEquals("Next token is invalid.", message(ValidationException.class,
+                    () -> iot.listCommandExecutions(r -> r.targetArn(thingArn).nextToken("forged"))));
+
+            iot.deleteCommand(r -> r.commandId("worded"));
+            GetCommandResponse pending = iot.getCommand(r -> r.commandId("worded"));
+            assertTrue(pending.deprecated());
+            assertTrue(pending.pendingDeletion());
+            assertEquals("Failed to update command worded as it's pending deletion.",
+                    message(ConflictException.class,
+                            () -> iot.updateCommand(r -> r.commandId("worded").description("late"))));
+        }
+    }
+
+    @Test
+    void anEmptyMandatoryParameterListIsRefused() {
+        given().header("Authorization", auth("111100000506", "iot")).contentType("application/json")
+                .body("{\"payloadTemplate\": \"{}\", \"mandatoryParameters\": []}")
+        .when().put("/commands/empty-list")
+        .then().statusCode(400).body(containsString("1 validation error detected: Value '[]' at "
+                + "'mandatoryParameters' failed to satisfy constraint: Member must have length greater than "
+                + "or equal to 1"));
+    }
+
+    @Test
+    void aQuerySignedStartIsAStart() {
+        String account = "111100000507";
+        try (IotClient iot = client(account)) {
+            String thingArn = iot.createThing(r -> r.thingName("presigned")).thingArn();
+            String commandArn = iot.createCommand(r -> r.commandId("presigned").payloadTemplate("{}")).commandArn();
+
+            // The query is already encoded.
+            given().urlEncodingEnabled(false).contentType("application/json")
+                    .body("{\"commandArn\": \"" + commandArn + "\", \"targetArn\": \"" + thingArn + "\"}")
+            .when().post("/command-executions?" + presignedQuery(account, "iot-jobs-data"))
+            .then().statusCode(200).body("executionId", notNullValue());
+        }
+    }
+
+    private static <T extends IotException> String message(Class<T> type, Executable call) {
+        return assertThrows(type, call).awsErrorDetails().errorMessage();
     }
 
     @Test
@@ -141,9 +209,7 @@ class IotCommandIntegrationTest {
         return response.commandExecutions().stream().map(CommandExecutionSummary::executionId).toList();
     }
 
-    private IotClient client(String account) {
-        return IotClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .build();
+    private static IotClient client(String account) {
+        return AwsTestClients.create(IotClient.builder(), account, Region.US_EAST_1, Apache5HttpClient.builder());
     }
 }
