@@ -255,6 +255,21 @@ public final class SmithyValidationErrors {
                     : constraint(path, value, "Member must have length less than or equal to " + max);
         }
 
+        /**
+         * The violation for a list of {@code size} members outside {@code min}..{@code max}, or null for one inside.
+         * {@code value} is the list as the service writes it, which a form that quotes its values carries:
+         * "Value '[a, b]' at 'names' failed to satisfy constraint: Member must have length less than or equal to 1".
+         */
+        public String sizeOutOfRange(String path, String value, int size, int min, int max) {
+            if (size < min) {
+                return constraint(path, value, "Member must have length greater than or equal to " + min);
+            }
+            if (size > max) {
+                return constraint(path, value, "Member must have length less than or equal to " + max);
+            }
+            return null;
+        }
+
         /** The violation for a string under {@code min} characters, an empty one included. */
         public String lengthTooShort(String path, String value, int min) {
             return constraint(path, value, "Member must have length greater than or equal to " + min);
