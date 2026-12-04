@@ -54,8 +54,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * matches anything, so the list can only shrink.
  *
  * <p>Classes that the ADR names but that live under {@code services/} are not scanned: ACM's
- * {@code CertificateGenerator} is the AWS copy that core replaces with its own, reached through a
- * seam.
+ * {@code CertificateGenerator} builds on the core {@code TlsCertificateGenerator} and adds what only
+ * ACM and the services around it use.
  *
  * <p>Some classes inside a core-bound package stay in floci-aws and are excluded with {@code !}. The
  * AWS account-scoping {@code io.floci.aws.core.storage.StorageFactory}, {@code AccountAwareStorageBackend}

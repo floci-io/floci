@@ -192,7 +192,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         // A server leaf signed by the local CA, so Certificate plus CertificateChain from
         // GetCertificate validate the way an ACM certificate and its chain do on AWS.
         CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-            domainName, sans, alg, null);
+            domainName, sans, alg.toCore(), null);
 
         Instant now = Instant.now();
 
@@ -683,7 +683,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 }
             }
             CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-                cert.getDomainName(), sans, alg, null);
+                cert.getDomainName(), sans, alg.toCore(), null);
 
             renewed = new Certificate();
             renewed.setArn(cert.getArn());

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
@@ -222,13 +223,13 @@ class AcmServiceTest {
     @Test
     void anOlderImportNotificationReadsTheNewestCommittedMaterial() throws Exception {
         CertificateGenerator.GeneratedCertificate original = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         Certificate certificate = service.importCertificate(original.certificatePem(), original.privateKeyPem(),
                 ca.caPem(), null, Map.of(), REGION);
         CertificateGenerator.GeneratedCertificate first = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         CertificateGenerator.GeneratedCertificate second = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean pause = new AtomicBoolean(true);
@@ -462,7 +463,7 @@ class AcmServiceTest {
     void anImportKeepsTheUploadedChainAndAnImportWithoutOneHasNone() {
         FlociCertificateAuthority otherCa = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("other-ca"));
         CertificateGenerator.GeneratedCertificate leaf = otherCa.issueServerCertificate(
-                "imported.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "imported.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
 
         Certificate withChain = service.importCertificate(leaf.certificatePem(), leaf.privateKeyPem(),
                 otherCa.caPem(), null, null, REGION);
