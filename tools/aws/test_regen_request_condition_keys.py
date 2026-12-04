@@ -132,8 +132,11 @@ def test_the_vendored_table_covers_its_namespaces():
         "route53:ChangeResourceRecordSets"]
     assert document["memberShapes"]["route53:ChangeResourceRecordSets"][
         "ChangeBatch.Changes.Change.ResourceRecordSet.Name"] == "DNSName"
-    assert document["protocols"] == {"eks": "rest-json", "events": "json", "lambda": "rest-json",
-                                     "redshift": "query", "route53": "rest-xml", "sts": "query"}
+    assert document["members"]["cloudwatch:UpdateResourceMetricsConfiguration"] == {
+        "cloudwatch:ResourceArn": ["ResourceArn"]}
+    assert document["protocols"] == {"cloudwatch": "smithy-rpc-v2-cbor", "eks": "rest-json", "events": "json",
+                                     "lambda": "rest-json", "redshift": "query", "route53": "rest-xml",
+                                     "sts": "query"}
 
 
 @pytest.mark.parametrize("changed", [

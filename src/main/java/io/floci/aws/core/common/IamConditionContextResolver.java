@@ -623,9 +623,11 @@ public class IamConditionContextResolver {
     /**
      * The keys a request for {@code action} carries in its own members, such as a Redshift DbUser, the record names
      * of a Route 53 change batch or an EKS cluster's endpoint access, read as its namespace's protocol carries them
-     * (a Query form, an XML or JSON body), from the table in {@code request-condition-keys.json}; null when it
-     * carries none, or is sent in a protocol no reader here reads yet. A member left out, or given a JSON null, names
-     * nothing, so an update takes no value from what the resource already has.
+     * (a Query form, an XML, JSON or CBOR body), from the table in {@code request-condition-keys.json}; null when it
+     * carries none, or is sent in a protocol no reader here reads yet. A namespace botocore models in
+     * smithy-rpc-v2-cbor can take awsJson and Query beside it, as CloudWatch does, so its request is read in the one
+     * it arrives in. A member left out, or given a JSON null, names nothing, so an update takes no value from what the
+     * resource already has.
      */
     private Map<String, List<String>> requestMemberConditions(String action, ContainerRequestContext ctx) {
         List<String> keys = RequestConditionKeys.requestKeys(action);
@@ -637,7 +639,8 @@ public class IamConditionContextResolver {
         List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
                 .flatMap(member -> placedMembers(member).stream()).filter(member -> !member.startsWith("?")).toList();
         Function<String, List<String>> body;
-        if ("query".equals(protocol) || "ec2".equals(protocol)) {
+        boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
+        if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
             body = member -> form.containsKey(member) ? List.of(form.get(member)) : List.of();
         } else if ("rest-xml".equals(protocol)) {
@@ -648,7 +651,7 @@ public class IamConditionContextResolver {
                 return null;
             }
             body = member -> read.getOrDefault(member, List.of());
-        } else if ("json".equals(protocol) || "rest-json".equals(protocol)) {
+        } else if ("json".equals(protocol) || "rest-json".equals(protocol) || cbor) {
             JsonNode json = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
             if (json == null && !bodyMembers.isEmpty()) {
                 return null;
