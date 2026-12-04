@@ -17,6 +17,7 @@ import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -33,6 +34,7 @@ import java.util.zip.GZIPInputStream;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -120,9 +122,7 @@ class DynamoDbExportIntegrationTest {
         assertNotNull(exportArn);
         assertTrue(exportArn.contains("/export/"), "ExportArn should contain /export/ segment");
 
-        // Poll DescribeExport until COMPLETED (max 10s)
-        String status = pollUntilCompleted(exportArn, 10_000);
-        assertEquals("COMPLETED", status, "Export should complete within 10 seconds");
+        awaitCompletedExport(exportArn);
     }
 
     @Test
@@ -136,7 +136,7 @@ class DynamoDbExportIntegrationTest {
             }
             """.formatted(TABLE_ARN, BUCKET_NAME);
         String first = ddb("ExportTableToPointInTime", body).statusCode(200).extract().path("ExportDescription.ExportArn");
-        assertEquals("COMPLETED", pollUntilCompleted(first, 10_000));
+        awaitCompletedExport(first);
 
         ddb("ExportTableToPointInTime", body)
             .statusCode(200)
@@ -176,7 +176,7 @@ class DynamoDbExportIntegrationTest {
 
         String first = ddb("ExportTableToPointInTime", body).statusCode(200).extract().path("ExportDescription.ExportArn");
         ddb("ExportTableToPointInTime", body).statusCode(200).body("ExportDescription.ExportArn", equalTo(first));
-        assertEquals("COMPLETED", pollUntilCompleted(first, 10_000));
+        awaitCompletedExport(first);
 
         ddb("ExportTableToPointInTime", body)
             .statusCode(200)
@@ -299,8 +299,7 @@ class DynamoDbExportIntegrationTest {
     @Test
     void describeExport_returnsCompletedExportWithS3Manifest() throws Exception {
         String exportArn = startExport("exports-describe");
-        String status = pollUntilCompleted(exportArn, 10_000);
-        assertEquals("COMPLETED", status);
+        awaitCompletedExport(exportArn);
 
         // Verify ExportManifest is set
         given()
@@ -319,7 +318,7 @@ class DynamoDbExportIntegrationTest {
     @Test
     void listExports_returnsCompletedExport() throws Exception {
         String exportArn = startExport("exports-list");
-        pollUntilCompleted(exportArn, 10_000);
+        awaitCompletedExport(exportArn);
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.ListExports")
@@ -434,7 +433,7 @@ class DynamoDbExportIntegrationTest {
     @Test
     void exportData_s3ObjectsExist_andNdjsonIsValid() throws Exception {
         String exportArn = startExport("exports-data");
-        pollUntilCompleted(exportArn, 10_000);
+        awaitCompletedExport(exportArn);
 
         ValidatableResponse describe = ddb("DescribeExport", "{\"ExportArn\": \"" + exportArn + "\"}").statusCode(200);
         JsonPath described = describe.extract().jsonPath();
@@ -512,11 +511,11 @@ class DynamoDbExportIntegrationTest {
         assertTrue(before <= startMillis && startMillis <= after, before + " <= " + startTime + " <= " + after);
 
         String atT1Arn = atT1.extract().path("ExportDescription.ExportArn");
-        assertEquals("COMPLETED", pollUntilCompleted(atT1Arn, 10_000));
+        awaitCompletedExport(atT1Arn);
         assertEquals(List.of("k1=v1"), exportedItems(atT1Arn, "export-time-t1"));
         String noTimeArn = noTime.extract().path("ExportDescription.ExportArn");
         assertTrue(noTimeArn.contains("/export/" + String.format("%014d", startMillis) + "-"), noTimeArn);
-        assertEquals("COMPLETED", pollUntilCompleted(noTimeArn, 10_000));
+        awaitCompletedExport(noTimeArn);
         assertEquals(List.of("k1=v2", "k2=v1"), exportedItems(noTimeArn, "export-time-now"));
     }
 
@@ -721,28 +720,13 @@ class DynamoDbExportIntegrationTest {
             .extract().path("ExportDescription.ExportArn");
     }
 
-    private String pollUntilCompleted(String exportArn, long timeoutMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            String status = given()
-                .header("X-Amz-Target", "DynamoDB_20120810.DescribeExport")
-                .contentType(DYNAMODB_CONTENT_TYPE)
-                .body("{\"ExportArn\": \"" + exportArn + "\"}")
-                .when().post("/")
-                .then().statusCode(200)
-                .extract().path("ExportDescription.ExportStatus");
-
-            if ("COMPLETED".equals(status) || "FAILED".equals(status)) {
-                return status;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return status;
-            }
-        }
-        return "TIMEOUT";
+    private void awaitCompletedExport(String exportArn) {
+        String status = await().alias("DescribeExport for " + exportArn)
+                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                .until(() -> ddb("DescribeExport", "{\"ExportArn\":\"" + exportArn + "\"}")
+                                .statusCode(200).extract().<String>path("ExportDescription.ExportStatus"),
+                        current -> !"IN_PROGRESS".equals(current));
+        assertEquals("COMPLETED", status, "Unexpected status for " + exportArn);
     }
 
     private String decompressGzip(byte[] data) throws Exception {
