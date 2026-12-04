@@ -16,7 +16,12 @@ final class TrinoSidecarQueries {
 
     /** The first row {@code trinoSql} returns. */
     static Map<String, Object> row(FlociDuckClient duck, String trinoSql) {
-        return duck.query(TrinoSqlCompatibility.translate(trinoSql), TrinoSqlCompatibility.FUNCTION_MACROS).getFirst();
+        return rows(duck, trinoSql).getFirst();
+    }
+
+    /** Every row {@code trinoSql} returns. */
+    static List<Map<String, Object>> rows(FlociDuckClient duck, String trinoSql) {
+        return duck.query(TrinoSqlCompatibility.translate(trinoSql), TrinoSqlCompatibility.FUNCTION_MACROS);
     }
 
     /** The Athena type of each column {@code trinoSql} returns. */
