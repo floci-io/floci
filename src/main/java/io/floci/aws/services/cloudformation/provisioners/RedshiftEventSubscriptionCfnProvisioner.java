@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -19,11 +20,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Redshift::EventSubscription";
+    private static final int SUBSCRIPTION_NAME_MAX_LENGTH = 255;
     private static final String UPDATE_SNAPSHOT = CfnRollback.USES_ATTR_PREFIX + "RedshiftEventSubscriptionUpdate";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final RedshiftService redshift;
@@ -40,10 +43,14 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
 
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.resolveOptional(props, "SubscriptionName");
-        if (name == null || name.isBlank()) {
+        String explicitName = ctx.resolveOptional(props, "SubscriptionName");
+        if (explicitName == null || explicitName.isBlank()) {
             throw new AwsException("ValidationError", "SubscriptionName is required.", 400);
         }
+        NamedChange change = ctx.changes(TYPE, props, explicitName, resource.getLogicalId(),
+                SUBSCRIPTION_NAME_MAX_LENGTH, false, UnaryOperator.identity());
+        String name = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
         String topic = ctx.resolveOptional(props, "SnsTopicArn");
         String type = ctx.resolveOptional(props, "SourceType");
         List<String> ids = ctx.resolveStringList(props, "SourceIds");
@@ -53,11 +60,11 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         Boolean enabled = enabledValue == null ? true : Boolean.valueOf(enabledValue);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
-        if (ctx.reusesPriorEntity(name)) {
+        if (inPlace) {
             EventSubscription prior = redshift.describeEventSubscriptions(name, null, null, null, null).items().getFirst();
             resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot(prior, attributesBefore).toString());
         }
-        EventSubscription subscription = ctx.reusesPriorEntity(name)
+        EventSubscription subscription = inPlace
                 ? redshift.reconcileEventSubscription(name, topic, type, ids, categories, severity, enabled, tags)
                 : redshift.createEventSubscription(name, topic, type, ids, categories, severity, enabled, tags);
         resource.setPhysicalId(subscription.getCustSubscriptionId());
@@ -68,7 +75,7 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         resource.getAttributes().put("SourceIdsList", array(subscription.getSourceIdsList()).toString());
         resource.getAttributes().put("EventCategoriesList", array(subscription.getEventCategoriesList()).toString());
         if (ctx.isUpdate()) {
-            ReplacementCleanup.record(resource, ctx, attributesBefore);
+            ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
         }
     }
 
