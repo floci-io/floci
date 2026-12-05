@@ -11,10 +11,15 @@ import tools.jackson.core.type.TypeReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -194,8 +199,8 @@ class StorageBackendApplyContractTest {
 
     @Test
     void theBatchCopiesItsHalvesAndRejectsNulls() {
-        Map<String, Integer> puts = new java.util.HashMap<>(Map.of("a", 1));
-        Set<String> deletes = new java.util.HashSet<>(Set.of("b"));
+        Map<String, Integer> puts = new HashMap<>(Map.of("a", 1));
+        Set<String> deletes = new HashSet<>(Set.of("b"));
         StorageBatch<String, Integer> batch = StorageBatch.of(puts, deletes);
         puts.put("c", 3);
         deletes.add("d");
@@ -204,7 +209,7 @@ class StorageBackendApplyContractTest {
         assertEquals(Set.of("b"), batch.deletes());
         assertThrows(UnsupportedOperationException.class, () -> batch.puts().put("e", 5));
         assertThrows(UnsupportedOperationException.class, () -> batch.deletes().add("e"));
-        java.util.LinkedHashMap<String, Integer> ordered = new java.util.LinkedHashMap<>();
+        LinkedHashMap<String, Integer> ordered = new LinkedHashMap<>();
         for (int i = 20; i > 0; i--) {
             ordered.put("k" + i, i);
         }
@@ -214,12 +219,12 @@ class StorageBackendApplyContractTest {
         assertFalse(batch.isEmpty());
         assertTrue(StorageBatch.<String, Integer>deletes(List.of()).isEmpty());
         assertEquals(Set.of("x"), StorageBatch.<String, Integer>deletes(List.of("x", "x")).deletes());
-        java.util.HashMap<String, Integer> withNull = new java.util.HashMap<>();
+        HashMap<String, Integer> withNull = new HashMap<>();
         withNull.put("a", null);
         assertThrows(NullPointerException.class, () -> StorageBatch.puts(withNull));
         assertThrows(NullPointerException.class, () -> StorageBatch.of(null, Set.of()));
         assertThrows(NullPointerException.class, () -> StorageBatch.of(Map.of(), null));
-        java.util.HashSet<String> nullKey = new java.util.HashSet<>();
+        HashSet<String> nullKey = new HashSet<>();
         nullKey.add(null);
         assertThrows(NullPointerException.class, () -> StorageBatch.<String, Integer>deletes(nullKey));
     }
@@ -230,7 +235,7 @@ class StorageBackendApplyContractTest {
             @Override public void put(String key, Integer value) { }
             @Override public Optional<Integer> get(String key) { return Optional.empty(); }
             @Override public void delete(String key) { }
-            @Override public List<Integer> scan(java.util.function.Predicate<String> keyFilter) { return new ArrayList<>(); }
+            @Override public List<Integer> scan(Predicate<String> keyFilter) { return new ArrayList<>(); }
             @Override public Set<String> keys() { return Set.of(); }
             @Override public void flush() { }
             @Override public void load() { }
@@ -289,7 +294,7 @@ class StorageBackendApplyContractTest {
     }
 
     private static Map<String, Integer> contents(StorageBackend<String, Integer> store) {
-        Map<String, Integer> contents = new java.util.HashMap<>();
+        Map<String, Integer> contents = new HashMap<>();
         for (String key : store.keys()) {
             store.get(key).ifPresent(value -> contents.put(key, value));
         }
@@ -297,8 +302,8 @@ class StorageBackendApplyContractTest {
     }
 
     private Map<Path, byte[]> files() throws Exception {
-        Map<Path, byte[]> files = new java.util.HashMap<>();
-        try (var paths = Files.list(directory)) {
+        Map<Path, byte[]> files = new HashMap<>();
+        try (Stream<Path> paths = Files.list(directory)) {
             for (Path file : paths.toList()) {
                 files.put(file.getFileName(), Files.readAllBytes(file));
             }
