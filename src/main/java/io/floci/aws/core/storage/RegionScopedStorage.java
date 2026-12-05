@@ -67,10 +67,19 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
                         ? AccountAwareStorageBackend.readInAccount(delegate, accountId, key) : Optional.empty());
     }
 
+    /**
+     * Deletes the key in the request's Region. In the default Region it also deletes the key's regionless copy and,
+     * over an {@link AccountAwareStorageBackend}, the default account's entry stored before accounts under its raw
+     * key (found by reading in place), which would otherwise be found and migrated back by the next {@link #get}.
+     */
     @Override
     public void delete(String key) {
         if (regionlessHere(key)) {
             delegate.delete(key);
+            if (delegate instanceof AccountAwareStorageBackend<V> accounts
+                    && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent()) {
+                accounts.deleteRaw(key);
+            }
         }
         delegate.delete(prefix() + key);
     }

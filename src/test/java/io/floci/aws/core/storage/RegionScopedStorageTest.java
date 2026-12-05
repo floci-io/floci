@@ -241,6 +241,27 @@ class RegionScopedStorageTest {
         assertEquals(Set.of(), raw.keys());
     }
 
+    /**
+     * Deleting a key in the default Region also deletes the default account's entry stored before accounts under its
+     * raw key, so the next read cannot migrate it back; other Regions and other accounts leave it alone.
+     */
+    @Test
+    void aDeleteInTheDefaultRegionDropsTheEntryStoredBeforeAccounts() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        RegionScopedStorage<String> east = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-east-1"));
+        RegionScopedStorage<String> west = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-west-2"));
+        raw.put("oldest", "before-accounts");
+
+        west.delete("oldest");
+        assertEquals(Set.of("oldest"), raw.keys(), "another Region does not own the regionless entry");
+
+        east.delete("oldest");
+        assertEquals(Set.of(), raw.keys());
+        assertEquals(Optional.empty(), east.get("oldest"));
+    }
+
     private static RegionScopedStorage<String> store(StorageFactory factory, String region) {
         return new RegionScopedStorage<>(factory, regions(region), "appconfig", "records.json",
                 new TypeReference<>() {});
