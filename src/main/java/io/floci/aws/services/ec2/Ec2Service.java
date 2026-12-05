@@ -14576,6 +14576,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return findAnyVpcEntry(region, vpcId).map(AccountAwareStorageBackend.OwnedEntry::account);
     }
 
+    /**
+     * The account holding EC2's resource of {@code type} under {@code id} in {@code region}, which a request naming
+     * that resource by its id acts on whatever account it claims: {@link #createVpcPeeringConnection} records the
+     * accepter VPC under the account holding it, whatever {@code PeerOwnerId} says. The caller's own first, as
+     * {@link #findVpcOwnerAccount} finds it, but read in place: a pre-multi-account entry is the default account's and
+     * stays where it is, as an IAM read must leave the store as it is. Empty when no account holds it, or for a type
+     * it does not answer for.
+     */
+    public Optional<String> heldAccount(String region, String type, String id) {
+        if (!"vpc".equals(type) || !(vpcs instanceof AccountAwareStorageBackend<?> rawAccountAware)) {
+            return Optional.empty();
+        }
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<Vpc> accountAware = (AccountAwareStorageBackend<Vpc>) rawAccountAware;
+        String key = key(region, id);
+        List<String> holders = accountAware.scanAllAccountEntries(key::equals).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).toList();
+        String caller = callerAccountId();
+        return holders.contains(caller) ? Optional.of(caller) : holders.stream().findFirst();
+    }
+
     public List<VpcPeeringConnection> describeVpcPeeringConnections(String region, List<String> ids,
                                                                      Map<String, List<String>> filters) {
         return describeVpcPeeringConnections(region, ids, filterList(filters));
@@ -14585,13 +14606,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                              List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
         String caller = callerAccountId();
-        return allVpcPeeringConnections().stream()
-                .filter(pcx -> visibleToAccount(pcx, caller))
-                .filter(pcx -> visibleFromRegion(pcx, region))
-                .filter(pcx -> ids.isEmpty() || ids.contains(pcx.getVpcPeeringConnectionId()))
+        return visibleVpcPeeringConnections(caller, region, ids)
                 .map(pcx -> withStoredTags(pcx, caller, region))
                 .filter(pcx -> matchesFilters(pcx, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * The peering connections {@code caller} sees from {@code region} ({@link #visibleToAccount},
+     * {@link #visibleFromRegion}), those under {@code ids} when it names any, read across every account's store.
+     */
+    private Stream<VpcPeeringConnection> visibleVpcPeeringConnections(String caller, String region,
+                                                                      Collection<String> ids) {
+        return allVpcPeeringConnections().stream()
+                .filter(pcx -> visibleToAccount(pcx, caller))
+                .filter(pcx -> visibleFromRegion(pcx, region))
+                .filter(pcx -> ids.isEmpty() || ids.contains(pcx.getVpcPeeringConnectionId()));
     }
 
     /**
@@ -17522,12 +17552,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The resources of {@code type} EC2 holds for the caller under {@code ids}, keyed by id, as its Describe operation
      * answers them, which the IAM condition keys the request-resources table reads from a resource's members are
      * valued from: a network interface of any kind, stored, held by an instance or owned by an endpoint or a NAT
-     * gateway. All of them come from one pass over the stores, so a request naming many costs no more lookups than one
-     * naming a single resource. Empty for a type it does not answer for. An id it holds nothing under is absent, and
-     * the request fails on it. Reads only: it creates no default resources.
+     * gateway, and a peering connection the caller is a party to, seen from the Region of either side. All of them
+     * come from one pass over the stores, so a request naming many costs no more lookups than one naming a single
+     * resource. Empty for a type it does not answer for. An id it holds nothing under is absent, and the request fails
+     * on it. Reads only: it creates no default resources.
      */
     public Map<String, Object> heldResources(String region, String type, Collection<String> ids) {
-        if (!"network-interface".equals(type) || ids.isEmpty()) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        if ("vpc-peering-connection".equals(type)) {
+            Map<String, Object> held = new HashMap<>();
+            visibleVpcPeeringConnections(callerAccountId(), region, ids)
+                    .forEach(pcx -> held.put(pcx.getVpcPeeringConnectionId(), pcx));
+            return held;
+        }
+        if (!"network-interface".equals(type)) {
             return Map.of();
         }
         // The id filter rather than the id list: a filter leaves out what it does not match, where an id the store

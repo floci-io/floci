@@ -1,0 +1,129 @@
+{
+  "_source": {
+    "fetcher": "tools/aws/fetch_ec2_request_samples.py",
+    "retrieved": "2026-12-05",
+    "pages": [
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcPeeringConnection.html"
+    ]
+  },
+  "namespace": "ec2",
+  "operations": {
+    "CreateVpcPeeringConnection": {
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcPeeringConnection.html",
+      "samples": [
+        {
+          "request": {
+            "VpcId": "vpc-1a2b3c4d",
+            "PeerVpcId": "vpc-a1b2c3d4",
+            "PeerOwnerId": "123456789012"
+          },
+          "response": [
+            {
+              "path": [
+                "requestId"
+              ],
+              "value": "7a62c49f-347e-4fc4-9331-6e8eEXAMPLE"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "vpcPeeringConnectionId"
+              ],
+              "value": "pcx-73a5401a"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "requesterVpcInfo",
+                "ownerId"
+              ],
+              "value": "777788889999"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "requesterVpcInfo",
+                "vpcId"
+              ],
+              "value": "vpc-1a2b3c4d"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "requesterVpcInfo",
+                "cidrBlock"
+              ],
+              "value": "10.0.0.0/28"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "requesterVpcInfo",
+                "peeringOptions",
+                "allowEgressFromLocalClassicLinkToRemoteVpc"
+              ],
+              "value": "false"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "requesterVpcInfo",
+                "peeringOptions",
+                "allowEgressFromLocalVpcToRemoteClassicLink"
+              ],
+              "value": "false"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "requesterVpcInfo",
+                "peeringOptions",
+                "allowDnsResolutionFromRemoteVpc"
+              ],
+              "value": "false"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "accepterVpcInfo",
+                "ownerId"
+              ],
+              "value": "123456789012"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "accepterVpcInfo",
+                "vpcId"
+              ],
+              "value": "vpc-a1b2c3d4"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "status",
+                "code"
+              ],
+              "value": "initiating-request"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "status",
+                "message"
+              ],
+              "value": "Initiating Request to 123456789012"
+            },
+            {
+              "path": [
+                "vpcPeeringConnection",
+                "expirationTime"
+              ],
+              "value": "2014-02-18T14:37:25.000Z"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

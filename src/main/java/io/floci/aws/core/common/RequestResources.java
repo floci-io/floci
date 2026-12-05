@@ -1390,7 +1390,6 @@ public final class RequestResources {
         return body != null && body.isObject() && body.path(member.name()).isNull();
     }
 
-    /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */
     /**
      * The ARN of the namespace's resource of {@code type} named by {@code id}, the one variable of its format past
      * partition, Region and account, as a request naming the resource by its id gives it.
@@ -1407,6 +1406,17 @@ public final class RequestResources {
         return render(format, filling, partition, region, accountId);
     }
 
+    /**
+     * The ARN of the namespace's resource of {@code type} in {@code region} and {@code accountId}, each other variable
+     * of its format past the partition taking its value in {@code filling}, or else {@code *}.
+     */
+    public static String filledArn(String namespace, String type, Map<String, String> filling, String partition,
+                                   String region, String accountId) {
+        return render(RequestResourceMembers.table().formats().get(namespace).get(type).format(), filling, partition,
+                region, accountId);
+    }
+
+    /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */
     private static String render(String format, Map<String, String> filling, String partition, String region,
                                  String accountId) {
         Matcher variable = VARIABLE.matcher(format);

@@ -11,6 +11,15 @@ its botocore shape each comes from, are generated from the Service Reference and
 every interface is checked against its own keys and tags before any tag changes; another
 interface's VPC or tags cannot authorize it. Authorization reads do not create default resources.
 
+A request acting on a VPC peering connection carries its `ec2:AccepterVpc` and
+`ec2:RequesterVpc` as the ARNs of the two VPCs it joins, each in its own Region and account,
+so a cross-account or cross-Region peering can be scoped by either side.
+`CreateVpcPeeringConnection` takes them for the connection from its request: `PeerVpcId`,
+`PeerOwnerId` and `PeerRegion` for the accepter, `VpcId` for the requester, the caller's
+account and the request's Region where the request leaves the peer's out. An accepter VPC
+Floci holds is in the account holding it, as the connection records it, whatever
+`PeerOwnerId` claims.
+
 With IAM enforcement enabled, `CreateTags` and `DeleteTags` check every VPC endpoint ID
 against its endpoint ARN before changing any batch member. botocore gives no `vpce-` example,
 so the generated request resource table takes the prefix from the response examples of the

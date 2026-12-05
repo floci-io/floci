@@ -2308,6 +2308,139 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     assert r.resource_keys([document], Path("."), {}) == {}
 
 
+PEERING_SHAPES = {
+    "VpcPeeringConnection": {"type": "structure", "members": {
+        "AccepterVpcInfo": {"shape": "VpcInfo", "locationName": "accepterVpcInfo"},
+        "RequesterVpcInfo": {"shape": "VpcInfo", "locationName": "requesterVpcInfo"},
+        "VpcPeeringConnectionId": {"shape": "String", "locationName": "vpcPeeringConnectionId"}}},
+    "VpcInfo": {"type": "structure", "members": {
+        "CidrBlock": {"shape": "String", "locationName": "cidrBlock"},
+        "OwnerId": {"shape": "String", "locationName": "ownerId",
+                    "documentation": "<p>The ID of the Amazon Web Services account that owns the VPC.</p>"},
+        "Region": {"shape": "String", "locationName": "region",
+                   "documentation": "<p>The Region in which the VPC is located.</p>"},
+        "VpcId": {"shape": "String", "locationName": "vpcId"}}},
+    "String": {"type": "string"}}
+PEERING_DOCUMENT = {"Name": "ec2", "ConditionKeys": [
+    {"Name": "ec2:AccepterVpc", "Types": ["ARN"]}, {"Name": "ec2:RequesterVpc", "Types": ["ARN"]},
+    {"Name": "ec2:VpcPeeringConnectionID", "Types": ["String"]}],
+    "Resources": [
+        {"Name": "vpc-peering-connection",
+         "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc-peering-connection/${VpcPeeringConnectionId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ec2:AccepterVpc", "ec2:RequesterVpc",
+                           "ec2:VpcPeeringConnectionID"]},
+        {"Name": "vpc", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"],
+         "ConditionKeys": []}],
+    "Actions": [{"Name": "CreateVpcPeeringConnection", "Resources": [
+        {"Name": "vpc", "ConditionKeys": []},
+        {"Name": "vpc-peering-connection", "ConditionKeys": ["ec2:AccepterVpc", "ec2:RequesterVpc"]}]}]}
+PEERING_FILL = {"Account": "OwnerId", "Region": "Region", "VpcId": "VpcId"}
+
+
+def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins(monkeypatch):
+    import copy
+
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": PEERING_SHAPES}})
+    # An ARN key named as another type with a word before it reads the structure member beginning with its name,
+    # whose members fill that type's ARN: by name, the Region, and the member documented as an account's id.
+    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
+        "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
+        "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
+        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
+    # A namespace not opted in reads no structure.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
+    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
+        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ec2",))
+    # A structure no member of which is documented as an account's id fills no ARN, and the key is left out.
+    undocumented = copy.deepcopy(PEERING_SHAPES)
+    del undocumented["VpcInfo"]["members"]["OwnerId"]["documentation"]
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": undocumented}})
+    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
+        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
+
+
+def peering_create_model(request_members):
+    shapes = dict(PEERING_SHAPES)
+    shapes["CreateRequest"] = {"type": "structure", "members": request_members}
+    shapes["CreateResult"] = {"type": "structure", "members": {
+        "VpcPeeringConnection": {"shape": "VpcPeeringConnection", "locationName": "vpcPeeringConnection"}}}
+    return {"metadata": {"protocol": "ec2"}, "shapes": shapes, "operations": {"CreateVpcPeeringConnection": {
+        "input": {"shape": "CreateRequest"}, "output": {"shape": "CreateResult"}}}}
+
+
+PEERING_REQUEST = {"PeerOwnerId": {"shape": "String", "locationName": "peerOwnerId"},
+                   "PeerVpcId": {"shape": "String", "locationName": "peerVpcId"},
+                   "VpcId": {"shape": "String", "locationName": "vpcId"},
+                   "PeerRegion": {"shape": "String"}}
+PEERING_SAMPLE = {"request": {"VpcId": "vpc-1a2b3c4d", "PeerVpcId": "vpc-a1b2c3d4", "PeerOwnerId": "123456789012"},
+                  "response": [
+                      {"path": ["vpcPeeringConnection", "requesterVpcInfo", "ownerId"], "value": "777788889999"},
+                      {"path": ["vpcPeeringConnection", "requesterVpcInfo", "vpcId"], "value": "vpc-1a2b3c4d"},
+                      {"path": ["vpcPeeringConnection", "accepterVpcInfo", "ownerId"], "value": "123456789012"},
+                      {"path": ["vpcPeeringConnection", "accepterVpcInfo", "vpcId"], "value": "vpc-a1b2c3d4"}]}
+
+
+def made_keys(monkeypatch, tmp_path, sample, request=PEERING_REQUEST, document=PEERING_DOCUMENT):
+    source = tmp_path / "samples.json"
+    source.write_text(json.dumps({"namespace": "ec2", "operations": {
+        "CreateVpcPeeringConnection": {"page": "https://example.test", "samples": [sample]}}}))
+    monkeypatch.setattr(r, "SAMPLE_SOURCES", {"ec2": source})
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": peering_create_model(request)})
+    keys = {"ec2": {"vpc-peering-connection": {
+        "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
+        "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL}}}}
+    operations = {"ec2:CreateVpcPeeringConnection": {"resources": [
+        {"type": "vpc", "fill": {"VpcId": "VpcId"}}, {"type": "vpc-peering-connection", "fill": {}, "made": True}]}}
+    return r.made_resource_keys([document], Path("."), {"ec2": ["ec2"]}, keys, operations)
+
+
+def test_made_resource_keys_join_request_parameters_to_the_structure_by_awss_sample(monkeypatch, tmp_path):
+    import copy
+
+    # The parameter AWS's sample answers with in the structure's member fills its variable, and behind the same
+    # word the parameter named as another of its members (PeerRegion); a variable none fills is the request's own.
+    assert made_keys(monkeypatch, tmp_path, PEERING_SAMPLE) == {"ec2:CreateVpcPeeringConnection": {
+        "ec2:AccepterVpc": {"type": "vpc-peering-connection", "arn": "vpc",
+                            "query": {"Account": "PeerOwnerId", "Region": "PeerRegion", "VpcId": "PeerVpcId"}},
+        "ec2:RequesterVpc": {"type": "vpc-peering-connection", "arn": "vpc", "query": {"VpcId": "VpcId"}}}}
+    # A sample whose values join no parameter to the accepter's members fills nothing of its own: the key is left out.
+    unjoined = copy.deepcopy(PEERING_SAMPLE)
+    unjoined["request"].update({"PeerVpcId": "vpc-ffffffff", "PeerOwnerId": "999999999999"})
+    assert made_keys(monkeypatch, tmp_path, unjoined) == {"ec2:CreateVpcPeeringConnection": {
+        "ec2:RequesterVpc": {"type": "vpc-peering-connection", "arn": "vpc", "query": {"VpcId": "VpcId"}}}}
+    # Parameters joined behind different words name no one side.
+    renamed = {**{key: value for key, value in PEERING_REQUEST.items() if key != "PeerOwnerId"},
+               "AccepterOwnerId": {"shape": "String", "locationName": "accepterOwnerId"}}
+    other_word = copy.deepcopy(PEERING_SAMPLE)
+    other_word["request"]["AccepterOwnerId"] = other_word["request"].pop("PeerOwnerId")
+    assert "ec2:AccepterVpc" not in made_keys(monkeypatch, tmp_path, other_word, renamed).get(
+        "ec2:CreateVpcPeeringConnection", {})
+    # A key the reference does not list on the made resource for the create's action is not read from its request.
+    unlisted = copy.deepcopy(PEERING_DOCUMENT)
+    unlisted["Actions"][0]["Resources"][1]["ConditionKeys"] = ["ec2:RequesterVpc"]
+    assert made_keys(monkeypatch, tmp_path, PEERING_SAMPLE, document=unlisted) == {
+        "ec2:CreateVpcPeeringConnection": {
+            "ec2:RequesterVpc": {"type": "vpc-peering-connection", "arn": "vpc", "query": {"VpcId": "VpcId"}}}}
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"]["query"].update(
+        {"Partition": "PeerPartition"}),
+    lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"].update({"arn": "subnet"}),
+    lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"].update({"type": "vpc"}),
+    lambda d: d["madeResourceKeys"].update({"ec2:CreateVpc": d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]}),
+    lambda d: d["resourceKeys"]["ec2"]["vpc-peering-connection"]["ec2:AccepterVpc"]["fill"].pop("Region"),
+])
+def test_structure_and_made_resource_keys_are_validated(mutate):
+    import copy
+
+    document = copy.deepcopy(json.loads(r.OUTPUT.read_text()))
+    assert not [problem for problem in r.validate(document) if "esourceKeys" in problem]
+    mutate(document)
+    assert [problem for problem in r.validate(document) if "esourceKeys" in problem]
+
+
 def test_id_prefixes_read_botocores_examples_by_the_shape_of_each_member():
     ec2 = model({"DescribeGroups": {"GroupIds": "GroupIdList", "Label": "String"}}, "ec2")
     ec2["shapes"]["SecurityGroupId"] = {"type": "string"}

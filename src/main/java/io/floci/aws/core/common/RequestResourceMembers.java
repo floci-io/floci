@@ -372,9 +372,21 @@ final class RequestResourceMembers {
     /**
      * A condition key of a resource type that a member of the type's botocore shape names ({@code ec2:Vpc}, a
      * network interface's {@code VpcId}): its value is that member of the resource its service holds, as the ARN of
-     * the namespace's type {@code arn} where the Service Reference types the key as an ARN, as given otherwise.
+     * the namespace's type {@code arn} where the Service Reference types the key as an ARN, as given otherwise. A key
+     * with a {@code fill} names a structure member instead ({@code ec2:AccepterVpc}, a peering connection's
+     * {@code AccepterVpcInfo}), whose fields give the {@code arn} type's ARN, by the variable each fills
+     * ({@code Account} its {@code OwnerId}, {@code Region} its {@code Region}, {@code VpcId} its {@code VpcId}).
      */
-    record ResourceKey(String member, String arn) {
+    record ResourceKey(String member, String arn, Map<String, String> fill) {
+    }
+
+    /**
+     * A structure key ({@link ResourceKey} with a {@code fill}) of the resource of {@code type} a create makes, read
+     * from its request: the ARN of the type {@code arn}, each variable filled by the EC2 Query parameter
+     * {@code query} gives it ({@code ec2:AccepterVpc}, {@code VpcId} from {@code PeerVpcId}), the Region and account a
+     * request leaves out being its own.
+     */
+    record MadeResourceKey(String type, String arn, Map<String, String> query) {
     }
 
     /**
@@ -432,6 +444,7 @@ final class RequestResourceMembers {
                  Map<String, Map<String, String>> located, Map<String, Map<String, ArnFormat>> formats,
                  Map<String, Map<String, List<String>>> resourceTagKeys,
                  Map<String, Map<String, Map<String, ResourceKey>>> resourceKeys,
+                 Map<String, Map<String, MadeResourceKey>> madeResourceKeys,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
@@ -812,7 +825,8 @@ final class RequestResourceMembers {
         });
         return new Table(Map.copyOf(entries), Map.copyOf(actsOn), Map.copyOf(creates), Map.copyOf(makes),
                 Map.copyOf(targets), Map.copyOf(ec2Query), Map.copyOf(located), Map.copyOf(formats),
-                Map.copyOf(resourceTagKeys), resourceKeys, namespaces,
+                Map.copyOf(resourceTagKeys), resourceKeys, madeResourceKeys(document, resourceKeys, entries),
+                namespaces,
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
@@ -960,11 +974,87 @@ final class RequestResourceMembers {
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
-                    keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn)));
+                    Map<String, String> fill = keyFill(key.getValue().path("fill"),
+                            arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
+                    keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn),
+                            fill));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });
             result.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(result);
+    }
+
+    /**
+     * A structure key's {@code fill}: a field for each variable of its ARN type's {@code format} but the partition,
+     * empty when the key has none, refused when it gives other variables or names no ARN type.
+     */
+    private static Map<String, String> keyFill(JsonNode fill, ArnFormat format) {
+        if (fill.isMissingNode()) {
+            return Map.of();
+        }
+        Set<String> variables = new LinkedHashSet<>();
+        if (format != null) {
+            VARIABLE.matcher(format.format()).results().map(match -> match.group(1))
+                    .filter(variable -> !"Partition".equals(variable)).forEach(variables::add);
+        }
+        Map<String, String> result = strings(fill);
+        if (format == null || !result.keySet().equals(variables) || result.containsValue("")) {
+            throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
+        }
+        return result;
+    }
+
+    /**
+     * The table's {@code madeResourceKeys}: for each create, its structure keys of the resource it makes, refused when
+     * the create makes no resource of that type, or the key is no structure key of the type with the same ARN type,
+     * or a parameter fills a variable the key's {@code fill} does not.
+     */
+    private static Map<String, Map<String, MadeResourceKey>> madeResourceKeys(
+            JsonNode document, Map<String, Map<String, Map<String, ResourceKey>>> resourceKeys,
+            Map<String, List<Resource>> entries) {
+        JsonNode section = document.path("madeResourceKeys");
+        if (!section.isMissingNode() && !section.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has malformed made resource keys");
+        }
+        Map<String, Map<String, MadeResourceKey>> result = new LinkedHashMap<>();
+        section.properties().forEach(operation -> {
+            String namespace = operation.getKey().split(":", 2)[0];
+            Map<String, MadeResourceKey> keys = new LinkedHashMap<>();
+            if (!operation.getValue().isObject()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has malformed made resource keys");
+            }
+            operation.getValue().properties().forEach(key -> {
+                String type = JsonNodes.asText(key.getValue().path("type"), "");
+                String arn = JsonNodes.asText(key.getValue().path("arn"), "");
+                ResourceKey stored = resourceKeys.getOrDefault(namespace, Map.of()).getOrDefault(type, Map.of())
+                        .get(key.getKey());
+                Map<String, String> query = strings(key.getValue().path("query"));
+                boolean made = entries.getOrDefault(operation.getKey(), List.of()).stream()
+                        .anyMatch(resource -> resource.made() && resource.types().contains(type));
+                if (!made || stored == null || stored.fill().isEmpty() || !arn.equals(stored.arn())
+                        || !stored.fill().keySet().containsAll(query.keySet()) || query.containsValue("")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has malformed made resource keys");
+                }
+                keys.put(key.getKey(), new MadeResourceKey(type, arn, query));
+            });
+            result.put(operation.getKey(), Map.copyOf(keys));
+        });
+        return Map.copyOf(result);
+    }
+
+    /** A JSON object of strings, refused when it is not one. */
+    private static Map<String, String> strings(JsonNode node) {
+        if (!node.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        node.properties().forEach(field -> {
+            if (!field.getValue().isString()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
+            }
+            result.put(field.getKey(), JsonNodes.asText(field.getValue()));
         });
         return Map.copyOf(result);
     }
