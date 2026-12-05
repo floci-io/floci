@@ -135,6 +135,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   bind resets the delay. Deleting the last listener or stopping Floci cancels its retry.
   An external process holding the port must still release it before Floci can serve traffic.
 - HTTPS listeners terminate TLS using the configured ACM or IAM server certificates, with SNI certificate selection. When several load balancers share one local HTTPS port, clients must send SNI to identify the certificate they need; a connection without SNI cannot identify a particular load balancer before the TLS handshake.
+- Extra custom domains on one HTTPS listener are not inferred from the listener's address. To serve them with a valid certificate, follow AWS's guidance: put each domain in the certificate's Subject Alternative Names, or use a wildcard certificate when the names share one suffix, as in [the example below](#custom-domain-certificates). The certificate can be the listener's default certificate or one added with `AddListenerCertificates`.
 - With TLS enabled, Floci's TLS proxy holds `floci.tls.aws-https-port` (443 by default) for AWS API calls and CloudFormation `cfn-response` callbacks. While an HTTPS listener is on that port, the proxy reads the ClientHello's SNI without terminating TLS; otherwise it hands each connection to Floci on its first bytes. Floci's own endpoint names, including `localhost.floci.io` and configured API and callback hosts, take precedence over ALB claims. This includes the exact hostname in `floci.services.iot.endpoint-address` regardless of its configured port or DNS suffix. Under Floci's endpoint DNS suffixes, the proxy routes to an ALB only for its generated DNS name. For other names it also accepts an ALB certificate hostname or a hostname declared by a `host-header` rule. Connections without SNI and unclaimed names go to Floci.
 - The proxy can assemble the first TLS record across TCP segments. A ClientHello split across multiple TLS records goes to Floci. A proxied connection stays with the listener selected from its ClientHello, even if that listener loses the SNI claim or the TLS session exposes no requested SNI after resumption. Requests on the connection return `502` if the selected listener is removed and the connection remains open. A resumed handshake whose ClientHello omits SNI goes to Floci at the proxy.
 - Targets behind an ALB on the AWS-HTTPS port see the client's address in `X-Forwarded-For`, not the proxy's. HTTP and TCP listeners on that port serve no traffic. Set `floci.tls.aws-https-port=0` to give them the port.
@@ -277,6 +278,32 @@ arn:aws:elasticloadbalancing:{region}:{account-id}:listener-rule/app/{lb-name}/{
 ```
 
 ## Examples
+
+### Custom domain certificates
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:4566
+
+# Request one certificate that covers several custom domains
+CERT_ARN=$(aws acm request-certificate \
+  --domain-name api.example.com \
+  --subject-alternative-names tasks.example.com \
+  --validation-method DNS \
+  --query CertificateArn --output text)
+
+# Or request a wildcard certificate for one-label subdomains
+CERT_ARN=$(aws acm request-certificate \
+  --domain-name '*.example.com' \
+  --validation-method DNS \
+  --query CertificateArn --output text)
+```
+
+Use the resulting certificate ARN as the HTTPS listener's default certificate, or add it with
+`aws elbv2 add-listener-certificates`. A wildcard such as `*.example.com` covers
+`api.example.com` and `tasks.example.com`, not `example.com` or deeper names such as
+`v1.api.example.com`.
+
+### Load balancer and targets
 
 ```bash
 export AWS_ENDPOINT_URL=http://localhost:4566
