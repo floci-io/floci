@@ -155,7 +155,5 @@ AWS::StepFunctions::StateMachine	update not yet on the engine's changes (#6606)
 AWS::Transfer::Server	update not yet on the engine's changes (#6606)
 AWS::Transfer::User	update not yet on the engine's changes (#6606)
 AWS::WAFv2::IPSet	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::WAFv2::LoggingConfiguration	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::WAFv2::WebACL	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::WAFv2::WebACLAssociation	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 Custom::DynamoDBReplica	update not yet on the engine's changes (#6606)
