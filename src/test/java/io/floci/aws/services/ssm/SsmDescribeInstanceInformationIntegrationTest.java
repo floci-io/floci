@@ -90,6 +90,19 @@ class SsmDescribeInstanceInformationIntegrationTest {
     }
 
     @Test
+    void anEmptyFilterKeyIsRefusedAsInvalidInBothSpellings() {
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            SsmException current = assertThrows(SsmException.class, () -> ssm.describeInstanceInformation(
+                    r -> r.filters(InstanceInformationStringFilter.builder().key("").values("x").build())));
+            assertEquals("InvalidFilterKey", current.awsErrorDetails().errorCode());
+            SsmException legacy = assertThrows(SsmException.class, () -> ssm.describeInstanceInformation(
+                    r -> r.instanceInformationFilterList(InstanceInformationFilter.builder()
+                            .key(InstanceInformationFilterKey.fromValue("")).valueSet("x").build())));
+            assertEquals("InvalidFilterKey", legacy.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
     void resultsPageWithMaxResultsAndANextTokenBoundToTheSelection() {
         String tag = UUID.randomUUID().toString().substring(0, 8);
         List<String> nodes = List.of("i-a" + tag, "i-b" + tag, "i-c" + tag);

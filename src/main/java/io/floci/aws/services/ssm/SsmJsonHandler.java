@@ -1577,7 +1577,7 @@ public class SsmJsonHandler {
         }
         for (JsonNode filter : request.path("InstanceInformationFilterList")) {
             String key = JsonNodes.asText(filter.path("key"), null);
-            addInstanceFilter(filters, key == null ? null : Character.toUpperCase(key.charAt(0)) + key.substring(1),
+            addInstanceFilter(filters, key == null || key.isEmpty() ? null : Character.toUpperCase(key.charAt(0)) + key.substring(1),
                     filter.path("valueSet"));
         }
         return filters;
