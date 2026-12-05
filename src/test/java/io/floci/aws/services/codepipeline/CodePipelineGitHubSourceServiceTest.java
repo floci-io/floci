@@ -61,6 +61,8 @@ class CodePipelineGitHubSourceServiceTest {
     private static final String ACCOUNT = "000000000000";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final PipelineExecutionWaits executions = new PipelineExecutionWaits(mapper, REGION, ACCOUNT,
+            Duration.ofSeconds(5));
     private final S3Service s3Service = mock(S3Service.class);
     private final List<String> fetched = new ArrayList<>();
     private final List<String> requestedPaths = new CopyOnWriteArrayList<>();
@@ -506,11 +508,7 @@ class CodePipelineGitHubSourceServiceTest {
     }
 
     private JsonNode awaitStatus(String pipelineName, String executionId, String expected) {
-        return await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(25))
-                .until(() -> service.handle("GetPipelineExecution", mapper.createObjectNode()
-                                .put("pipelineName", pipelineName).put("pipelineExecutionId", executionId),
-                        REGION, ACCOUNT).path("pipelineExecution"),
-                        execution -> expected.equals(execution.path("status").asString()));
+        return executions.awaitStatus(service, pipelineName, executionId, expected);
     }
 
     private ZipFile deployedArtifact(String objectKey) throws Exception {

@@ -56,6 +56,8 @@ class CodePipelineRetryRollbackTest {
     private static final String REGION = "us-east-1";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final PipelineExecutionWaits executions = new PipelineExecutionWaits(mapper, REGION, ACCOUNT,
+            Duration.ofSeconds(10));
     private LambdaService lambdaService;
     private CodePipelineService service;
     private S3Service s3;
@@ -173,7 +175,8 @@ class CodePipelineRetryRollbackTest {
                                 .put("retryMode", "ALL_STAGES"),
                         REGION, ACCOUNT));
         assertEquals("ValidationException", error.getErrorCode());
-        assertEquals("Failed", getExecution("retry-mode-enum", executionId).path("status").asString());
+        JsonNode failedExecution = executions.getExecution(service, "retry-mode-enum", executionId);
+        assertEquals("Failed", failedExecution.path("status").asString());
     }
 
     // Catches: a ROLLBACK execution resumed after a restart re-running every stage, including the
@@ -629,19 +632,8 @@ class CodePipelineRetryRollbackTest {
                 .path("pipelineExecutionId").asString();
     }
 
-    private JsonNode getExecution(String pipelineName, String executionId) {
-        return service.handle("GetPipelineExecution", mapper.createObjectNode()
-                        .put("pipelineName", pipelineName)
-                        .put("pipelineExecutionId", executionId),
-                REGION, ACCOUNT).path("pipelineExecution");
-    }
-
     private JsonNode awaitStatus(String pipelineName, String executionId, String expected) {
-        return await("execution " + executionId + " to reach " + expected).atMost(Duration.ofSeconds(10))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> getExecution(pipelineName, executionId),
-                        execution -> expected.equals(execution.path("status").asString())
-                                && !service.activeRuns.contains(ACCOUNT + ":" + executionId));
+        return executions.awaitStatusAndWorkerExit(service, pipelineName, executionId, expected);
     }
 
     private List<JsonNode> actionDetails(String pipelineName, String executionId) {
