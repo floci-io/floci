@@ -206,6 +206,111 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
                 () -> row(duck, "SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'Nowhere/Zone') AS t"));
     }
 
+    /** Athena reads the timestamp as a UTC instant and shows it in the zone, where DuckDB reads it as the zone's wall time. */
+    @Test
+    void atTimeZoneShowsATimestampWithoutAZoneReadAsUtcInTheZone() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' = TIMESTAMP '2026-12-03 05:00:00' AS ahead, "
+                + "TIMESTAMP '2026-07-01 12:00:00.946' AT TIME ZONE 'America/New_York'"
+                + " = TIMESTAMP '2026-07-01 08:00:00.946' AS behind, "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'UTC' = TIMESTAMP '2026-12-02 20:00:00' AS utc, "
+                + "date(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo') = DATE '2026-12-03' AS day, "
+                + "hour(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo') = 5 AS hour");
+
+        assertEquals(true, row.get("ahead"));
+        assertEquals(true, row.get("behind"));
+        assertEquals(true, row.get("utc"));
+        assertEquals(true, row.get("day"));
+        assertEquals(true, row.get("hour"));
+    }
+
+    @Test
+    void atTimeZoneShowsAZonedTimestampInTheZone() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "with_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC') AT TIME ZONE 'Asia/Tokyo'"
+                + " = TIMESTAMP '2026-12-03 05:00:00' AS from_utc, "
+                + "with_timezone(TIMESTAMP '2026-12-02 15:00:00', 'America/New_York') AT TIME ZONE 'Asia/Tokyo'"
+                + " = TIMESTAMP '2026-12-03 05:00:00' AS from_another_zone, "
+                + "date(from_iso8601_timestamp('2026-12-02T20:00:00Z') AT TIME ZONE 'Asia/Tokyo') = DATE '2026-12-03' AS day");
+
+        assertEquals(true, row.get("from_utc"));
+        assertEquals(true, row.get("from_another_zone"));
+        assertEquals(true, row.get("day"));
+    }
+
+    @Test
+    void atTimeZoneTakesItsOperandAndZoneFromColumns() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT CAST(date(created AT TIME ZONE zone) AS varchar) AS day "
+                + "FROM (VALUES (1, TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo'), "
+                + "(2, TIMESTAMP '2026-12-02 03:00:00', 'America/New_York'), "
+                + "(3, CAST(NULL AS TIMESTAMP), 'UTC')) AS t(id, created, zone) ORDER BY id");
+
+        assertEquals("2026-12-03", rows.get(0).get("day"));
+        assertEquals("2026-12-01", rows.get(1).get("day"));
+        assertNull(rows.get(2).get("day"));
+    }
+
+    @Test
+    void atTimezoneIsTheOperatorAsAFunction() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "at_timezone(TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo') = TIMESTAMP '2026-12-03 05:00:00' AS plain, "
+                + "at_timezone(with_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC'), 'Asia/Tokyo')"
+                + " = TIMESTAMP '2026-12-03 05:00:00' AS zoned");
+
+        assertEquals(true, row.get("plain"));
+        assertEquals(true, row.get("zoned"));
+    }
+
+    @Test
+    void atTimeZoneIsNullForANullTimestamp() {
+        assertNull(row(duck, "SELECT CAST(NULL AS TIMESTAMP) AT TIME ZONE 'Asia/Tokyo' AS t").get("t"));
+    }
+
+    @Test
+    void atTimeZoneIsTypedTimestampWithTimeZone() {
+        assertEquals(List.of("timestamp with time zone", "timestamp with time zone"),
+                types(duck, "SELECT TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' AS plain, "
+                        + "from_iso8601_timestamp('2026-12-02T20:00:00Z') AT TIME ZONE 'Asia/Tokyo' AS zoned"));
+    }
+
+    /** UTC is the one zone the result can name, so there it is written as Athena writes it. */
+    @Test
+    void atTimeZoneUtcIsWrittenAsAZonedTimestampInUtc() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "to_iso8601(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'UTC') AS utc, "
+                + "to_iso8601(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tokyo') AS chained");
+
+        assertEquals("2026-12-02T20:00:00.000Z", row.get("utc"));
+        assertEquals("2026-12-03T05:00:00.000Z", row.get("chained"));
+    }
+
+    /** Athena refuses a date here. A text, which DuckDB would cast to a timestamp, is refused the same way. */
+    @Test
+    void atTimeZoneRejectsADateAndAText() {
+        RuntimeException date = assertThrows(RuntimeException.class,
+                () -> row(duck, "SELECT DATE '2026-12-02' AT TIME ZONE 'Asia/Tokyo' AS t"));
+        assertTrue(date.getMessage().contains("TYPE_MISMATCH: Type of value must be a time or timestamp with or"
+                + " without time zone (actual date)"), date.getMessage());
+        RuntimeException text = assertThrows(RuntimeException.class,
+                () -> row(duck, "SELECT at_timezone('2026-12-02 20:00:00', 'Asia/Tokyo') AS t"));
+        assertTrue(text.getMessage().contains("(actual varchar)"), text.getMessage());
+    }
+
+    /** Athena takes a time here; Floci does not bridge it. */
+    @Test
+    void atTimeZoneRejectsATime() {
+        RuntimeException time = assertThrows(RuntimeException.class,
+                () -> row(duck, "SELECT TIME '10:00:00' AT TIME ZONE 'Asia/Tokyo' AS t"));
+        assertTrue(time.getMessage().contains("NOT_SUPPORTED: AT TIME ZONE is not bridged for a time value"),
+                time.getMessage());
+    }
+
+    @Test
+    void atTimeZoneRejectsAZoneThatDoesNotExist() {
+        assertThrows(RuntimeException.class,
+                () -> row(duck, "SELECT TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Nowhere/Zone' AS t"));
+    }
+
     @Test
     void toIso8601WritesAZonedTimestampInUtcWithMilliseconds() {
         Map<String, Object> row = row(duck, "SELECT "
