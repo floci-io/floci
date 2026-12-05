@@ -56,7 +56,6 @@ AWS::Cognito::UserPoolDomain	prior entity found by reusesPriorEntity; moves to t
 AWS::Cognito::UserPoolIdentityProvider	update not yet on the engine's changes (#6606)
 AWS::Cognito::UserPoolResourceServer	update not yet on the engine's changes (#6606)
 AWS::Cognito::UserPoolUser	update not yet on the engine's changes (#6606)
-AWS::Cognito::UserPoolUserToGroupAttachment	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Config::ConfigRule	update not yet on the engine's changes (#6606)
 AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
 AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
@@ -75,7 +74,6 @@ AWS::EC2::VPC	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
 AWS::ECS::CapacityProvider	update not yet on the engine's changes (#6606)
-AWS::ECS::Cluster	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
 AWS::ECS::TaskDefinition	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
