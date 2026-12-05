@@ -279,4 +279,19 @@ class SnsCrossAccountSubscribeIntegrationTest {
             }
         }
     }
+
+    @Test
+    void aBareQueueNameOnAForeignTopicPendsConfirmationBecauseDeliveryRunsAsTheTopicOwner() {
+        try (SnsClient ownerSns = AwsTestClients.create(SnsClient.builder(), TOPIC_OWNER, Region.US_EAST_1);
+             SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String topicArn = ownerSns.createTopic(r -> r.name("xacct-bare-" + suffix)).topicArn();
+
+            String subscriptionArn = subscriberSns.subscribe(
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint("victim")).subscriptionArn();
+
+            assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
+                    .attributes().get("PendingConfirmation"));
+        }
+    }
 }

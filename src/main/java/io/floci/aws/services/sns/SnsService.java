@@ -1109,12 +1109,13 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
                                              Map<String, String> attributes) {
-        requireDeadLetterQueueOf(subscriber, attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY));
         String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
+        requireDeadLetterQueueOf(subscriber, attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY),
+                topicOwner);
         if (subscriber.equals(topicOwner)) {
             return;
         }
-        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(protocol, endpoint, subscriber);
+        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(protocol, endpoint, topicOwner);
         // A queue of another account is subscribed pending its owner's confirmation; the other
         // ARN-addressed endpoints cannot confirm, so they stay refused.
         boolean endpointForeign = protocol != null && endpoint != null
@@ -1128,9 +1129,9 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /** A dead-letter queue is written to without its owner's consent, so it must be the subscription owner's own. */
-    private void requireDeadLetterQueueOf(String owner, String redrivePolicy) {
+    private void requireDeadLetterQueueOf(String owner, String redrivePolicy, String topicOwner) {
         String deadLetterArn = deadLetterTargetArn(redrivePolicy, "subscription");
-        if (deadLetterArn != null && !owner.equals(queueAccount(deadLetterArn, owner))) {
+        if (deadLetterArn != null && !owner.equals(queueAccount(deadLetterArn, topicOwner))) {
             throw new AwsException("AuthorizationError",
                     "Not authorized to use a dead-letter queue of another account.", 403);
         }
@@ -1141,13 +1142,14 @@ public class SnsService implements Resettable, ResourceProvider {
      * rebuilt as delivery does, and SQS names the account from that URL's last two path segments, so an
      * ARN or URL cannot claim one account for the consent check and reach another at delivery.
      */
-    private String endpointAccount(String protocol, String endpoint, String subscriber) {
+    private String endpointAccount(String protocol, String endpoint, String topicOwner) {
         if (!"sqs".equals(protocol)) {
             return AwsArnUtils.isArn(endpoint) ? AwsArnUtils.parse(endpoint).accountId() : null;
         }
-        return queueAccount(endpoint, subscriber);
+        return queueAccount(endpoint, topicOwner);
     }
 
+    /** A bare queue name is completed in the topic owner's account, the account the fan-out runs as. */
     private String queueAccount(String queueEndpoint, String defaultAccount) {
         // A value with a colon that is neither an ARN nor a URL names no queue.
         if (queueEndpoint == null
@@ -1182,7 +1184,7 @@ public class SnsService implements Resettable, ResourceProvider {
         }
 
         String queueOwner = "sqs".equals(protocol) && endpoint != null
-                ? endpointAccount(protocol, endpoint, subscriber) : null;
+                ? endpointAccount(protocol, endpoint, AwsArnUtils.accountOrDefault(topicArn, subscriber)) : null;
         boolean foreignQueue = queueOwner != null && !subscriber.equals(queueOwner);
         Subscription subscription;
         synchronized (this) {
@@ -1830,7 +1832,8 @@ public class SnsService implements Resettable, ResourceProvider {
             String owner = RequestScopes.callAs(AwsArnUtils.accountOrDefault(subscriptionArn, caller),
                     () -> subscriptionStore.get(subKey(region, subscriptionArn)).map(Subscription::getOwner)
                             .orElse(caller));
-            requireDeadLetterQueueOf(owner == null ? caller : owner, attributeValue);
+            requireDeadLetterQueueOf(owner == null ? caller : owner, attributeValue,
+                    AwsArnUtils.accountOrDefault(subscriptionArn, caller));
         }
         asSubscriptionHolder(subscriptionArn, region, () -> {
             updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
