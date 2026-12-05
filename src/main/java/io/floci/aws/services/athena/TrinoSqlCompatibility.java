@@ -34,8 +34,6 @@ import java.util.regex.Pattern;
  * zoned timestamp in UTC: {@code date}, {@code hour} and the like read it as Trino reads its zoned
  * result, the type is Trino's, and zone {@code UTC} is exact, while any other zone shows as UTC and the
  * instant is off by its offset. A date is refused as on Trino; a time, which Trino takes, is refused too.
- * The macro takes its two arguments untyped and has one definition, so a sidecar with an older DuckDB
- * still parses it.
  * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
  * a {@code Z} after them: the session is UTC and DuckDB keeps no zone on a value, so UTC is the only
  * zone it can show. Both refuse an argument of a type Trino has no such function for, which DuckDB
