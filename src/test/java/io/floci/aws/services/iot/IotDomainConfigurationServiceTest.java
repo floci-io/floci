@@ -236,6 +236,7 @@ class IotDomainConfigurationServiceTest {
         service.tagResource(seededArn, Map.of("team", "devices"));
         service.createDomainConfiguration("iot-domain", customDomainRequest(), REGION);
 
+        time.advance(Duration.ofHours(1));
         endpointAddress.set("iot.example.localhost.floci.io");
 
         IotDomainConfiguration refreshed = service.describeDomainConfiguration("iot:Data-ATS", REGION);
