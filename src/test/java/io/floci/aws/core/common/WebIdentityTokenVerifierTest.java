@@ -155,6 +155,35 @@ class WebIdentityTokenVerifierTest {
                 () -> verifier.verify(token, publicKey(), ISSUER, EksOidcService.STS_AUDIENCE));
     }
 
+    /**
+     * Given the claims its audience is read from, the first the token sets is the audience: "AWS STS will use the
+     * value in the azp claim as the aud claim". A token whose {@code azp} is a client ID the provider lists is accepted
+     * whatever its {@code aud}, and one whose {@code azp} is not is refused though its {@code aud} is; one setting no
+     * {@code azp} is read by its {@code aud}. Without them, {@code aud} alone is read, as for an EKS Pod Identity
+     * token.
+     */
+    @Test
+    void readsTheAudienceFromTheFirstOfTheClaimsItIsGivenThatTheTokenSets() throws Exception {
+        KeyPair keyPair = newKeyPair();
+        RSAPublicKey key = (RSAPublicKey) keyPair.getPublic();
+        List<String> accepted = List.of(EksOidcService.STS_AUDIENCE);
+        List<String> audienceClaims = List.of("azp", "aud");
+        long now = System.currentTimeMillis() / 1000;
+        String byAzp = signRs256(keyPair.getPrivate(), "{\"iss\":\"" + ISSUER + "\",\"aud\":\"web-client\","
+                + "\"azp\":\"" + EksOidcService.STS_AUDIENCE + "\",\"sub\":\"s\",\"exp\":" + (now + 3600) + "}");
+        assertEquals(accepted, verifier.verify(byAzp, key, ISSUER, accepted, audienceClaims).audiences());
+        assertThrows(WebIdentityTokenVerifier.InvalidTokenException.class,
+                () -> verifier.verify(byAzp, key, ISSUER, accepted));
+
+        String otherAzp = signRs256(keyPair.getPrivate(), claims("\"azp\":\"web-client\""));
+        assertThrows(WebIdentityTokenVerifier.InvalidTokenException.class,
+                () -> verifier.verify(otherAzp, key, ISSUER, accepted, audienceClaims));
+        assertEquals(accepted, verifier.verify(otherAzp, key, ISSUER, accepted).audiences());
+
+        String noAzp = signRs256(keyPair.getPrivate(), claims("\"iat\":" + now));
+        assertEquals(accepted, verifier.verify(noAzp, key, ISSUER, accepted, audienceClaims).audiences());
+    }
+
     @Test
     void rejectsExpiredToken() throws Exception {
         // Signed with a locally generated key so the payload can carry an arbitrary past expiry;

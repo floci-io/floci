@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-04",
+    "retrieved": "2026-12-05",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -2078,5 +2078,34 @@
         }
       ]
     }
+  },
+  "webIdentityClaims": {
+    "default": [
+      {
+        "key": "amr",
+        "claim": "amr"
+      },
+      {
+        "key": "aud",
+        "claim": "azp",
+        "otherwise": "aud"
+      },
+      {
+        "key": "email",
+        "claim": "email"
+      },
+      {
+        "key": "oaud",
+        "claim": "aud"
+      },
+      {
+        "key": "sub",
+        "claim": "sub"
+      }
+    ],
+    "audience": [
+      "azp",
+      "aud"
+    ]
   }
 }

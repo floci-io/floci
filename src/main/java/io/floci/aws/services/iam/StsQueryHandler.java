@@ -1016,6 +1016,40 @@ public class StsQueryHandler {
     }
 
     /**
+     * The token's claims as the condition keys the generated {@code iam-authorized-actions.json} reads them as, the IAM
+     * User Guide's Default mapping, each named without the issuer's prefix: a key reads its claim, or the claim its row
+     * names when that claim has no value ("If no value is set for azp, the aud condition key maps to the aud claim"),
+     * and is absent where the token sets neither. The key reading the claims the token's audience is read from, in
+     * their order ({@link IamAuthorizedActions.ClaimKey#readsAudience}), holds the one audience the token was accepted
+     * for, whatever else the claim lists, as the Service Authorization Reference types the key String, where
+     * "multivalued context keys ... use an ArrayOf prefix". Any other key holds its claim's value, or each value of an
+     * array, whether or not the audience was read from that claim: {@code oaud} every audience the token's {@code aud}
+     * lists, and {@code amr}, which the guide says "is multivalued", each of its values.
+     */
+    static Map<String, List<String>> claimKeys(JsonNode payload, IamAuthorizedActions.WebIdentityClaims mapping,
+                                               String audience) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        for (IamAuthorizedActions.ClaimKey key : mapping.keys()) {
+            String claim = payload.hasNonNull(key.claim()) || key.otherwise() == null ? key.claim() : key.otherwise();
+            List<String> values = key.readsAudience(mapping.audience()) ? List.of(audience)
+                    : claimValues(payload.path(claim));
+            if (!values.isEmpty()) {
+                keys.put(key.key(), values);
+            }
+        }
+        return keys;
+    }
+
+    /** A claim's value, or each value of an array claim, as text; none for a claim missing, null or an object. */
+    private static List<String> claimValues(JsonNode claim) {
+        if (claim.isArray()) {
+            return claim.valueStream().filter(value -> value.isValueNode() && !value.isNull())
+                    .map(JsonNodes::asText).toList();
+        }
+        return claim.isValueNode() && !claim.isNull() ? List.of(JsonNodes.asText(claim)) : List.of();
+    }
+
+    /**
      * Inspects {@code token} and decides whether it may assume {@code roleArn} as the session
      * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}.
      */
@@ -1064,9 +1098,10 @@ public class StsQueryHandler {
                     : WebIdentityOutcome.unverifiable();
         }
 
+        IamAuthorizedActions.WebIdentityClaims claimKeys = IamAuthorizedActions.webIdentityClaims();
         WebIdentityToken claims;
         try {
-            claims = tokenVerifier.verify(token, key.get(), issuer.get(), acceptedAudiences);
+            claims = tokenVerifier.verify(token, key.get(), issuer.get(), acceptedAudiences, claimKeys.audience());
         } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
             return WebIdentityOutcome.deny(AwsQueryResponse.error("ExpiredTokenException",
@@ -1083,15 +1118,12 @@ public class StsQueryHandler {
             return WebIdentityOutcome.deny(accessDenied(roleArn));
         }
 
-        // The audience the token was accepted for, which is the one value of the trust policy's aud key as it is of
-        // the response's Audience: the Service Authorization Reference types the key String, where "multivalued
-        // context keys ... use an ArrayOf prefix", and "AWS STS will use the value in the azp claim as the aud
-        // claim". verify() already required the audience list to hold one of the accepted audiences.
+        // The audience the token was accepted for, the response's Audience, read from the claim the generated table
+        // names first among those the token sets: "AWS STS will use the value in the azp claim as the aud claim".
+        // verify() already required it to be one of the accepted audiences.
         String audience = claims.audiences().stream().filter(acceptedAudiences::contains).findFirst()
                 .orElse(STS_AUDIENCE);
-        Map<String, List<String>> conditionClaims = Map.of(
-                "sub", List.of(claims.subject()),
-                "aud", List.of(audience));
+        Map<String, List<String>> conditionClaims = claimKeys(claims.claims(), claimKeys, audience);
 
         // The source identity the token sets, which the generated table says it carries in a claim of its own:
         // "include source identity in the https://aws.amazon.com/source_identity namespace in the token". The trust
