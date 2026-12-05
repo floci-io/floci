@@ -63,7 +63,9 @@ client that talks to the control plane does not reach it by accident.
   hash, and the request names the family, so the key sets the hash; and a key of the
   `TR31_M7_HMAC_KEY` usage that is a Triple DES or an AES key is asked for by the hash the
   request names, so the request carries the hash of SHA-224, SHA-256, SHA-384 or SHA-512. A
-  request that names a hash the key does not carry is refused.
+  request that names a hash under a key that carries one is refused, whether it is the hash
+  the key carries or another one, and a request that names the family under a key that
+  carries no hash is refused too.
 - **The MAC algorithms this service does not make are refused.** The EMV MAC, the DUKPT CMAC
   and the AS 2805 4.1 MAC are not made, so a request that names one of them is refused with
   `ValidationException` rather than answered with a mac of another kind.
@@ -83,7 +85,11 @@ client that talks to the control plane does not reach it by accident.
   mode is refused for an encryption, and a key with `NoRestrictions` is refused for nothing.
 - **The usage of a key decides what it may be used for.** The modes say whether a key may be
   used at all; the usage says for what. A key of the PIN encryption usage is not used to
-  encrypt arbitrary data, and a key of a MAC usage is not used to encrypt either.
+  encrypt arbitrary data, and a key of a MAC usage is not used to encrypt either. Each kind of
+  MAC has its own usage, as the reference's guide gives it: the ISO 9797-1 algorithm 1 the
+  `TR31_M1_ISO_9797_1_MAC_KEY`, the algorithm 3 the `TR31_M3_ISO_9797_3_MAC_KEY`, the CMAC the
+  `TR31_M6_ISO_9797_5_CMAC_KEY` and the keyed hash the `TR31_M7_HMAC_KEY`, so a key of one
+  kind's usage does not compute a MAC of another kind.
 - **The key's own algorithm is the cipher that runs.** A key of an algorithm this service does
   not cipher with is refused rather than read as bytes it is not.
 - **The PIN operations are the Visa path.** The PIN block is the one of the ISO 9564-1 format

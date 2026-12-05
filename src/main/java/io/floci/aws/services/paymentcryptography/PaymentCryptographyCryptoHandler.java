@@ -43,13 +43,17 @@ public class PaymentCryptographyCryptoHandler {
     private static final List<String> DATA_ENCRYPTION_USAGES = List.of(
             "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY");
 
-    /** The usages a key may have for the MAC operations. */
-    private static final List<String> MAC_USAGES = List.of(
-            "TR31_M0_ISO_16609_MAC_KEY",
-            "TR31_M1_ISO_9797_1_MAC_KEY",
-            "TR31_M3_ISO_9797_3_MAC_KEY",
-            "TR31_M6_ISO_9797_5_CMAC_KEY",
-            "TR31_M7_HMAC_KEY");
+    /** The usage a key may have for the ISO 9797-1 algorithm 1 MAC. */
+    private static final List<String> ISO9797_1_USAGES = List.of("TR31_M1_ISO_9797_1_MAC_KEY");
+
+    /** The usage a key may have for the ISO 9797-1 algorithm 3 MAC. */
+    private static final List<String> ISO9797_3_USAGES = List.of("TR31_M3_ISO_9797_3_MAC_KEY");
+
+    /** The usage a key may have for the CMAC. */
+    private static final List<String> CMAC_USAGES = List.of("TR31_M6_ISO_9797_5_CMAC_KEY");
+
+    /** The usage a key may have for the keyed hash. */
+    private static final List<String> HMAC_USAGES = List.of("TR31_M7_HMAC_KEY");
 
     /** The usages a key may have for the derivation a DUKPT MAC key is made by. */
     private static final List<String> DERIVATION_USAGES = List.of(
@@ -471,7 +475,7 @@ public class PaymentCryptographyCryptoHandler {
      */
     private MacLeg hmacLeg(String algorithm, PaymentCryptographyKey key, String mode, String what) {
         requireMode(key, mode, what);
-        requireUsage(key, MAC_USAGES, what);
+        requireUsage(key, HMAC_USAGES, what);
         PaymentCryptographyKeyAlgorithm keyAlgorithm =
                 PaymentCryptographyKeyAlgorithm.from(key.getKeyAlgorithm());
         if (keyAlgorithm == null) {
@@ -490,12 +494,27 @@ public class PaymentCryptographyCryptoHandler {
                                 + "HMAC_SHA512)", 400);
             }
         } else {
-            hash = algorithm.substring("HMAC_".length());
-            if (keyAlgorithm.hmac() && !keyAlgorithm.hash.equals(hash)) {
+            // The reference's guide settles the two forms the request takes: a key whose
+            // algorithm is one of the HMAC ones sets the hash itself, so the request names
+            // the family, and a named hash is for a Triple DES or an AES key of the hash
+            // usage only. So a named hash under a key that carries one is refused, whether
+            // it is the hash the key carries or another one.
+            if (keyAlgorithm.hmac()) {
                 throw new AwsException("ValidationException",
                         "the key " + key.getArn() + " carries the hash " + keyAlgorithm.hash
-                                + ", and the request asks for the " + hash, 400);
+                                + ", so the request names the family and the key sets the hash", 400);
             }
+            // The model names the algorithm HMAC_SHA256 and the digest is called SHA-256, so
+            // the name is looked up among the key algorithms, which carry the name of the
+            // digest they use. A name that is not one of them is refused here, rather than
+            // looked up and answered with an internal error.
+            PaymentCryptographyKeyAlgorithm asked = PaymentCryptographyKeyAlgorithm.from(algorithm);
+            if (asked == null || !asked.hmac()) {
+                throw new AwsException("ValidationException",
+                        "the algorithm " + algorithm + " is not one this service makes (HMAC, "
+                                + "HMAC_SHA224, HMAC_SHA256, HMAC_SHA384, HMAC_SHA512)", 400);
+            }
+            hash = asked.hash;
         }
         Digest digest = Ciphers.digestOf(hash);
         int size = digest.getDigestSize();
@@ -523,14 +542,14 @@ public class PaymentCryptographyCryptoHandler {
             String algorithm = text(attributes, "Algorithm");
             if ("ISO9797_ALGORITHM1".equals(algorithm)) {
                 requireMode(key, mode, what);
-                requireUsage(key, MAC_USAGES, what);
+                requireUsage(key, ISO9797_1_USAGES, what);
                 // The ISO 9797 MACs are defined over Triple DES, so the key is one.
                 requireFamily(key, false, what);
                 return new MacLeg(Ciphers::iso9797Alg1, material(key), LONGEST_MAC);
             }
             if ("ISO9797_ALGORITHM3".equals(algorithm)) {
                 requireMode(key, mode, what);
-                requireUsage(key, MAC_USAGES, what);
+                requireUsage(key, ISO9797_3_USAGES, what);
                 requireFamily(key, false, what);
                 return new MacLeg(Ciphers::iso9797Alg3, material(key), LONGEST_MAC);
             }
@@ -541,7 +560,7 @@ public class PaymentCryptographyCryptoHandler {
                 // The CMAC is the AES-CMAC of RFC 4493, which is a whole block
                 // wide, so it is cut to a length the caller asks for.
                 requireMode(key, mode, what);
-                requireUsage(key, MAC_USAGES, what);
+                requireUsage(key, CMAC_USAGES, what);
                 // The CMAC is defined over AES, so the key is one.
                 requireFamily(key, true, what);
                 return new MacLeg(PaymentCryptographyCrypto::cmac, material(key), LONGEST_CMAC);
