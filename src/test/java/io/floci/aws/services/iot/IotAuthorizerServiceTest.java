@@ -20,7 +20,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -48,11 +47,9 @@ class IotAuthorizerServiceTest {
     private static String privateKey;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final IotAuthorizerService service = serviceWithClock(Clock.systemUTC());
-
-    private static IotAuthorizerService serviceWithClock(Clock clock) {
-        return new IotAuthorizerService(new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), clock);
-    }
+    private final TestTime time = TestTime.create();
+    private final IotAuthorizerService service = new IotAuthorizerService(
+            new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), time.clock());
 
     @BeforeAll
     static void generateKeys() throws GeneralSecurityException {
@@ -239,19 +236,17 @@ class IotAuthorizerServiceTest {
 
     @Test
     void createRejectsADuplicateNameAndKeepsTheOriginal() {
-        TestTime time = TestTime.create();
-        IotAuthorizerService timedService = serviceWithClock(time.clock());
-        Instant created = timedService.createAuthorizer("dup", unsigned(), REGION).getLastModifiedDate();
+        Instant created = service.createAuthorizer("dup", unsigned(), REGION).getLastModifiedDate();
         assertEquals(time.now(), created);
         time.advance(Duration.ofHours(1));
 
         AwsException failure = assertAwsError("ResourceAlreadyExistsException", 409,
                 "Authorizer dup already exist for this account",
-                () -> timedService.createAuthorizer("dup", unsigned().put("status", "ACTIVE"), REGION));
+                () -> service.createAuthorizer("dup", unsigned().put("status", "ACTIVE"), REGION));
 
         assertEquals(Map.of("resourceId", "dup", "resourceArn", ARN_PREFIX + "dup"), failure.getExtendedData());
-        assertEquals("INACTIVE", timedService.describeAuthorizer("dup", REGION).getStatus());
-        assertEquals(created, timedService.describeAuthorizer("dup", REGION).getLastModifiedDate());
+        assertEquals("INACTIVE", service.describeAuthorizer("dup", REGION).getStatus());
+        assertEquals(created, service.describeAuthorizer("dup", REGION).getLastModifiedDate());
     }
 
     @Test
@@ -287,22 +282,20 @@ class IotAuthorizerServiceTest {
 
     @Test
     void updateChangesOnlyTheFieldsSentAndBumpsLastModifiedDate() {
-        TestTime time = TestTime.create();
-        IotAuthorizerService timedService = serviceWithClock(time.clock());
-        Instant created = timedService.createAuthorizer("upd", unsigned(), REGION).getLastModifiedDate();
+        Instant created = service.createAuthorizer("upd", unsigned(), REGION).getLastModifiedDate();
         assertEquals(time.now(), created);
         time.advance(Duration.ofHours(1));
 
-        timedService.updateAuthorizer("upd", mapper.createObjectNode(), REGION);
-        assertEquals(created, timedService.describeAuthorizer("upd", REGION).getLastModifiedDate());
+        service.updateAuthorizer("upd", mapper.createObjectNode(), REGION);
+        assertEquals(created, service.describeAuthorizer("upd", REGION).getLastModifiedDate());
 
-        IotAuthorizer active = timedService.updateAuthorizer("upd", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
+        IotAuthorizer active = service.updateAuthorizer("upd", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
         assertEquals("ACTIVE", active.getStatus());
         assertEquals(time.now(), active.getLastModifiedDate());
         assertEquals(created, active.getCreationDate());
 
         time.advance(Duration.ofHours(1));
-        IotAuthorizer moved = timedService.updateAuthorizer("upd", mapper.createObjectNode()
+        IotAuthorizer moved = service.updateAuthorizer("upd", mapper.createObjectNode()
                 .put("authorizerFunctionArn", FUNCTION_ARN + "2").put("enableCachingForHttp", true)
                 .put("tokenKeyName", "tok"), REGION);
         assertEquals(time.now(), moved.getLastModifiedDate());
@@ -329,7 +322,7 @@ class IotAuthorizerServiceTest {
     }
 
     @Test
-    void updateMergesSigningKeysPerKeyNameAndRefusesAThird() throws InterruptedException {
+    void updateMergesSigningKeysPerKeyNameAndRefusesAThird() {
         service.createAuthorizer("merge", signed(Map.of("k1", rsaKey1)), REGION);
 
         service.updateAuthorizer("merge", keysOnly(Map.of("k2", rsaKey2)), REGION);
@@ -346,11 +339,10 @@ class IotAuthorizerServiceTest {
                 () -> service.updateAuthorizer("merge", keysOnly(Map.of("k1", ecKey)), REGION));
         assertEquals(Map.of("k1", rsaKey2, "k2", rsaKey2), service.describeAuthorizer("merge", REGION).getTokenSigningPublicKeys());
 
-        Instant before = service.describeAuthorizer("merge", REGION).getLastModifiedDate();
-        Thread.sleep(5);
+        time.advance(Duration.ofHours(1));
         IotAuthorizer emptied = service.updateAuthorizer("merge", keysOnly(Map.of()), REGION);
         assertEquals(Map.of("k1", rsaKey2, "k2", rsaKey2), emptied.getTokenSigningPublicKeys());
-        assertTrue(emptied.getLastModifiedDate().isAfter(before));
+        assertEquals(time.now(), emptied.getLastModifiedDate());
     }
 
     @Test
@@ -423,10 +415,10 @@ class IotAuthorizerServiceTest {
     }
 
     @Test
-    void listOrdersByCreationFiltersByStatusAndPages() throws InterruptedException {
+    void listOrdersByCreationFiltersByStatusAndPages() {
         for (String name : List.of("l2", "l3", "l1")) {
             service.createAuthorizer(name, unsigned(), REGION);
-            Thread.sleep(2);
+            time.advance(Duration.ofSeconds(1));
         }
         service.updateAuthorizer("l3", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
         service.createAuthorizer("elsewhere", unsigned(), "eu-west-1");
