@@ -1150,6 +1150,8 @@ class EventBridgeV2ServiceTest {
             assertNull(results.get(i).sequenceNumber());
         }
         assertEquals("PUBLISHED", results.get(3).successCode());
+        assertEquals("1", results.get(0).sequenceNumber());
+        assertEquals("2", results.get(3).sequenceNumber());
         assertEquals(2, delivered(1).size());
     }
 
