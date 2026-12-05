@@ -113,6 +113,29 @@ class AccountAwareStorageBackendTest {
     }
 
     @Test
+    void readAllInAccountAlsoFindsTheDefaultAccountsLegacyEntriesReadInPlace() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        raw.put("rule:old", "legacy");
+        raw.put("rule:both", "legacy-shadowed");
+        raw.put("000000000000/rule:both", "explicit");
+        raw.put("000000000000/archive:a", "other-kind");
+        raw.put("111111111111/rule:a", "owned");
+        Set<String> before = raw.keys();
+
+        assertEquals(Set.of("legacy", "explicit"), Set.copyOf(
+                AccountAwareStorageBackend.readAllInAccount(storage, "000000000000", k -> k.startsWith("rule:"))));
+        assertEquals(List.of("owned"),
+                AccountAwareStorageBackend.readAllInAccount(storage, "111111111111", k -> k.startsWith("rule:")));
+        assertEquals(before, raw.keys());
+        assertEquals(Optional.of("legacy"), raw.get("rule:old"));
+        InMemoryStorage<String, String> plain = new InMemoryStorage<>();
+        plain.put("rule:a", "value");
+        assertEquals(List.of("value"),
+                AccountAwareStorageBackend.readAllInAccount(plain, "111111111111", k -> k.startsWith("rule:")));
+    }
+
+    @Test
     void inAccountHelpersUseTheAmbientAccountWithoutAnAccountId() {
         InMemoryStorage<String, String> raw = new InMemoryStorage<>();
         AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");

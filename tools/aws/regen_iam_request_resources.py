@@ -398,7 +398,8 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "cognito-idp", "controlcatalog", "controltower", "cur",
               "datasync", "dlm", "ec2", "ecr", "ecs", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
               "emr-containers", "emr-serverless", "es", "events",
-              "firehose", "fis", "globalaccelerator", "inspector2", "kinesisanalytics", "kinesisvideo", "macie2", "mq",
+              "firehose", "fis", "globalaccelerator", "inspector2", "kinesisanalytics", "kinesisvideo", "lightsail",
+              "macie2", "mq",
               "network-firewall", "oam",
               "observabilityadmin", "organizations", "payment-cryptography", "quicksight", "ram", "rds",
               "redshift", "redshift-data", "redshift-serverless",
@@ -761,7 +762,6 @@ NOT_COVERED: dict[str, str] = {
                         "or EnvironmentId alone, so reading it needs the stored environment those find",
     "execute-api": _REST,
     "iot": _LATER,
-    "lightsail": _LATER,
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "

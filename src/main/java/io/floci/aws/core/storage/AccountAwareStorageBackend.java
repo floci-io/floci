@@ -111,6 +111,22 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
     }
 
     /**
+     * As {@link #scanInAccount}, also finding the default account's pre-multi-account entries, each read in place
+     * ({@link #readInAccount}); the scanning counterpart of {@link #readInAccount}, for a scan that must leave the
+     * store as it is, as IAM's reads of the resource a request names must.
+     */
+    public static <V> List<V> readAllInAccount(StorageBackend<String, V> store, String accountId,
+                                               Predicate<String> keyFilter) {
+        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
+            return aware.keysIncludingLegacyForAccount(accountId, keyFilter).stream()
+                    .map(key -> readInAccount(store, accountId, key))
+                    .flatMap(Optional::stream)
+                    .toList();
+        }
+        return store.scan(keyFilter);
+    }
+
+    /**
      * Every account's entries whose key {@code keyFilter} accepts, for a caller outside any request (a background
      * worker, a cross-account index). A store that is not account-aware holds a single account's entries, which are
      * reported as {@code defaultAccountId}'s.
