@@ -399,7 +399,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "datasync", "dlm", "ec2", "ecr", "ecs", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
               "emr-containers", "emr-serverless", "es", "events",
               "firehose", "fis", "globalaccelerator", "inspector2", "kinesisanalytics", "kinesisvideo", "macie2", "mq",
-              "oam",
+              "network-firewall", "oam",
               "observabilityadmin", "payment-cryptography", "quicksight", "ram", "rds", "redshift", "redshift-data", "redshift-serverless",
               "rekognition", "resource-explorer-2", "route53", "s3tables", "s3vectors", "servicediscovery",
               "servicequotas", "ssm", "sso", "states", "textract", "timestream-influxdb", "translate", "signer", "xray",
@@ -760,7 +760,6 @@ NOT_COVERED: dict[str, str] = {
     "execute-api": _REST,
     "iot": _LATER,
     "lightsail": _LATER,
-    "network-firewall": _LATER,
     "organizations": _LATER,
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
@@ -2959,14 +2958,14 @@ def with_made(resources: list[dict], operation: str, formats: dict[str, str]) ->
     ARN format's leading resource word, related to the operation's name past its verb, or with its sole resource
     variable named after that operation's subject (`db:${DbInstanceName}`). A member that may hold an ARN of several
     types is made only when every one of them is: one that may name the parent too (a subscriber's `EventBusArn`) names
-    a resource the create does not make, and a resource the request names by its ARN, or the service's default a row
-    stands for, exists already, so it makes none of those (a passed role's row, which `without_passed_roles` drops
-    later, is judged by its types as before): Glue's CreateCatalog does not make the Redshift catalog its
-    `CatalogInput.TargetRedshiftCatalog.CatalogArn` links it to. Where the namespace has a type named as the operation
-    is past its verb, that type, and any type whose format's leading resource word is that name, is what it makes:
-    MemoryDB's CreateCluster makes a `cluster`, not the `multiregioncluster` it may join, whose name merely ends in the
-    same word. An operation named with a version past its subject that names no type so is read without it: MSK's
-    CreateClusterV2 makes a `cluster`, as CreateCluster does."""
+    a resource the create does not make, and a resource the request names by its ARN, or through another member
+    (`through`), or the service's default a row stands for, exists already, so it makes none of those (a passed role's
+    row, which `without_passed_roles` drops later, is judged by its types as before): Glue's CreateCatalog does not make
+    the Redshift catalog its `CatalogInput.TargetRedshiftCatalog.CatalogArn` links it to. Where the namespace has a type
+    named as the operation is past its verb, that type, and any type whose format's leading resource word is that name,
+    is what it makes: MemoryDB's CreateCluster makes a `cluster`, not the `multiregioncluster` it may join, whose name
+    merely ends in the same word. An operation named with a version past its subject that names no type so is read
+    without it: MSK's CreateClusterV2 makes a `cluster`, as CreateCluster does."""
     name = operation.split(":", 1)[1]
     if not CREATING_RE.match(name):
         return resources
@@ -3003,7 +3002,7 @@ def _with_made(resources: list[dict], subject: str, formats: dict[str, str], rol
                 or len(variables) == 1 and stem(variables[0]) == created)
 
     def makes(resource: dict) -> bool:
-        if "default" in resource or "arn" in resource and resource["arn"] not in roles:
+        if "default" in resource or "through" in resource or "arn" in resource and resource["arn"] not in roles:
             return False
         return all(is_created(kind) for kind in _kinds(resource))
 
