@@ -1,7 +1,9 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.testing.StorageFactories;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -256,6 +258,16 @@ class RegionScopedStorageTest {
 
         west.delete("oldest");
         assertEquals(Set.of("oldest"), raw.keys(), "another Region does not own the regionless entry");
+
+        RequestContext request = new RequestContext();
+        request.setAccountId("111111111111");
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> context = mock(Instance.class);
+        when(context.get()).thenReturn(request);
+        RegionScopedStorage<String> otherAccount = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, context, "000000000000"), regions("us-east-1"));
+        otherAccount.delete("oldest");
+        assertEquals(Set.of("oldest"), raw.keys(), "another account does not own the entry stored before accounts");
 
         east.delete("oldest");
         assertEquals(Set.of(), raw.keys());

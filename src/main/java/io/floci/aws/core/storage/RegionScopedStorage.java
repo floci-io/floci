@@ -76,9 +76,8 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
     public void delete(String key) {
         if (regionlessHere(key)) {
             delegate.delete(key);
-            if (delegate instanceof AccountAwareStorageBackend<V> accounts
-                    && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent()) {
-                accounts.deleteRaw(key);
+            if (storedBeforeAccounts(key)) {
+                ((AccountAwareStorageBackend<V>) delegate).deleteRaw(key);
             }
         }
         delegate.delete(prefix() + key);
@@ -229,10 +228,19 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
 
     /** Adds {@code key} when it is a pre-account entry of the request's (default) account, read in place. */
     private void collectLegacy(String key, Set<String> legacy) {
-        if (delegate instanceof AccountAwareStorageBackend<V> accounts
-                && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent()) {
+        if (storedBeforeAccounts(key)) {
             legacy.add(key);
         }
+    }
+
+    /**
+     * Whether {@code key} is stored before accounts for the request's account: over an
+     * {@link AccountAwareStorageBackend}, an entry of the default account under its raw key, read in place. The one
+     * check {@link #delete} and {@link #apply} both use, so the two paths cannot drift apart.
+     */
+    private boolean storedBeforeAccounts(String key) {
+        return delegate instanceof AccountAwareStorageBackend<V> accounts
+                && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent();
     }
 
     private boolean regionlessHere(String key) {
