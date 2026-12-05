@@ -37,6 +37,7 @@ public class KinesisJsonHandler {
 
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
     private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
+    private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
     private static final String EXPLICIT_HASH_KEY_FIELD = "ExplicitHashKey";
     private static final String EXPLICIT_HASH_KEY_NOT_STRING_MESSAGE =
             "ExplicitHashKey must be a string.";
@@ -512,9 +513,22 @@ public class KinesisJsonHandler {
     private Response handleListTagsForStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
         Map<String, String> tags = service.listTagsForStream(streamName, region);
+        int limit = LIST_TAGS_MAX_PAGE_SIZE;
+        if (request.hasNonNull("Limit")) {
+            limit = Math.min(JsonNodes.intValue(request.get("Limit")), LIST_TAGS_MAX_PAGE_SIZE);
+        }
+        String startKey = JsonNodes.asText(request.path("ExclusiveStartTagKey"), null);
+        List<Map.Entry<String, String>> remaining = tags.entrySet().stream()
+                .sorted(Map.Entry.<String, String>comparingByKey())
+                .filter(entry -> startKey == null || entry.getKey().compareTo(startKey) > 0)
+                .toList();
+        Map<String, String> page = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : remaining.stream().limit(limit).toList()) {
+            page.put(entry.getKey(), entry.getValue());
+        }
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Tags", tagsToArray(tags));
-        response.put("HasMoreTags", false);
+        response.set("Tags", tagsToArray(page));
+        response.put("HasMoreTags", remaining.size() > limit);
         return Response.ok(response).build();
     }
 
