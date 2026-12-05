@@ -50,6 +50,6 @@ public class ElastiCacheStartupHook extends BackgroundRestoreStartupHook {
 
     @Override
     protected void logRestoreFailure(Throwable failure) {
-        LOG.warn(restoreFailureMessage() + ": " + failure.getMessage());
+        LOG.warnv("{0}: {1}", restoreFailureMessage(), failure.getMessage());
     }
 }

@@ -3,6 +3,7 @@ package io.floci.aws.lifecycle;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -12,6 +13,7 @@ import java.util.logging.LogRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class BackgroundRestoreStartupHookTest {
 
@@ -42,7 +44,7 @@ class BackgroundRestoreStartupHookTest {
         CompletableFuture<Void> pending = new CompletableFuture<>();
         TestHook hook = new TestHook(true, () -> pending);
 
-        hook.onStartup();
+        assertTimeoutPreemptively(Duration.ofSeconds(1), hook::onStartup);
 
         assertEquals(1, hook.restores.get());
     }
@@ -72,7 +74,7 @@ class BackgroundRestoreStartupHookTest {
         TestHook hook = new TestHook(true, () -> CompletableFuture.failedFuture(BOOM)) {
             @Override
             protected void logRestoreFailure(Throwable failure) {
-                LOG.warn(restoreFailureMessage() + ": " + failure.getMessage());
+                LOG.warnv("{0}: {1}", restoreFailureMessage(), failure.getMessage());
             }
         };
 
