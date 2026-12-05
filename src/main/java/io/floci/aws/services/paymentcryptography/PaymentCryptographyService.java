@@ -1386,9 +1386,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         return modeCode(key.getKeyModesOfUse(), isKeyEncryptionKey(key.getKeyUsage()));
     }
 
-    /** Whether a mode of use is on. A key with no modes at all has every one of them. */
+    /** Whether a mode of use is on. A key with no modes at all has none of them. */
     private static boolean enabled(Map<String, Boolean> modes, String mode) {
-        return modes == null || Boolean.TRUE.equals(modes.get(mode));
+        return Boolean.TRUE.equals(modes.get(mode));
     }
 
     /** Whether a usage is a key encryption key's, whose modes wrap and unwrap. */
@@ -1400,14 +1400,14 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** Whether a key may wrap another key. */
     static boolean mayWrap(PaymentCryptographyKey key) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        return modes == null || Boolean.TRUE.equals(modes.get("Wrap"))
+        return Boolean.TRUE.equals(modes.get("Wrap"))
                 || Boolean.TRUE.equals(modes.get("Encrypt"));
     }
 
     /** Whether a key may unwrap another key. */
     static boolean mayUnwrap(PaymentCryptographyKey key) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        return modes == null || Boolean.TRUE.equals(modes.get("Unwrap"))
+        return Boolean.TRUE.equals(modes.get("Unwrap"))
                 || Boolean.TRUE.equals(modes.get("Decrypt"));
     }
 

@@ -3,11 +3,14 @@ package io.floci.aws.services.paymentcryptography;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -59,6 +62,36 @@ class PaymentCryptographyPersistedKeyTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> PaymentCryptographyKeyRules.requireUsage(reread,
                         List.of("TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY"), "encrypt data"));
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
+    void aKeyPersistedWithoutItsModesCarriesNoneAndMayDoNothing() throws Exception {
+        // A key the service made, written to the file the service persists to.
+        PaymentCryptographyService service = service();
+        PaymentCryptographyKey key = service.createKey(REGION, attributes(), modes(), true, true,
+                Map.of());
+
+        // The record is written as the key is, so a record that names no modes is a key of
+        // no purpose: the member is emptied in the file, the way an older build or a hand
+        // would have left it.
+        Path file = directory.resolve("payment-cryptography-keys.json");
+        ObjectMapper mapper = StorageJson.mapper();
+        Map<String, Map<String, Object>> records = mapper.readValue(file.toFile(),
+                new TypeReference<>() {});
+        for (Map<String, Object> record : records.values()) {
+            record.put("keyModesOfUse", null);
+        }
+        mapper.writeValue(file.toFile(), records);
+
+        // A service over the same file is the service after a restart, and it reads the key
+        // back with no modes.
+        PaymentCryptographyKey reread = service().findKey(REGION, key.getKeyId());
+        assertEquals(Map.of(), reread.getKeyModesOfUse());
+
+        // The gate on the modes refuses it, the way it refuses a mode the key does not have.
+        AwsException refused = assertThrows(AwsException.class,
+                () -> PaymentCryptographyKeyRules.requireMode(reread, "Encrypt", "encrypt data"));
         assertEquals("ValidationException", refused.getErrorCode());
     }
 

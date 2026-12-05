@@ -1019,7 +1019,7 @@ final class PaymentCryptographyKeyExchange {
      */
     private static void requireVerify(PaymentCryptographyKey key, String what) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes != null && !Boolean.TRUE.equals(modes.get("Verify"))) {
+        if (!Boolean.TRUE.equals(modes.get("Verify"))) {
             throw validation("the key " + key.getArn() + " does not have the mode of use Verify, "
                     + "so it cannot be used for " + what);
         }
@@ -1160,9 +1160,6 @@ final class PaymentCryptographyKeyExchange {
      */
     private static boolean allows(PaymentCryptographyKey key, String mode) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes == null) {
-            return true;
-        }
         if (Boolean.TRUE.equals(modes.get("NoRestrictions"))) {
             return true;
         }
