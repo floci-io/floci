@@ -38,13 +38,13 @@ class PaymentCryptographyCryptoHandlerTest {
         handler = new PaymentCryptographyCryptoHandler(service);
     }
 
-    /** A TDES key, which is what the ISO 9797-1 MAC is computed under. */
+    /** A TDES key of the usage the ISO 9797-1 algorithm 3 MAC is computed under. */
     private PaymentCryptographyKey createTdesKey(String... modes) {
-        return createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY", modes);
+        return createKeyOf("TDES_2KEY", "TR31_M3_ISO_9797_3_MAC_KEY", modes);
     }
 
     private PaymentCryptographyKey createTdesKeyOf(String algorithm, String... modes) {
-        return createKeyOf(algorithm, "TR31_M6_ISO_9797_5_CMAC_KEY", modes);
+        return createKeyOf(algorithm, "TR31_M3_ISO_9797_3_MAC_KEY", modes);
     }
 
     /** A Triple DES key of the data encryption usage, which the data plane ciphers with. */
@@ -293,9 +293,93 @@ class PaymentCryptographyCryptoHandlerTest {
     }
 
     @Test
-    void aHashedMacUnderAKeyThatCarriesAnotherHashIsRefused() {
-        // The hash a key carries is fixed at its creation, so a request that asks for
-        // another one is refused rather than answered with the hash the key holds.
+    void aNamedHashUnderAKeyThatCarriesThatHashIsRefused() {
+        // The reference's guide says that a key whose algorithm is an HMAC algorithm sets
+        // the hash itself, so the request names the family, and that the named hashes are
+        // for a Triple DES or an AES key of the hash usage only. So a named hash under a
+        // key that carries one is refused, even when it is the hash the key carries.
+        PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY",
+                "Generate", "Verify");
+        String message = hex("a message".getBytes());
+        ObjectNode attributes = mapper.createObjectNode();
+        attributes.put("Algorithm", "HMAC_SHA256");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.generateMac(request(Map.of(
+                        "KeyIdentifier", key.getArn(), "MessageData", message,
+                        "GenerationAttributes", attributes)), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("SHA-256"), refused.getMessage());
+    }
+
+    @Test
+    void aMacUnderAnAlgorithmThisServiceDoesNotMakeIsRefused() {
+        // A name that is not one of the model's is refused with the refusal the model names,
+        // and not answered with an internal error.
+        PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY", "Generate");
+        String message = hex("a message".getBytes());
+        ObjectNode attributes = mapper.createObjectNode();
+        attributes.put("Algorithm", "HMAC_SHA999");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.generateMac(
+                request(Map.of("KeyIdentifier", key.getArn(), "MessageData", message,
+                        "GenerationAttributes", attributes)), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    @Test
+    void aHashedMacUnderAKeyOfAnotherMacUsageIsRefused() {
+        // The reference's guide gives the keyed hash its own usage, so a key that is meant
+        // for another kind of MAC is not a key the keyed hash is computed under.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M3_ISO_9797_3_MAC_KEY",
+                "Generate");
+        ObjectNode attributes = mapper.createObjectNode();
+        attributes.put("Algorithm", "HMAC_SHA256");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.generateMac(request(Map.of(
+                        "KeyIdentifier", key.getArn(), "MessageData", hex("a message".getBytes()),
+                        "GenerationAttributes", attributes)), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("TR31_M7_HMAC_KEY"), refused.getMessage());
+    }
+
+    @Test
+    void aMacUnderAKeyOfAnotherMacUsageIsRefused() {
+        // Each kind of MAC has its own usage too, so a key of the CMAC's usage does not
+        // compute the ISO 9797-1 MAC.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
+                "Generate");
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.generateMac(request(Map.of(
+                        "KeyIdentifier", key.getArn(), "MessageData", hex("a message".getBytes()),
+                        "GenerationAttributes", iso9797())), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("TR31_M1_ISO_9797_1_MAC_KEY")
+                || refused.getMessage().contains("TR31_M3_ISO_9797_3_MAC_KEY"),
+                refused.getMessage());
+    }
+
+    @Test
+    void aHashedMacUnderAKeyThatCarriesNoHashIsComputedWithTheNamedHash() {
+        // A TDES key of the hash usage carries no hash of its own, so the request names the
+        // one it wants, and the mac is computed with that hash.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M7_HMAC_KEY", "Generate");
+        String message = hex("a message".getBytes());
+        ObjectNode attributes = mapper.createObjectNode();
+        attributes.put("Algorithm", "HMAC_SHA256");
+
+        Map<String, Object> mac = handler.generateMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message,
+                "GenerationAttributes", attributes)), "us-east-1");
+        assertEquals(32, hexBytes((String) mac.get("Mac")).length);
+    }
+
+    @Test
+    void aNamedHashUnderAKeyThatCarriesAnotherHashIsRefused() {
+        // The hash a key carries is fixed at its creation, so a request that names another
+        // one is refused rather than answered with the hash the key holds.
         PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY", "Generate");
         ObjectNode attributes = mapper.createObjectNode();
         attributes.put("Algorithm", "HMAC_SHA512");
