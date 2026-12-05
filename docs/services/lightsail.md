@@ -15,7 +15,11 @@ The local implementation keeps Lightsail state in Floci storage and is designed 
 - Static IPs: allocate, get, list, attach, detach, and release
 - Key pairs: create, import, get, list, delete, and download default key pair
 - Discovery: regions, blueprints, bundles, active names, operations, and operations for resource
-- Tags: tag and untag local Lightsail resources
+- Tags: tag and untag local Lightsail resources, by `resourceName` or `resourceArn`
+
+Each resource's ARN carries an id Floci mints for it, as AWS's do
+(`arn:aws:lightsail:us-east-1:000000000000:Instance/244ad76f-8aad-4741-809f-12345EXAMPLE`), not its
+name; a resource stored before keeps the ARN it was made with.
 
 Read-only list operations for cloud-side Lightsail resource families that are not locally implemented yet return empty AWS-shaped lists. Cloud-only provisioning workflows such as container services, distributions, managed databases, load balancers, buckets, and snapshots are recognized from the AWS Lightsail API model and return an explicit `UnsupportedOperation` error instead of a custom endpoint or non-AWS response shape.
 
