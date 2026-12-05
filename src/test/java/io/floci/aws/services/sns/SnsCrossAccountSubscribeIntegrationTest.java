@@ -261,4 +261,22 @@ class SnsCrossAccountSubscribeIntegrationTest {
                     .attributes().get("PendingConfirmation"));
         }
     }
+
+    @Test
+    void anEndpointThatNamesOneAccountButDeliversToAnotherStillPendsConfirmation() {
+        try (SnsClient subscriberSns = AwsTestClients.create(SnsClient.builder(), SUBSCRIBER, Region.US_EAST_1)) {
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String ownTopicArn = subscriberSns.createTopic(r -> r.name("xacct-crafted-" + suffix)).topicArn();
+            String craftedArn = "arn:aws:sqs:us-east-1:" + SUBSCRIBER + ":" + OTHER_TENANT + "/victim";
+            String schemeless = SUBSCRIBER + "/x/" + OTHER_TENANT + "/victim";
+
+            for (String endpoint : List.of(craftedArn, schemeless)) {
+                String subscriptionArn = subscriberSns.subscribe(
+                        r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(endpoint)).subscriptionArn();
+
+                assertEquals("true", subscriberSns.getSubscriptionAttributes(
+                        r -> r.subscriptionArn(subscriptionArn)).attributes().get("PendingConfirmation"));
+            }
+        }
+    }
 }

@@ -1114,7 +1114,7 @@ public class SnsService implements Resettable, ResourceProvider {
         if (subscriber.equals(topicOwner)) {
             return;
         }
-        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(endpoint);
+        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(protocol, endpoint, subscriber);
         // A queue of another account is subscribed pending its owner's confirmation; the other
         // ARN-addressed endpoints cannot confirm, so they stay refused.
         boolean endpointForeign = protocol != null && endpoint != null
@@ -1130,17 +1130,35 @@ public class SnsService implements Resettable, ResourceProvider {
     /** A dead-letter queue is written to without its owner's consent, so it must be the subscription owner's own. */
     private void requireDeadLetterQueueOf(String owner, String redrivePolicy) {
         String deadLetterArn = deadLetterTargetArn(redrivePolicy, "subscription");
-        if (deadLetterArn != null && !owner.equals(AwsArnUtils.parse(deadLetterArn).accountId())) {
+        if (deadLetterArn != null && !owner.equals(queueAccount(deadLetterArn, owner))) {
             throw new AwsException("AuthorizationError",
                     "Not authorized to use a dead-letter queue of another account.", 403);
         }
     }
 
-    private static String endpointAccount(String endpoint) {
-        if (AwsArnUtils.isArn(endpoint)) {
-            return AwsArnUtils.parse(endpoint).accountId();
+    /**
+     * The account an endpoint delivers into. A queue is read exactly as delivery reads it: its URL is
+     * rebuilt as delivery does, and SQS names the account from that URL's last two path segments, so an
+     * ARN or URL cannot claim one account for the consent check and reach another at delivery.
+     */
+    private String endpointAccount(String protocol, String endpoint, String subscriber) {
+        if (!"sqs".equals(protocol)) {
+            return AwsArnUtils.isArn(endpoint) ? AwsArnUtils.parse(endpoint).accountId() : null;
         }
-        return SqsService.queueAccount(endpoint);
+        return queueAccount(endpoint, subscriber);
+    }
+
+    private String queueAccount(String queueEndpoint, String defaultAccount) {
+        // A value with a colon that is neither an ARN nor a URL names no queue.
+        if (queueEndpoint == null
+                || (queueEndpoint.contains(":") && !queueEndpoint.contains("://") && !AwsArnUtils.isArn(queueEndpoint))) {
+            return null;
+        }
+        String url = sqsArnToUrl(queueEndpoint);
+        if (!url.contains("://")) {
+            url = baseUrl + "/" + defaultAccount + "/" + url;
+        }
+        return SqsService.queueAccount(url);
     }
 
     private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
@@ -1163,7 +1181,8 @@ public class SnsService implements Resettable, ResourceProvider {
             requireLargePayloadProtocol(protocol);
         }
 
-        String queueOwner = "sqs".equals(protocol) && endpoint != null ? endpointAccount(endpoint) : null;
+        String queueOwner = "sqs".equals(protocol) && endpoint != null
+                ? endpointAccount(protocol, endpoint, subscriber) : null;
         boolean foreignQueue = queueOwner != null && !subscriber.equals(queueOwner);
         Subscription subscription;
         synchronized (this) {
