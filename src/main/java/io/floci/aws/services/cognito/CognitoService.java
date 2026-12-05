@@ -3772,6 +3772,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private CognitoUser confirmSignUpUnderUserLock(UserPoolClient client, UserPool pool, String username,
             String confirmationCode) {
         CognitoUser user = adminGetUser(client.getUserPoolId(), username);
+        requireUnconfirmed(user);
         if (verificationCodeService != null && isSignUpConfirmationEnabled(pool)) {
             try {
                 verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
@@ -3819,10 +3820,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
         CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
-        if (!"UNCONFIRMED".equals(user.getUserStatus())) {
-            throw new AwsException("NotAuthorizedException",
-                    "User cannot be confirmed. Current status is " + user.getUserStatus(), 400);
-        }
+        requireUnconfirmed(user);
         if (!isSignUpConfirmationEnabled(pool)) {
             throw new AwsException("InvalidParameterException",
                     "User pool does not have sign-up confirmation delivery configured", 400);
@@ -3883,11 +3881,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private CognitoUser adminConfirmSignUpUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
+        requireUnconfirmed(user);
         user.setUserStatus("CONFIRMED");
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(userPoolId, user.getUsername()), user);
         LOG.infov("Admin confirmed sign up for user {0} in pool {1}", username, userPoolId);
         return user;
+    }
+
+    private static void requireUnconfirmed(CognitoUser user) {
+        if (!"UNCONFIRMED".equals(user.getUserStatus())) {
+            throw new AwsException("NotAuthorizedException",
+                    "User cannot be confirmed. Current status is " + user.getUserStatus(), 400);
+        }
     }
 
     // ──────────────────────────── Auth ────────────────────────────

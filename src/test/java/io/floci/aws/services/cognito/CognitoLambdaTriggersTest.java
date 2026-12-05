@@ -491,6 +491,39 @@ class CognitoLambdaTriggersTest {
     }
 
     @Test
+    void postConfirmationDoesNotFireWhenAdminConfirmSignUpRejectsAnAdminCreatedUser() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PostConfirmation", "arn:aws:lambda:::post-confirm"));
+        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.adminConfirmSignUp(pool.getId(), "alice"));
+        assertEquals("NotAuthorizedException", error.getErrorCode());
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+        verify(lambdaService, never()).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void postConfirmationDoesNotFireWhenConfirmSignUpRejectsAnAdminCreatedUser() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PostConfirmation", "arn:aws:lambda:::post-confirm"));
+        UserPoolClient client = createClient(pool);
+        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("ClientId", client.getClientId());
+        request.put("Username", "alice");
+        request.put("ConfirmationCode", "123456");
+        AwsException error = assertThrows(AwsException.class,
+                () -> new CognitoJsonHandler(service, MAPPER).handle("ConfirmSignUp", request, "us-east-1"));
+        assertEquals("NotAuthorizedException", error.getErrorCode());
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+        verify(lambdaService, never()).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
     void postConfirmationFiresOnConfirmForgotPassword() throws Exception {
         VerificationCodeService verificationCodes = inlineMock(VerificationCodeService.class);
         CognitoService svc = createServiceWithMessaging(
