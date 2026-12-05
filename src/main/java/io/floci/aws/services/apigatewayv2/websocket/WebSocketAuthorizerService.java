@@ -257,7 +257,7 @@ public class WebSocketAuthorizerService {
         String sourceArn = AwsArnUtils.Arn.of("execute-api", region, route.accountId(),
                 apiId + "/authorizers/" + authorizerId).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
-        return integrationAuthorizer.mayCallAuthorizer(credentialsArn, "lambda:InvokeFunction", functionArn,
+        return integrationAuthorizer.mayCallWithoutCallerIdentity(credentialsArn, "lambda:InvokeFunction", functionArn,
                 region, sourceArn, route.accountId());
     }
 
