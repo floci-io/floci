@@ -25,7 +25,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -47,9 +46,9 @@ class IotMqttWebSocketLazyStartIntegrationTest {
 
     @BeforeEach
     @AfterEach
-    void stopBroker() throws InterruptedException {
+    void stopBroker() {
         broker.stop();
-        awaitPortClosed();
+        MqttListenerWait.awaitClosed(PORT);
     }
 
     @Test
@@ -129,7 +128,7 @@ class IotMqttWebSocketLazyStartIntegrationTest {
         assertTrue(broker.isRunning());
 
         broker.stop();
-        awaitPortClosed();
+        MqttListenerWait.awaitClosed(PORT);
         assertFalse(broker.isRunning());
         assertTrue(firstLost.await(10, TimeUnit.SECONDS), "stopping the broker drops the WebSocket session");
         first.close();
@@ -148,23 +147,4 @@ class IotMqttWebSocketLazyStartIntegrationTest {
     private String ws() {
         return "ws://127.0.0.1:" + testHttpPort + "/mqtt" + IotWebSocketSigV4.QUERY;
     }
-
-    /** The close future can resolve before the OS releases the port; wait until it refuses. */
-    private static void awaitPortClosed() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 5_000;
-        while (System.currentTimeMillis() < deadline) {
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", PORT), 100);
-            } catch (Exception refused) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        assertThrows(Exception.class, () -> {
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", PORT), 100);
-            }
-        }, "the broker port is still accepting after stop()");
-    }
-
 }
