@@ -131,6 +131,21 @@ class PassedRoleMembersTest {
         assertNull(key.queryKeys());
     }
 
+    /**
+     * A map of lists is read value by value, then element by element: the step after the member's own steps into the
+     * value it reached, so it names no member.
+     */
+    @Test
+    void aMapOfListsIsReadEachElementOfEachValue() {
+        Member actions = member("Actions{}[].RoleArn", "appconfig");
+        assertEquals(List.of(new Step("Actions", Into.MAP, null), new Step(null, Into.LIST, ""),
+                new Step("RoleArn", Into.NONE, null)), actions.steps());
+        assertTrue(actions.queryKeys().matcher("Actions.entry.1.value.member.2.RoleArn").matches());
+        assertFalse(actions.queryKeys().matcher("Actions.entry.1.value.RoleArn").matches());
+        assertEquals(List.of(new Step("Grid", Into.LIST, ""), new Step(null, Into.LIST, "")),
+                PassedRoleMembers.steps("Grid[][]"));
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
@@ -247,6 +262,10 @@ class PassedRoleMembersTest {
                 case MAP -> MAPPER.createObjectNode().set("any", node);
                 case KEY -> MAPPER.createObjectNode().set(step.key(), node);
             };
+            if (step.name() == null) {
+                node = inner;
+                continue;
+            }
             ObjectNode outer = MAPPER.createObjectNode();
             outer.set(step.name(), inner);
             node = outer;
@@ -258,7 +277,9 @@ class PassedRoleMembersTest {
     private static String formKey(Member member) {
         List<String> parts = new ArrayList<>();
         for (Step step : member.steps()) {
-            parts.add(step.name());
+            if (step.name() != null) {
+                parts.add(step.name());
+            }
             if (step.into() == Into.LIST) {
                 parts.add("member.1");
             } else if (step.into() == Into.MAP) {

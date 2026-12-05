@@ -285,6 +285,44 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void appConfigNeedsPassRoleOnTheRolesAProfileOrAnEnvironmentNamesForAppConfig() {
+        // The Service Reference passes a configuration profile's RetrievalRoleArn and each environment monitor's
+        // AlarmRoleArn to AppConfig, and the role is no resource of the operation: a grant on the application is enough.
+        // Floci serves no extension, whose actions' roles PassedRolesTest reads.
+        String role = role("appconfig-retrieval");
+        User user = user("passrole-appconfig");
+        String application = admin("appconfig").contentType("application/json")
+                .body("{\"Name\":\"passrole-app-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete("/applications/" + application));
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String profiles = "/applications/" + application + "/configurationprofiles";
+        String profile = "{\"Name\":\"passrole-profile\",\"LocationUri\":\"hosted\",\"RetrievalRoleArn\":\"" + role
+                + "\"}";
+        String createProfile = allow("appconfig:CreateConfigurationProfile", applicationArn);
+
+        user.policy(createProfile);
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "appconfig.amazonaws.com"));
+        String profileId = user.rest("appconfig").body(profile).post(profiles).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(profiles + "/" + profileId));
+
+        String environments = "/applications/" + application + "/environments";
+        String environment = "{\"Name\":\"passrole-environment\",\"Monitors\":[{\"AlarmArn\":"
+                + "\"arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:passrole\",\"AlarmRoleArn\":\"" + role + "\"}]}";
+        String createEnvironment = allow("appconfig:CreateEnvironment", applicationArn);
+        user.policy(createEnvironment);
+        denied(user.rest("appconfig").body(environment).post(environments).then());
+        user.policy(createEnvironment + "," + passRole(role, "appconfig.amazonaws.com"));
+        String environmentId = user.rest("appconfig").body(environment).post(environments).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(environments + "/" + environmentId));
+    }
+
+    @Test
     void apiGatewayNeedsPassRoleOnTheRolesAnIntegrationAnUpdateOrAnImportNames() {
         // API Gateway is authorized by HTTP method, and its roles are checked for the operation its route resolves:
         // PutIntegration's credentials, the role an UpdateIntegration's patch operation sets, and an imported

@@ -25,8 +25,10 @@ That leaves out `RoleSessionName` and `AmbiguousRoleResolution`, which name no r
 own documentation says it takes a role by name as well as by ARN is marked `byName`, and Floci
 resolves the name in the request's account, as the services do. A REST-XML request's members are
 read from its XML body by the elements botocore serializes them as (S3's `PutBucketReplication`, the
-`Role` of its `ReplicationConfiguration`), and one reached through a map or a flattened list, which
-`PassedRoles` does not read there, fails generation. What the rule gets wrong for an
+`Role` of its `ReplicationConfiguration`), and one reached through a map, a flattened list or a list
+of lists, which `PassedRoles` does not read there, fails generation. In a JSON body a member path steps
+into a list or map one container after another (AppConfig's `Actions{}[].RoleArn`, the role of each
+action under each action point). What the rule gets wrong for an
 operation is corrected here, each with its reason: a role member it does not see (`EXTRA_MEMBERS`),
 a member it sees that passes no role (`EXCLUDED_MEMBERS`), and which service a member's role goes to
 when the reference names several (`MEMBER_SERVICES`). Where a namespace's documentation says it, which
@@ -101,8 +103,9 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "access-analyzer", "airflow", "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling",
-    "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation", "cloudfront", "cloudtrail",
+    "access-analyzer", "airflow", "apigateway", "appconfig", "application-autoscaling", "aps", "appsync", "athena",
+    "autoscaling", "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation", "cloudfront",
+    "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dlm", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
@@ -117,8 +120,6 @@ NAMESPACES = (
 # Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
 # why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
-                 "does not read yet",
     "aws-marketplace": "REST routes no rule maps yet",
     "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption."
           "KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an "
@@ -142,11 +143,12 @@ BY_NAME_DOC_RE = re.compile(r"\bname or (the |its )?(full )?(ARN|Amazon Resource
 # The protocols whose requests PassedRoles reads: form parameters, or a JSON, CBOR or XML body.
 READ_PROTOCOLS = {"json", "query", "rest-json", "rest-xml", "smithy-rpc-v2-cbor"}
 # How a vendored member path is written: dotted segments, a list step as `[]` or `[Name]` when its
-# shape names its members, a map step as `{}` for every value or `{KEY}` for one key's.
+# shape names its members, a map step as `{}` for every value or `{KEY}` for one key's, one step after another
+# where a list or map holds lists or maps (`Actions{}[]`, each element of each value).
 MEMBER_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[[A-Za-z0-9_]*\]|\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+\]"
-                            r"|\{[A-Za-z0-9_]*\})?"
+                            r"|\{[A-Za-z0-9_]*\})*"
                             r"(\.[A-Za-z][A-Za-z0-9_]*(\[[A-Za-z0-9_]*\]|\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+\]"
-                            r"|\{[A-Za-z0-9_]*\})?)*$")
+                            r"|\{[A-Za-z0-9_]*\})*)*$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 OPERATION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z][A-Za-z0-9]{0,127}$")
 SERVICE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
@@ -558,8 +560,8 @@ def readable(model: dict) -> bool:
 def role_members(model: dict, operation: str, named: frozenset[str] = frozenset()) -> dict[str, bool]:
     """The members of the operation's request the rule reads, as vendored paths, each with whether
     it takes a role by name. An XML body is read by the elements botocore names, a list's elements by
-    the name of its member or as `member`, so a role member reached through a map or a flattened list,
-    which do not nest as these paths do, fails rather than being read wrong."""
+    the name of its member or as `member`, so a role member reached through a map, a flattened list or a list of
+    lists, which do not nest as these paths do, fails rather than being read wrong."""
     spec = model["operations"].get(operation)
     if spec is None or "input" not in spec or not readable(model):
         return {}
@@ -584,7 +586,7 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
         if shape["type"] in ("list", "map"):
             nested = shape["member" if shape["type"] == "list" else "value"]["shape"]
             walk(nested, tuple(prefix + _step(shape) for prefix in prefixes), False, seen,
-                 through or unnested(shape))
+                 through or unnested(shape) or xml and model["shapes"][nested]["type"] == "list")
         elif shape["type"] == "structure":
             for name, member in shape.get("members", {}).items():
                 if top and member.get("location") not in BODY_LOCATIONS:
@@ -596,8 +598,8 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
                 if _is_role_member(name, model, member["shape"]) or (
                         serialized in named and _leaf(model, member["shape"]) is not None):
                     if through or unnested(model["shapes"][member["shape"]]):
-                        raise ValueError(f"{operation}'s {paths[0]} reaches the elements of a map or a flattened "
-                                         "list, which PassedRoles does not read in an XML body")
+                        raise ValueError(f"{operation}'s {paths[0]} reaches the elements of a map, a flattened list "
+                                         "or a list of lists, which PassedRoles does not read in an XML body")
                     by_name = _takes_name(name, member, model)
                     for path in paths:
                         leaf = path + _step(model["shapes"][member["shape"]])
@@ -613,7 +615,9 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
     return found
 
 
-PATH_STEP_RE = re.compile(r"^(?P<name>[A-Za-z][A-Za-z0-9_]*)(?:\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\})?$")
+PATH_STEP_RE = re.compile(r"^(?P<name>[A-Za-z][A-Za-z0-9_]*)(?P<into>(?:\[[A-Za-z0-9_]*\]|\{[A-Za-z0-9_]*\})*)$")
+# One step into a list's elements or a map's values, of those `PATH_STEP_RE` matches after a member's name.
+INTO_RE = re.compile(r"\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\}")
 
 
 def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | None:
@@ -638,18 +642,19 @@ def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | Non
         walked = (owner, name)
         owner = member["shape"]
         shape = model["shapes"][owner]
-        if match["list"] is not None:
-            if shape["type"] != "list":
-                return None
-            owner = shape["member"]["shape"]
-        elif match["key"] is not None:
-            if shape["type"] != "map":
-                return None
-            keys = model["shapes"][shape["key"]["shape"]].get("enum")
-            if match["key"] and keys is not None and match["key"] not in keys:
-                return None
-            owner = shape["value"]["shape"]
-        shape = model["shapes"][owner]
+        for into in INTO_RE.finditer(match["into"]):
+            if into["list"] is not None:
+                if shape["type"] != "list":
+                    return None
+                owner = shape["member"]["shape"]
+            else:
+                if shape["type"] != "map":
+                    return None
+                keys = model["shapes"][shape["key"]["shape"]].get("enum")
+                if into["key"] and keys is not None and into["key"] not in keys:
+                    return None
+                owner = shape["value"]["shape"]
+            shape = model["shapes"][owner]
     return None if walked is None else (*walked, shape)
 
 
