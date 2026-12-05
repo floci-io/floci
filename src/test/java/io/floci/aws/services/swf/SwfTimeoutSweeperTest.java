@@ -6,10 +6,15 @@ import io.floci.aws.config.EmulatorConfig.SwfServiceConfig;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -42,12 +47,18 @@ class SwfTimeoutSweeperTest {
     }
 
     @Test
-    void tickContinuesAfterServiceFailure() {
+    void scheduledTickContinuesAfterServiceFailure() {
         SwfService service = mock(SwfService.class);
         doThrow(new IllegalStateException("storage temporarily unavailable")).doNothing().when(service).sweep();
-        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L));
-        assertDoesNotThrow(sweeper::tick);
-        sweeper.tick();
+        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L), executor);
+        sweeper.onStart(new StartupEvent());
+
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).scheduleWithFixedDelay(task.capture(), eq(1L), eq(1L), eq(TimeUnit.SECONDS));
+        Runnable scheduledTick = task.getValue();
+        assertDoesNotThrow(scheduledTick::run);
+        scheduledTick.run();
         verify(service, times(2)).sweep();
     }
 
