@@ -76,8 +76,8 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
     public void delete(String key) {
         if (regionlessHere(key)) {
             delegate.delete(key);
-            if (storedBeforeAccounts(key)) {
-                ((AccountAwareStorageBackend<V>) delegate).deleteRaw(key);
+            if (delegate instanceof AccountAwareStorageBackend<V> accounts && storedBeforeAccounts(key)) {
+                accounts.deleteRaw(key);
             }
         }
         delegate.delete(prefix() + key);
