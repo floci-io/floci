@@ -8,7 +8,11 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.CallerIdentityArn;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
 import io.floci.aws.services.ssm.model.InstanceInformation;
@@ -54,15 +58,22 @@ public class SsmJsonHandler {
     private final SsmSessionJsonHandler sessionHandler;
     private final ObjectMapper objectMapper;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final IamService iamService;
+    private final RegionResolver regionResolver;
+    private final RequestContext requestContext;
 
     @Inject
     public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService, ObjectMapper objectMapper,
-                          IamEnforcementFilter iamEnforcementFilter, SsmSessionJsonHandler sessionHandler) {
+                          IamEnforcementFilter iamEnforcementFilter, SsmSessionJsonHandler sessionHandler,
+                          IamService iamService, RegionResolver regionResolver, RequestContext requestContext) {
         this.ssmService = ssmService;
         this.commandService = commandService;
         this.sessionHandler = sessionHandler;
         this.objectMapper = objectMapper;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.iamService = iamService;
+        this.regionResolver = regionResolver;
+        this.requestContext = requestContext;
     }
 
     public Response handle(String action, JsonNode request, String region, String authorization, URI baseUri) {
@@ -163,9 +174,12 @@ public class SsmJsonHandler {
             parsed.forEach(policies::add);
         }
 
+        // The version reports its writer as LastModifiedUser: the caller GetCallerIdentity would name.
+        String lastModifiedUser = CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),
+                regionResolver.getAccountId());
         long version = ssmService.putParameter(name, value, type, description, overwrite, tags,
                 optionalText(request, "KeyId"), optionalText(request, "AllowedPattern"),
-                optionalText(request, "Tier"), policies, region);
+                optionalText(request, "Tier"), policies, lastModifiedUser, region);
 
         return Response.ok(new PutParameterResponse(version)).build();
     }
@@ -351,6 +365,9 @@ public class SsmJsonHandler {
                 node.put("KeyId", h.getKeyId());
             }
             node.put("LastModifiedDate", EpochSeconds.fromInstant(h.getLastModifiedDate()));
+            if (h.getLastModifiedUser() != null) {
+                node.put("LastModifiedUser", h.getLastModifiedUser());
+            }
             if (h.getDescription() != null) {
                 node.put("Description", h.getDescription());
             }
@@ -439,6 +456,9 @@ public class SsmJsonHandler {
             node.put("Type", p.getType());
             node.put("Version", p.getVersion());
             node.put("LastModifiedDate", EpochSeconds.fromInstant(p.getLastModifiedDate()));
+            if (p.getLastModifiedUser() != null) {
+                node.put("LastModifiedUser", p.getLastModifiedUser());
+            }
             if (p.getDescription() != null) {
                 node.put("Description", p.getDescription());
             }
