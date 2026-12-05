@@ -1,23 +1,18 @@
 package io.floci.aws.services.mwaa;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.StartupHook;
+import io.floci.aws.lifecycle.BackgroundRestoreStartupHook;
 import io.floci.aws.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
+
+import java.util.concurrent.CompletableFuture;
 
 /**
- * Restarts the containers of the MWAA environments restored from disk. A bean of its own rather than {@link
- * MwaaService}, so the lifecycle reading its order does not create the service ahead of the storage load; the service
- * is created by {@link #onStartup()}, as before.
+ * Restarts the containers of the MWAA environments restored from disk.
  */
 @ApplicationScoped
-public class MwaaStartupHook implements StartupHook {
-
-    // Logged under the lifecycle's category, where this startup restore has always logged.
-    private static final Logger LOG = Logger.getLogger(EmulatorLifecycle.class);
+public class MwaaStartupHook extends BackgroundRestoreStartupHook {
 
     private final EmulatorConfig config;
     private final MwaaService mwaaService;
@@ -39,13 +34,18 @@ public class MwaaStartupHook implements StartupHook {
     }
 
     @Override
-    public void onStartup() {
-        if (config.services().mwaa().enabled()) {
-            // Starts the environments' containers in the background, failing the future with the ones it could not.
-            mwaaService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.error("Failed to restore persisted MWAA environments at startup", ex);
-                return null;
-            });
-        }
+    protected boolean serviceEnabled() {
+        return config.services().mwaa().enabled();
+    }
+
+    @Override
+    protected CompletableFuture<Void> restorePersistedRuntime() {
+        // Starts the environments' containers in the background, failing the future with the ones it could not.
+        return mwaaService.restorePersistedRuntime();
+    }
+
+    @Override
+    protected String restoreFailureMessage() {
+        return "Failed to restore persisted MWAA environments at startup";
     }
 }

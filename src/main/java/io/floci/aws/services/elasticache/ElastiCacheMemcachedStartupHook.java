@@ -1,23 +1,18 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.StartupHook;
+import io.floci.aws.lifecycle.BackgroundRestoreStartupHook;
 import io.floci.aws.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
+
+import java.util.concurrent.CompletableFuture;
 
 /**
- * Restarts the containers of the ElastiCache Memcached clusters restored from disk. A bean of its own rather than
- * {@link ElastiCacheMemcachedService}, so the lifecycle reading its order does not create the service ahead of the
- * storage load; the service is created by {@link #onStartup()}, as before.
+ * Restarts the containers of the ElastiCache Memcached clusters restored from disk.
  */
 @ApplicationScoped
-public class ElastiCacheMemcachedStartupHook implements StartupHook {
-
-    // Logged under the lifecycle's category, where this startup restore has always logged.
-    private static final Logger LOG = Logger.getLogger(EmulatorLifecycle.class);
+public class ElastiCacheMemcachedStartupHook extends BackgroundRestoreStartupHook {
 
     private final EmulatorConfig config;
     private final ElastiCacheMemcachedService elastiCacheMemcachedService;
@@ -40,12 +35,22 @@ public class ElastiCacheMemcachedStartupHook implements StartupHook {
     }
 
     @Override
-    public void onStartup() {
-        if (config.services().elasticache().enabled()) {
-            elastiCacheMemcachedService.restorePersistedRuntime().exceptionally(ex -> {
-                LOG.warnv("ElastiCache Memcached restore failed: {0}", ex.getMessage());
-                return null;
-            });
-        }
+    protected boolean serviceEnabled() {
+        return config.services().elasticache().enabled();
+    }
+
+    @Override
+    protected CompletableFuture<Void> restorePersistedRuntime() {
+        return elastiCacheMemcachedService.restorePersistedRuntime();
+    }
+
+    @Override
+    protected String restoreFailureMessage() {
+        return "ElastiCache Memcached restore failed";
+    }
+
+    @Override
+    protected void logRestoreFailure(Throwable failure) {
+        LOG.warnv("{0}: {1}", restoreFailureMessage(), failure.getMessage());
     }
 }
