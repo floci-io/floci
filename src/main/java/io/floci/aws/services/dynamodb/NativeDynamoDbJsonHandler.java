@@ -4617,8 +4617,13 @@ public class NativeDynamoDbJsonHandler {
                         () -> partiQLHandler.toTransactItem(stmt, returnValuesOnConditionCheckFailure, region)));
             }
             List<JsonNode> transactItems = cancelOnMemberReasons(members);
-            DynamoDbService.TransactWriteResult result = dynamoDbService.transactWriteItems(transactItems, region,
-                    JsonNodes.asText(request.path("ClientRequestToken"), null), request);
+            DynamoDbService.TransactWriteResult result;
+            try {
+                result = dynamoDbService.transactWriteItems(transactItems, region,
+                        JsonNodes.asText(request.path("ClientRequestToken"), null), request);
+            } catch (TransactionCanceledException e) {
+                throw new TransactionCanceledException(duplicateItemReasons(statements, e.getCancellationReasons()));
+            }
             ObjectNode resp = objectMapper.createObjectNode();
             resp.set("Responses", objectMapper.createArrayNode());
             addTransactWriteConsumedCapacity(resp, request, result);
@@ -4641,6 +4646,23 @@ public class NativeDynamoDbJsonHandler {
             }
             return Response.status(400).entity(body).build();
         }
+    }
+
+    private static List<TransactionCanceledException.CancellationReason> duplicateItemReasons(
+            List<DynamoDbPartiQLParser.Stmt> statements,
+            List<TransactionCanceledException.CancellationReason> reasons) {
+        List<TransactionCanceledException.CancellationReason> mapped = new ArrayList<>();
+        for (int i = 0; i < reasons.size(); i++) {
+            TransactionCanceledException.CancellationReason reason = reasons.get(i);
+            boolean duplicate = i < statements.size()
+                    && statements.get(i) instanceof DynamoDbPartiQLParser.Stmt.Insert
+                    && "ConditionalCheckFailed".equals(reason.code());
+            mapped.add(duplicate
+                    ? new TransactionCanceledException.CancellationReason("DuplicateItem", null,
+                            DynamoDbPartiQLHandler.DUPLICATE_ITEM_MESSAGE)
+                    : reason);
+        }
+        return mapped;
     }
 
     private Response executeTransactionReads(List<DynamoDbPartiQLParser.Stmt.Select> selects, JsonNode request,

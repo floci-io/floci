@@ -127,12 +127,58 @@ class DynamoDbClientRequestTokenIntegrationTest {
             .body("message", equalTo(TOKEN_MISMATCH));
     }
 
+    @Test
+    @Order(8)
+    void anInsertTokenTiesTheSettingToTheRequest() {
+        String token = "tok-insert-setting";
+        String insert = "INSERT INTO \"" + TABLE + "\" VALUE {'pk': 'tok-insert-setting'}";
+
+        transactStatement(token, insert).statusCode(200);
+        transactStatement(token, insert, "NONE").statusCode(200);
+        transactStatement(token, insert, "ALL_OLD")
+            .statusCode(400)
+            .body("__type", equalTo("IdempotentParameterMismatchException"))
+            .body("message", equalTo(TOKEN_MISMATCH));
+    }
+
+    @Test
+    @Order(9)
+    void anInsertWithAllOldAndATransactWritePutShareAToken() {
+        String token = "tok-insert-all-old";
+
+        transactStatement(token, "INSERT INTO \"" + TABLE + "\" VALUE {'pk': 'tok-insert-all-old', 'a': 1}", "ALL_OLD")
+            .statusCode(200);
+        transactPut(token, "tok-insert-all-old", "1", ",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"").statusCode(200);
+        transactPut(token, "tok-insert-all-old", "1", "")
+            .statusCode(400)
+            .body("__type", equalTo("IdempotentParameterMismatchException"))
+            .body("message", equalTo(TOKEN_MISMATCH));
+    }
+
+    @Test
+    @Order(10)
+    void anExistsTokenIgnoresTheSetting() {
+        String token = "tok-exists-setting";
+        putItem("tok-exists-a");
+        putItem("tok-exists-b");
+        String exists = "EXISTS(SELECT * FROM \"" + TABLE + "\" WHERE pk = 'tok-exists-a' AND n = 0)";
+        String update = "UPDATE \"" + TABLE + "\" SET n = 1 WHERE pk = 'tok-exists-b'";
+
+        transactStatements(token, exists, null, update).statusCode(200);
+        transactStatements(token, exists, "ALL_OLD", update).statusCode(200);
+        assertCounter("tok-exists-b", "1");
+    }
+
     private static ValidatableResponse transactPut(String token, String a) {
+        return transactPut(token, "tok-insert", a, "");
+    }
+
+    private static ValidatableResponse transactPut(String token, String pk, String a, String setting) {
         return ddb("TransactWriteItems", """
                 {"ClientRequestToken":"%s","TransactItems":[
-                  {"Put":{"TableName":"%s","Item":{"pk":{"S":"tok-insert"},"a":{"N":"%s"}},
-                    "ConditionExpression":"attribute_not_exists(pk)"}}]}
-                """.formatted(token, TABLE, a));
+                  {"Put":{"TableName":"%s","Item":{"pk":{"S":"%s"},"a":{"N":"%s"}},
+                    "ConditionExpression":"attribute_not_exists(pk)"%s}}]}
+                """.formatted(token, TABLE, pk, a, setting));
     }
 
     private static ValidatableResponse transactAdd(String token, String pk, String amount, String settings,
@@ -148,6 +194,23 @@ class DynamoDbClientRequestTokenIntegrationTest {
         return ddb("ExecuteTransaction",
                 "{\"ClientRequestToken\":\"" + token + "\",\"TransactStatements\":[{\"Statement\":\""
                         + partiql.replace("\"", "\\\"") + "\"}]}");
+    }
+
+    private static ValidatableResponse transactStatement(String token, String partiql, String setting) {
+        return ddb("ExecuteTransaction",
+                "{\"ClientRequestToken\":\"" + token + "\",\"TransactStatements\":[{\"Statement\":\""
+                        + partiql.replace("\"", "\\\"") + "\",\"ReturnValuesOnConditionCheckFailure\":\""
+                        + setting + "\"}]}");
+    }
+
+    private static ValidatableResponse transactStatements(String token, String first, String firstSetting,
+                                                          String second) {
+        return ddb("ExecuteTransaction",
+                "{\"ClientRequestToken\":\"" + token + "\",\"TransactStatements\":[{\"Statement\":\""
+                        + first.replace("\"", "\\\"") + "\""
+                        + (firstSetting == null ? "" : ",\"ReturnValuesOnConditionCheckFailure\":\""
+                                + firstSetting + "\"")
+                        + "},{\"Statement\":\"" + second.replace("\"", "\\\"") + "\"}]}");
     }
 
     private static void assertCounter(String pk, String expected) {

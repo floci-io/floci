@@ -23,6 +23,8 @@ import java.util.stream.Collectors;
 
 class DynamoDbPartiQLHandler {
 
+    static final String DUPLICATE_ITEM_MESSAGE = "Duplicate primary key exists in table";
+
     private final DynamoDbService service;
     private final ObjectMapper mapper;
 
@@ -666,7 +668,7 @@ class DynamoDbPartiQLHandler {
         try {
             previousItem = service.putItem(stmt.table(), item, keyIsNew, ean.toNode(mapper), null, region, "NONE");
         } catch (ConditionalCheckFailedException e) {
-            throw new AwsException("DuplicateItemException", "Duplicate primary key exists in table", 400);
+            throw new AwsException("DuplicateItemException", DUPLICATE_ITEM_MESSAGE, 400);
         }
         return new Result(itemsResponse(null), writeCapacity(table, previousItem, item));
     }
@@ -788,6 +790,7 @@ class DynamoDbPartiQLHandler {
                 ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
                 put.put("ConditionExpression", "attribute_not_exists(" + ean.alias(pkName) + ")");
                 put.set("ExpressionAttributeNames", ean.toNode(mapper));
+                put.put("ReturnValuesOnConditionCheckFailure", returnValuesOnConditionCheckFailure);
                 txItem.set("Put", put);
             }
             case Stmt.Update upd -> {
