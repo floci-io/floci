@@ -11,7 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 
 /**
  * The sweep interval reaches {@code scheduleWithFixedDelay}, which rejects a non-positive
@@ -36,6 +39,19 @@ class SwfTimeoutSweeperTest {
         SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(null, configWithInterval(30L));
         assertDoesNotThrow(() -> sweeper.onStart(new StartupEvent()));
         sweeper.onStop(new ShutdownEvent());
+    }
+
+    @Test
+    void backgroundSweeperRetriesAfterServiceFailure() {
+        SwfService service = mock(SwfService.class);
+        doThrow(new IllegalStateException("storage temporarily unavailable")).doNothing().when(service).sweep();
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L));
+        try {
+            sweeper.onStart(new StartupEvent());
+            verify(service, timeout(5_000).atLeast(2)).sweep();
+        } finally {
+            sweeper.onStop(new ShutdownEvent());
+        }
     }
 
     @Test
