@@ -67,10 +67,18 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
                         ? AccountAwareStorageBackend.readInAccount(delegate, accountId, key) : Optional.empty());
     }
 
+    /**
+     * Deletes the key in the request's Region. In the default Region it also deletes the key's regionless copy and,
+     * over an {@link AccountAwareStorageBackend}, the default account's entry stored before accounts under its raw
+     * key (found by reading in place), which would otherwise be found and migrated back by the next {@link #get}.
+     */
     @Override
     public void delete(String key) {
         if (regionlessHere(key)) {
             delegate.delete(key);
+            if (delegate instanceof AccountAwareStorageBackend<V> accounts && storedBeforeAccounts(key)) {
+                accounts.deleteRaw(key);
+            }
         }
         delegate.delete(prefix() + key);
     }
@@ -220,10 +228,19 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
 
     /** Adds {@code key} when it is a pre-account entry of the request's (default) account, read in place. */
     private void collectLegacy(String key, Set<String> legacy) {
-        if (delegate instanceof AccountAwareStorageBackend<V> accounts
-                && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent()) {
+        if (storedBeforeAccounts(key)) {
             legacy.add(key);
         }
+    }
+
+    /**
+     * Whether {@code key} is stored before accounts for the request's account: over an
+     * {@link AccountAwareStorageBackend}, an entry of the default account under its raw key, read in place. The one
+     * check {@link #delete} and {@link #apply} both use, so the two paths cannot drift apart.
+     */
+    private boolean storedBeforeAccounts(String key) {
+        return delegate instanceof AccountAwareStorageBackend<V> accounts
+                && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent();
     }
 
     private boolean regionlessHere(String key) {
