@@ -104,7 +104,7 @@ final class TrinoSqlCompatibility {
                     + " THEN (CASE WHEN substr(z, 1, 1) = '-' THEN -1 ELSE 1 END)"
                     + " * (TRY_CAST(substr(z, 2, 2) AS BIGINT) * 3600 + TRY_CAST(substr(z, 5, 2) AS BIGINT) * 60) END;",
             "CREATE OR REPLACE MACRO floci_zone_offset(z, i) AS coalesce(floci_offset_seconds(z), CASE WHEN "
-                    + NAMED_ZONE_OFFSET + " % 60 = 0 THEN " + NAMED_ZONE_OFFSET + " ELSE 0 END);",
+                    + NAMED_ZONE_OFFSET + " % 60 <> 0 THEN 0 ELSE " + NAMED_ZONE_OFFSET + " END);",
             "CREATE OR REPLACE MACRO floci_iso8601_zone(s) AS coalesce(nullif(regexp_extract(s, "
                     + "'T[^+-]*([+-]\\d{2}:\\d{2})$', 1), ''), 'UTC');",
             "CREATE OR REPLACE MACRO floci_to_iso8601_zoned(i, z) AS strftime(" + INSTANT + " + to_seconds("

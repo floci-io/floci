@@ -504,13 +504,17 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
                 + "to_iso8601(with_timezone(CAST(NULL AS TIMESTAMP), 'UTC')) AS zoned, "
                 + "to_iso8601(with_timezone(NULL, 'Asia/Tokyo')) AS untyped_in_a_zone, "
                 + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50', CAST(NULL AS VARCHAR))) AS no_zone, "
-                + "to_iso8601(from_iso8601_timestamp(NULL)) AS parsed");
+                + "to_iso8601(from_iso8601_timestamp(NULL)) AS parsed, "
+                + "to_iso8601(TIMESTAMP '2026-12-02 08:22:50' AT TIME ZONE CAST(NULL AS VARCHAR)) AS shown_in_no_zone, "
+                + "to_iso8601(at_timezone(TIMESTAMP '2026-12-02 08:22:50', CAST(NULL AS VARCHAR))) AS moved_to_no_zone");
 
         assertNull(row.get("untyped"));
         assertNull(row.get("zoned"));
         assertNull(row.get("untyped_in_a_zone"));
         assertNull(row.get("no_zone"));
         assertNull(row.get("parsed"));
+        assertNull(row.get("shown_in_no_zone"));
+        assertNull(row.get("moved_to_no_zone"));
     }
 
     /** A text column too, which DuckDB would cast to a timestamp, and not only a literal. */
