@@ -1583,7 +1583,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return String.join("\n", lines);
     }
 
-    private static String siteProperty(String name, String value) {
+    /** A property of a Hadoop {@code *-site.xml}, its name and value escaped for XML. */
+    public static String siteProperty(String name, String value) {
         return "<property><name>" + XmlBuilder.escape(name) + "</name><value>" + XmlBuilder.escape(value)
                 + "</value></property>";
     }

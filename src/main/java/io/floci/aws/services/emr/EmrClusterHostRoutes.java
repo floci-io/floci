@@ -78,13 +78,15 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
         return new EmrClusterHostRoutes(engine.hostLabel(), engine.application(),
                 clusterId -> clusters.queryEngineCluster(clusterId).filter(found -> found.engine() == engine)
                         .map(found -> new HostedCluster(found.accountId(), found.region(), found.clusterId(),
-                                found.state(), found.port(), found.refusal())),
+                                found.state(), found.port(), found.refusal() != null
+                                ? String.format(NOT_RUN, found.clusterId(), engine.application(), found.refusal())
+                                : null)),
                 clusters::queryEngineInterface, clusters, clock);
     }
 
     /**
      * A cluster that runs a host's application: its account, Region, id and state, the port the application listens
-     * on, and why the application does not run with the cluster's configuration, null where it does.
+     * on, and why its host does not reach the application, as the message a request gets, null where it does.
      */
     record HostedCluster(String accountId, String region, String clusterId, String state, int port, String refusal) {
     }
@@ -122,7 +124,7 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
         }
         if (cluster.refusal() != null) {
             // Failing closed: an application that would not keep out who the cluster means it to is reached by no one.
-            return AppUiRoute.refused(403, String.format(NOT_RUN, cluster.clusterId(), application, cluster.refusal()));
+            return AppUiRoute.refused(403, cluster.refusal());
         }
         String key = cluster.accountId() + "/" + cluster.clusterId();
         if (!EmrClusterLifecycle.RUNNING.equals(cluster.state())

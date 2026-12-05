@@ -78,11 +78,11 @@ import java.util.zip.GZIPOutputStream;
  * cluster's network, with its data in a volume of its own. Each node is on the network the cluster's steps run on too,
  * the one Floci's other containers are on, MSK's brokers and RDS's databases among them, from before it starts, with
  * Floci's DNS, so a cluster-mode driver or an executor on it reaches them by the endpoints Floci gives, as a cluster's
- * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS and
- * YARN listen on their address on the cluster's network alone (see BIND_SETUP), so that network's other containers
- * reach neither; Hive 3's metastore has no setting for the address it listens on, so the primary node of a cluster with
- * Hive or HCatalog, which runs it, stays off that network, and so does every node where Docker does not say the subnet
- * of the cluster's network.
+ * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS,
+ * YARN, HBase and ZooKeeper listen on their address on the cluster's network alone (see BIND_SETUP), so that network's
+ * other containers reach none; Hive 3's metastore has no setting for the address it listens on, so the primary node of
+ * a cluster with Hive or HCatalog, which runs it, stays off that network, and so does every node where Docker does not
+ * say the subnet of the cluster's network.
  */
 @ApplicationScoped
 public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
@@ -92,6 +92,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String COMPONENT = "emr-storage";
     private static final String HDFS_COMPONENT = SparkJobRunner.Storage.HDFS_COMPONENT;
     private static final String HDFS_CONF = "/tmp/floci-hdfs-conf";
+    // Where the primary node writes ZooKeeper's zoo.cfg, with the image's logback.xml.
+    private static final String ZOOKEEPER_CONF = "/tmp/floci-zookeeper-conf";
     private static final String HDFS_READY = "/tmp/floci-hdfs-ready";
     private static final String HOST_NETWORK = "host";
     private static final String CONTAINER_NETWORK_PREFIX = "container:";
@@ -382,6 +384,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "  export FLOCI_HDFS_BIND",
             "fi",
             "echo \"$FLOCI_HDFS_BIND\" > " + BIND_FILE + " || exit");
+    // On a primary node with Floci's HBase (EmrHbase.DAEMONS_VARIABLE), once its HDFS is up: ZooKeeper, its zoo.cfg
+    // and data in the node's volume, listening where the node's HDFS does unless the cluster's zookeeper-config, after
+    // it, names an address, then, once it takes connections, as HBase's daemons stop if they cannot reach it,
+    // HBase's master, and a region server where the node works, as it runs a DataNode then, each as one of the node's
+    // daemons, which the node ends with if it exits.
+    private static final String HBASE_PRIMARY_DAEMONS = "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+            + "mkdir -p " + ZOOKEEPER_CONF + " /tmp/floci-zookeeper-logs /mnt/zookeeper || exit 1; "
+            + "printf \"%s\\n\" \"clientPortAddress=$FLOCI_HDFS_BIND\" \"$" + EmrHbase.ZOOKEEPER_CONFIG_VARIABLE
+            + "\" > " + ZOOKEEPER_CONF + "/zoo.cfg || exit 1; "
+            + "cp " + EmrHbase.ZOOKEEPER_HOME + "/conf/logback.xml " + ZOOKEEPER_CONF + "/ || exit 1; "
+            + "ZOOCFGDIR=" + ZOOKEEPER_CONF + " ZOO_LOG_DIR=/tmp/floci-zookeeper-logs " + EmrHbase.ZOOKEEPER_HOME
+            + "/bin/zkServer.sh start-foreground & n=$((n + 1)); "
+            + untilReady(EmrHbase.zookeeperReady(BIND))
+            + EmrHbase.COMMAND_NAME + " master start & n=$((n + 1)); "
+            + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then " + EmrHbase.COMMAND_NAME
+            + " regionserver start & n=$((n + 1)); fi; "
+            + "fi; ";
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
@@ -437,6 +456,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                             + " | grep -q \"\\\"Safemode\\\" : \\\"\\\"\"")
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
                     + "fi; "
+                    + HBASE_PRIMARY_DAEMONS
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
@@ -464,6 +484,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -n \"$tez_ui\" ]; then "
                     + untilReady("curl -sf -m 5 " + TEZ_UI_PAGE + " > /dev/null")
                     + "fi; "
+                    + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+                    + untilReady(EmrHbase.masterReady(BIND))
+                    + "fi; "
                     + "touch " + HDFS_READY + "; "
                     // Not wait -n: an emr-6.x image's bash, 4.2, does not have it.
                     + "while [ \"$(jobs -rp | wc -l)\" = $n ]; do sleep 1; done; rm -f " + HDFS_READY
@@ -471,7 +494,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // A core or task node, started as root: a NodeManager and, on a core node, a DataNode, which reach the primary node
     // by its name on the cluster's network and register under the node's own. It is ready once the ResourceManager, and
-    // on a core node the NameNode, knows it. A daemon that exits ends the container, as on the primary node.
+    // on a core node the NameNode, knows it; a core node of a cluster with Floci's HBase then starts a region server,
+    // once the primary node's ZooKeeper takes connections, and is ready once the master lists it. A daemon that exits
+    // ends the container, as on the primary node.
     private static final String NODE_SCRIPT = String.join("\n",
             BIND_SETUP,
             NODE_SETUP,
@@ -483,6 +508,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -n \"$" + NODE_CORE_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 \"http://$FLOCI_HDFS_HOST:9870/jmx?qry=Hadoop:service=NameNode,"
                             + "name=NameNodeInfo\" | grep -q \"$" + NODE_HOST_VARIABLE + ":9866\"")
+                    + "fi; "
+                    + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+                    + untilReady(EmrHbase.zookeeperReady("$FLOCI_HDFS_HOST"))
+                    + EmrHbase.COMMAND_NAME + " regionserver start & n=$((n + 1)); "
+                    + untilReady(EmrHbase.regionServerReady("$FLOCI_HDFS_HOST", "$" + NODE_HOST_VARIABLE))
                     + "fi; "
                     + "touch " + HDFS_READY + "; "
                     + "while [ \"$(jobs -rp | wc -l)\" = $n ]; do sleep 1; done; rm -f " + HDFS_READY
@@ -1136,6 +1166,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         if (core) {
             spec.withEnv(NODE_CORE_VARIABLE, "1");
+            if (yarn.hbase() != null) {
+                hbaseEnvironment(spec, yarn, EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(),
+                        request.host(), yarn.hbase().zookeeperPort(), yarn.replication()), host));
+            }
         }
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
@@ -1146,6 +1180,19 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             return;
         }
         LOG.infov("Started the {0} node {1} of EMR cluster {2}", core ? "core" : "task", host, clusterId);
+    }
+
+    // What a node's HBase daemons run with: the cluster's hbase-env exports, before Floci's own, site as their
+    // hbase-site.xml and the cluster's hbase-log4j2 after the image's log properties.
+    private static void hbaseEnvironment(ContainerBuilder.Builder spec, Yarn yarn, Map<String, String> site) {
+        spec.withEnv(EmrHbase.environment(yarn.hbase().environment()))
+                .withEnv(EmrHbase.DAEMONS_VARIABLE, "1")
+                .withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(site))
+                .withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, String.valueOf(yarn.hbase().zookeeperPort()))
+                .withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, String.valueOf(EmrHbase.masterUiPort(site)));
+        if (!yarn.hbase().log4j2().isEmpty()) {
+            spec.withEnv(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(yarn.hbase().log4j2()));
+        }
     }
 
     // Each node ready by the deadline; one that stopped before it was is started again, once.
@@ -1618,6 +1665,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
+            }
+            if (yarn.hbase() != null && !shared) {
+                // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the
+                // master's reverse DNS would name it after its container.
+                Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(), host,
+                        yarn.hbase().zookeeperPort(), yarn.replication()), host);
+                hbaseEnvironment(spec, yarn, site);
+                spec.withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
+                                EmrHbase.zookeeperConfig(yarn.hbase().zookeeperConfig())))
+                        .withLoopbackPortBinding(EmrHbase.masterUiPort(site), 0);
             }
         }
         if (hiveMetastore != null && !hiveMetastore.hdfs()) {

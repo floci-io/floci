@@ -375,6 +375,40 @@ final class EmrSparkSteps {
         return exports(configurations, objectMapper, engine.prefix() + "-env");
     }
 
+    /**
+     * Whether a cluster installs HBase: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHbase(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION);
+    }
+
+    /** The properties of a cluster's {@code hbase-site}, which "Change values in HBase's hbase-site.xml file". */
+    static Map<String, String> hbaseSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase-log4j2}, which "Change values in HBase's hbase-log4j2.properties
+     * file".
+     */
+    static Map<String, String> hbaseLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-log4j2");
+    }
+
+    /**
+     * The variables a cluster's {@code hbase-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which HBase's environment gets.
+     */
+    static Map<String, String> hbaseEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "hbase-env");
+    }
+
+    /** The properties of a cluster's {@code zookeeper-config}, which "Change values in ZooKeeper's zoo.cfg file". */
+    static Map<String, String> zookeeperConfig(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "zookeeper-config");
+    }
+
     // Whether a cluster's Applications name any of names, in any case, unless its release is of the AWS runtime for
     // Apache Spark, which installs none of Hive, HCatalog, Pig and Trino.
     private static boolean installs(String releaseLabel, String applications, ObjectMapper objectMapper,

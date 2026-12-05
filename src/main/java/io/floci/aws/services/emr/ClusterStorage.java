@@ -183,20 +183,20 @@ public interface ClusterStorage {
      * {@code vcores} virtual cores, which run its steps' Spark executors; the folder of the nodes' image holding the
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
      * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
-     * cluster with Spark; and whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as
-     * on one with Tez. A primary node that works runs a DataNode as well.
+     * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
+     * one with Tez; and the HBase its nodes run, null for none. A primary node that works runs a DataNode as well.
      */
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
-                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi) {
+                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false);
+            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null);
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
             return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi);
+                    timelineServer, tezUi, hbase);
         }
 
         /**
@@ -205,25 +205,48 @@ public interface ClusterStorage {
          */
         Yarn onNodes(List<Node> workers, int copies, String folder) {
             return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
-                    workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi);
+                    workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase);
         }
 
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi);
+                    timelineServer, tezUi, hbase);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez);
+                    timeline, tez, hbase);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi);
+                    timelineServer, tezUi, hbase);
+        }
+
+        /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
+        Yarn withHbase(Hbase with) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
+                    timelineServer, tezUi, with);
+        }
+    }
+
+    /**
+     * HBase on a cluster ({@link EmrHbase}): ZooKeeper and HBase's master on its primary node, and a region server on
+     * each core node, on the primary node too where it works; its {@code hbase-site} properties, which its {@code
+     * hbase-site.xml} gets after Floci's ({@link EmrHbase#site}), its {@code hbase-log4j2} properties, which its {@code
+     * log4j2.properties} gets after its image's own, the variables its {@code hbase-env} exports, which HBase's
+     * environment gets, and its {@code zookeeper-config} properties, which ZooKeeper's {@code zoo.cfg} gets after
+     * Floci's ({@link EmrHbase#zookeeperConfig}).
+     */
+    record Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
+                 Map<String, String> zookeeperConfig) {
+
+        /** The port its ZooKeeper takes clients on, which its {@code zookeeper-config} may name. */
+        int zookeeperPort() {
+            return EmrHbase.zookeeperPort(zookeeperConfig);
         }
     }
 

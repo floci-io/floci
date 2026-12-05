@@ -123,6 +123,8 @@ class EmrClusterStorageTest {
     private static final String IMAGE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
+    // Where a node's daemons listen, as its script reads it once written.
+    private static final String BIND = "$(cat /tmp/floci-hdfs-bind)";
     private static final BooleanSupplier NOT_STOPPED = () -> false;
     private static final String CORE_HOST = "ip-10-1-0-1.ec2.internal";
     private static final String TASK_HOST = "ip-10-2-0-1.ec2.internal";
@@ -996,6 +998,82 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClusterWithHbaseRunsZookeeperAndItsMasterOnThePrimaryNodeAndARegionServerOnEachCoreNode() {
+        nodesStart(coreName, taskName);
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.regionserver.handler.count", "60"),
+                Map.of("logger.zk.level", "WARN"), Map.of("HBASE_HEAPSIZE", "1g"), Map.of("maxClientCnxns", "100"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The primary node's daemons, its own region server among them only where it works, named after the node.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication());
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
+                EmrHbase.zookeeperConfig(hbase.zookeeperConfig())));
+        verify(spec).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+        verify(spec, times(2)).withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, "2181");
+        verify(spec, times(2)).withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, "16010");
+        // The core node's region server, named after its host; the task node runs none, as it holds no HDFS.
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        verify(spec, never()).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site,
+                TASK_HOST)));
+        verify(spec, times(2)).withEnv(EmrHbase.DAEMONS_VARIABLE, "1");
+        verify(spec, times(2)).withEnv(EmrHbase.LOG4J2_VARIABLE, "logger.zk.level = WARN");
+        verify(spec, times(2)).withEnv(List.of("HBASE_HEAPSIZE=1g"));
+        // ZooKeeper, the master and the primary node's region server start once its HDFS is up, and the node is
+        // ready once the master has finished initializing; a core node once the master lists its region server.
+        // ZooKeeper listens where the node's HDFS does, unless the cluster's zookeeper-config, after it, says
+        // otherwise.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "printf \"%s\\n\" \"clientPortAddress=$FLOCI_HDFS_BIND\" \"$FLOCI_ZOOKEEPER_CONFIG\""
+                        + " > /tmp/floci-zookeeper-conf/zoo.cfg || exit 1; ")
+                && entrypoint.get(2).contains("/usr/lib/zookeeper/bin/zkServer.sh start-foreground & n=$((n + 1)); "
+                        + waitUntil(EmrHbase.zookeeperReady(BIND)) + "hbase master start & n=$((n + 1)); "
+                        + "if [ -z \"$FLOCI_NODE_WORKERS\" ]; then hbase regionserver start & n=$((n + 1)); fi; ")
+                && entrypoint.get(2).contains(waitUntil(EmrHbase.masterReady(BIND)))));
+        // Each node runs the one node script, a task node not given FLOCI_HBASE; a core node's region server starts once
+        // its DataNode is known and the primary node's ZooKeeper takes connections.
+        verify(spec, times(2)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                ":9866\"; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done; fi; "
+                        + "if [ -n \"$FLOCI_HBASE\" ]; then " + waitUntil(EmrHbase.zookeeperReady("$FLOCI_HDFS_HOST"))
+                        + "hbase regionserver start & n=$((n + 1)); "
+                        + waitUntil(EmrHbase.regionServerReady("$FLOCI_HDFS_HOST", "$FLOCI_NODE_HOST")) + "fi; "
+                        + "touch /tmp/floci-hdfs-ready; ")));
+    }
+
+    @Test
+    void aClustersHbaseIsReachedAndCheckedAtThePortsItsClassificationsName() {
+        nodesStart(coreName, taskName);
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.master.info.port", "16011"), Map.of(),
+                Map.of(), Map.of("clientPort", "2182"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // HBase reaches ZooKeeper at its zoo.cfg's port, and each node's checks ask there and at the master's web
+        // port, which Docker publishes.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, 2182, TWO_NODES.replication());
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        verify(spec, times(2)).withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, "2182");
+        verify(spec, times(2)).withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, "16011");
+        verify(spec).withLoopbackPortBinding(16011, 0);
+        verify(spec, never()).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+    }
+
+    @Test
+    void aClusterWithoutHbaseRunsNone() {
+        nodesStart(coreName, taskName);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+
+        verify(spec, never()).withEnv(eq(EmrHbase.DAEMONS_VARIABLE), anyString());
+        verify(spec, never()).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+    }
+
+    @Test
     void eachNodeIsGivenAnAddressItsRelayAnswersAsThatNodeAndItGoesWithIt() {
         nodesStart(coreName, taskName);
         EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
@@ -1400,7 +1478,9 @@ class EmrClusterStorageTest {
                                 + " | grep -q historyInfo")
                         + "fi; if [ -n \"$FLOCI_SPARK_HISTORY\" ]; then ")
                 && entrypoint.get(2).contains("> /dev/null; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2;"
-                        + " done; fi; touch /tmp/floci-hdfs-ready")));
+                        + " done; fi; if [ -n \"$FLOCI_HBASE\" ]; then ")
+                && entrypoint.get(2).contains(waitUntil(EmrHbase.masterReady(BIND))
+                        + "fi; touch /tmp/floci-hdfs-ready")));
         // A cluster without Spark runs no Spark History Server, and one without Hadoop no timeline server.
         assertNull(started.sparkHistoryServer());
         assertNull(started.timelineServer());
