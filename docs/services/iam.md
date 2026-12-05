@@ -4180,9 +4180,21 @@ floci populates:
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in
   `iam-request-resources.json` gives each type's keys and members, generated from the Service Reference
-  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces are read so far, and a
-  key of a type EC2 does not yet answer for stays absent. A batch is evaluated once per resource, each
-  with its own keys.
+  and botocore by `tools/aws/regen_iam_request_resources.py`; network interfaces and VPC peering
+  connections are read so far, and a key of a type EC2 does not yet answer for stays absent. A batch is
+  evaluated once per resource, each with its own keys.
+- A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
+  that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
+  `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and
+  `ModifyVpcPeeringConnectionOptions`. On `CreateVpcPeeringConnection` the connection's
+  `vpc-peering-connection/*` takes them from the request (`madeResourceKeys`): the accepter VPC from
+  `PeerVpcId`, `PeerOwnerId` and `PeerRegion`, the requester VPC from `VpcId`; a `PeerOwnerId` or
+  `PeerRegion` left out is the caller's account or the request's Region, as botocore documents, and an
+  accepter VPC Floci holds is in the account holding it, as the connection records it, whatever
+  `PeerOwnerId` claims. The
+  request's `vpc` resource does not take them, as the Service Reference lists neither key on it. Which
+  parameter fills which part of the ARN comes from AWS's sample request and response on the EC2 API
+  reference's `CreateVpcPeeringConnection` page, which `tools/aws/fetch_ec2_request_samples.py` copies.
 - `s3:ExistingObjectTag/<key>`: the tags already on the target object version, for
   `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectAcl`, `s3:PutObjectAcl`,
   `s3:DeleteObjectTagging`, `s3:PutObjectTagging` and the annotation actions, and for their

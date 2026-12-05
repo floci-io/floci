@@ -133,7 +133,12 @@ continues, with that type's format in its variables, filled with the tags of the
 and, for those
 id-list namespaces, `resourceKeys` the type's other condition keys that name a member of its botocore shape (`ec2:Vpc` a network
 interface's `VpcId`), which its service answers from the resource it holds, as an ARN where the reference types the
-key as one.
+key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN key named as another type with a word before it names the
+structure of the type's shape that begins with the key's name, whose members fill that type's ARN (`ec2:AccepterVpc`
+a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). `madeResourceKeys` gives a create
+the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
+sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
+member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
 Beyond the members' names, botocore's shapes and documentation say what a member names, and the rule reads them:
 - a member whose documentation names the type, word for word ("The name of the pipeline to start"), fills its
   variable when it is the kind the variable is (a name, an id), and is found by the type's service otherwise
@@ -362,6 +367,7 @@ import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
 import fetch_dynamodb_permissions
 import fetch_ec2_id_examples
+import fetch_ec2_request_samples
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_lambda_layer_permissions
@@ -699,6 +705,29 @@ ID_EXAMPLE_SOURCES = {"ec2": fetch_ec2_id_examples.OUTPUT}
 ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
 
 # ---------------------------------------------------------------------------------------------------------------------
+# STRUCTURE_KEYS: the namespaces whose resource types' ARN condition keys may name a structure of the type's botocore
+# shape (`resource_keys`): a key named as another type of the namespace with a word before it (`ec2:AccepterVpc`, the
+# `vpc` type), the one structure member beginning with the key's name (a peering connection's `AccepterVpcInfo`),
+# whose members fill that type's ARN: its own variables by name (`VpcId`), the Region from the member named as one,
+# and the account from the member documented as "The ID of the ... account". Opted into for EC2 alone, whose peering
+# connection keeps each VPC it joins that way; every other namespace's rows are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+STRUCTURE_KEYS = ("ec2",)
+# A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
+ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# SAMPLE_SOURCES: AWS's own sample requests of a namespace's operations, each with the response AWS gave to it, which
+# say what a create's request parameter becomes in the record it makes where botocore does not
+# (`CreateVpcPeeringConnection`'s `PeerVpcId`, documented only as "The ID of the VPC with which you are creating the
+# VPC peering connection", comes back as its `accepterVpcInfo`'s `vpcId`). Granted for EC2's API reference pages alone
+# (tools/aws/fetch_ec2_request_samples.py's `PAGES`). Its file is written by its own script from those pages,
+# unchanged, and the generator only reads it (`made_resource_keys`): nothing about a parameter is stated here.
+# ---------------------------------------------------------------------------------------------------------------------
+SAMPLE_SOURCES = {"ec2": fetch_ec2_request_samples.OUTPUT}
+SAMPLE_FETCHERS = {"ec2": fetch_ec2_request_samples}
+
+# ---------------------------------------------------------------------------------------------------------------------
 # REQUIRED_TYPE_SOURCE: which resource types each action of a granted namespace always acts on, as its page of the
 # Service Authorization Reference marks them ("Resource types (*required)": DeleteGroupMembership's `Group*`,
 # `GroupMembership*`, `Identitystore*` and `User*`), which neither botocore nor the Service Reference says.
@@ -1007,7 +1036,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     the member without its `Id` (`ec2:Vpc` its `VpcId`, `ec2:NetworkInterfaceID` its `NetworkInterfaceId`), holding a
     scalar. Each is `{"member": <member>}`, with `"arn": <type>` where the reference types the key as an ARN and the
     namespace has a type named as the key (`ec2:Vpc` takes a `vpc` ARN); an ARN key with no such type is left out, as
-    are keys with a variable and keys no member names. The type's service holds the member's value for the resource
+    are keys with a variable and keys no member names, but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`),
+    where an ARN key named as another type with a word before it is the structure member that fills that type's ARN,
+    with `"fill"` its members by the variable each fills. The type's service holds the member's value for the resource
     a request names, which is the key's value."""
     result = {}
     for document in documents:
@@ -1018,8 +1049,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         shapes = {}
         for model in load_models(data, set(namespaces[namespace])).values():
             shapes.update(model["shapes"])
-        types = {resource["Name"] for resource in document.get("Resources", []) if resource.get("ARNFormats")}
-        by_shape_name = {_shape_name(kind).lower(): kind for kind in types}
+        formats = {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources", [])
+                   if resource.get("ARNFormats")}
+        by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
         found = {}
         for resource in document.get("Resources", []):
             shape = shapes.get(_shape_name(resource["Name"]))
@@ -1032,6 +1064,11 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                     continue
                 named = key.split(":", 1)[1].lower()
                 member = members.get(named) or members.get(named + "id")
+                if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
+                    structured = structure_key(named, shape, shapes, by_shape_name, formats)
+                    if structured is not None:
+                        keys[key] = structured
+                    continue
                 if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
                     continue
                 spec = {"member": member[0]}
@@ -1045,6 +1082,160 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def _valid_made_keys(made_keys: object, operations: dict, resource_keys_document: dict) -> bool:
+    """Whether `madeResourceKeys` gives, for each create of a namespace with samples (`SAMPLE_SOURCES`), structure keys
+    of a type it makes, sorted, each with that key's ARN type and parameters for variables its `fill` gives."""
+    if not isinstance(made_keys, dict):
+        return False
+    for operation, keys in made_keys.items():
+        namespace = operation.split(":", 1)[0]
+        if namespace not in SAMPLE_SOURCES or operation not in operations or not isinstance(keys, dict) or not keys \
+                or list(keys) != sorted(keys):
+            return False
+        for key, spec in keys.items():
+            if not isinstance(spec, dict) or set(spec) != {"type", "arn", "query"} \
+                    or not isinstance(spec["type"], str) or not isinstance(spec["query"], dict):
+                return False
+            stored = resource_keys_document.get(namespace, {}).get(spec["type"], {}).get(key, {})
+            if "fill" not in stored or spec["arn"] != stored.get("arn") or not all(
+                    isinstance(parameter, str) and variable in stored["fill"]
+                    for variable, parameter in spec["query"].items()):
+                return False
+            if not any(resource.get("made") and resource.get("type") == spec["type"]
+                       for resource in operations[operation].get("resources", [])):
+                return False
+    return True
+
+
+def _fills_format(fill: object, format_: str) -> bool:
+    """Whether `fill` gives a member for every variable of an ARN format but its partition."""
+    return isinstance(fill, dict) and all(isinstance(member, str) for member in fill.values()) and set(fill) == {
+        variable for variable in VARIABLE_RE.findall(format_) if variable != "Partition"}
+
+
+def structure_key(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str],
+                  formats: dict[str, str]) -> dict | None:
+    """The reading of an ARN key, its name lowered (`acceptervpc`), that names another type of the namespace with a word
+    before it (the `vpc` type, the longest type whose shape name ends it): `{"member", "arn", "fill"}`, the one structure
+    member of the type's botocore shape `shape` whose name begins with the key's (`AccepterVpcInfo`), and its string
+    members filling the other type's ARN, by variable: the type's own variables from the member named as each, the
+    Region from the one member named as a Region, and the account from the one documented as an account's id
+    (`ACCOUNT_ID_DOC_RE`). None when the name ends in no other type, or no one structure fills every variable."""
+    named_types = [name for name in by_shape_name if named.endswith(name) and named != name]
+    if not named_types:
+        return None
+    kind = by_shape_name[max(named_types, key=len)]
+    structures = [(name, spec["shape"]) for name, spec in shape.get("members", {}).items()
+                  if name.lower().startswith(named) and shapes.get(spec["shape"], {}).get("type") == "structure"]
+    if len(structures) != 1:
+        return None
+    member, structure = structures[0]
+    fields = {name: spec for name, spec in shapes[structure].get("members", {}).items()
+              if shapes.get(spec["shape"], {}).get("type") == "string"}
+    fill = {}
+    for variable in VARIABLE_RE.findall(formats.get(kind, "")):
+        if variable == "Partition":
+            continue
+        if variable == "Region":
+            found = [name for name in fields if name.lower().endswith("region")]
+        elif variable == "Account":
+            found = [name for name, spec in fields.items()
+                     if ACCOUNT_ID_DOC_RE.match(_lead_text(spec.get("documentation")))]
+        else:
+            found = [name for name in fields if name.lower() == variable.lower()]
+        if len(found) != 1:
+            return None
+        fill[variable] = found[0]
+    return {"member": member, "arn": kind, "fill": dict(sorted(fill.items()))}
+
+
+def made_resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[str]],
+                       keys: dict[str, dict[str, dict]], operations: dict[str, dict]) -> dict[str, dict[str, dict]]:
+    """For each create of a namespace with AWS's own samples (`SAMPLE_SOURCES`), the structure keys (`keys`, from
+    `structure_key`) of the resource it makes (`made`) that the reference lists on that resource for its action, read
+    from its request: `{"type", "arn", "query"}`, the made type, the key's ARN type, and the EC2 Query parameter
+    filling each variable (`sample_fill`). A variable no parameter fills is the request's own Region or account."""
+    result: dict[str, dict[str, dict]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in SAMPLE_SOURCES or namespace not in namespaces:
+            continue
+        source = json.loads(SAMPLE_SOURCES[namespace].read_text(encoding="utf-8"))
+        actions = {action["Name"]: action for action in document.get("Actions", [])}
+        models = load_models(data, set(namespaces[namespace]))
+        for name, granted in sorted(source.get("operations", {}).items()):
+            operation = f"{namespace}:{name}"
+            listed = {resource["Name"]: set(resource.get("ConditionKeys") or [])
+                      for resource in actions.get(name, {}).get("Resources", [])}
+            found = {}
+            for kind in [resource["type"] for resource in operations.get(operation, {}).get("resources", [])
+                         if resource.get("made")]:
+                for key, spec in keys.get(namespace, {}).get(kind, {}).items():
+                    if "fill" not in spec or key not in listed.get(kind, set()):
+                        continue
+                    query = sample_fill(models, name, kind, spec, granted.get("samples", []))
+                    if query is not None:
+                        found[key] = {"type": kind, "arn": spec["arn"], "query": query}
+            if found:
+                result[operation] = dict(sorted(found.items()))
+    return dict(sorted(result.items()))
+
+
+def sample_fill(models: dict[str, dict], operation: str, kind: str, spec: dict, samples: list[dict]) -> dict | None:
+    """The EC2 Query parameters of `operation`'s request filling the variables of a structure key of the type `kind`
+    it makes (`spec`'s `fill`): each the parameter AWS's samples answer with, in the made record's structure member, by
+    the same value (`PeerVpcId=vpc-a1b2c3d4` and `accepterVpcInfo`'s `vpcId`), every one of them the member it fills
+    behind the same word, if any (`Peer`), and behind that word the parameter named as another member of the structure
+    (`PeerRegion`). None when the samples join no parameter, the words differ, or a variable of the type's own (the
+    `VpcId`) has no parameter."""
+    for model in models.values():
+        spec_op = model["operations"].get(operation)
+        if spec_op is None or "input" not in spec_op or "output" not in spec_op or "ec2" not in _protocols(model):
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec_op["input"]["shape"]].get("members", {})
+        wire = {name: member.get("queryName", member.get("locationName", name)[:1].upper()
+                                 + member.get("locationName", name)[1:])
+                for name, member in request.items()
+                if shapes[member["shape"]].get("type") in SCALAR_SHAPES}
+        record = [name for name, member in shapes[spec_op["output"]["shape"]].get("members", {}).items()
+                  if member["shape"] == _shape_name(kind)]
+        if len(record) != 1:
+            return None
+        record_member = shapes[spec_op["output"]["shape"]]["members"][record[0]]
+        structure_member = shapes[_shape_name(kind)].get("members", {}).get(spec["member"])
+        if structure_member is None:
+            return None
+        structure = shapes[structure_member["shape"]].get("members", {})
+        path = [record_member.get("locationName", record[0]), structure_member.get("locationName", spec["member"])]
+        joined: dict[str, str] = {}
+        for field in spec["fill"].values():
+            located = path + [structure.get(field, {}).get("locationName", field)]
+            for sample in samples:
+                values = [leaf["value"] for leaf in sample.get("response", []) if leaf.get("path") == located]
+                named = sorted({member for member, query in wire.items() for value in values
+                                if sample.get("request", {}).get(query) == value})
+                if len(named) == 1:
+                    if joined.get(field, named[0]) != named[0]:
+                        return None
+                    joined[field] = named[0]
+        if not joined or any(not member.endswith(field) for field, member in joined.items()):
+            return None
+        words = {member[:-len(field)] for field, member in joined.items()}
+        if len(words) != 1:
+            return None
+        word = next(iter(words))
+        query = {}
+        for variable, field in spec["fill"].items():
+            member = joined.get(field) or (word + field if word + field in wire else None)
+            if member is not None:
+                query[variable] = wire[member]
+            elif variable not in KNOWN_VARIABLES:
+                return None
+        return dict(sorted(query.items()))
+    return None
 
 
 def _shape_name(kind: str) -> str:
@@ -5856,6 +6047,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
             models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
+    keys = resource_keys(documents, data, namespaces)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_request_resources.py",
@@ -5873,7 +6065,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "pathFormats": path_formats,
         "resourceTagKeys": resource_tag_keys(documents, formats),
         "containerTagKeys": container_tag_keys(documents, formats),
-        "resourceKeys": resource_keys(documents, data, namespaces),
+        "resourceKeys": keys,
+        "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "unqualified": unqualified,
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
@@ -6044,8 +6237,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "containerTagKeys",
-                "resourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables", "alternateFormats",
-                "narrowerFormats", "tagParents",
+                "resourceKeys", "madeResourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables",
+                "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
@@ -6148,12 +6341,17 @@ def validate(document: dict) -> list[str]:
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
-                    or set(spec) - {"member", "arn"} or not isinstance(spec.get("member"), str)
+                    or set(spec) - {"member", "arn", "fill"} or not isinstance(spec.get("member"), str)
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
+                    or ("fill" in spec and (namespace not in STRUCTURE_KEYS or "arn" not in spec
+                                            or not _fills_format(spec["fill"], formats[namespace][spec["arn"]])))
                     for key, spec in keys.items())
                 for kind, keys in kinds.items())
             for namespace, kinds in resource_keys_document.items()):
         problems.append("resourceKeys is not member-named condition keys of supported resource types")
+    if not _valid_made_keys(document.get("madeResourceKeys", {}), document.get("operations", {}),
+                            resource_keys_document):
+        problems.append("madeResourceKeys is not structure keys of the resources creates make")
     unqualified = document.get("unqualified")
     if not isinstance(unqualified, dict) or not all(
             isinstance(kinds, list) and kinds and all(isinstance(kind, str) and kind in formats.get(namespace, {})
@@ -6724,9 +6922,13 @@ def main(argv: list[str] | None = None) -> int:
             untrue.append("resourceTagKeys differ from AWS Service Reference")
         if document.get("containerTagKeys", {}) != container_tag_keys(documents, formats):
             untrue.append("containerTagKeys differ from AWS Service Reference")
-        if document.get("resourceKeys", {}) != resource_keys(documents, resolve_botocore_data(args.botocore_data)[0],
-                                                             document["namespaces"]):
+        botocore_data = resolve_botocore_data(args.botocore_data)[0]
+        upstream_keys = resource_keys(documents, botocore_data, document["namespaces"])
+        if document.get("resourceKeys", {}) != upstream_keys:
             untrue.append("resourceKeys differ from AWS Service Reference and botocore")
+        if document.get("madeResourceKeys", {}) != made_resource_keys(documents, botocore_data, document["namespaces"],
+                                                                      upstream_keys, document["operations"]):
+            untrue.append("madeResourceKeys differ from AWS Service Reference, botocore and AWS's samples")
         untrue += verify_forwarded(document, documents)
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)
@@ -6738,6 +6940,8 @@ def main(argv: list[str] | None = None) -> int:
                                       **TAG_INHERITANCE_SOURCES},
                                      {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS,
                                       **TAG_INHERITANCE_FETCHERS})
+            # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
+            untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             untrue += verify_required_type_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

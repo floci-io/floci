@@ -454,6 +454,28 @@ class Ec2ServiceTest {
         assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
+    /**
+     * The account holding a VPC, as IAM reads it for a peering request's accepter: in place, a pre-multi-account VPC
+     * the default account's, its entry left where it is.
+     */
+    @Test
+    void heldAccountReadsAVpcsHolderWithoutMovingItsEntry() {
+        InMemoryStorage<String, Vpc> raw = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of("ec2-vpcs.json",
+                        new AccountAwareStorageBackend<>(raw, null, "000000000000"))));
+        raw.put("us-east-1::vpc-legacy", new Vpc());
+        raw.put("111111111111/us-east-1::vpc-other", new Vpc());
+        Set<String> stored = Set.copyOf(raw.keys());
+
+        assertEquals(Optional.of("000000000000"), service.heldAccount("us-east-1", "vpc", "vpc-legacy"));
+        assertEquals(Optional.of("111111111111"), service.heldAccount("us-east-1", "vpc", "vpc-other"));
+        assertEquals(Optional.empty(), service.heldAccount("eu-west-1", "vpc", "vpc-other"));
+        assertEquals(Optional.empty(), service.heldAccount("us-east-1", "subnet", "vpc-other"));
+        assertEquals(stored, Set.copyOf(raw.keys()));
+    }
+
     @Test
     void describeInstancesScansTheVolumeStoreOnceWhateverTheInstanceCount() {
         InMemoryStorage<String, Volume> volumeStore = spy(new InMemoryStorage<String, Volume>());
