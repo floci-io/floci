@@ -45,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -1557,15 +1558,75 @@ public class SsmJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private static final int DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS = 50;
+    private static final String DESCRIBE_INSTANCE_INFORMATION_TOKEN = "DescribeInstanceInformation:";
+
     private Response handleDescribeInstanceInformation(JsonNode request, String region) {
-        List<InstanceInformation> instances = commandService.describeInstanceInformation(region);
+        PageRequest pageRequest = pageRequest(request, DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS);
+        Map<String, List<String>> filters = instanceInformationFilters(request);
+        List<InstanceInformation> instances = new ArrayList<>();
+        for (InstanceInformation info : commandService.describeInstanceInformation(region)) {
+            if (matchesInstanceFilters(info, filters)) {
+                instances.add(info);
+            }
+        }
+        instances.sort(Comparator.comparing(InstanceInformation::getInstanceId));
+
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode list = objectMapper.createArrayNode();
-        for (InstanceInformation info : instances) {
+        PaginatedResult<InstanceInformation> page = page(pageRequest, instances, InstanceInformation::getInstanceId,
+                ALL_ITEMS, DESCRIBE_INSTANCE_INFORMATION_TOKEN + ssmService.accountId() + ":" + region + ":"
+                        + new TreeMap<>(filters));
+        for (InstanceInformation info : page.items()) {
             list.add(instanceInfoToNode(info));
         }
         response.set("InstanceInformationList", list);
+        putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    /**
+     * Reads the current {@code Filters} and the legacy {@code InstanceInformationFilterList}, both
+     * keyed by the same attributes under different spellings. A key Floci has no data for is refused
+     * rather than ignored, which would return every node as if it had matched.
+     */
+    private static Map<String, List<String>> instanceInformationFilters(JsonNode request) {
+        Map<String, List<String>> filters = new HashMap<>();
+        for (JsonNode filter : request.path("Filters")) {
+            addInstanceFilter(filters, JsonNodes.asText(filter.path("Key"), null), filter.path("Values"));
+        }
+        for (JsonNode filter : request.path("InstanceInformationFilterList")) {
+            String key = JsonNodes.asText(filter.path("key"), null);
+            addInstanceFilter(filters, key == null ? null : Character.toUpperCase(key.charAt(0)) + key.substring(1),
+                    filter.path("valueSet"));
+        }
+        return filters;
+    }
+
+    private static void addInstanceFilter(Map<String, List<String>> filters, String key, JsonNode values) {
+        if (key == null || !INSTANCE_FILTER_KEYS.contains(key)) {
+            throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+        }
+        List<String> texts = textValues(values);
+        if (texts.isEmpty()) {
+            throw new AwsException("InvalidFilterValue", "The filter value isn't valid.", 400);
+        }
+        filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(texts);
+    }
+
+    private static final Set<String> INSTANCE_FILTER_KEYS =
+            Set.of("InstanceIds", "AgentVersion", "PingStatus", "PlatformTypes", "ResourceType");
+
+    private static boolean matchesInstanceFilters(InstanceInformation info, Map<String, List<String>> filters) {
+        return matches(filters.get("InstanceIds"), info.getInstanceId())
+                && matches(filters.get("AgentVersion"), info.getAgentVersion())
+                && matches(filters.get("PingStatus"), info.getPingStatus())
+                && matches(filters.get("PlatformTypes"), info.getPlatformType())
+                && matches(filters.get("ResourceType"), info.getResourceType());
+    }
+
+    private static boolean matches(List<String> wanted, String actual) {
+        return wanted == null || (actual != null && wanted.contains(actual));
     }
 
     // ── Serialisation helpers ──────────────────────────────────────────────
