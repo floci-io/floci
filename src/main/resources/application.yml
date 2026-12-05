@@ -779,6 +779,12 @@ floci:
         # memory-mb: 2048                   # its coordinator's container's memory, 80% of which is Trino's heap
         # max-workers: 4                    # the most workers a cluster runs, one per core or task node; 0 = none
         # worker-memory-mb: 2048            # each worker's container's memory, 80% of which is Trino's heap
+      hbase:
+        enabled: false                      # true = run HBase, with ZooKeeper, on a docker cluster that installs HBase
+        # urls: https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz
+        # sha512: eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0
+        # zookeeper-urls: https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz
+        # zookeeper-sha512: d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143
       presto:
         enabled: false                      # true = run PrestoDB on a docker cluster that installs Presto
         # image: prestodb/presto:%s         # %s = the release's Presto version

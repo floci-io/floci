@@ -79,13 +79,13 @@ class EmrClusterHostRoutesTest {
     @Test
     void anApplicationThatWouldNotKeepOutWhoTheClusterMeansItToIsReachedByNoOne() {
         hosted.put(CLUSTER, new EmrClusterHostRoutes.HostedCluster("123456789012", "us-east-1", CLUSTER, "RUNNING",
-                16010, "its configuration asks for a password Floci cannot check"));
+                16010, "The Example of EMR cluster " + CLUSTER + " asks for a password Floci cannot check."));
 
         AppUiRoute route = routes.route(HOST, "http");
 
         assertEquals(403, route.status());
-        assertEquals(String.format(EmrClusterHostRoutes.NOT_RUN, CLUSTER, "Example",
-                "its configuration asks for a password Floci cannot check"), route.refusal());
+        assertEquals("The Example of EMR cluster " + CLUSTER + " asks for a password Floci cannot check.",
+                route.refusal());
         assertEquals(List.of(), asked);
     }
 }

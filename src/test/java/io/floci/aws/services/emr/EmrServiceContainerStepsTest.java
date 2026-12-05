@@ -1406,6 +1406,104 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithHbaseRunsItWithItsClassificationsAndItsStepsHbaseShellReachesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"60\"}}, {\"Classification\": \"hbase-log4j2\", "
+                + "\"Properties\": {\"logger.zk.level\": \"WARN\"}}, {\"Classification\": \"hbase-env\", "
+                + "\"Configurations\": [{\"Classification\": \"export\", \"Properties\": "
+                + "{\"HBASE_HEAPSIZE\": \"1g\"}}]}, {\"Classification\": \"zookeeper-config\", \"Properties\": "
+                + "{\"maxClientCnxns\": \"100\"}}]");
+        EmrCluster cluster = withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Its image has HBase and ZooKeeper, and its nodes run them with its classifications.
+        assertEquals(List.of(true), fixture.releaseImages.hbase);
+        assertEquals(new ClusterStorage.Hbase(Map.of("hbase.regionserver.handler.count", "60"),
+                Map.of("logger.zk.level", "WARN"), Map.of("HBASE_HEAPSIZE", "1g"), Map.of("maxClientCnxns", "100")),
+                fixture.clusterStorage.yarns.get(0).hbase());
+        // Its step's hbase reaches ZooKeeper on the primary node, with the cluster's site and log properties.
+        Map<String, String> environment = runner.jobs.get(0).environment();
+        String host = EmrService.masterPrivateDnsName(cluster);
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.zookeeper.quorum</name><value>" + host + "</value></property>"));
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.regionserver.handler.count</name><value>60</value></property>"));
+        assertEquals("logger.zk.level = WARN", environment.get(EmrHbase.LOG4J2_VARIABLE));
+        assertEquals("1g", environment.get("HBASE_HEAPSIZE"));
+    }
+
+    @Test
+    void aClustersHbaseIsFoundByItsIdAtItsMastersWebPort() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrCluster hbase = cluster("hbase", true);
+        hbase.setApplications("[{\"Name\": \"HBase\"}]");
+        String hbaseId = withHbase.runJobFlow(hbase, REGION).getId();
+        EmrCluster hive = cluster("hive", true);
+        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        String hiveId = withHbase.runJobFlow(hive, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hbaseId, "WAITING",
+                EmrHbase.MASTER_UI_PORT, null)), withHbase.hbaseCluster(hbaseId));
+        assertEquals(Optional.empty(), withHbase.hbaseCluster(hiveId));
+        assertEquals(Optional.empty(), withHbase.hbaseCluster("j-NOSUCHCLUSTER"));
+        // At the master's web port its hbase-site names.
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications("[{\"Name\": \"HBase\"}]");
+        moved.setConfigurations("""
+                [{"Classification": "hbase-site", "Properties": {"hbase.master.info.port": "16011"}}]""");
+        String movedId = withHbase.runJobFlow(moved, REGION).getId();
+        assertEquals(16011, withHbase.hbaseCluster(movedId).orElseThrow().port());
+        // With Floci's HBase off, or on a network its steps share, it runs none.
+        assertEquals(Optional.empty(), service.hbaseCluster(hbaseId));
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withHbase.hbaseCluster(hbaseId));
+    }
+
+    @Test
+    void aClustersHbaseWebInterfaceIsReachedByNoOneWithIamEnforcementOnAsItTakesNoCredentials() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService enforced = fixture.withHbase(true);
+        EmrCluster hbase = cluster("hbase", true);
+        hbase.setApplications("[{\"Name\": \"HBase\"}]");
+        String hbaseId = enforced.runJobFlow(hbase, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hbaseId, "WAITING",
+                EmrHbase.MASTER_UI_PORT, String.format(EmrHbase.UI_REFUSED, hbaseId))), enforced.hbaseCluster(hbaseId));
+    }
+
+    @Test
+    void aClusterWithHbaseRunsNoneWhereFlocisHbaseIsOffAndStartsAsItBecomesReadyWhereItIsOn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster off = cluster("hbase-off", true, sparkStep("ls", "CONTINUE"));
+        off.setApplications("[{\"Name\": \"HBase\"}]");
+        service.runJobFlow(off, REGION);
+        fixture.runStepThread();
+        assertEquals(List.of(false), fixture.releaseImages.hbase);
+        assertNull(fixture.clusterStorage.yarns.get(0).hbase());
+        assertFalse(runner.jobs.get(0).environment().containsKey(EmrHbase.SITE_VARIABLE));
+
+        // With no step, its primary node, and HBase on it, start as the cluster becomes ready, as EMR's run once it is
+        // up.
+        EmrCluster on = cluster("hbase-on", true);
+        on.setApplications("[{\"Name\": \"HBase\"}]");
+        fixture.withHbase().runJobFlow(on, REGION);
+
+        // On a thread of its own, which starts the node as an application UI link does, by running nothing on it.
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(List.of("true"), runner.jobs.get(1).command());
+    }
+
+    @Test
     void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);

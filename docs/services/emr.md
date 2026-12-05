@@ -624,11 +624,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   one Floci's other containers are on, from before it starts, with Floci's DNS, as a cluster's nodes reach what is in
   their VPC: a cluster-mode driver or an executor reaches an MSK cluster's brokers or an RDS instance by the endpoints
   Floci gives, and a virtual-hosted bucket name under Floci's host name, as Iceberg's `S3FileIO` uses by default,
-  resolves to Floci. The nodes' HDFS and YARN listen on their address on the cluster's network alone, so a container on
-  the steps' network, another cluster's included, reaches neither. Hive 3's metastore has no setting for the address it
-  listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays on the cluster's network
-  alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci at its address on the
-  cluster's network. Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
+  resolves to Floci. The nodes' HDFS, YARN, HBase and ZooKeeper listen on their address on the cluster's network
+  alone, so a container on the steps' network, another cluster's included, reaches none. Hive 3's metastore has no
+  setting for the address it listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays
+  on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci
+  at its address on the cluster's network.
+  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
   with Hive too, as `floci`, which is how the metastore reaches Floci's S3, and leaves it when the HDFS container
   goes. The cluster's first step starts it, and waits for it: a step whose cluster's HDFS is not ready within two
   minutes fails ("The step could not start: The HDFS of EMR cluster ... did not start within 120 seconds"). If its
@@ -963,6 +964,43 @@ holding the driver and its executors, or a command or a script. The cluster itse
   reads from `FLOCI_PRESTO_SERVER`. Clients outside the cluster reach it at
   `http://<cluster-id>.emr-presto.<floci-host>:<port>`, which Floci's certificate covers with `*.emr-presto.localhost`
   and `*.emr-presto.localhost.floci.io`, as they reach Trino. No nightly check covers Presto.
+* **HBase**: "HBase runs on top of Hadoop Distributed File System (HDFS)", and EMR installs `hbase-hmaster`,
+  `hbase-region-server` and `zookeeper-server` with it. No AWS image carries HBase or ZooKeeper, so Floci runs them on a
+  cluster whose `Applications` name HBase only with `hbase.enabled` on (`FLOCI_SERVICES_EMR_HBASE_ENABLED=true`), off by
+  default, on a cluster whose nodes run in containers of their own (see **YARN**): its image then takes Apache's HBase
+  and ZooKeeper, downloaded as it is made, each checked by the SHA-512 Apache publishes, from `hbase.urls` and
+  `hbase.zookeeper-urls`, Apache's archive by default, which keeps HBase 2.6.4, in its build for Hadoop 3, and ZooKeeper
+  3.9.3, the versions `emr-7.14.0` ships ("HBase 2.6.4-amzn-2", "ZooKeeper 3.9.3-amzn-7"); HBase is about 365 MB to
+  download. The primary node runs ZooKeeper and HBase's master once its HDFS is up, and each core node a region server,
+  which the primary node runs itself where the cluster has no core nodes, as it runs a DataNode then; a task node runs
+  none, as it holds no HDFS. HBase keeps its root folder in the cluster's HDFS, at `/user/hbase`, its files in as many
+  copies as the cluster's HDFS keeps, where HBase's own default is three. A region server goes by its node's host name,
+  as HBase's master would name it after its container, which Docker's reverse DNS gives, and the region server stops
+  when told a name other than its own ("Master passed us a different hostname to use", measured on HBase 2.6.4). The
+  cluster's `hbase-site` properties go into HBase's `hbase-site.xml` after Floci's, its `hbase-log4j2` ones after the
+  image's log properties, the variables its `hbase-env` exports into HBase's environment, and its `zookeeper-config`
+  ones into ZooKeeper's `zoo.cfg`, after Floci's. HBase reaches ZooKeeper at the `clientPort` its `zoo.cfg` has, 2181
+  by default. HBase's daemons, their web interfaces too, and ZooKeeper listen where the node's HDFS does, on its address
+  on the cluster's network alone where it joins the steps' network (see **Storage**), so another cluster's steps reach
+  none, unless `hbase-site` or `zookeeper-config` names an address of their own. The primary node is ready once
+  HBase's master has finished initializing, which it needs a region server for, and a core node once the master lists
+  its region server, at whichever port it takes clients on. Floci reads
+  both at the master's web port, its `hbase.master.info.port`, 16010 by default, so where `hbase-site` turns the
+  interface off with `-1`, Floci's daemons keep it on 16010; Floci
+  starts the primary node in the background as the cluster becomes ready, steps or none, as it does for Trino. A step
+  runs `hbase shell`, as EMR's "Run hbase shell" on the primary node does, through `command-runner.jar`: Floci's `hbase`
+  runs Apache HBase's launcher on the image's Java 17 with the cluster's `hbase-site.xml`, its ZooKeeper on the primary
+  node, its log properties and its `hbase-env`. Its `hbase` classification, `hbase-policy`, `hbase-metrics`,
+  `zookeeper-logback`, HBase's REST and Thrift servers, HBase on S3 and a cluster with ZooKeeper alone are not applied
+  or run (see **Known limitations**). Its master's web interface, which EMR serves on the primary node at
+  `http://master-public-dns-name:16010/`, is at `http://<cluster-id>.emr-hbase.<floci-host>:<port>`, which Floci's
+  certificate covers with `*.emr-hbase.localhost` and `*.emr-hbase.localhost.floci.io`, as for Trino: EMR's on-cluster
+  application UIs have no HBase, so no AWS API gives an address for it. Until the primary node is ready, the host
+  answers with a `503`; its links to a region server's own web interface name the node's host, which only the cluster's
+  network resolves. The interface takes no credentials, and on AWS only those who reach the primary node's network
+  reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise read the tables of a cluster of any account; steps still reach HBase. No nightly check
+  covers HBase.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1196,6 +1234,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster becomes ready (see **Presto**). PrestoDB authenticates a client only over its own HTTPS, which Floci does not
   give it, and lets every request in over HTTP, Floci's TLS included, so a cluster whose `presto-config` sets
   `http-server.authentication.type` runs no PrestoDB at all.
+- **HBase is Apache's build, on HDFS alone, with only some of its configuration applied.** EMR ships its own `-amzn`
+  builds; Floci downloads Apache's HBase 2.6.4 and ZooKeeper 3.9.3 for every release (see **HBase**). HBase on S3
+  (`hbase.emr.storageMode`), the `hbase` classification, `hbase-policy`, `hbase-metrics` and `zookeeper-logback` are not
+  applied, HBase's REST and Thrift servers do not run, and a cluster whose `Applications` name ZooKeeper without HBase
+  runs no ZooKeeper.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1272,6 +1315,11 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB` | `2048` | The memory of PrestoDB's coordinator's container, in MiB, 80% of which is its heap |
 | `FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS` | `4` | The most PrestoDB workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
 | `FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB` | `2048` | The memory of each PrestoDB worker's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_HBASE_ENABLED` | `false` | Run Apache HBase, with ZooKeeper, on a `docker` cluster whose `Applications` name HBase: its master and ZooKeeper on the primary node, a region server on each core node (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_HBASE_URLS` | `https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz` | Where Floci downloads HBase's binary distribution for Hadoop 3 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_HBASE_SHA512` | `eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0`, `hbase-2.6.4-hadoop3-bin.tar.gz`'s | The SHA-512 the HBase download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_URLS` | `https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz` | Where Floci downloads ZooKeeper's binary distribution from, the first that answers |
+| `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_SHA512` | `d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143`, `apache-zookeeper-3.9.3-bin.tar.gz`'s | The SHA-512 the ZooKeeper download must have |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue
