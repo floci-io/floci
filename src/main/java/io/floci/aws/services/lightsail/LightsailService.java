@@ -561,7 +561,7 @@ public class LightsailService implements ResourceProvider {
         Instant now = Instant.now();
         ObjectNode resource = mapper.createObjectNode();
         resource.put("name", name);
-        resource.put("arn", arn(region, resourceType, name));
+        resource.put("arn", arn(region, resourceType, UUID.randomUUID().toString()));
         resource.put("supportCode", region + "/" + name);
         resource.put("createdAt", EpochSeconds.fromInstant(now));
         resource.set("location", location(region, availabilityZone));
@@ -839,8 +839,13 @@ public class LightsailService implements ResourceProvider {
         return false;
     }
 
-    private String arn(String region, String resourceType, String name) {
-        return regionResolver.buildArn("lightsail", region, resourceType + "/" + name);
+    /**
+     * The ARN of a resource of the type, carrying the id Lightsail mints for it rather than its name, as AWS's do
+     * ({@code Instance/244ad76f-8aad-4741-809f-12345EXAMPLE}); a request names the resource by its name, and a tag call
+     * by either.
+     */
+    private String arn(String region, String resourceType, String id) {
+        return regionResolver.buildArn("lightsail", region, resourceType + "/" + id);
     }
 
     private static String requireText(JsonNode request, String field) {
