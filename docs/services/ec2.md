@@ -233,6 +233,12 @@ metadata.
 
 Any unrecognized AMI ID (including real AWS AMI IDs like `ami-0abc12345678`) falls back to the catalog `defaultDockerImage` (`public.ecr.aws/amazonlinux/amazonlinux:2023` by default).
 
+The Ubuntu entries belong to Canonical's account, `099720109477`, with the `amazon` image owner alias AWS gives
+verified publishers, so `DescribeImages` finds them with `Owners=099720109477` or `Owners=amazon`, as the Amazon Linux
+entries are found with `Owners=amazon`. The SUSE and Red Hat entries carry the `amazon` alias too, and the SUSE
+Marketplace listings `aws-marketplace`. An entry that names its owner account but no alias, as the Rocky Linux
+entries do, has none, so `Owners=amazon` leaves it out.
+
 ### Cloud-image-derived AMI guests
 
 The `ami-ubuntu2404-cloud` entry is an experimental Ubuntu 24.04 guest image built from Canonical cloud-image artifacts, not from the Docker-library `ubuntu:24.04` image. It is intended for EC2 workflows that need packages such as `systemd` and `cloud-init` to match a real Ubuntu cloud image more closely.

@@ -232,6 +232,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
     private static final String AMAZON_OWNER_ID = "137112412989";
     private static final String AWS_MARKETPLACE_OWNER_ID = "679593333241";
+    /** The owner aliases Floci's images carry and DescribeImages resolves, as for the accounts above. */
+    private static final Set<String> IMAGE_OWNER_ALIASES = Set.of("amazon", "aws-marketplace");
     // The ASN AWS assigns when CreateTransitGateway omits Options.AmazonSideAsn.
     private static final long DEFAULT_AMAZON_SIDE_ASN = 64512L;
     private static final Pattern DEVICE_NAME_PATTERN = Pattern.compile("^(/dev/)?[a-zA-Z0-9/_-]+$");
@@ -12152,18 +12154,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * {@code Owner.N} takes the aliases {@code self}, {@code amazon} and {@code aws-marketplace}
-     * beside bare account ids, while {@code imageOwnerId} is always an account id. Only
-     * {@code self} was translated, so an alias matched nothing unless an image happened to be
-     * owned by the literal string.
+     * {@code Owner.N} takes the aliases {@code self}, {@code amazon} and {@code aws-marketplace} beside
+     * bare account ids, while {@code imageOwnerId} is always an account id. An owner alias names no
+     * single account: AWS gives it to the public images of Amazon and of verified partners, Canonical's
+     * Ubuntu images among them, so it selects the images carrying it as {@code imageOwnerAlias}.
+     * Images registered in an account carry none.
      */
     private boolean matchesImageOwners(Image image, List<String> owners) {
         if (owners == null || owners.isEmpty()) {
             return true;
         }
         String ownerId = image.getOwnerId();
+        String ownerAlias = image.getImageOwnerAlias();
         return owners.contains(ownerId)
                 || (owners.contains("self") && callerAccountId().equals(ownerId))
+                || (ownerAlias != null && IMAGE_OWNER_ALIASES.contains(ownerAlias) && owners.contains(ownerAlias))
                 || (owners.contains("amazon") && AMAZON_OWNER_ID.equals(ownerId))
                 || (owners.contains("aws-marketplace") && AWS_MARKETPLACE_OWNER_ID.equals(ownerId));
     }
