@@ -2111,4 +2111,14 @@ class PaymentCryptographyKeyExchangeTest {
                 "the certificate is not valid for ninety days");
     }
 
+    @Test
+    void aNotFoundNamesTheResourceInTheMemberTheModelNames() {
+        // The model names a ResourceId on the not-found and the API reference documents it,
+        // so the identifier goes in that member, under the name the model gives it.
+        AwsException refused = PaymentCryptographyKeyRules.notFound("Key not found: alias/nope",
+                "alias/nope", 400);
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        assertEquals("alias/nope", refused.getExtendedData().get("ResourceId"));
+    }
+
 }

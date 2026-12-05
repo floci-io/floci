@@ -664,7 +664,11 @@ class PaymentCryptographyIntegrationTest {
                  "SigningAlgorithm":"SHA256",
                  "CertificateSubject":{"CommonName":"floci"}}""")
                 .then().statusCode(400)
-                    .body("__type", containsString("ResourceNotFoundException"));
+                    .body("__type", containsString("ResourceNotFoundException"))
+                    // The model names a ResourceId on the not-found, and the identifier
+                    // goes in that member, under the name the model gives it.
+                    .body("ResourceId", equalTo(
+                            "arn:aws:payment-cryptography:us-east-1:000000000000:key/abcdefghijklmnop"));
     }
 
     @Test

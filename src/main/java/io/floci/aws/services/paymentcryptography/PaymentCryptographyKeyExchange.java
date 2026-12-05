@@ -1208,7 +1208,7 @@ final class PaymentCryptographyKeyExchange {
 
     /** The error a missing key is refused with. */
     private static AwsException notFound(String identifier) {
-        return new AwsException("ResourceNotFoundException", "Key not found: " + identifier, 400);
+        return PaymentCryptographyKeyRules.notFound("Key not found: " + identifier, identifier, 400);
     }
 
     /**

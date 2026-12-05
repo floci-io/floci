@@ -414,7 +414,7 @@ public class PaymentCryptographyCryptoHandler {
         }
         PaymentCryptographyKey key = service.findKey(region, identifier);
         if (key == null) {
-            throw new AwsException("ResourceNotFoundException", "Key not found: " + identifier, 404);
+            throw PaymentCryptographyKeyRules.notFound("Key not found: " + identifier, identifier, 404);
         }
         requireEnabled(key);
         return key;
