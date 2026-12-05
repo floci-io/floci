@@ -70,6 +70,20 @@ final class DeduplicationWindow<K, V> {
         seenByScope.remove(scope);
     }
 
+    /** Drops the keys past the window in every scope. The scopes stay, as a concurrent record may hold one. */
+    void forgetExpired() {
+        Instant oldest = clock.instant().minus(WINDOW);
+        for (Map<K, Seen<V>> seen : seenByScope.values()) {
+            synchronized (seen) {
+                prune(seen, oldest);
+            }
+        }
+    }
+
+    int size() {
+        return seenByScope.values().stream().mapToInt(Map::size).sum();
+    }
+
     void clear() {
         seenByScope.clear();
     }

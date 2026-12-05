@@ -45,8 +45,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -1085,6 +1088,49 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void putEventsFailingToSave_recordsNothing() {
+        AccountAwareStorageBackend<EventBusV2> busStorage = spy(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT));
+        service = serviceWith(Clock.fixed(NOW, ZoneOffset.UTC), busStorage);
+        String bus = busWithSubscriber("orders");
+        doThrow(new RuntimeException("disk full")).when(busStorage).put(any(), any());
+
+        assertThrows(RuntimeException.class, () -> putEntries(bus, "", dedupEntry("g1", "d1")));
+        doCallRealMethod().when(busStorage).put(any(), any());
+
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+    }
+
+    @Test
+    void putEventsReplayingGeneratedIds_deduplicates() {
+        String bus = busWithSubscriber("orders");
+        EventBridgeV2Service.PutEventsResult first = putEntries(bus, "",
+                "{\"Source\":\"a\",\"DetailType\":\"t\"}").getFirst();
+        JsonNode system = delivered(1).getFirst().systemMetadata();
+
+        EventBridgeV2Service.PutEventsResult second = putEntries(bus, "", dedupEntry(
+                system.path("EventGroupId").asString(), system.path("DeduplicationId").asString())).getFirst();
+
+        assertEquals("DEDUPLICATED", second.successCode());
+        assertEquals(first.eventId(), second.eventId());
+        assertEquals(first.sequenceNumber(), second.sequenceNumber());
+    }
+
+    @Test
+    void putEventsReplayingAContentHash_deduplicates() {
+        String bus = busWithSubscriber("orders");
+        EventBridgeV2Service.PutEventsResult first = putEntries(bus, CONTENT_BASED,
+                "{\"Source\":\"a\",\"DetailType\":\"t\"}").getFirst();
+        String hash = delivered(1).getFirst().systemMetadata().path("DeduplicationId").asString();
+
+        EventBridgeV2Service.PutEventsResult second = putEntries(bus, "",
+                "{\"Source\":\"a\",\"DetailType\":\"t\",\"SystemMetadata\":{\"DeduplicationId\":\"" + hash
+                        + "\"}}").getFirst();
+
+        assertEquals("DEDUPLICATED", second.successCode());
+        assertEquals(first.eventId(), second.eventId());
+    }
+
+    @Test
     void putEvents_deduplicationConfigurationWithoutType_invalidInput() {
         String bus = busWithSubscriber("orders");
         String message = "1 validation error detected: Value null at 'deduplicationConfiguration.deduplicationType' "
@@ -1133,11 +1179,15 @@ class EventBridgeV2ServiceTest {
     }
 
     private EventBridgeV2Service serviceWith(Clock clock) {
+        return serviceWith(clock, AccountAwareStorageBackend.inMemory(ACCOUNT));
+    }
+
+    private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage) {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
-        return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+        return new EventBridgeV2Service(busStorage,
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
     }
 

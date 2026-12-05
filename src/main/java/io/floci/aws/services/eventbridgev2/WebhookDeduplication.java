@@ -26,6 +26,10 @@ final class WebhookDeduplication {
         window.forget(sourceArn);
     }
 
+    void forgetExpired() {
+        window.forgetExpired();
+    }
+
     void clear() {
         window.clear();
     }

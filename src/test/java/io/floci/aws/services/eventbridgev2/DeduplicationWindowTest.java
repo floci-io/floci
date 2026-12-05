@@ -86,6 +86,20 @@ class DeduplicationWindowTest {
     }
 
     @Test
+    void forgetExpired_dropsExpiredKeysOfEveryScopeAndKeepsFreshOnes() {
+        window.record("one", "old", "1");
+        window.record("two", "old", "2");
+        clock.advance(Duration.ofMinutes(3));
+        window.record("one", "fresh", "3");
+        clock.advance(Duration.ofMinutes(2));
+
+        window.forgetExpired();
+
+        assertEquals(1, window.size());
+        assertEquals("3", window.seen("one", "fresh"));
+    }
+
+    @Test
     void clear_dropsEverything() {
         window.record("one", "a", "1");
         window.record("two", "a", "2");

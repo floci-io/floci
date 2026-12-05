@@ -131,6 +131,13 @@ public class EventBridgeV2Service implements Resettable {
         this.putEventsDeduplication = new DeduplicationWindow<>(clock);
     }
 
+    /** Drops the deduplication keys past their window, which the buses and event sources hold. */
+    public void forgetExpiredDeduplication() {
+        putEventsDeduplication.forgetExpired();
+        serviceEventDeduplication.forgetExpired();
+        eventSources.forgetExpiredSeen();
+    }
+
     /** Whether {@code floci.services.eventbridgev2.enabled} turns the service off. */
     public boolean isDisabled() {
         return !enabled;
@@ -753,6 +760,7 @@ public class EventBridgeV2Service implements Resettable {
             List<SubscriberV2> running = subscribersOf(bus, region).stream()
                     .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
                     .toList();
+            Map<DeduplicationKey, PutEventsResult> publishedInCall = new LinkedHashMap<>();
             for (int i = 0; i < entries.size(); i++) {
                 JsonNode entry = entries.get(i);
                 JsonNode detail = detail(entry);
@@ -762,24 +770,24 @@ public class EventBridgeV2Service implements Resettable {
                 }
                 Instant time = times.get(i);
                 JsonNode supplied = entry.path("SystemMetadata");
-                boolean generatedId = !contentBased && !supplied.hasNonNull("DeduplicationId");
                 String deduplicationId;
                 if (contentBased) {
                     deduplicationId = contentHash(entry);
-                } else if (generatedId) {
-                    deduplicationId = UUID.randomUUID().toString();
-                } else {
+                } else if (supplied.hasNonNull("DeduplicationId")) {
                     deduplicationId = JsonNodes.asText(supplied.get("DeduplicationId"));
+                } else {
+                    deduplicationId = UUID.randomUUID().toString();
                 }
                 String eventGroupId = supplied.hasNonNull("EventGroupId")
                         ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
                 DeduplicationKey key = new DeduplicationKey(eventGroupId, deduplicationId);
-                if (!generatedId) {
-                    PutEventsResult first = putEventsDeduplication.seen(bus.getArn(), key);
-                    if (first != null) {
-                        results.add(first.deduplicated());
-                        continue;
-                    }
+                PutEventsResult first = publishedInCall.get(key);
+                if (first == null) {
+                    first = putEventsDeduplication.seen(bus.getArn(), key);
+                }
+                if (first != null) {
+                    results.add(first.deduplicated());
+                    continue;
                 }
                 PublishedEvent event = accept(bus, running, deliveries,
                         sequenceNumber -> envelope(bus, entry, time, detail, sequenceNumber, deduplicationId,
@@ -787,12 +795,11 @@ public class EventBridgeV2Service implements Resettable {
                 PutEventsResult published = new PutEventsResult(
                         JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
                         JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), "PUBLISHED", null, null);
-                if (!generatedId) {
-                    putEventsDeduplication.record(bus.getArn(), key, published);
-                }
+                publishedInCall.put(key, published);
                 results.add(published);
             }
             ordered = enqueue(bus, region, deliveries);
+            publishedInCall.forEach((key, result) -> putEventsDeduplication.record(bus.getArn(), key, result));
         }
         send(ordered);
         return results;
