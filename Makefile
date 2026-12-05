@@ -672,7 +672,8 @@ IAM_PASSED_NETWORK_CONNECTORS_PATHS := src/main/resources/aws/iam-passed-network
 	tools/aws/test_regen_iam_passed_network_connectors.py
 IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_tag_on_create.py \
 	$(IAM_PASSED_ROLES_GENERATOR) tools/aws/test_regen_iam_tag_on_create.py tools/aws/sources/rds-tag-actions.json \
-	tools/aws/fetch_rds_tag_actions.py tools/aws/test_fetch_rds_tag_actions.py
+	tools/aws/fetch_rds_tag_actions.py tools/aws/test_fetch_rds_tag_actions.py tools/aws/sources/s3tables-tag-keys.json \
+	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py

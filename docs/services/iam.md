@@ -4172,7 +4172,10 @@ floci populates:
   table's `s3tables:TableBucketTag/<key>` its table bucket's and an S3 Vectors index's
   `s3vectors:VectorBucketTag/<key>` its vector bucket's, while their `aws:ResourceTag/<key>` holds the table's and
   the index's own, as the S3 User Guide says of each. `s3:BucketTag/<key>` on an access point's object, whose ARN
-  names no bucket, is not read.
+  names no bucket, is not read. A table bucket's create, whose bucket has no tags yet, gives
+  `s3tables:TableBucketTag/<key>` the tags in its request, as it gives `aws:RequestTag/<key>`: the S3 User Guide says
+  "When you create a table bucket with tags, this condition key acts on the tags in the request". `requestTagKeys` in
+  `iam-tag-on-create.json` gives it, from the guide's page vendored by `tools/aws/fetch_s3tables_tag_keys.py`.
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the
   key names, an ARN for a key the Service Reference types as one. `resourceKeys` in

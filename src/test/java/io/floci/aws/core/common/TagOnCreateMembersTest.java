@@ -120,6 +120,14 @@ class TagOnCreateMembersTest {
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}[]\",\"key\":\"K\",\"value\":\"V\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
                 + "\"query\":\"Tag{}[]\"}"));
+        // Request tag keys are key prefixes, for an operation whose own action takes the request's tags.
+        for (String keys : List.of("\"requestTagKeys\":[\"a:ThingTag/\"]",
+                "\"requestTags\":true,\"requestTagKeys\":[\"a:ThingTag\"]",
+                "\"requestTags\":true,\"requestTagKeys\":[]",
+                "\"requestTags\":true,\"requestTagKeys\":\"a:ThingTag/\"")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
+        }
         // A resource type belongs to a list of tag specifications, and its namespace's types need ARNs.
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
                 + "\"resourceType\":\"ResourceType\"}"));
@@ -157,7 +165,7 @@ class TagOnCreateMembersTest {
     private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
         return Optional.of(new TagOnCreate.Tagging(entry.tagging(), List.of(new TagOnCreate.TagSet(
                 member.resourceType() == null ? null : "thing", Map.of("team", "blue"))), List.of(), entry.createAction(),
-                entry.requestTags(), entry.anyResource()));
+                entry.requestTags(), entry.requestTagKeys(), entry.anyResource()));
     }
 
     /**

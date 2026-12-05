@@ -65,6 +65,13 @@ checks the tagging action. Its own action is the one of the operation's name, in
 (MemoryDB's `CreateACL` is `memorydb:CreateAcl`), or else the other actions of its namespace that
 the reference lists for it (Budgets' `CreateBudget` is `budgets:ModifyBudget`).
 
+A key that names a resource type's tags acts on the tags of the resource the request acts on, which a create does not
+have yet. Where a vendored source (`REQUEST_TAG_KEY_SOURCES`), copied from an AWS page, says such a key acts on the tags
+in the request when a create makes its resource, and the reference gives the create's own action that key, the
+operation's `requestTagKeys` names it, and Floci gives it each tag of the request, as it gives `aws:RequestTag`: the S3
+User Guide says of `s3tables:TableBucketTag` that "When you create a table bucket with tags, this condition key acts on
+the tags in the request".
+
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
 gives, for each namespace with such a member, every resource type the reference lists as the ARN of
@@ -82,8 +89,9 @@ byte-identical. The two gates split along the sources:
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the same
   tagging actions, with the same `createAction` and `requestTags`, for the same SDK clients, and
-  every resource type in `resourceArns` must still have its ARN, and every vendored source
-  (`TAG_ACTION_SOURCES`) must still say what its page does. An operation AWS has added
+  every resource type in `resourceArns` must still have its ARN, every vendored source
+  (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`) must still say what its page does, and the
+  reference must still give each create the key its source names. An operation AWS has added
   is reported without failing: until the next sync it tags on creation unchecked, which is where it
   was before this file existed.
 
@@ -103,6 +111,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fetch_rds_tag_actions
+import fetch_s3tables_tag_keys
 from regen_iam_authorized_actions import fetch_references
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
                                     namespace_of, namespace_problems, verify_vendored_sources)
@@ -186,6 +195,21 @@ TAG_ACTION_SOURCES: dict[str, Path] = {
 # The script that writes each namespace's source, whose page `verify_tag_action_sources` reads it against.
 TAG_ACTION_FETCHERS = {
     "rds": fetch_rds_tag_actions,
+}
+
+# The vendored sources saying a key naming a resource type's tags acts on the tags in the request when a create makes
+# that resource, each granted for the namespace its page is about. Granted for S3 Tables: the S3 User Guide's page on
+# tagging table buckets says, under `s3tables:TableBucketTag/tag-key`, "When you create a table bucket with tags, this
+# condition key acts on the tags in the request", and, under `aws:RequestTag/key-name`, that it applies "when tag keys
+# are passed in a TagResource or CreateTableBucket API operation request, or when tagging or creating a table bucket
+# with tags"; tools/aws/fetch_s3tables_tag_keys.py vendors that page and `vendored_request_tag_keys` reads it. The file
+# is written by its script from the page, unchanged, and nothing about an operation is stated here.
+REQUEST_TAG_KEY_SOURCES: dict[str, Path] = {
+    "s3tables": REPO_ROOT / "tools/aws/sources/s3tables-tag-keys.json",
+}
+# The script that writes each namespace's source, whose page `verify_vendored_sources` reads it against.
+REQUEST_TAG_KEY_FETCHERS = {
+    "s3tables": fetch_s3tables_tag_keys,
 }
 
 NO_TAGS = "no member of the request carries tags"
@@ -476,6 +500,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
         head["createAction"] = True
     if upstream["requestTags"]:
         head["requestTags"] = True
+    keys = vendored_request_tag_keys(operation)
+    if keys:
+        head["requestTagKeys"] = keys
     if operation in BY_HAND:
         return {**head, "byHand": BY_HAND[operation]}
     name = operation.split(":", 1)[1]
@@ -530,10 +557,46 @@ def vendored_entry(operation: str) -> dict | None:
                  if entry.get("operation") == name), None)
 
 
+def vendored_request_tag_keys(operation: str) -> list[str]:
+    """The keys naming a resource type's tags that the vendored source of the operation's namespace
+    (`REQUEST_TAG_KEY_SOURCES`) says act on the tags in its request, as prefixes, sorted; empty for an operation it
+    does not give."""
+    path = REQUEST_TAG_KEY_SOURCES.get(namespace_of(operation))
+    if path is None:
+        return []
+    name = operation.split(":", 1)[1]
+    return sorted(entry["key"] for entry in json.loads(path.read_text(encoding="utf-8")).get("keys", [])
+                  if entry.get("operation") == name)
+
+
+def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -> list[str]:
+    """Where a vendored source (`REQUEST_TAG_KEY_SOURCES`) gives a key to an operation the reference does not list with
+    a tagging action whose own action takes the request's tags, or whose own action the reference does not give the
+    key."""
+    actions = {key.lower(): action for key, action in _actions(documents).items()}
+    resource_keys = _resource_keys(documents)
+    problems = []
+    for namespace, path in sorted(REQUEST_TAG_KEY_SOURCES.items()):
+        for entry in json.loads(path.read_text(encoding="utf-8")).get("keys", []):
+            operation = f"{namespace}:{entry.get('operation')}"
+            key = entry.get("key")
+            action = actions.get(operation.lower())
+            if not upstream.get(operation, {}).get("requestTags"):
+                problems.append(f"REQUEST_TAG_KEY_SOURCES gives {operation} {key}, which the reference does not list "
+                                f"with a tagging action and the request's tags")
+            elif action is None or f"{key}${{TagKey}}" not in _condition_keys(namespace, action, resource_keys):
+                problems.append(f"REQUEST_TAG_KEY_SOURCES gives {operation} {key}, which the reference does not give "
+                                f"its action")
+    return problems
+
+
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
     upstream = with_rest_operations(tag_on_create_operations(documents), documents, rest_operations(data))
     covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
     _check_overrides(covered)
+    keyed = request_tag_key_problems(documents, covered)
+    if keyed:
+        raise ValueError("; ".join(keyed))
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
         namespaces[namespace] = sorted({client for operation, value in covered.items()
@@ -660,11 +723,15 @@ def validate(document: dict) -> list[str]:
                 isinstance(action, str) and OPERATION_RE.match(action) for action in tagging):
             problems.append(f"{operation} has no usable tagging")
             continue
-        if (set(entry) - {"tagging", "createAction", "requestTags", "anyResource", kinds[0]}
+        if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "anyResource", kinds[0]}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True):
             problems.append(f"{operation} carries an unknown field")
             continue
+        if entry.get("requestTagKeys", []) != vendored_request_tag_keys(operation) or (
+                "requestTagKeys" in entry and not entry.get("requestTags")):
+            problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
+                            f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
         granted = (vendored_entry(operation) or {}).get("grantedOn") if kinds[0] == "tags" else None
         if entry.get("anyResource", False) != (granted == "*"):
             problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "
@@ -802,7 +869,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
         try:
-            sources = verify_tag_action_sources()
+            sources = (verify_tag_action_sources()
+                       + verify_vendored_sources(REQUEST_TAG_KEY_SOURCES, REQUEST_TAG_KEY_FETCHERS)
+                       + request_tag_key_problems(documents, upstream))
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
