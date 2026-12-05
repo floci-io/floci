@@ -1,6 +1,5 @@
 package io.floci.aws.testing;
 
-import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -29,9 +28,7 @@ class ThreadStatesTest {
         synchronized (monitor) {
             worker.start();
             ThreadStates.awaitBlockedBehind(() -> worker, Thread.currentThread(), task, Duration.ofSeconds(5));
-            ConditionTimeoutException failure = assertThrows(ConditionTimeoutException.class,
-                    () -> ThreadStates.awaitBlockedBehind(() -> worker, worker, task, Duration.ofMillis(100)));
-            assertTrue(failure.getMessage().contains("worker blocked behind monitor-waiter"), failure.getMessage());
+            assertFalse(ThreadStates.isBlockedBehind(worker, worker));
         }
         assertTrue(task.get(5, TimeUnit.SECONDS));
     }

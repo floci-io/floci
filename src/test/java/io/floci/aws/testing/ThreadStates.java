@@ -2,7 +2,6 @@ package io.floci.aws.testing;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
-import java.lang.management.ThreadMXBean;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -113,20 +112,20 @@ public final class ThreadStates {
 
     /** Waits for a worker to block on a monitor held by the owner. The owner must keep the monitor held. */
     public static void awaitBlockedBehind(Supplier<Thread> waiter, Thread owner, Future<?> task, Duration timeout) {
-        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
         String ownerName = owner.getName();
         await("worker blocked behind " + ownerName)
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
                 .failFast("worker finished before blocking behind " + ownerName, task::isDone)
-                .until(() -> {
-                    Thread worker = waiter.get();
-                    if (worker == null) {
-                        return false;
-                    }
-                    ThreadInfo info = threads.getThreadInfo(worker.threadId());
-                    return info != null && info.getThreadState() == Thread.State.BLOCKED
-                            && info.getLockOwnerId() == owner.threadId();
-                });
+                .until(() -> isBlockedBehind(waiter.get(), owner));
+    }
+
+    static boolean isBlockedBehind(Thread worker, Thread owner) {
+        if (worker == null) {
+            return false;
+        }
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(worker.threadId());
+        return info != null && info.getThreadState() == Thread.State.BLOCKED
+                && info.getLockOwnerId() == owner.threadId();
     }
 
     /**
