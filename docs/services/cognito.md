@@ -607,7 +607,9 @@ DefineAuthChallenge history with `SRP_A=true`, issues a real `PASSWORD_VERIFIER`
 and verifies the SRP proof before returning to the trigger's custom challenges. Temporary-password
 users complete `NEW_PASSWORD_REQUIRED` within the same custom sequence. Each response must match
 the issued session's client, user and challenge; sessions are consumed once. Plain custom
-challenges remain supported. `RESET_REQUIRED` still requires password recovery first because
+challenges remain supported. A challenge name DefineAuthChallenge returns outside the
+`ChallengeNameType` values, such as `MY_CHALLENGE`, is answered with `CUSTOM_CHALLENGE`, as on AWS;
+the challenge responses and the trigger's session history keep the trigger's name. `RESET_REQUIRED` still requires password recovery first because
 Floci clears the SRP verifier when an administrator resets the password.
 See [AWS's custom SRP sequence](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-challenge.html#user-pool-lambda-challenge-srp-authentication).
 
