@@ -283,6 +283,22 @@ class EventBridgeV2IntegrationTest {
     }
 
     @Test
+    void sdkPutEventsEntryWithoutDetailFailsAlone() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("nodetail-" + suffix())).eventBusArn();
+
+            PutEventsResponse response = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t"),
+                    entry -> entry.source("a").detailType("t").detail("{}")));
+
+            assertEquals(1, response.failedEntryCount());
+            assertEquals("ValidationError", response.entries().get(0).errorCode());
+            assertEquals("PutEvents entry requires Detail", response.entries().get(0).errorMessage());
+            assertEquals(SuccessCode.PUBLISHED, response.entries().get(1).successCode());
+        }
+    }
+
+    @Test
     void sdkPutEventsRejectsAnUnknownDeduplicationType() {
         try (EventBridgeV2Client client = client()) {
             String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
