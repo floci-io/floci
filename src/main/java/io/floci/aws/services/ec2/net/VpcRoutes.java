@@ -295,6 +295,16 @@ public final class VpcRoutes {
      * still are; the script then exits non-zero.
      */
     public static String script(List<Entry> routes, Collection<String> flociHosts) {
+        return script(routes, flociHosts, List.of());
+    }
+
+    /**
+     * As above; a name of {@code flociHostsIfResolvable} that doesn't resolve in the namespace is one its container
+     * can't dial, so it is skipped rather than failing the script closed (as {@code host.docker.internal}, which a
+     * container resolves only when Docker or its hosts file provides it).
+     */
+    public static String script(List<Entry> routes, Collection<String> flociHosts,
+            Collection<String> flociHostsIfResolvable) {
         StringBuilder script = new StringBuilder();
         // Failing closed removes what could redirect traffic, Floci's routes through a gateway, and keeps its
         // blackholes, which only drop traffic and were checked against Floci's addresses when they were set. It sets
@@ -303,19 +313,24 @@ public final class VpcRoutes {
                 + " | while read -r type destination rest; do [ \"$type\" = blackhole ]"
                 + " || ip route del \"$type\" proto " + ROUTE_PROTOCOL + "; done\nexit 3\n";
         script.append("status=0\nfloci=''\n");
-        for (String host : flociHosts) {
+        List<String> hosts = new ArrayList<>(flociHosts);
+        hosts.addAll(flociHostsIfResolvable);
+        for (int i = 0; i < hosts.size(); i++) {
+            String host = hosts.get(i);
             if (!HOST.matcher(host).matches()) {
                 // Not a name this script can quote: as unresolvable.
                 return script.append("echo 'an address of Floci is not a host name: none programmed, blackholes kept' >&2\n")
                         .append(failClosed).toString();
             }
-            script.append("addresses=$(getent ahostsv4 '").append(host).append("' | awk '{print $1}' | sort -u)\n")
-                    .append("if [ -z \"$addresses\" ]; then\n")
-                    .append("  echo 'could not resolve ").append(host)
-                    .append(", where the namespace reaches Floci: none programmed, blackholes kept' >&2\n")
-                    .append(failClosed.replaceAll("(?m)^(?=.)", "  "))
-                    .append("fi\n")
-                    .append("floci=\"$floci $addresses\"\n");
+            script.append("addresses=$(getent ahostsv4 '").append(host).append("' | awk '{print $1}' | sort -u)\n");
+            if (i < flociHosts.size()) {
+                script.append("if [ -z \"$addresses\" ]; then\n")
+                        .append("  echo 'could not resolve ").append(host)
+                        .append(", where the namespace reaches Floci: none programmed, blackholes kept' >&2\n")
+                        .append(failClosed.replaceAll("(?m)^(?=.)", "  "))
+                        .append("fi\n");
+            }
+            script.append("floci=\"$floci $addresses\"\n");
         }
         script.append("floci=\"$floci $(ip -4 route show default | awk '{print $3}')\"\n")
                 .append("covers() {\n")

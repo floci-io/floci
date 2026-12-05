@@ -1008,7 +1008,8 @@ public class EksClusterManager
             }
 
             // The IMDS forward resolves Floci's host in the node too (configureLinkLocalMetadataEndpoint).
-            if (nodeNeedsDockerHostForMirrorOrImds()) {
+            if ((config.services().eks().ecrRegistryMirror() && config.services().ecr().enabled())
+                    || config.services().eks().imds()) {
                 specBuilder.withHostDockerInternalOnLinux();
             }
 
@@ -3407,18 +3408,27 @@ public class EksClusterManager
      * hostname now, nor can one created when the server had another address.
      */
     private boolean survivingNodeResolvesThroughFloci(String containerId) {
+        Optional<Boolean> resolves = nodeResolvesThroughFloci(containerId);
+        if (resolves.isEmpty()) {
+            LOG.warnv("Could not read the resolvers of k3s container {0}, so its pod identity webhook is called "
+                    + "at the Docker host", containerId);
+        }
+        return resolves.orElse(false);
+    }
+
+    /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */
+    private Optional<Boolean> nodeResolvesThroughFloci(String containerId) {
         Optional<String> dnsServerIp = nodeDnsServerIp();
         if (dnsServerIp.isEmpty()) {
-            return false;
+            return Optional.of(false);
         }
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
             String[] resolvers = inspect.getHostConfig() == null ? null : inspect.getHostConfig().getDns();
-            return resolvers != null && Arrays.asList(resolvers).contains(dnsServerIp.get());
+            return Optional.of(resolvers != null && Arrays.asList(resolvers).contains(dnsServerIp.get()));
         } catch (Exception e) {
-            LOG.warnv("Could not read the resolvers of k3s container {0}, so its pod identity webhook is called "
-                    + "at the Docker host: {1}", containerId, e.getMessage());
-            return false;
+            LOG.debugv("Could not read the resolvers of k3s container {0}: {1}", containerId, e.getMessage());
+            return Optional.empty();
         }
     }
 
@@ -3979,7 +3989,7 @@ public class EksClusterManager
                 // Until it has run, the namespace may hold routes, and a legacy record is read again next time.
                 routedClusters.remove(clusterKey);
                 ContainerExec.Result result = firewall.runInNamespace(containerId,
-                        EksVpcRouteProgramming.script(entries, legacyRoutes, vpcRouteFlociHosts(containerId)), 30);
+                        vpcRouteScript(entries, legacyRoutes, containerId), 30);
                 if (result.exitCode() != 0 || result.timedOut()) {
                     LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
                             cluster.getName(), result.timedOut() ? "timed out" : result.summary());
@@ -4036,40 +4046,37 @@ public class EksClusterManager
     }
 
     /**
-     * The names and addresses the server container reaches Floci at: the Docker host, when the container is given
-     * its name or it is an address; the service endpoint's host, as the container resolves it; and Floci's embedded
-     * DNS server, when the container resolves through it. {@link VpcRoutes#script} leaves out a route covering one of
-     * them.
+     * The names and addresses the server container reaches Floci at, {@link VpcRoutes#script}'s guard: the Docker
+     * host, the service endpoint's host as the container resolves it, and Floci's embedded DNS server when the
+     * container resolves through it. When that can't be told, both endpoint hosts and the DNS server are guarded, so
+     * the guard fails closed rather than open. {@code host.docker.internal} is guarded when the container resolves
+     * it (Docker Desktop, or the hosts file entry Floci adds on Linux for the features that use it).
      */
-    private List<String> vpcRouteFlociHosts(String containerId) {
-        boolean resolvesThroughFloci = survivingNodeResolvesThroughFloci(containerId);
+    private String vpcRouteScript(List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes,
+            String containerId) {
+        Optional<Boolean> resolvesThroughFloci = nodeResolvesThroughFloci(containerId);
         Set<String> hosts = new LinkedHashSet<>();
         hosts.add(dockerHostResolver.resolve());
-        try {
-            hosts.add(URI.create(reachableEndpoint.baseUrl(resolvesThroughFloci)).getHost());
-        } catch (RuntimeException e) {
-            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
-            hosts.add("");
+        if (!resolvesThroughFloci.orElse(false)) {
+            hosts.add(endpointHost(false));
         }
-        if (!nodeKnowsDockerHostName()) {
-            // Without the name in its hosts file the container never dials it, and it can't resolve it.
-            hosts.remove(DOCKER_HOST_NAME);
-        }
-        if (resolvesThroughFloci) {
+        if (resolvesThroughFloci.orElse(true)) {
+            hosts.add(endpointHost(true));
             nodeDnsServerIp().ifPresent(hosts::add);
         }
-        return hosts.stream().map(host -> host == null ? "" : host).toList();
+        List<String> required = hosts.stream().map(host -> host == null ? "" : host)
+                .filter(host -> !DOCKER_HOST_NAME.equalsIgnoreCase(host)).distinct().toList();
+        List<String> ifResolvable = hosts.stream().filter(DOCKER_HOST_NAME::equalsIgnoreCase).toList();
+        return EksVpcRouteProgramming.script(entries, legacyRoutes, required, ifResolvable);
     }
 
-    /** Whether the node is given {@code host.docker.internal} for the ECR registry mirror or the IMDS forward. */
-    private boolean nodeNeedsDockerHostForMirrorOrImds() {
-        return (config.services().eks().ecrRegistryMirror() && config.services().ecr().enabled())
-                || config.services().eks().imds();
-    }
-
-    /** Whether the node's hosts file names {@code host.docker.internal}, as {@code withHostDockerInternalOnLinux} adds it. */
-    private boolean nodeKnowsDockerHostName() {
-        return nodeNeedsDockerHostForMirrorOrImds() || config.services().eks().iamAuthWebhook();
+    private String endpointHost(boolean useEmbeddedDns) {
+        try {
+            return URI.create(reachableEndpoint.baseUrl(useEmbeddedDns)).getHost();
+        } catch (RuntimeException e) {
+            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
+            return "";
+        }
     }
 
     private SecurityGroupFirewallManager firewallManager() {

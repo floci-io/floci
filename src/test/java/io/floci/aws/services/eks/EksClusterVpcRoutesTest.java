@@ -45,11 +45,10 @@ import static org.mockito.Mockito.when;
 class EksClusterVpcRoutesTest {
 
     private static final String CONTAINER_ID = "container-id-123456789012345678901234567890";
-    /**
-     * The Docker host. The test endpoint's host, {@link EksTestEndpoints#dockerHostEndpoint()}, is
-     * {@code host.docker.internal}, which a node is given only for the features that use it, all off here.
-     */
+    /** The Docker host, which the node must resolve. */
     private static final List<String> FLOCI_HOSTS = List.of("172.17.0.1");
+    /** The test endpoint's host, {@link EksTestEndpoints#dockerHostEndpoint()}: guarded when the node resolves it. */
+    private static final List<String> IF_RESOLVABLE = List.of("host.docker.internal");
     private static final String[] RECORD_REMOVAL = {"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE};
 
     private EksClusterManager manager;
@@ -57,6 +56,8 @@ class EksClusterVpcRoutesTest {
     private SecurityGroupFirewallManager firewall;
     private Cluster cluster;
     private EmulatorConfig.EksServiceConfig eks;
+    private ContainerBuilder containerBuilder;
+    private DockerClient dockerClient;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -75,13 +76,14 @@ class EksClusterVpcRoutesTest {
         when(eks.vpcRouteProgramming()).thenReturn(true);
 
         ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
-        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        containerBuilder = Mockito.mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         PortAllocator portAllocator = Mockito.mock(PortAllocator.class);
         when(portAllocator.allocate(6440, 6499)).thenReturn(6443);
-        when(lifecycleManager.getDockerClient()).thenReturn(Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS));
+        dockerClient = Mockito.mock(DockerClient.class, Mockito.RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
         when(lifecycleManager.create(any())).thenReturn(CONTAINER_ID);
         when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo(CONTAINER_ID, Map.of()));
         DockerHostResolver dockerHost = Mockito.mock(DockerHostResolver.class);
@@ -93,6 +95,7 @@ class EksClusterVpcRoutesTest {
         ec2 = Mockito.mock(Ec2Service.class);
         manager.setEc2Service(ec2);
         firewall = Mockito.mock(SecurityGroupFirewallManager.class);
+        // CDI's Instance shares its simple name with the EC2 model Instance imported above.
         manager.firewallManagerInstance = Mockito.mock(jakarta.enterprise.inject.Instance.class);
         when(manager.firewallManagerInstance.get()).thenReturn(firewall);
         when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0, ""));
@@ -129,8 +132,8 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
         verify(firewall).runInNamespace(CONTAINER_ID,
-                EksVpcRouteProgramming.script(due, List.of("10.99.0.0/16"), FLOCI_HOSTS), 30);
-        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due, List.of(), FLOCI_HOSTS), 30);
+                EksVpcRouteProgramming.script(due, List.of("10.99.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due, List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(manager, times(1)).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
     }
 
@@ -145,21 +148,24 @@ class EksClusterVpcRoutesTest {
 
         verify(firewall, times(2)).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
-                List.of("10.99.0.0/16"), FLOCI_HOSTS), 30);
+                List.of("10.99.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(manager, never()).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
     }
 
     @Test
-    void theDockerHostNameIsGuardedOnceTheNodeIsGivenIt() {
-        when(eks.imds()).thenReturn(true);
+    void aNodeWhoseResolversCantBeReadHasBothEndpointHostsAndTheDnsServerGuarded() {
+        when(eks.embeddedDns()).thenReturn(true);
+        when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of("172.18.0.53"));
+        when(dockerClient.inspectContainerCmd(CONTAINER_ID)).thenThrow(new IllegalStateException("docker is down"));
         found("");
         tables(throughInstance("10.100.0.0/16"));
 
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
+        // The test endpoint names no host with embedded DNS, which the guard fails closed on.
         verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")), List.of(),
-                List.of("172.17.0.1", "host.docker.internal")), 30);
+                List.of("172.17.0.1", "", "172.18.0.53"), IF_RESOLVABLE), 30);
     }
 
     @Test
@@ -172,7 +178,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
         verify(firewall).runInNamespace(CONTAINER_ID,
-                EksVpcRouteProgramming.script(List.of(), List.of("10.99.0.0/16"), FLOCI_HOSTS), 30);
+                EksVpcRouteProgramming.script(List.of(), List.of("10.99.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
     }
 
     @Test
@@ -184,7 +190,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
         verify(firewall, times(1)).runInNamespace(CONTAINER_ID,
-                EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI_HOSTS), 30);
+                EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
     }
 
     /** What the inspection finds: destinations from the record, or the namespace's routes with Floci's protocol. */

@@ -71,6 +71,13 @@ class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
             assertEquals("", run(container, "ip -4 route show 10.123.0.0/16").stdout().trim());
             assertEquals("10.124.0.0/16 via " + gateway + " dev eth0", flociRoutes(container));
 
+            // A name guarded only when it resolves, which this one doesn't, leaves the routes as they are.
+            ContainerExec.Result unresolvable = firewall.runInNamespace(container, EksVpcRouteProgramming.script(List.of(
+                    new EksVpcRouteProgramming.VpcRouteEntry("10.124.0.0/16", gateway)),
+                    List.of(), FLOCI, List.of("nothing.invalid")), 60);
+            assertEquals(0, unresolvable.exitCode(), unresolvable.summary());
+            assertEquals("10.124.0.0/16 via " + gateway + " dev eth0", flociRoutes(container));
+
             ContainerExec.Result cleared = firewall.runInNamespace(container,
                     EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI), 60);
             assertEquals(0, cleared.exitCode(), cleared.summary());
