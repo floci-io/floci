@@ -352,7 +352,7 @@ public class EventBridgeV2Handler {
             } else {
                 entry.put("EventId", result.eventId());
                 entry.put("SequenceNumber", result.sequenceNumber());
-                entry.put("SuccessCode", "PUBLISHED");
+                entry.put("SuccessCode", result.successCode());
             }
         }
         response.put("FailedEntryCount", failed);

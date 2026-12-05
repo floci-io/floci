@@ -1,6 +1,5 @@
 package io.floci.aws.services.eventbridgev2;
 
-import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
@@ -11,7 +10,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -106,19 +104,11 @@ final class WebhookEvents {
      * It holds nothing of the source, so two sources give the same hash for the same request.
      */
     static String contentHash(byte[] body, Map<String, String> metadata) {
-        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
-        field(encoded, body);
-        encoded.writeBytes(ByteBuffer.allocate(Integer.BYTES).putInt(metadata.size()).array());
+        ContentHashEncoder encoded = new ContentHashEncoder().bytes(body).count(metadata.size());
         for (Map.Entry<String, String> header : new TreeMap<>(metadata).entrySet()) {
-            field(encoded, header.getKey().getBytes(StandardCharsets.UTF_8));
-            field(encoded, header.getValue().getBytes(StandardCharsets.UTF_8));
+            encoded.text(header.getKey()).text(header.getValue());
         }
-        return Digests.sha256Hex(encoded.toByteArray());
-    }
-
-    private static void field(ByteArrayOutputStream out, byte[] bytes) {
-        out.writeBytes(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
-        out.writeBytes(bytes);
+        return encoded.sha256Hex();
     }
 
     static PublishedEvent event(JsonNode data, byte[] rawBody, Map<String, String> metadata, String groupId,

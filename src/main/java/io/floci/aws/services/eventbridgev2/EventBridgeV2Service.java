@@ -103,6 +103,7 @@ public class EventBridgeV2Service implements Resettable {
             new ConcurrentHashMap<>();
     private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
+    private final DeduplicationWindow<DeduplicationKey, PutEventsResult> putEventsDeduplication;
 
     @Inject
     public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -127,6 +128,7 @@ public class EventBridgeV2Service implements Resettable {
         this.clock = clock;
         this.enabled = enabled;
         this.serviceEventDeduplication = new WebhookDeduplication(clock);
+        this.putEventsDeduplication = new DeduplicationWindow<>(clock);
     }
 
     /** Whether {@code floci.services.eventbridgev2.enabled} turns the service off. */
@@ -252,6 +254,7 @@ public class EventBridgeV2Service implements Resettable {
         buses.delete(storageKey(region, bus.getName()));
         deliveriesByBus.remove(bus.getArn());
         serviceEventDeduplication.forget(bus.getArn());
+        putEventsDeduplication.forget(bus.getArn());
     }
 
     /**
@@ -715,7 +718,14 @@ public class EventBridgeV2Service implements Resettable {
     // ──────────────────────────── Events ────────────────────────────
 
     /** The outcome of one {@code PutEvents} entry: its id and sequence number, or why it was refused. */
-    public record PutEventsResult(String eventId, String sequenceNumber, String errorCode, String errorMessage) {
+    public record PutEventsResult(String eventId, String sequenceNumber, String successCode, String errorCode,
+                                  String errorMessage) {
+        PutEventsResult deduplicated() {
+            return new PutEventsResult(eventId, sequenceNumber, "DEDUPLICATED", null, null);
+        }
+    }
+
+    private record DeduplicationKey(String eventGroupId, String deduplicationId) {
     }
 
     /**
@@ -734,6 +744,7 @@ public class EventBridgeV2Service implements Resettable {
             requireText(entry, "DetailType");
             times.add(AwsJsonTimestamp.epochSeconds(entry, "Time", "InvalidInputException"));
         }
+        boolean contentBased = contentBasedDeduplication(request);
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
@@ -746,14 +757,40 @@ public class EventBridgeV2Service implements Resettable {
                 JsonNode entry = entries.get(i);
                 JsonNode detail = detail(entry);
                 if (detail == null) {
-                    results.add(new PutEventsResult(null, null, "MalformedDetail", "Detail is malformed."));
+                    results.add(new PutEventsResult(null, null, null, "MalformedDetail", "Detail is malformed."));
                     continue;
                 }
                 Instant time = times.get(i);
+                JsonNode supplied = entry.path("SystemMetadata");
+                boolean generatedId = !contentBased && !supplied.hasNonNull("DeduplicationId");
+                String deduplicationId;
+                if (contentBased) {
+                    deduplicationId = contentHash(entry);
+                } else if (generatedId) {
+                    deduplicationId = UUID.randomUUID().toString();
+                } else {
+                    deduplicationId = JsonNodes.asText(supplied.get("DeduplicationId"));
+                }
+                String eventGroupId = supplied.hasNonNull("EventGroupId")
+                        ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
+                DeduplicationKey key = new DeduplicationKey(eventGroupId, deduplicationId);
+                if (!generatedId) {
+                    PutEventsResult first = putEventsDeduplication.seen(bus.getArn(), key);
+                    if (first != null) {
+                        results.add(first.deduplicated());
+                        continue;
+                    }
+                }
                 PublishedEvent event = accept(bus, running, deliveries,
-                        sequenceNumber -> envelope(bus, entry, time, detail, sequenceNumber));
-                results.add(new PutEventsResult(JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
-                        JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), null, null));
+                        sequenceNumber -> envelope(bus, entry, time, detail, sequenceNumber, deduplicationId,
+                                eventGroupId));
+                PutEventsResult published = new PutEventsResult(
+                        JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
+                        JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), "PUBLISHED", null, null);
+                if (!generatedId) {
+                    putEventsDeduplication.record(bus.getArn(), key, published);
+                }
+                results.add(published);
             }
             ordered = enqueue(bus, region, deliveries);
         }
@@ -970,7 +1007,7 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     private PublishedEvent envelope(EventBusV2 bus, JsonNode entry, Instant time, JsonNode detail,
-                                    String sequenceNumber) {
+                                    String sequenceNumber, String deduplicationId, String eventGroupId) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(bus.getArn());
         Instant ingested = clock.instant();
         String eventId = UUID.randomUUID().toString();
@@ -988,11 +1025,6 @@ public class EventBridgeV2Service implements Resettable {
         data.set("detail", detail);
 
         ObjectNode system = JsonNodeFactory.instance.objectNode();
-        JsonNode supplied = entry.path("SystemMetadata");
-        String deduplicationId = supplied.hasNonNull("DeduplicationId")
-                ? JsonNodes.asText(supplied.get("DeduplicationId")) : UUID.randomUUID().toString();
-        String eventGroupId = supplied.hasNonNull("EventGroupId")
-                ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
         system.put("EventGroupId", eventGroupId);
         system.put("DeduplicationId", deduplicationId);
         system.put("ContentType", PUT_EVENTS_CONTENT_TYPE);
@@ -1003,6 +1035,42 @@ public class EventBridgeV2Service implements Resettable {
         system.put("aws:SequenceNumber", sequenceNumber);
         system.put("aws:DeliveryType", "LIVE");
         return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system);
+    }
+
+    /** Whether {@code DeduplicationConfiguration} asks for {@code CONTENT_BASED}. */
+    private static boolean contentBasedDeduplication(JsonNode request) {
+        JsonNode configuration = optionalStructure(request, "DeduplicationConfiguration");
+        if (configuration == null) {
+            return false;
+        }
+        String type = text(configuration, "DeduplicationType");
+        String path = "deduplicationConfiguration.deduplicationType";
+        if (type == null) {
+            throw SmithyValidationErrors.exception("InvalidInputException", SmithyValidationErrors.notNull(path));
+        }
+        if (!WebhookEvents.CONTENT_BASED.equals(type)) {
+            throw SmithyValidationErrors.exception("InvalidInputException",
+                    SmithyValidationErrors.notInEnum(type, path, List.of(WebhookEvents.CONTENT_BASED)));
+        }
+        return true;
+    }
+
+    /** The hash of the entry's Source, DetailType, Detail as sent and Resources. Time is left out. */
+    private static String contentHash(JsonNode entry) {
+        ContentHashEncoder encoded = new ContentHashEncoder()
+                .text(JsonNodes.asText(entry.get("Source")))
+                .text(JsonNodes.asText(entry.get("DetailType")))
+                .text(entry.hasNonNull("Detail") ? JsonNodes.asText(entry.get("Detail")) : null);
+        JsonNode resources = entry.get("Resources");
+        if (resources == null || resources.isNull()) {
+            encoded.count(-1);
+        } else {
+            encoded.count(resources.size());
+            for (JsonNode resource : resources) {
+                encoded.text(JsonNodes.asText(resource));
+            }
+        }
+        return encoded.sha256Hex();
     }
 
     /** The entry's detail as a JSON object, an empty one when it gives none; null when it is not one. */
@@ -1031,6 +1099,7 @@ public class EventBridgeV2Service implements Resettable {
             invocationsBySubscriber.clear();
         }
         serviceEventDeduplication.clear();
+        putEventsDeduplication.clear();
     }
 
     // ──────────────────────────── Subscriber settings ────────────────────────────
