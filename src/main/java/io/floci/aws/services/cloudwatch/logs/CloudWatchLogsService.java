@@ -403,7 +403,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 token -> invalidNextToken());
     }
 
-    private static void validateLogGroupClass(String logGroupClass) {
+    /** Refuses a log group class outside the model's enum, as {@code CreateLogGroup} does; null is the default. */
+    public static void validateLogGroupClass(String logGroupClass) {
         if (logGroupClass != null && !LOG_GROUP_CLASSES.contains(logGroupClass)) {
             throw SmithyValidationErrors.exception("InvalidParameterException",
                     "Value '" + logGroupClass + "' at 'logGroupClass' failed to satisfy constraint: "

@@ -98,6 +98,14 @@ A template can declare `AWS::CloudFormation::StackSet` with required `StackSetNa
 
 Operation IDs are recorded and validated. Duplicate IDs return `OperationIdAlreadyExistsException`, missing stack sets return `StackSetNotFoundException`, and missing operation IDs return `OperationNotFoundException`. Invalid targets and request shapes use the CloudFormation query-protocol validation errors. Operations complete locally, so `OperationInProgressException` is only reachable when local operation state actually overlaps; Floci does not inject concurrency failures solely to exercise an error code.
 
+## CloudWatch Logs log groups
+
+`AWS::Logs::LogGroup` creates the group with its `LogGroupClass` (`STANDARD`, `INFREQUENT_ACCESS` or
+`DELIVERY`); an omitted or `AWS::NoValue` class is `STANDARD`, and any other value, a blank included,
+fails resource creation. The class cannot be updated: an update that keeps the group's name but asks
+for another class fails before the retention or tags change, and the stack rolls back. A rename
+creates the new group with the class the template declares.
+
 ## CloudWatch Logs log streams
 
 `AWS::Logs::LogStream` creates a stream in the required `LogGroupName`. `LogStreamName` is optional;
