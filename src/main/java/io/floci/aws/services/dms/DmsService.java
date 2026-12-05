@@ -589,9 +589,8 @@ public class DmsService implements Resettable {
         String account = regionResolver.getAccountId();
         // Every resource of the kind in the Region the handlers can load, pre-multi-account ones of the default account
         // included, each read where it is.
-        return kind.store().keysIncludingLegacyForAccount(account, key -> key.startsWith(region + "::")).stream()
-                .map(key -> AccountAwareStorageBackend.readInAccount(kind.store(), account, key))
-                .flatMap(Optional::stream)
+        return AccountAwareStorageBackend.readAllInAccount(kind.store(), account, key -> key.startsWith(region + "::"))
+                .stream()
                 .filter(resource -> value.equals(JsonNodes.asText(resource.getAttributes().path(kind.arnMember()), null))
                         || identifier.equals(JsonNodes.asText(resource.getAttributes().path(kind.idMember()), null)))
                 .map(resource -> JsonNodes.asText(resource.getAttributes().path(kind.arnMember()), null))

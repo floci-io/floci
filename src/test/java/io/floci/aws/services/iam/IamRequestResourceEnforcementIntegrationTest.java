@@ -4142,6 +4142,49 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A Lightsail instance a request names by its name is checked on the ARN Lightsail stores for it, carrying the id
+     * it mints ({@code Instance/<id>}), as the table asks the service to find it: a grant on one instance's ARN reboots
+     * it and refuses another. An {@code aws:ResourceTag} condition reads the tags Lightsail keeps on the instance.
+     */
+    @Test
+    void aLightsailInstanceIsCheckedOnTheArnLightsailStoresForItsName() {
+        String data = lightsailInstance("data");
+        String web = lightsailInstance("web");
+        User user = user("res-lightsail");
+        String reboot = "lightsail:RebootInstance";
+        user.policy(allowOn(reboot, lightsailInstanceArn(data)));
+        lightsail(user, "RebootInstance", "{\"instanceName\":\"" + data + "\"}").statusCode(200);
+        refusedJson(lightsail(user, "RebootInstance", "{\"instanceName\":\"" + web + "\"}"), reboot);
+
+        String stop = "lightsail:StopInstance";
+        user.policy(onTeam(stop));
+        lightsail(user, "StopInstance", "{\"instanceName\":\"" + data + "\"}").statusCode(200);
+        refusedJson(lightsail(user, "StopInstance", "{\"instanceName\":\"" + web + "\"}"), stop);
+    }
+
+    /** A Lightsail instance tagged with the team, deleted afterwards; its name. */
+    private String lightsailInstance(String team) {
+        String name = "res-ls-" + team + "-" + suffix();
+        adminJson("lightsail", "Lightsail_20161128.CreateInstances").body("{\"instanceNames\":[\"" + name + "\"],"
+                        + "\"availabilityZone\":\"" + REGION + "a\",\"blueprintId\":\"ubuntu_22_04\","
+                        + "\"bundleId\":\"nano_3_0\",\"tags\":[{\"key\":\"team\",\"value\":\"" + team + "\"}]}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> adminJson("lightsail", "Lightsail_20161128.DeleteInstance")
+                .body("{\"instanceName\":\"" + name + "\"}").post("/"));
+        return name;
+    }
+
+    /** The ARN Lightsail answers for the instance of the name. */
+    private static String lightsailInstanceArn(String name) {
+        return adminJson("lightsail", "Lightsail_20161128.GetInstance").body("{\"instanceName\":\"" + name + "\"}")
+                .post("/").then().statusCode(200).extract().path("instance.arn");
+    }
+
+    private static ValidatableResponse lightsail(User user, String action, String body) {
+        return send(user, "lightsail", "Lightsail_20161128." + action, "1.1", body);
+    }
+
+    /**
      * A Transcribe transcription job is checked on the ARN its name gives, {@code transcription-job/<name>}, so a grant
      * on one lets the request reach Transcribe, which answers that the job does not exist, and refuses another.
      */
