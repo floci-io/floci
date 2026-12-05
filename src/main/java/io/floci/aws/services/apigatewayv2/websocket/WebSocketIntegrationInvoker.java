@@ -316,8 +316,7 @@ public class WebSocketIntegrationInvoker {
             return;
         }
         String account = regionResolver.getAccountId();
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String region = functionRegion != null ? functionRegion : apiRegion;
+        String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
         String sourceArn = routeSourceArn(eventJson, region, routeKey);
         String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
                 region, account);

@@ -87,6 +87,16 @@ public final class LambdaArnUtils {
     }
 
     /**
+     * The Region a call to {@code reference} is authorized in, which is the Region its own ARN names, since
+     * Lambda checks the grant in the Region the function lives in, and {@code apiRegion} for a bare name or a
+     * partial ARN that names none.
+     */
+    public static String invokeRegion(String reference, String apiRegion) {
+        String region = resolve(reference).region();
+        return region != null ? region : apiRegion;
+    }
+
+    /**
      * Resolved components of a Lambda function reference.
      *
      * @param name      short function name (never null/blank)

@@ -147,7 +147,8 @@ public class WebSocketAuthorizerService {
         // The authorizer is invoked either as API Gateway itself, decided by the function policy, or as the role
         // the authorizer names, decided by that role, as for an integration with or without credentialsArn
         String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, stageName);
-        if (!mayInvokeAuthorizer(functionName, region, methodArn, authorizer.getAuthorizerCredentialsArn())) {
+        if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn,
+                authorizer.getAuthorizerCredentialsArn())) {
             LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
             return AuthorizerResult.error();
         }
@@ -239,21 +240,25 @@ public class WebSocketAuthorizerService {
      * Whether API Gateway may invoke the authorizer function. An authorizer without {@code authorizerCredentialsArn},
      * or with the caller-passthrough value that names no role an authorizer can call as, is decided by the function
      * policy alone, and one with a role calls as it, which has to trust API Gateway and be allowed the invocation.
-     * The source is the API's {@code $connect} ARN, which is what the event reports as its {@code methodArn}, in the
-     * function's Region when its reference names one, since Lambda authorizes the call in the Region it is invoked
-     * in. A refusal fails the authorizer, which refuses the upgrade, and the function is not invoked.
+     * The source is the authorizer's own ARN
+     * ({@code arn:aws:execute-api:<region>:<account>:<api-id>/authorizers/<id>}), which is what the API Gateway
+     * guide has callers grant a Lambda authorizer, not the {@code $connect} route ARN the event reports as its
+     * {@code methodArn}. The Region is the function's when its reference names one, since Lambda authorizes the
+     * call in the Region it is invoked in. A refusal fails the authorizer, which refuses the upgrade, and the
+     * function is not invoked.
      */
-    private boolean mayInvokeAuthorizer(String functionName, String region, String methodArn, String credentialsArn) {
+    private boolean mayInvokeAuthorizer(String functionName, String apiRegion, String apiId, String authorizerId,
+                                        String methodArn, String credentialsArn) {
         if (integrationAuthorizer == null) {
             return true;
         }
-        AwsArnUtils.Arn api = AwsArnUtils.parse(methodArn);
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String invokeRegion = functionRegion != null ? functionRegion : region;
-        String sourceArn = AwsArnUtils.Arn.of("execute-api", invokeRegion, api.accountId(), api.resource()).toString();
-        String functionArn = LambdaArnUtils.functionArn(functionName, api.partition(), invokeRegion, api.accountId());
+        AwsArnUtils.Arn route = AwsArnUtils.parse(methodArn);
+        String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
+        String sourceArn = AwsArnUtils.Arn.of("execute-api", region, route.accountId(),
+                apiId + "/authorizers/" + authorizerId).toString();
+        String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
         return integrationAuthorizer.mayCallAuthorizer(credentialsArn, "lambda:InvokeFunction", functionArn,
-                invokeRegion, sourceArn, api.accountId());
+                region, sourceArn, route.accountId());
     }
 
     /**

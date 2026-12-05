@@ -215,8 +215,8 @@ class WebSocketLambdaPermissionIntegrationTest {
         String local = createFunction(REGION, name);
         String victim = createFunction(OTHER_ACCOUNT, REGION, name);
         stubAllowPolicy(local);
-        addPermission(local, sourceArn(apiId, "dev/*"));
-        connectAuthorizer(victim, null);
+        String authorizerId = connectAuthorizer(victim, null);
+        addPermission(local, authorizerSourceArn(apiId, authorizerId));
 
         assertAuthorizerRefused(victim);
     }
@@ -231,12 +231,23 @@ class WebSocketLambdaPermissionIntegrationTest {
         assertAuthorizerRefused(authorizer);
     }
 
+    /** A grant for the stage is a grant for the routes of the API, not for the authorizer that guards one. */
     @Test
-    void connectAuthorizerGrantForTheStageInvokesIt() throws Exception {
+    void connectAuthorizerGrantForTheStageDoesNotCoverIt() throws Exception {
         String authorizer = createFunction(REGION, "auth-stage-" + suffix());
         stubAllowPolicy(authorizer);
         connectAuthorizer(authorizer, null);
         addPermission(authorizer, sourceArn(apiId, "dev/*"));
+
+        assertAuthorizerRefused(authorizer);
+    }
+
+    @Test
+    void connectAuthorizerGrantForItsAuthorizerArnInvokesIt() throws Exception {
+        String authorizer = createFunction(REGION, "auth-arn-" + suffix());
+        stubAllowPolicy(authorizer);
+        String authorizerId = connectAuthorizer(authorizer, null);
+        addPermission(authorizer, authorizerSourceArn(apiId, authorizerId));
 
         assertAuthorizerInvoked(authorizer);
     }
@@ -256,8 +267,8 @@ class WebSocketLambdaPermissionIntegrationTest {
         String authorizer = createFunction(REGION, "auth-role-denied-" + suffix());
         String role = createRole(ACCOUNT, "apigateway.amazonaws.com", rolePolicy("lambda:GetFunction", authorizer));
         stubAllowPolicy(authorizer);
-        connectAuthorizer(authorizer, role);
-        addPermission(authorizer, sourceArn(apiId, "dev/*"));
+        String authorizerId = connectAuthorizer(authorizer, role);
+        addPermission(authorizer, authorizerSourceArn(apiId, authorizerId));
 
         assertAuthorizerRefused(authorizer);
     }
@@ -280,8 +291,8 @@ class WebSocketLambdaPermissionIntegrationTest {
     void connectAuthorizerCallerPassThroughIsDecidedByTheFunctionPolicy() throws Exception {
         String authorizer = createFunction(REGION, "auth-passthrough-granted-" + suffix());
         stubAllowPolicy(authorizer);
-        connectAuthorizer(authorizer, "arn:aws:iam::*:user/*");
-        addPermission(authorizer, sourceArn(apiId, "dev/*"));
+        String authorizerId = connectAuthorizer(authorizer, "arn:aws:iam::*:user/*");
+        addPermission(authorizer, authorizerSourceArn(apiId, authorizerId));
 
         assertAuthorizerInvoked(authorizer);
     }
@@ -358,8 +369,7 @@ class WebSocketLambdaPermissionIntegrationTest {
     }
 
     private void send() throws Exception {
-        connect();
-        socket.sendText("{\"action\":\"x\"}", true).join();
+        socket = WebSocketTestSupport.connectAndSend(baseUri, apiId, "dev", capture, "{\"action\":\"x\"}");
     }
 
     /** The {@code $connect} authorizer was refused: the upgrade fails and the function is never invoked. */
@@ -382,9 +392,9 @@ class WebSocketLambdaPermissionIntegrationTest {
 
     /**
      * A REQUEST authorizer on the {@code $connect} route, which has a MOCK integration besides it, invoking as
-     * {@code credentialsArn} when one is given.
+     * {@code credentialsArn} when one is given. Returns its id, which a grant has to name.
      */
-    private void connectAuthorizer(String functionArn, String credentialsArn) {
+    private String connectAuthorizer(String functionArn, String credentialsArn) {
         Map<String, Object> authorizer = new LinkedHashMap<>();
         authorizer.put("name", "auth-" + suffix());
         authorizer.put("authorizerType", "REQUEST");
@@ -397,6 +407,7 @@ class WebSocketLambdaPermissionIntegrationTest {
                 "integrationId");
         create("/v2/apis/" + apiId + "/routes", Map.of("routeKey", "$connect", "authorizationType", "CUSTOM",
                 "authorizerId", authorizerId, "target", "integrations/" + integrationId), "routeId");
+        return authorizerId;
     }
 
     private void connect() throws Exception {
@@ -458,12 +469,19 @@ class WebSocketLambdaPermissionIntegrationTest {
     }
 
     private static String rolePolicy(String action, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":["
-                + EnforcementFixtures.statement("Allow", action, resource) + "]}";
+        return WebSocketTestSupport.rolePolicy(action, resource);
     }
 
     private static String sourceArn(String api, String path) {
-        return "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + api + "/" + path;
+        return WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, api, path);
+    }
+
+    /**
+     * The ARN API Gateway invokes {@code authorizerId} as, which is the one a function policy has to name for an
+     * authorizer. AWS documents it instead of the route ARN, so a grant for a stage or a route does not cover it.
+     */
+    private static String authorizerSourceArn(String api, String authorizerId) {
+        return sourceArn(api, "authorizers/" + authorizerId);
     }
 
     private static String suffix() {
@@ -471,10 +489,7 @@ class WebSocketLambdaPermissionIntegrationTest {
     }
 
     private static String create(String path, Map<String, Object> body, String idMember) {
-        return signed("apigateway").contentType(ContentType.JSON).body(body)
-                .when().post(path)
-                .then().statusCode(201)
-                .extract().path(idMember);
+        return WebSocketTestSupport.create(ACCOUNT, REGION, path, body, idMember);
     }
 
     private static RequestSpecification lambda(String account, String region) {
@@ -486,6 +501,6 @@ class WebSocketLambdaPermissionIntegrationTest {
     }
 
     private static RequestSpecification signed(String service, String region) {
-        return given().header("Authorization", auth(ACCOUNT, region, service));
+        return WebSocketTestSupport.signed(ACCOUNT, region, service);
     }
 }
