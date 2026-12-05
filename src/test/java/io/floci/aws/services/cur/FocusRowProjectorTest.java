@@ -36,9 +36,9 @@ class FocusRowProjectorTest {
     @BeforeEach
     void setUp() {
         // Stub rate lookup that knows about exactly one usage type.
-        PricingRateLookup stubLookup = new PricingRateLookup(null, null) {
+        PricingRateLookup stubLookup = new PricingRateLookup(null) {
             @Override
-            public Map<String, Double> ratesFor(String serviceCode, String regionCode) {
+            public Map<String, Double> ratesFor(String serviceCode, String regionCode, String operation) {
                 if ("AmazonEC2".equals(serviceCode) && "us-east-1".equals(regionCode)) {
                     return Map.of("BoxUsage:t3.micro", 0.0104);
                 }
@@ -210,13 +210,32 @@ class FocusRowProjectorTest {
         assertThat(row.tags().isEmpty(), equalTo(true));
     }
 
+    /** A line with no usage costs nothing, so no price list file is read for its service. */
+    @Test
+    void lineWithNoUsageLooksUpNoRate() {
+        int[] callCount = {0};
+        PricingRateLookup countingLookup = new PricingRateLookup(null) {
+            @Override
+            public Map<String, Double> ratesFor(String serviceCode, String regionCode, String operation) {
+                callCount[0]++;
+                return Map.of();
+            }
+        };
+        UsageLine idle = new UsageLine(JAN_15, JAN_16,
+                "AmazonKinesis", "us-east-1", "Catalog", "Catalog",
+                UsageLine.RECORD_TYPE_USAGE, "000", null, Map.of(), 0.0, "Hrs");
+
+        assertThat(new FocusRowProjector(countingLookup).costFor(idle, new HashMap<>()), equalTo(0.0));
+        assertThat(callCount[0], equalTo(0));
+    }
+
     @Test
     void rateCacheIsReusedAcrossLines() {
         // Two lines with same (service, region) — only one ratesFor() call.
         int[] callCount = {0};
-        PricingRateLookup countingLookup = new PricingRateLookup(null, null) {
+        PricingRateLookup countingLookup = new PricingRateLookup(null) {
             @Override
-            public Map<String, Double> ratesFor(String serviceCode, String regionCode) {
+            public Map<String, Double> ratesFor(String serviceCode, String regionCode, String operation) {
                 callCount[0]++;
                 return Map.of("BoxUsage:t3.micro", 0.0104);
             }

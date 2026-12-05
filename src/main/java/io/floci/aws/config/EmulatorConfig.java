@@ -3303,6 +3303,17 @@ public interface EmulatorConfig {
          * {@code <path>/price-lists/<service>.json} are read in preference to the classpath copy.
          */
         Optional<String> snapshotPath();
+
+        /**
+         * Reads {@code GetProducts} from AWS's public price list files instead of the snapshot. Each file a request
+         * needs is downloaded once into {@code <persistent-path>/pricing}, and again when AWS publishes a new version.
+         */
+        @WithDefault("false")
+        boolean awsPriceList();
+
+        /** The offer index of AWS's price list files, which names every file {@link #awsPriceList()} reads. */
+        @WithDefault("https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json") // partition-literal: configurable; the address AWS documents for its price list files
+        String awsPriceListUrl();
     }
 
     interface TranscribeServiceConfig {

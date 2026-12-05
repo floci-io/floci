@@ -1,0 +1,89 @@
+{
+  "formatVersion" : "v1.0",
+  "disclaimer" : "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+  "publicationDate" : "2026-11-25T15:00:59Z",
+  "offerCode" : "AWSCodeDeploy",
+  "currentVersion" : "20261125150059",
+  "versions" : {
+    "20181212011233" : {
+      "versionEffectiveBeginDate" : "2018-10-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2019-07-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20181212011233/index.json"
+    },
+    "20190730011724" : {
+      "versionEffectiveBeginDate" : "2019-07-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2020-04-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20190730011724/index.json"
+    },
+    "20211213210318" : {
+      "versionEffectiveBeginDate" : "2020-04-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2021-12-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20211213210318/index.json"
+    },
+    "20170419201358" : {
+      "versionEffectiveBeginDate" : "2016-11-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2017-11-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20170419201358/index.json"
+    },
+    "20211214004658" : {
+      "versionEffectiveBeginDate" : "2021-12-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2022-08-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20211214004658/index.json"
+    },
+    "20171219021620" : {
+      "versionEffectiveBeginDate" : "2017-11-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2018-02-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20171219021620/index.json"
+    },
+    "20180212233552" : {
+      "versionEffectiveBeginDate" : "2018-02-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2018-10-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20180212233552/index.json"
+    },
+    "20220829233245" : {
+      "versionEffectiveBeginDate" : "2022-08-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2022-10-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20220829233245/index.json"
+    },
+    "20221121182216" : {
+      "versionEffectiveBeginDate" : "2022-10-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2022-12-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20221121182216/index.json"
+    },
+    "20230123152828" : {
+      "versionEffectiveBeginDate" : "2022-12-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-06-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20230123152828/index.json"
+    },
+    "20230614045614" : {
+      "versionEffectiveBeginDate" : "2023-06-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-07-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20230614045614/index.json"
+    },
+    "20230801012634" : {
+      "versionEffectiveBeginDate" : "2023-07-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-09-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20230801012634/index.json"
+    },
+    "20231220014304" : {
+      "versionEffectiveBeginDate" : "2023-09-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2024-06-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20231220014304/index.json"
+    },
+    "20240821174641" : {
+      "versionEffectiveBeginDate" : "2024-06-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2026-06-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20240821174641/index.json"
+    },
+    "20260911124534" : {
+      "versionEffectiveBeginDate" : "2026-06-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2026-11-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20260911124534/index.json"
+    },
+    "20261125150059" : {
+      "versionEffectiveBeginDate" : "2026-11-01T00:00:00Z",
+      "versionEffectiveEndDate" : "",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/20261125150059/index.json"
+    }
+  }
+}
