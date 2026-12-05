@@ -3018,8 +3018,8 @@ public class NativeDynamoDbJsonHandler {
         }
 
         // ClientRequestToken makes TransactWriteItems idempotent within ~10 minutes.
-        // Forward the token and the raw request body so the service can hash the body
-        // and reject replays whose parameters changed.
+        // Forward the token and the raw request so the service can reject replays whose
+        // transaction changed.
         String clientRequestToken = request.has("ClientRequestToken") && !request.get("ClientRequestToken").isNull()
                 ? JsonNodes.asText(request.get("ClientRequestToken"))
                 : null;
@@ -3047,7 +3047,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB reads an action with more than one operation as the first one in this order.
-    private static final List<String> TRANSACT_WRITE_OPS = List.of("ConditionCheck", "Put", "Delete", "Update");
+    static final List<String> TRANSACT_WRITE_OPS = List.of("ConditionCheck", "Put", "Delete", "Update");
 
     private static final int MAX_TRANSACT_ITEMS = 100;
 

@@ -148,8 +148,8 @@ public class DynamoDbService {
     // copy is put one entry at a time, as the map always was, so ListTagsOfResource keeps the order it listed.
     private final Object tagLock = new Object();
     // ClientRequestToken idempotency for TransactWriteItems. AWS retains tokens for
-    // ~10 minutes; floci uses the same window. The cache entry stores a hash of the
-    // request body so a replay with the same token but different parameters can be
+    // ~10 minutes; floci uses the same window. The cache entry stores a fingerprint of
+    // the transaction so a replay with the same token but different parameters can be
     // rejected with IdempotentParameterMismatchException.
     private final ConcurrentHashMap<String, IdempotencyEntry> txIdempotency = new ConcurrentHashMap<>();
     private static final long TX_IDEMPOTENCY_TTL_NANOS = Duration.ofMinutes(10).toNanos();
@@ -2148,24 +2148,25 @@ public class DynamoDbService {
     public TransactWriteResult transactWriteItems(List<JsonNode> transactItems, String region,
                                                   String clientRequestToken, JsonNode rawRequest) {
         // Idempotency check via ClientRequestToken — AWS contract:
-        //   * Same token + identical request body  → no-op success (silently dedupe).
-        //   * Same token + different request body  → IdempotentParameterMismatchException.
+        //   * Same token + same transaction        → no-op success (silently dedupe).
+        //   * Same token + different transaction   → IdempotentParameterMismatchException.
         //   * No token, or expired token           → proceed normally.
         if (clientRequestToken == null || clientRequestToken.isEmpty() || rawRequest == null) {
             return new TransactWriteResult(applyTransactWrite(transactItems, region).writeCapacity(), false);
         }
         String cacheKey = regionResolver.getAccountId() + "::" + region + "::" + clientRequestToken;
-        String requestHash = Digests.sha256Hex(rawRequest.toString());
+        String requestHash = DynamoDbTransactionFingerprint.of(transactItems, rawRequest,
+                name -> canonicalTableName(region, name));
         for (;;) {
             long nowNanos = System.nanoTime();
             IdempotencyEntry fresh = new IdempotencyEntry(requestHash, nowNanos, new CompletableFuture<>());
-            // compute() is used so a concurrent replay with the same body collapses onto the
+            // compute() is used so a concurrent replay of the same transaction collapses onto the
             // same entry without double-applying writes.
             IdempotencyEntry registered = txIdempotency.compute(cacheKey, (k, v) ->
                     v != null && nowNanos - v.insertedAtNanos() <= TX_IDEMPOTENCY_TTL_NANOS ? v : fresh);
             if (!registered.requestHash().equals(requestHash)) {
                 throw new AwsException("IdempotentParameterMismatchException",
-                        "Request parameters do not match those of an in-flight or recent transaction using the same ClientRequestToken",
+                        "Specified idempotent token was used with different request parameters within the idempotency window",
                         400);
             }
             if (registered == fresh) {
