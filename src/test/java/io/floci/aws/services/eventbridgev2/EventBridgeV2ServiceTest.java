@@ -906,7 +906,7 @@ class EventBridgeV2ServiceTest {
                 for (int i = 0; i < requestsPerThread; i++) {
                     service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
                             + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
-                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                            + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
                 }
                 return null;
             }));
@@ -1160,10 +1160,10 @@ class EventBridgeV2ServiceTest {
         String bus = busWithSubscriber("orders");
         assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
 
-        assertEquals("ValidationError", putEntries(bus, "", entryWithoutDetail("g1", "d1")).getFirst().errorCode());
+        assertEquals("ValidationError", putEntries(bus, "", dedupEntry("g1", "d1", null)).getFirst().errorCode());
 
         List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "",
-                entryWithoutDetail("g2", "d2"), dedupEntry("g2", "d2"));
+                dedupEntry("g2", "d2", null), dedupEntry("g2", "d2"));
         assertEquals("ValidationError", results.get(0).errorCode());
         assertEquals("PUBLISHED", results.get(1).successCode());
     }
@@ -1261,14 +1261,15 @@ class EventBridgeV2ServiceTest {
     }
 
     private static String dedupEntry(String group, String id) {
-        return "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\",\"SystemMetadata\":{"
-                + (group == null ? "" : "\"EventGroupId\":\"" + group + "\",")
-                + "\"DeduplicationId\":\"" + id + "\"}}";
+        return dedupEntry(group, id, "{}");
     }
 
-    private static String entryWithoutDetail(String group, String id) {
-        return "{\"Source\":\"a\",\"DetailType\":\"t\",\"SystemMetadata\":{\"EventGroupId\":\"" + group
-                + "\",\"DeduplicationId\":\"" + id + "\"}}";
+    private static String dedupEntry(String group, String id, String detail) {
+        return "{\"Source\":\"a\",\"DetailType\":\"t\","
+                + (detail == null ? "" : "\"Detail\":\"" + detail + "\",")
+                + "\"SystemMetadata\":{"
+                + (group == null ? "" : "\"EventGroupId\":\"" + group + "\",")
+                + "\"DeduplicationId\":\"" + id + "\"}}";
     }
 
     private String busWithSubscriber(String name) {
