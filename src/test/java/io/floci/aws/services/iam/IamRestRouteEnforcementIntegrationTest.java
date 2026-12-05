@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -1063,6 +1064,50 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + otherApplication
                 + "\",\"EnvironmentIdentifier\":\"e\",\"ConfigurationProfileIdentifier\":\"p\"}")
                 .post("/configurationsessions").then(), "appconfig:StartConfigurationSession");
+    }
+
+    /**
+     * AppConfig's {@code GetDeployment} and {@code StopDeployment} are checked on the deployment their path names by
+     * number, besides its application and environment, as the Service Reference gives the deployment's ARN
+     * ({@code deployment/${DeploymentNumber}}). A grant on deployment 1 lets a request for it through, written with
+     * leading zeroes too, which name the same number, and refuses one for deployment 2; a deny on deployment 1 under a
+     * grant on everything refuses a request for it either way and lets one for deployment 2 through.
+     */
+    @Test
+    void deploymentCallsAreCheckedOnTheDeploymentTheirPathNumbers() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-deployment-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-deployment-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String environmentArn = applicationArn + "/environment/" + environment;
+        String deployments = "/applications/" + application + "/environments/" + environment + "/deployments/";
+        String granted = user("route-deployment-granted");
+        String denied = user("route-deployment-denied");
+        List<String> grants = new ArrayList<>();
+        List<String> denies = new ArrayList<>();
+        for (String action : new String[] {"appconfig:GetDeployment", "appconfig:StopDeployment"}) {
+            grants.add(allow(action, applicationArn));
+            grants.add(allow(action, environmentArn));
+            grants.add(allow(action, environmentArn + "/deployment/1"));
+            denies.add("{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"" + environmentArn
+                    + "/deployment/1\"}");
+        }
+        policy(granted, String.join(",", grants));
+        policy(denied, allow("appconfig:*", "*") + "," + String.join(",", denies));
+
+        // Past the check, AppConfig answers that the environment has no such deployment.
+        for (String number : new String[] {"1", "01"}) {
+            as(granted, "appconfig").get(deployments + number).then().statusCode(404);
+            as(granted, "appconfig").delete(deployments + number).then().statusCode(404);
+            refused(as(denied, "appconfig").get(deployments + number).then(), "appconfig:GetDeployment");
+            refused(as(denied, "appconfig").delete(deployments + number).then(), "appconfig:StopDeployment");
+        }
+        refused(as(granted, "appconfig").get(deployments + "2").then(), "appconfig:GetDeployment");
+        refused(as(granted, "appconfig").delete(deployments + "2").then(), "appconfig:StopDeployment");
+        as(denied, "appconfig").get(deployments + "2").then().statusCode(404);
+        as(denied, "appconfig").delete(deployments + "2").then().statusCode(404);
     }
 
     private String createFileSystem() {

@@ -641,6 +641,45 @@ def test_rest_arn_alternatives_and_integer_shapes_fill_versioned_resources(isola
     assert r.validate(document) == ["integerVariables names no ARN variables for svc:productVersion"]
 
 
+def test_an_integer_path_label_fills_the_variable_it_is_named_as_whatever_its_shape(isolated, tmp_path):
+    formats = {
+        "environment": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/environment/"
+                       "${EnvironmentId}",
+        "deployment": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/environment/"
+                      "${EnvironmentId}/deployment/${DeploymentNumber}",
+    }
+    # AppConfig's GetDeployment: the deployment's number is a label of the path, in botocore's generic `Integer`.
+    api = model({"GetDeployment": {"ApplicationId": "Id", "EnvironmentId": "Id", "DeploymentNumber": "Integer"},
+                 "PutDeployment": {"ApplicationId": "Id", "EnvironmentId": "Id", "DeploymentNumber": "Integer"}},
+                "rest-json")
+    api["shapes"]["Integer"] = {"type": "integer"}
+    api["shapes"]["Id"] = {"type": "string"}
+    api["operations"]["GetDeployment"]["http"] = {
+        "method": "GET", "requestUri": "/applications/{ApplicationId}/environments/{EnvironmentId}/deployments/"
+                                       "{DeploymentNumber}"}
+    for name, member in api["shapes"]["GetDeploymentIn"]["members"].items():
+        member.update(location="uri", locationName=name)
+    # The same number in a body names nothing: only a label of the path names what the path names.
+    api["operations"]["PutDeployment"]["http"] = {
+        "method": "PUT", "requestUri": "/applications/{ApplicationId}/environments/{EnvironmentId}"}
+    for name in ("ApplicationId", "EnvironmentId"):
+        api["shapes"]["PutDeploymentIn"]["members"][name].update(location="uri", locationName=name)
+    write_models(tmp_path, {"svc": api})
+    documents = [reference("svc", {"GetDeployment": ["deployment", "environment"],
+                                   "PutDeployment": ["deployment", "environment"]}, formats)]
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    deployment = {"ApplicationId": "ApplicationId", "DeploymentNumber": "DeploymentNumber",
+                  "EnvironmentId": "EnvironmentId"}
+    assert [resource["fill"] for resource in document["operations"]["svc:GetDeployment"]["resources"]
+            if resource.get("type") == "deployment"] == [deployment]
+    assert document["operations"]["svc:GetDeployment"]["located"]["DeploymentNumber"] == "{DeploymentNumber}"
+    assert [resource for resource in document["operations"]["svc:PutDeployment"]["resources"]
+            if resource.get("type") == "deployment"] == []
+    # The reader canonicalizes the number's leading zeroes, as it does for an integer shape named as the variable.
+    assert document["integerVariables"] == {"svc": {"deployment": ["DeploymentNumber"]}}
+    assert r.derive(document, tmp_path) == []
+
+
 def test_numeric_shapes_do_not_guess_between_members_or_accept_floats():
     api = model({"UpdateThing": {"MinCapacity": "Capacity", "MaxCapacity": "Capacity",
                                  "Weight": "WeightNumber"}})
@@ -1576,7 +1615,8 @@ def test_the_vendored_file_is_well_formed():
                    and "endpoint" in json.dumps(entry) for resource in entry["resources"])
     # A state machine's version or alias is checked on the state machine; a Lambda function's is checked qualified.
     assert document["unqualified"] == {"ssm": ["parameter"], "states": ["statemachine"]}
-    assert document["integerVariables"] == {"connect": {"customer-managed-view-version": ["ViewVersion"]},
+    assert document["integerVariables"] == {"appconfig": {"deployment": ["DeploymentNumber"]},
+                                             "connect": {"customer-managed-view-version": ["ViewVersion"]},
                                              "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.

@@ -201,7 +201,9 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   specify a cluster, the default cluster is assumed") names that default then (`defaults`), when it fills the one
   variable of that type's format, rather than naming nothing.
 A URI or query member can carry the same name-or-ARN alternative as a body member. An integer shape
-whose name matches an otherwise unfilled ARN variable (optionally ending in `Number`) supplies that variable.
+whose name matches an otherwise unfilled ARN variable (optionally ending in `Number`) supplies that variable, and a
+label of a REST path holding an integer fills a variable as a string member does, whatever its shape is named
+(AppConfig's `DeploymentNumber`, an `Integer` in `.../deployments/{DeploymentNumber}`, fills `${DeploymentNumber}`).
 `integerVariables` records these numeric identifiers so the reader canonicalizes leading zeroes even when the
 request gives the whole ARN; string identifiers retain their spelling.
 What a request names, this file alone says. A service only looks up what it holds where an entry asks it to
@@ -2159,8 +2161,9 @@ def _reading(model: dict) -> str | None:
 
 def request_members(models: dict[str, dict], operation: str) -> dict[str, str]:
     """The top-level members of the operation's request that hold a string (`Name`) or a list of
-    strings (`Name[]`), by name, and the ARN members one level inside one (`Name.FieldArn`,
-    `Name[].FieldArn`), or two inside a structure (`Name.Field.FieldArn`, Glue's
+    strings (`Name[]`), by name, a label of its path holding an integer, which names what the path names as a string
+    label does (AppConfig's `DeploymentNumber` in `.../deployments/{DeploymentNumber}`), and the ARN members one level
+    inside one (`Name.FieldArn`, `Name[].FieldArn`), or two inside a structure (`Name.Field.FieldArn`, Glue's
     `CatalogInput.TargetRedshiftCatalog.CatalogArn`), by that path, as the vendored path reads them;
     empty for a request this file does not read."""
     found: dict[str, str] = {}
@@ -2178,6 +2181,8 @@ def request_members(models: dict[str, dict], operation: str) -> dict[str, str]:
             shape = model["shapes"][member["shape"]]
             if _strings(model, shape) is not None:
                 found.setdefault(name, name + _strings(model, shape))
+            elif _integer_label(model, member):
+                found.setdefault(name, name)
             for path in _nested_arns(model, name, shape):
                 found.setdefault(path.removesuffix("[]"), path)
     return found
@@ -5377,6 +5382,23 @@ def integer_members(models: dict[str, dict], operation: str) -> dict[str, str]:
     return {variable: next(iter(names)) for variable, names in candidates.items() if len(names) == 1}
 
 
+def _integer_label(model: dict, member: dict) -> bool:
+    """Whether a request member is a label of its path holding an integer."""
+    return member.get("location") == "uri" and model["shapes"][member["shape"]]["type"] in ("integer", "long")
+
+
+def integer_labels(models: dict[str, dict], operation: str) -> set[str]:
+    """The labels of the operation's request path that hold an integer, which `request_members` gives as members."""
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(operation, {})
+        if "input" not in spec or _reading(model) is None:
+            continue
+        found |= {name for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items()
+                  if _integer_label(model, member)}
+    return found
+
+
 def with_integer_members(resources: list[dict], formats: dict[str, str], models: dict[str, dict],
                          operation: str) -> list[dict]:
     """Fill an otherwise unnamed ARN variable from the integer shape bearing its name."""
@@ -6165,9 +6187,10 @@ def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[st
         if namespace not in loaded:
             loaded[namespace] = load_models(data, set(namespaces[namespace]))
         members = integer_members(loaded[namespace], name)
+        labels = integer_labels(loaded[namespace], name)
         for resource in entry["resources"]:
             for variable, member in resource.get("fill", {}).items():
-                if members.get(variable) == member:
+                if members.get(variable) == member or member in labels:
                     types = found.setdefault(namespace, {})
                     types.setdefault(resource["type"], set()).add(variable)
     result = {}
