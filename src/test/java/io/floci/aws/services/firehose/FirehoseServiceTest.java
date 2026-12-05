@@ -14,6 +14,7 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,8 +26,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadInfo;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,7 +44,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1121,17 +1119,7 @@ class FirehoseServiceTest {
                 bThread.set(Thread.currentThread());
                 firehoseService.flush("sourced-stream");
             });
-            await("the second flush to block behind the first").atMost(Duration.ofSeconds(5))
-                    .failFast("the second flush finished before the first write returned", flushB::isDone)
-                    .until(() -> {
-                        Thread waiter = bThread.get();
-                        if (waiter == null) {
-                            return false;
-                        }
-                        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiter.threadId());
-                        return info != null && info.getThreadState() == Thread.State.BLOCKED
-                                && info.getLockOwnerId() == firstFlushThread.threadId();
-                    });
+            ThreadStates.awaitBlockedBehind(bThread::get, firstFlushThread, flushB, Duration.ofSeconds(5));
 
             // Committing B's checkpoint now would persist a position past "first" while
             // "first" is not durable: a restart before A's retry would skip it forever.

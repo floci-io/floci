@@ -1,5 +1,6 @@
 package io.floci.aws.testing;
 
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -15,6 +16,25 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ThreadStatesTest {
+
+    @Test
+    void awaitBlockedBehindRequiresTheExpectedMonitorOwner() throws Exception {
+        Object monitor = new Object();
+        FutureTask<Boolean> task = new FutureTask<>(() -> {
+            synchronized (monitor) {
+                return true;
+            }
+        });
+        Thread worker = Thread.ofPlatform().name("monitor-waiter").unstarted(task);
+        synchronized (monitor) {
+            worker.start();
+            ThreadStates.awaitBlockedBehind(() -> worker, Thread.currentThread(), task, Duration.ofSeconds(5));
+            ConditionTimeoutException failure = assertThrows(ConditionTimeoutException.class,
+                    () -> ThreadStates.awaitBlockedBehind(() -> worker, worker, task, Duration.ofMillis(100)));
+            assertTrue(failure.getMessage().contains("worker blocked behind monitor-waiter"), failure.getMessage());
+        }
+        assertTrue(task.get(5, TimeUnit.SECONDS));
+    }
 
     @Test
     void awaitBlockedOrDoneGivesUpAfterFiveSecondsWhenFutureWorkerNeverStarts() throws Exception {
