@@ -2519,6 +2519,47 @@ class CognitoIntegrationTest {
 
     @Test
     @Order(91)
+    void confirmSignUpRejectsAnAdminCreatedUserWithoutChangingStatus() throws Exception {
+        String localPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "ConfirmSignUpInviteStatusPool" }
+                """).path("UserPool").path("Id").asString();
+        String localClientId = cognitoJson("CreateUserPoolClient", """
+                { "UserPoolId": "%s", "ClientName": "invite-status-client" }
+                """.formatted(localPoolId)).path("UserPoolClient").path("ClientId").asString();
+        String testUser = "invitee+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {
+                  "UserPoolId": "%s",
+                  "Username": "%s",
+                  "TemporaryPassword": "TempPass123!",
+                  "MessageAction": "SUPPRESS"
+                }
+                """.formatted(localPoolId, testUser))
+                .then()
+                .statusCode(200)
+                .body("User.UserStatus", equalTo("FORCE_CHANGE_PASSWORD"));
+
+        cognitoAction("ConfirmSignUp", """
+                {
+                  "ClientId": "%s",
+                  "Username": "%s",
+                  "ConfirmationCode": "123456"
+                }
+                """.formatted(localClientId, testUser))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo(
+                        "User cannot be confirmed. Current status is FORCE_CHANGE_PASSWORD"));
+
+        JsonNode user = cognitoJson("AdminGetUser", """
+                { "UserPoolId": "%s", "Username": "%s" }
+                """.formatted(localPoolId, testUser));
+        assertEquals("FORCE_CHANGE_PASSWORD", user.path("UserStatus").asString());
+    }
+
+    @Test
+    @Order(91)
     void adminConfirmSignUp() throws Exception {
         JsonNode poolResponse = cognitoJson("CreateUserPool", """
                 {
