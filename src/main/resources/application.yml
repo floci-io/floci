@@ -1136,6 +1136,8 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
+      aws-price-list-url: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json
     transcribe:
       enabled: true
     ce:

@@ -485,6 +485,7 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
     ce:
       enabled: true
     cur:
