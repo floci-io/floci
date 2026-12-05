@@ -76,12 +76,14 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /**
-     * Whether an authorizer may make its call. {@code credentials} is the authorizer's
-     * {@code authorizerCredentialsArn}, the role API Gateway calls as. The caller-passthrough value names no such
-     * role: an authorizer runs before the caller has an identity, so it decides nothing here, and an authorizer
-     * carrying it is left to the target's resource policy as one without credentials is.
+     * Whether a call made on a request that carries no caller identity may proceed. Neither a {@code $connect}
+     * authorizer nor a WebSocket route's integration has such an identity: an authorizer runs before the caller is
+     * known, and a WebSocket frame arrives over a connection no AWS principal signed. The caller-passthrough value
+     * names no role to call as there, so it decides nothing, and a resource naming it is left to the target's
+     * resource policy as one with no credentials is. A real role is still decided the way {@link #mayCall} decides
+     * it, and a REST or HTTP request, which can be SigV4-signed, keeps the passthrough meaning.
      */
-    public boolean mayCallAuthorizer(String credentials, String action, String resourceArn, String region,
+    public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
             String sourceArn, String accountId) {
         return mayCall(passesCallerThrough(credentials) ? null : credentials, action, resourceArn, region, sourceArn,
                 accountId);

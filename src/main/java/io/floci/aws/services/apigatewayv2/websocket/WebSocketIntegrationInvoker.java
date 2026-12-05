@@ -307,7 +307,9 @@ public class WebSocketIntegrationInvoker {
      * role, which has to exist in the API's account, trust API Gateway and be allowed the invocation: a role
      * without the grant is refused whatever the function policy says, and a role in another account is refused.
      * An integration without it is decided by the function policy alone, whose {@code aws:SourceArn} condition is
-     * that same ARN. The Region is the function's when its reference names one, since Lambda authorizes the call
+     * that same ARN. The caller-passthrough {@code credentials} value names no role either, because a WebSocket
+     * frame arrives over a connection no AWS principal signed, so such an integration is decided by that policy too.
+     * The Region is the function's when its reference names one, since Lambda authorizes the call
      * in the Region it is invoked in. A refusal fails the route, which answers {@code Internal server error}.
      */
     private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
@@ -321,8 +323,8 @@ public class WebSocketIntegrationInvoker {
         String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
                 region, account);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
-        if (!integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, region, sourceArn,
-                account)) {
+        if (!integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction", functionArn,
+                region, sourceArn, account)) {
             throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
                     + " for integration " + integration.getIntegrationId(), 403);
         }
@@ -385,8 +387,9 @@ public class WebSocketIntegrationInvoker {
      * Whether API Gateway may make this call. The source ARN names the API, the stage and the route. What the
      * call acts on comes from the request-resource table, as for the same request made directly: each action an
      * operation's parts take on what they name, or the operation's action on each resource it names, or on
-     * {@code *} when it names none. An integration with {@code credentialsArn} calls as that role; one without
-     * is decided by the queue policy alone. A request without an {@code Action} is left for the dispatch to
+     * {@code *} when it names none. An integration with {@code credentialsArn} calls as that role; one without, and
+     * one naming the caller-passthrough value, which no signed caller stands behind on a WebSocket route, is
+     * decided by the queue policy alone. A request without an {@code Action} is left for the dispatch to
      * refuse.
      */
     private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
@@ -400,8 +403,8 @@ public class WebSocketIntegrationInvoker {
         String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
         for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
-            if (!integrationAuthorizer.mayCall(credentials, check.getKey(), check.getValue(), queueRegion, sourceArn,
-                    account)) {
+            if (!integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, check.getKey(), check.getValue(),
+                    queueRegion, sourceArn, account)) {
                 return false;
             }
         }

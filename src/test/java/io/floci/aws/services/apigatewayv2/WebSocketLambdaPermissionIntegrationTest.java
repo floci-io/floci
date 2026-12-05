@@ -333,8 +333,21 @@ class WebSocketLambdaPermissionIntegrationTest {
         assertRefused(function);
     }
 
+    /**
+     * {@code arn:aws:iam::*:user/*} is the caller's identity, and no AWS principal signs a WebSocket frame, so a
+     * route naming it reaches no function that has not been opened to API Gateway.
+     */
     @Test
-    void callerCredentialsAreNotChecked() throws Exception {
+    void callerPassThroughWithoutAFunctionPolicyIsRefused() throws Exception {
+        String function = createFunction(REGION, "caller-no-grant-" + suffix());
+        route("$default", "AWS_PROXY", function, "arn:aws:iam::*:user/*");
+
+        assertRefused(function);
+    }
+
+    /** The same route invokes once its function grants API Gateway, as one with no credentials ARN does. */
+    @Test
+    void callerPassThroughIsDecidedByTheFunctionPolicy() throws Exception {
         String function = createFunction(REGION, "caller-" + suffix());
         route("$default", "AWS_PROXY", function, "arn:aws:iam::*:user/*");
         addPermission(function, sourceArn(apiId, "dev/$default"));

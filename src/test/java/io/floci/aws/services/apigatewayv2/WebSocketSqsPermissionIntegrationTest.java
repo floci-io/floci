@@ -204,6 +204,29 @@ class WebSocketSqsPermissionIntegrationTest {
         assertNull(receiveBody());
     }
 
+    /**
+     * {@code arn:aws:iam::*:user/*} is the caller's identity, and no AWS principal signs a WebSocket frame, so a
+     * route naming it sends to no queue that has not been opened to API Gateway.
+     */
+    @Test
+    void callerPassThroughWithoutAQueuePolicyRefusesTheSend() throws Exception {
+        route("$default", SEND, "arn:aws:iam::*:user/*");
+
+        assertInternalServerError();
+        assertNull(receiveBody());
+    }
+
+    /** The same route sends once the queue grants API Gateway, as one with no credentials ARN does. */
+    @Test
+    void callerPassThroughIsDecidedByTheQueuePolicy() throws Exception {
+        route("$default", SEND, "arn:aws:iam::*:user/*");
+        allow("sqs:SendMessage", sourceArn(apiId, "dev/$default"));
+
+        send();
+
+        assertEquals("MESSAGE", awaitBody());
+    }
+
     @Test
     void explicitDenyInTheQueuePolicyRefusesAnAllowedRole() throws Exception {
         String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:SendMessage", queueArn()));
