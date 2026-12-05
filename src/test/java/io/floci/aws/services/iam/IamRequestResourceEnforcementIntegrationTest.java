@@ -73,6 +73,9 @@ class IamRequestResourceEnforcementIntegrationTest {
     /** The management account of the organization a test of Organizations makes, and the account it invites. */
     private static final String ORGANIZATION_OWNER = "868686868686";
     private static final String INVITEE = "868686868699";
+    /** The visibility a web ACL a test of WAF v2 makes is created and updated with: no samples, no metrics. */
+    private static final String WAF_VISIBILITY = "\"VisibilityConfig\":{\"SampledRequestsEnabled\":false,"
+            + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"res\"}";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String ELB = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT + ":";
@@ -4019,6 +4022,60 @@ class IamRequestResourceEnforcementIntegrationTest {
         cleanup.register(() -> adminJson("route53resolver", "Route53Resolver.DeleteFirewallDomainList")
                 .body("{\"FirewallDomainListId\":\"" + id + "\"}").post("/"));
         return id;
+    }
+
+    /**
+     * A WAF v2 update is checked on the web ACL whose current lock token it gives, as the table reads it through
+     * {@code LockToken}: a grant on one web ACL's ARN updates it and refuses another. A tag call is checked on the
+     * resource its {@code ResourceARN} names, an {@code aws:ResourceTag} condition reading the tags WAF v2 keeps on it.
+     */
+    @Test
+    void aWafV2UpdateIsCheckedOnTheWebAclItsLockTokenHolds() {
+        JsonPath data = webAcl("data");
+        JsonPath web = webAcl("web");
+        User user = user("res-waf");
+        String update = "wafv2:UpdateWebACL";
+        user.policy(allowOn(update, data.getString("Summary.ARN")));
+        wafV2(user, "UpdateWebACL", updateWebAcl(data)).statusCode(200);
+        refusedJson(wafV2(user, "UpdateWebACL", updateWebAcl(web)), update);
+
+        String tags = "wafv2:ListTagsForResource";
+        user.policy(onTeam(tags));
+        wafV2(user, "ListTagsForResource", "{\"ResourceARN\":\"" + data.getString("Summary.ARN") + "\"}")
+                .statusCode(200);
+        refusedJson(wafV2(user, "ListTagsForResource", "{\"ResourceARN\":\"" + web.getString("Summary.ARN") + "\"}"),
+                tags);
+    }
+
+    /** A regional web ACL allowing every request, tagged with the team, deleted afterwards; its summary. */
+    private JsonPath webAcl(String team) {
+        JsonPath acl = adminJson("wafv2", "AWSWAF_20190729.CreateWebACL").body("{\"Name\":\"res-waf-" + team + "-"
+                        + suffix() + "\",\"Scope\":\"REGIONAL\",\"DefaultAction\":{\"Allow\":{}}," + WAF_VISIBILITY
+                        + ",\"Tags\":" + teamTag(team) + "}")
+                .post("/").then().statusCode(200).extract().jsonPath();
+        cleanup.register(() -> {
+            String lockToken = adminJson("wafv2", "AWSWAF_20190729.GetWebACL").body("{" + webAclKey(acl) + "}")
+                    .post("/").then().extract().path("LockToken");
+            adminJson("wafv2", "AWSWAF_20190729.DeleteWebACL")
+                    .body("{" + webAclKey(acl) + ",\"LockToken\":\"" + lockToken + "\"}").post("/");
+        });
+        return acl;
+    }
+
+    /** An UpdateWebACL request for the web ACL of the summary, giving the lock token it was made with. */
+    private static String updateWebAcl(JsonPath acl) {
+        return "{" + webAclKey(acl) + ",\"LockToken\":\"" + acl.getString("Summary.LockToken") + "\","
+                + "\"DefaultAction\":{\"Allow\":{}}," + WAF_VISIBILITY + "}";
+    }
+
+    /** The members naming the regional web ACL of the summary: its name, scope and id. */
+    private static String webAclKey(JsonPath acl) {
+        return "\"Name\":\"" + acl.getString("Summary.Name") + "\",\"Scope\":\"REGIONAL\",\"Id\":\""
+                + acl.getString("Summary.Id") + "\"";
+    }
+
+    private static ValidatableResponse wafV2(User user, String action, String body) {
+        return send(user, "wafv2", "AWSWAF_20190729." + action, "1.1", body);
     }
 
     /**

@@ -403,7 +403,8 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "observabilityadmin", "organizations", "payment-cryptography", "quicksight", "ram", "rds",
               "redshift", "redshift-data", "redshift-serverless",
               "rekognition", "resource-explorer-2", "route53", "s3tables", "s3vectors", "servicediscovery",
-              "servicequotas", "ssm", "sso", "states", "textract", "timestream-influxdb", "translate", "signer", "xray",
+              "servicequotas", "ssm", "sso", "states", "textract", "timestream-influxdb", "translate", "signer",
+              "wafv2", "xray",
               "securityhub", "guardduty", "secretsmanager", "scheduler", "lambda", "cloudformation", "glue",
               "sqs", "sns", "kinesis", "pipes", "dsql", "sts", "eks", "resource-groups", "logs", "ses", "cloudwatch",
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
@@ -776,7 +777,6 @@ NOT_COVERED: dict[str, str] = {
                            "which AWS authorizes as the action on the store the alias points to and "
                            "GetPolicyStoreAlias on the alias, and an aliasName carries the `policy-store-alias/` its "
                            "format already gives; reading it needs both",
-    "wafv2": _LATER,
 }
 
 
