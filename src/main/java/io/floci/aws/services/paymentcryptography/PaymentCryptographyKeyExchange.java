@@ -428,7 +428,7 @@ final class PaymentCryptographyKeyExchange {
         String cryptogram = text(material, "WrappedKeyCryptogram");
         String spec = text(material, "WrappingSpec");
         String digest = RsaOaep.digestFor(spec.isEmpty() ? "RSA_OAEP_SHA_256" : spec);
-        String usage = String.valueOf(attributes.get("KeyUsage"));
+        String usage = PaymentCryptographyKeyRules.usageOf(attributes);
         // The token is taken last, so a request that is refused for any other reason does not
         // spend it.
         String token = text(material, "ImportToken");
@@ -1350,7 +1350,7 @@ final class PaymentCryptographyKeyExchange {
         Map<String, Object> attributes = object(material, "KeyAttributes");
         String algorithm = algorithmOf(publicKey);
         Map<String, Boolean> modes = modesOf(attributes);
-        return new Imported(algorithm, String.valueOf(attributes.get("KeyUsage")), modes, true,
+        return new Imported(algorithm, PaymentCryptographyKeyRules.usageOf(attributes), modes, true,
                 null, Base64.getEncoder().encodeToString(publicKey.getEncoded()), null,
                 certificatePem(certText), "PUBLIC_KEY");
     }

@@ -75,18 +75,46 @@ final class PaymentCryptographyKeyRules {
      * arbitrary data, and a MAC key does not either. The check is on the usage itself, not
      * on the mode, because a key may carry the mode and still be of another purpose.
      *
+     * <p>A key that carries no usage is refused as well: it says nothing about what it is
+     * for, so it is not a key of any of the purposes the operation serves.
+     *
      * @param key the key the operation runs under
      * @param usages the usages the operation serves
      * @param what the operation, for the message
      */
     static void requireUsage(PaymentCryptographyKey key, List<String> usages, String what) {
         String usage = key.getKeyUsage();
-        if (usage == null || usages.contains(usage)) {
+        if (usage != null && usages.contains(usage)) {
             return;
         }
+        // A key that carries no usage is refused like a usage the operation does not
+        // serve: the gate is on the usage, not on whether the key has one.
+        String said = usage == null ? "carries no usage" : "is of the usage " + usage;
         throw new AwsException("ValidationException",
-                "the key " + key.getArn() + " is of the usage " + usage + ", and it may not be used to "
-                        + what + ", which needs a key of the usage " + String.join(" or ", usages), 400);
+                "the key " + key.getArn() + " " + said + ", and it may not be used to " + what
+                        + ", which needs a key of the usage " + String.join(" or ", usages), 400);
+    }
+
+    /**
+     * The usage the key attributes name.
+     *
+     * <p>The usage says what the key is for, so attributes that name none are refused: a key
+     * of no purpose would be made for a purpose nobody named. The member is read as the text
+     * it is, so a member that is not text is refused rather than read as a usage: a usage
+     * that is not one of the reference's names is not a purpose the service knows.
+     *
+     * @param attributes the key attributes
+     * @return the usage the attributes name
+     */
+    static String usageOf(Map<String, Object> attributes) {
+        Object value = attributes.get("KeyUsage");
+        if (value == null || String.valueOf(value).isBlank()) {
+            throw new AwsException("ValidationException", "KeyUsage is required", 400);
+        }
+        if (!(value instanceof String usage)) {
+            throw new AwsException("ValidationException", "KeyUsage is not a usage name", 400);
+        }
+        return usage;
     }
 
     /**
