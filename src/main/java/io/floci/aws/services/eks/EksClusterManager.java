@@ -51,6 +51,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataProxy;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.VpcRouteTableListener;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -61,6 +62,7 @@ import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.Cidr4;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
@@ -317,9 +319,19 @@ public class EksClusterManager
     /** Looked up on use, as {@link #ec2ServiceInstance} is, since the add-ons are read only then. */
     @Inject
     jakarta.enterprise.inject.Instance<EksAddonService> addonServiceInstance;
+    /** Runs the route script in a server container's namespace; looked up on use, as {@link #ec2ServiceInstance} is. */
+    @Inject
+    // CDI's Instance shares its simple name with the imported EC2 model Instance.
+    jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewallManagerInstance;
     private EksAddonService addonService;
     private final StorageBackend<String, Nodegroup> nodeGroupStorage;
-    private final Map<String, Set<String>> programmedClusterRoutes = new ConcurrentHashMap<>();
+    /**
+     * By cluster: whether its server container's namespace may hold Floci's routes. A cluster not yet in it is
+     * inspected first, for routes an earlier Floci set.
+     */
+    private final Map<String, Boolean> routedClusters = new ConcurrentHashMap<>();
+    private static final String ROUTES_FOUND_MARK = "--floci-routes--";
+    private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
     private final StripedLocks podIdentityForwardLocks = new StripedLocks(256);
     private final StripedLocks joinLocks = new StripedLocks(256);
@@ -3397,18 +3409,27 @@ public class EksClusterManager
      * hostname now, nor can one created when the server had another address.
      */
     private boolean survivingNodeResolvesThroughFloci(String containerId) {
+        Optional<Boolean> resolves = nodeResolvesThroughFloci(containerId);
+        if (resolves.isEmpty()) {
+            LOG.warnv("Could not read the resolvers of k3s container {0}, so its pod identity webhook is called "
+                    + "at the Docker host", containerId);
+        }
+        return resolves.orElse(false);
+    }
+
+    /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */
+    private Optional<Boolean> nodeResolvesThroughFloci(String containerId) {
         Optional<String> dnsServerIp = nodeDnsServerIp();
         if (dnsServerIp.isEmpty()) {
-            return false;
+            return Optional.of(false);
         }
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
             String[] resolvers = inspect.getHostConfig() == null ? null : inspect.getHostConfig().getDns();
-            return resolvers != null && Arrays.asList(resolvers).contains(dnsServerIp.get());
+            return Optional.of(resolvers != null && Arrays.asList(resolvers).contains(dnsServerIp.get()));
         } catch (Exception e) {
-            LOG.warnv("Could not read the resolvers of k3s container {0}, so its pod identity webhook is called "
-                    + "at the Docker host: {1}", containerId, e.getMessage());
-            return false;
+            LOG.debugv("Could not read the resolvers of k3s container {0}: {1}", containerId, e.getMessage());
+            return Optional.empty();
         }
     }
 
@@ -3949,30 +3970,47 @@ public class EksClusterManager
                         ? List.of()
                         : EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, region, applicable, ec2);
 
-                Set<String> desiredDests = entries.stream()
-                        .map(EksVpcRouteProgramming.VpcRouteEntry::destinationCidrBlock)
-                        .collect(Collectors.toSet());
-                Set<String> previousDests = programmedClusterRoutes.get(clusterKey);
-                if (previousDests == null) {
-                    previousDests = inspectProgrammedRoutes(containerId);
+                Boolean mayHoldRoutes = routedClusters.get(clusterKey);
+                Set<String> recordedRoutes = Set.of();
+                Set<String> legacyRoutes = new LinkedHashSet<>();
+                if (mayHoldRoutes == null) {
+                    RoutesFound found = inspectProgrammedRoutes(containerId);
+                    recordedRoutes = found.legacy();
+                    legacyRoutes.addAll(recordedRoutes);
+                    // An earlier Floci wrote its record after setting the routes, so one that stopped in between
+                    // left them unrecorded: a route of the kernel's protocol to a destination due now is taken as its.
+                    entries.forEach(entry -> legacyRoutes.add(entry.destinationCidrBlock()));
+                    mayHoldRoutes = found.mayHoldFlociRoutes() || !recordedRoutes.isEmpty();
                 }
-                Set<String> toDelete = new LinkedHashSet<>(previousDests);
-                toDelete.removeAll(desiredDests);
-
-                Optional<String[]> cmd = EksVpcRouteProgramming.buildRoutingCommand(entries, toDelete);
-                if (cmd.isEmpty()) {
-                    programmedClusterRoutes.put(clusterKey, desiredDests);
+                if (entries.isEmpty() && !mayHoldRoutes) {
+                    routedClusters.put(clusterKey, false);
                     return;
                 }
-                ContainerExec.Result result = execInContainerForResult(containerId, cmd.get(), 30);
-                if (result.exitCode() != 0) {
-                    LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
-                            cluster.getName(), result.summary());
-                } else {
-                    programmedClusterRoutes.put(clusterKey, desiredDests);
-                    LOG.infov("Configured VPC routes for EKS cluster {0}: {1} programmed, {2} deleted",
-                            cluster.getName(), entries.size(), toDelete.size());
+                SecurityGroupFirewallManager firewall = firewallManager();
+                if (firewall == null) {
+                    LOG.warnv("Could not program VPC routes for EKS cluster {0}: no network namespace runner",
+                            cluster.getName());
+                    return;
                 }
+                // Until it has run, the namespace may hold routes, and a legacy record is read again next time.
+                routedClusters.remove(clusterKey);
+                ContainerExec.Result result = firewall.runInNamespace(containerId,
+                        vpcRouteScript(entries, legacyRoutes, containerId), 30);
+                if (result.exitCode() != 0 || result.timedOut()) {
+                    LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
+                            cluster.getName(), result.timedOut() ? "timed out" : result.summary());
+                    return;
+                }
+                if (!recordedRoutes.isEmpty()) {
+                    execInContainerForResult(containerId,
+                            new String[]{"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE}, 15);
+                }
+                routedClusters.put(clusterKey, !entries.isEmpty());
+                String output = (result.stdout() + "\n" + result.stderr()).trim();
+                if (!output.isEmpty()) {
+                    LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), output);
+                }
+                LOG.infov("Configured VPC routes for EKS cluster {0}: {1} due", cluster.getName(), entries.size());
             } catch (Exception e) {
                 LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
                         cluster.getName(), e.getMessage());
@@ -3980,25 +4018,78 @@ public class EksClusterManager
         }
     }
 
-    private Set<String> inspectProgrammedRoutes(String containerId) {
+    /**
+     * What the server container's namespace holds of Floci's: the destinations an earlier Floci recorded in
+     * {@link EksVpcRouteProgramming#LEGACY_ROUTES_FILE}, and whether it has routes with Floci's protocol, as one
+     * Floci set before it restarted. A namespace that can't be read may hold routes.
+     */
+    record RoutesFound(Set<String> legacy, boolean mayHoldFlociRoutes) {}
+
+    private RoutesFound inspectProgrammedRoutes(String containerId) {
         try {
-            String output = execInContainer(containerId,
-                    new String[]{"sh", "-c", "cat /run/floci-vpc-routes.txt 2>/dev/null || true"});
-            if (output == null || output.isBlank()) {
-                return Set.of();
+            ContainerExec.Result found = execInContainerForResult(containerId, new String[]{"sh", "-c",
+                    "cat " + EksVpcRouteProgramming.LEGACY_ROUTES_FILE + " 2>/dev/null; echo " + ROUTES_FOUND_MARK
+                            + "; ip -4 route show proto " + VpcRoutes.ROUTE_PROTOCOL}, 15);
+            String output = found.stdout() == null ? "" : found.stdout();
+            int mark = output.indexOf(ROUTES_FOUND_MARK);
+            if (mark < 0) {
+                return new RoutesFound(Set.of(), true);
             }
-            Set<String> routes = new LinkedHashSet<>();
-            for (String line : output.split("\\r?\\n")) {
+            Set<String> legacy = new LinkedHashSet<>();
+            for (String line : output.substring(0, mark).split("\\r?\\n")) {
                 String trimmed = line.trim();
                 if (EksVpcRouteProgramming.isValidIpv4Cidr(trimmed)) {
-                    routes.add(trimmed);
+                    legacy.add(trimmed);
                 }
             }
-            return routes;
+            // A namespace whose routes can't be listed may hold Floci's; the record before the mark is read either way.
+            return new RoutesFound(legacy, found.exitCode() != 0
+                    || !output.substring(mark + ROUTES_FOUND_MARK.length()).isBlank());
         } catch (Exception e) {
             LOG.debugv("Could not inspect programmed routes for container {0}: {1}", containerId, e.getMessage());
-            return Set.of();
+            return new RoutesFound(Set.of(), true);
         }
+    }
+
+    /**
+     * The names and addresses the server container reaches Floci at, {@link VpcRoutes#script}'s guard: the Docker
+     * host, the service endpoint's host as the container resolves it, and Floci's embedded DNS server when the
+     * container resolves through it. When that can't be told, both endpoint hosts and the DNS server are guarded, so
+     * the guard fails closed rather than open. {@code host.docker.internal} is guarded when the container resolves
+     * it (Docker Desktop, or the hosts file entry Floci adds on Linux for the features that use it).
+     */
+    private String vpcRouteScript(List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes,
+            String containerId) {
+        Optional<Boolean> resolvesThroughFloci = nodeResolvesThroughFloci(containerId);
+        Set<String> hosts = new LinkedHashSet<>();
+        hosts.add(dockerHostResolver.resolve());
+        if (!resolvesThroughFloci.orElse(false)) {
+            hosts.add(endpointHost(false));
+        }
+        if (resolvesThroughFloci.orElse(true)) {
+            hosts.add(endpointHost(true));
+            nodeDnsServerIp().ifPresent(hosts::add);
+        }
+        List<String> required = hosts.stream().map(host -> host == null ? "" : host)
+                .filter(host -> !DOCKER_HOST_NAME.equalsIgnoreCase(host)).distinct().toList();
+        List<String> ifResolvable = hosts.stream().filter(DOCKER_HOST_NAME::equalsIgnoreCase).toList();
+        return EksVpcRouteProgramming.script(entries, legacyRoutes, required, ifResolvable);
+    }
+
+    private String endpointHost(boolean useEmbeddedDns) {
+        try {
+            return URI.create(reachableEndpoint.baseUrl(useEmbeddedDns)).getHost();
+        } catch (RuntimeException e) {
+            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
+            return "";
+        }
+    }
+
+    private SecurityGroupFirewallManager firewallManager() {
+        if (firewallManagerInstance != null && !firewallManagerInstance.isUnsatisfied()) {
+            return firewallManagerInstance.get();
+        }
+        return null;
     }
 
     @Override
@@ -4036,12 +4127,12 @@ public class EksClusterManager
         if (lock != null) {
             synchronized (lock) {
                 activeClusters.remove(clusterKey);
-                programmedClusterRoutes.remove(clusterKey);
+                routedClusters.remove(clusterKey);
                 clusterRouteLocks.remove(clusterKey, lock);
             }
         } else {
             activeClusters.remove(clusterKey);
-            programmedClusterRoutes.remove(clusterKey);
+            routedClusters.remove(clusterKey);
         }
         forgetClusterNodeVpcs(clusterKey);
         joinedClusterInstances.remove(clusterKey);

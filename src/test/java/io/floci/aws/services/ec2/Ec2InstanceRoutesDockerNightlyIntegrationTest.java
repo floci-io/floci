@@ -21,7 +21,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * {@link Ec2InstanceRoutes#script} run by {@link SecurityGroupFirewallManager#runInNamespace} in a real network
+ * {@link VpcRoutes#script} run by {@link SecurityGroupFirewallManager#runInNamespace} in a real network
  * namespace: an instance's own, as without security group enforcement, and a firewall helper's, as with it.
  */
 @QuarkusTest
@@ -101,7 +101,7 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
      */
     private void assertRoutesProgrammedAndReconciled(String namespaceOwner, String gateway) {
         ContainerExec.Result programmed = firewall.runInNamespace(namespaceOwner,
-                Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
+                VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
                         new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, programmed.exitCode(), programmed.summary());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0\n192.0.2.7 via " + gateway + " dev eth0",
@@ -112,7 +112,7 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         assertEquals(0, guestsOwn.exitCode(), guestsOwn.summary());
 
         ContainerExec.Result reconciled = firewall.runInNamespace(namespaceOwner,
-                Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
+                VpcRoutes.script(List.of(new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, reconciled.exitCode(), reconciled.summary());
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
         assertEquals("10.98.0.0/16 via " + gateway + " dev eth0",
@@ -120,19 +120,19 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
 
         // A destination the guest routes itself is kept as the guest set it, and reported.
         ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner,
-                Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
+                VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
                         new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
         assertEquals("kept the route to 10.98.0.0/16 that is not Floci's", kept.stdout().trim());
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // A route whose target can't take the traffic is a blackhole, and goes like the others once it is not due.
-        ContainerExec.Result blackholed = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+        ContainerExec.Result blackholed = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"),
                 new VpcRoutes.Entry("10.96.0.0/16", null, "i-stopped")), FLOCI), 60);
         assertEquals(0, blackholed.exitCode(), blackholed.summary());
         assertEquals("blackhole 10.96.0.0/16\n192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
-        ContainerExec.Result unblackholed = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+        ContainerExec.Result unblackholed = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, unblackholed.exitCode(), unblackholed.summary());
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
@@ -141,23 +141,23 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         // resolve fails closed, and Floci's routes go.
         String defaultGateway = firewall.runInNamespace(namespaceOwner,
                 "ip -4 route show default | awk '{print $3}'", 30).stdout().trim();
-        ContainerExec.Result guarded = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+        ContainerExec.Result guarded = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("192.0.2.0/24", gateway, "i-target"),
                 new VpcRoutes.Entry(defaultGateway + "/32", gateway, "i-target"),
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, guarded.exitCode(), guarded.summary());
-        assertEquals("left out the route to 192.0.2.0/24: it covers an address the instance reaches Floci at\n"
-                + "left out the route to " + defaultGateway + "/32: it covers an address the instance reaches Floci at",
+        assertEquals("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at\n"
+                + "left out the route to " + defaultGateway + "/32: it covers an address the namespace reaches Floci at",
                 guarded.stdout().trim());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets
         // no new one, which unchecked could cover Floci's addresses.
-        ContainerExec.Result blackholeSet = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+        ContainerExec.Result blackholeSet = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
                 new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), FLOCI), 60);
         assertEquals(0, blackholeSet.exitCode(), blackholeSet.summary());
-        ContainerExec.Result unresolved = firewall.runInNamespace(namespaceOwner, Ec2InstanceRoutes.script(List.of(
+        ContainerExec.Result unresolved = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target"),
                 new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped"),
                 new VpcRoutes.Entry("10.94.0.0/16", null, "i-stopped")), List.of("nothing.invalid")), 60);
@@ -167,7 +167,7 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
 
     private String flociRoutes(String namespaceOwner) {
         ContainerExec.Result routes = firewall.runInNamespace(namespaceOwner,
-                "ip -4 route show proto " + Ec2InstanceRoutes.ROUTE_PROTOCOL, 30);
+                "ip -4 route show proto " + VpcRoutes.ROUTE_PROTOCOL, 30);
         assertEquals(0, routes.exitCode(), routes.summary());
         return routes.stdout().trim().replaceAll(" +\n", "\n").replaceAll(" +$", "");
     }
