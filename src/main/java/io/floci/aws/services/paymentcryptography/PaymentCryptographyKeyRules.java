@@ -52,9 +52,6 @@ final class PaymentCryptographyKeyRules {
      */
     static void requireMode(PaymentCryptographyKey key, String mode, String what) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes == null) {
-            return;
-        }
         // A NoRestrictions that is false is not a permission: a request that names the
         // member says nothing about what it allows, so the mode itself decides.
         if (Boolean.TRUE.equals(modes.get("NoRestrictions"))) {
@@ -209,9 +206,8 @@ final class PaymentCryptographyKeyRules {
      */
     static void requireDerive(PaymentCryptographyKey key, String what) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        boolean derives = modes != null
-                && (Boolean.TRUE.equals(modes.get("DeriveKey"))
-                        || Boolean.TRUE.equals(modes.get("NoRestrictions")));
+        boolean derives = Boolean.TRUE.equals(modes.get("DeriveKey"))
+                || Boolean.TRUE.equals(modes.get("NoRestrictions"));
         if (!derives) {
             throw new AwsException("ValidationException",
                     "the key " + key.getArn() + " does not have the mode of use DeriveKey, "
