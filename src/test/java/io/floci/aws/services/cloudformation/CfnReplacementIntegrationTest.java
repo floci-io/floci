@@ -244,6 +244,8 @@ class CfnReplacementIntegrationTest {
                         archiveSource + json(", 'ArchiveName': {'Ref': 'AWS::NoValue'}"), "True", false, null),
                 createOnlyRow("DynamoDB table explicit TableName removed", "", "", "AWS::DynamoDB::Table",
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
+                createOnlyRow("ECS cluster explicit ClusterName removed", "", "", "AWS::ECS::Cluster",
+                        json("'ClusterName': 'repl-ecs-named'"), "", "True", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","
