@@ -173,12 +173,27 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
         applyForAccount(prefix(), batch);
     }
 
+    /**
+     * Applies the batch in the request's account, as {@link #apply} does, and in the same delegate batch deletes
+     * {@code legacyKeys} as they are stored: entries of the default account kept under their raw key from before
+     * accounts ({@link #getLegacyForAccount}). For a view that replaces a key and must drop its pre-account copy too,
+     * without moving that copy into the account first, so a batch the delegate refuses changes nothing.
+     */
+    public void applyRemovingLegacy(StorageBatch<String, V> batch, Set<String> legacyKeys) {
+        applyForAccount(prefix(), batch, legacyKeys);
+    }
+
     private void applyForAccount(String accountId, StorageBatch<String, V> batch) {
+        applyForAccount(accountId, batch, Set.of());
+    }
+
+    private void applyForAccount(String accountId, StorageBatch<String, V> batch, Set<String> legacyKeys) {
         String prefix = accountId + "/";
         Map<String, V> prefixedPuts = new LinkedHashMap<>();
         batch.puts().forEach((key, value) -> prefixedPuts.put(prefix + key, value));
         Set<String> prefixedDeletes = new LinkedHashSet<>();
         batch.deletes().forEach(key -> prefixedDeletes.add(prefix + key));
+        prefixedDeletes.addAll(legacyKeys);
         delegate.apply(StorageBatch.of(prefixedPuts, prefixedDeletes));
         if (!prefixedPuts.isEmpty()) {
             trackOwner(accountId);

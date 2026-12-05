@@ -218,6 +218,29 @@ class RegionScopedStorageTest {
         assertEquals(Optional.of("before-accounts"), raw.get("oldest"));
     }
 
+    /**
+     * A batch in the default Region replaces or deletes a key's entry stored before accounts under its raw key, in
+     * the same batch, so the old value cannot come back once the key is deleted.
+     */
+    @Test
+    void aBatchDropsTheEntryStoredBeforeAccountsSoItCannotComeBack() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        RegionScopedStorage<String> east = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-east-1"));
+        raw.put("oldest", "before-accounts");
+        raw.put("older", "before-accounts-too");
+
+        east.apply(StorageBatch.puts(Map.of("oldest", "new")));
+        east.apply(StorageBatch.deletes(Set.of("older")));
+
+        assertEquals(Set.of("000000000000/us-east-1/oldest"), raw.keys());
+        assertEquals(Optional.of("new"), east.get("oldest"));
+        east.delete("oldest");
+        assertEquals(Optional.empty(), east.get("oldest"));
+        assertEquals(Optional.empty(), east.get("older"));
+        assertEquals(Set.of(), raw.keys());
+    }
+
     private static RegionScopedStorage<String> store(StorageFactory factory, String region) {
         return new RegionScopedStorage<>(factory, regions(region), "appconfig", "records.json",
                 new TypeReference<>() {});

@@ -75,7 +75,6 @@ public interface StorageBackend<K, V> {
         return keys().isEmpty();
     }
 
-
     /** Persist data to disk if applicable. */
     void flush();
 

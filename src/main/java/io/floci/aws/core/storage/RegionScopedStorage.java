@@ -79,28 +79,39 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
      * Applies the batch in the request's Region as one delegate batch, each key prefixed with the Region as
      * {@link #put} and {@link #delete} store it. In the default Region they also drop a key's regionless copy,
      * and so does this: a deleted key's always, a put key's when one is stored. A batch that drops one is a
-     * delegate batch of puts and deletes together, which a WAL delegate rejects. Whether a put key has a regionless
-     * copy is read in place, so preparing a batch that is then rejected moves nothing: a read through an
-     * {@link AccountAwareStorageBackend} would otherwise move a pre-account entry into the account first.
+     * delegate batch of puts and deletes together, which a WAL delegate rejects. Over an
+     * {@link AccountAwareStorageBackend}, a regionless copy can also be an entry of the default account stored before
+     * accounts, under its raw key: it is found by reading in place and deleted under that raw key in the same
+     * delegate batch, so it cannot come back after the key is deleted, and a batch the delegate refuses moves nothing.
      */
     @Override
     public void apply(StorageBatch<String, V> batch) {
         String prefix = prefix();
         Map<String, V> puts = new LinkedHashMap<>();
         Set<String> deletes = new LinkedHashSet<>();
+        Set<String> legacy = new LinkedHashSet<>();
         for (String key : batch.deletes()) {
             deletes.add(prefix + key);
             if (regionlessHere(key)) {
                 deletes.add(key);
+                collectLegacy(key, legacy);
             }
         }
         batch.puts().forEach((key, value) -> {
             puts.put(prefix + key, value);
-            if (regionlessHere(key) && storedRegionless(key)) {
-                deletes.add(key);
+            if (regionlessHere(key)) {
+                if (storedInAccount(key)) {
+                    deletes.add(key);
+                }
+                collectLegacy(key, legacy);
             }
         });
-        delegate.apply(StorageBatch.of(puts, deletes));
+        StorageBatch<String, V> regional = StorageBatch.of(puts, deletes);
+        if (!legacy.isEmpty() && delegate instanceof AccountAwareStorageBackend<V> accounts) {
+            accounts.applyRemovingLegacy(regional, legacy);
+        } else {
+            delegate.apply(regional);
+        }
     }
 
     @Override
@@ -199,10 +210,20 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
         return regions.getRegion().equals(regions.getDefaultRegion());
     }
 
-    /** Whether {@code key} is stored regionless in the request's account, read in place (see {@link #apply}). */
-    private boolean storedRegionless(String key) {
-        String accountId = delegate instanceof AccountAwareStorageBackend<V> accounts ? accounts.accountId() : null;
-        return AccountAwareStorageBackend.readInAccount(delegate, accountId, key).isPresent();
+    /** Whether {@code key} is stored regionless under the request's account, read in place (see {@link #apply}). */
+    private boolean storedInAccount(String key) {
+        if (delegate instanceof AccountAwareStorageBackend<V> accounts) {
+            return accounts.getForAccount(accounts.accountId(), key).isPresent();
+        }
+        return delegate.get(key).isPresent();
+    }
+
+    /** Adds {@code key} when it is a pre-account entry of the request's (default) account, read in place. */
+    private void collectLegacy(String key, Set<String> legacy) {
+        if (delegate instanceof AccountAwareStorageBackend<V> accounts
+                && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent()) {
+            legacy.add(key);
+        }
     }
 
     private boolean regionlessHere(String key) {
