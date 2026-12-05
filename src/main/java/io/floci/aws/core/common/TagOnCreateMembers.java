@@ -55,11 +55,12 @@ final class TagOnCreateMembers {
 
     /**
      * What an operation needs: the tagging actions, every one of them, whether one takes the CreateAction key,
-     * whether the operation's own action takes the request's tags as well, whether AWS grants the tagging actions on
-     * any resource ({@code *}), and its members.
+     * whether the operation's own action takes the request's tags as well, the keys naming a resource type's tags
+     * that take them too ({@code requestTagKeys}, as prefixes such as {@code s3tables:TableBucketTag/}), whether AWS
+     * grants the tagging actions on any resource ({@code *}), and its members.
      */
-    record Entry(List<String> tagging, boolean createAction, boolean requestTags, boolean anyResource,
-                 List<Member> members) {
+    record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
+                 boolean anyResource, List<Member> members) {
     }
 
     /**
@@ -110,9 +111,11 @@ final class TagOnCreateMembers {
                 for (JsonNode member : entry.path("tags")) {
                     members.add(member(operation.getKey(), member));
                 }
+                boolean requestTags = JsonNodes.asBoolean(entry.path("requestTags"), false);
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(),
-                        JsonNodes.asBoolean(entry.path("createAction"), false), JsonNodes.asBoolean(entry.path("requestTags"), false),
+                        JsonNodes.asBoolean(entry.path("createAction"), false), requestTags,
+                        requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false), List.copyOf(members)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
@@ -142,6 +145,24 @@ final class TagOnCreateMembers {
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()),
                 Map.copyOf(resourceArns));
+    }
+
+    /**
+     * The keys naming a resource type's tags that an operation's request tags go to as well, each a prefix ending in
+     * {@code /}; only for an operation whose own action takes the request's tags.
+     */
+    private static List<String> requestTagKeys(String operation, JsonNode keys, boolean requestTags) {
+        if (keys.isMissingNode()) {
+            return List.of();
+        }
+        List<String> prefixes = keys.isArray() ? keys.valueStream().map(key -> JsonNodes.asText(key, "")).toList()
+                : List.of();
+        if (!requestTags || prefixes.isEmpty()
+                || prefixes.stream().anyMatch(prefix -> !prefix.matches("[a-z0-9-]+:[A-Za-z]+/"))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " the request tag keys " + keys
+                    + ", which are no keys its own action takes the request's tags as");
+        }
+        return prefixes;
     }
 
     private static Member member(String operation, JsonNode member) {

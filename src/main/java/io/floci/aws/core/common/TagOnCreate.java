@@ -52,11 +52,12 @@ final class TagOnCreate {
     /**
      * The tagging actions a request needs, every one of them, each set of tags it attaches as its handler reads
      * them, the further sets it carries under spellings another handler might read, whether a tagging action takes
-     * the CreateAction key, whether the operation's own action takes the tags as well, and whether AWS grants the
-     * tagging actions on any resource ({@code *}).
+     * the CreateAction key, whether the operation's own action takes the tags as well, the keys naming a resource
+     * type's tags that take them too ({@code s3tables:TableBucketTag/} for a table bucket's create), and whether AWS
+     * grants the tagging actions on any resource ({@code *}).
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
-                   boolean requestTags, boolean anyResource) {
+                   boolean requestTags, List<String> requestTagKeys, boolean anyResource) {
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
@@ -134,7 +135,7 @@ final class TagOnCreate {
                 other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
         return sets.isEmpty() && otherSpellings.isEmpty() ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
-                        entry.createAction(), entry.requestTags(), entry.anyResource()));
+                        entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource()));
     }
 
     /**
@@ -498,11 +499,12 @@ final class TagOnCreate {
 
     /**
      * The condition keys a set of tags is checked with on one of the tagging actions, {@code action}: each tag as
-     * {@code aws:RequestTag/<key>}, their keys as {@code aws:TagKeys}, and, when a tagging action takes it, the
-     * operation as the action's namespace's {@code CreateAction} key.
+     * {@code aws:RequestTag/<key>} and under each of {@link Tagging#requestTagKeys()}, their keys as
+     * {@code aws:TagKeys}, and, when a tagging action takes it, the operation as the action's namespace's
+     * {@code CreateAction} key.
      */
     static Map<String, List<String>> conditionContext(Tagging tagging, String action, TagSet set, String operation) {
-        Map<String, List<String>> context = requestTagContext(set);
+        Map<String, List<String>> context = requestTagContext(tagging.requestTagKeys(), set);
         if (tagging.createAction()) {
             String namespace = action.substring(0, action.indexOf(':'));
             context.put(namespace + ":CreateAction", List.of(operation.substring(operation.indexOf(':') + 1)));
@@ -512,10 +514,11 @@ final class TagOnCreate {
 
     /**
      * The request's tags as condition keys, once for each reading of them: each tag as {@code aws:RequestTag/<key>}
-     * and their keys as {@code aws:TagKeys}. The operation's own action is checked with each when it takes them, as
-     * {@link Tagging#requestTags()} says, and refused if any is denied: the sets its handler reads, the sets under
-     * any other spelling, and no tags where its handler reads none. So a deny on a tag holds whichever reading a
-     * handler applies, and a create that requires a tag gets it only where the handler applies it.
+     * and under each of {@link Tagging#requestTagKeys()}, and their keys as {@code aws:TagKeys}. The operation's own
+     * action is checked with each when it takes them, as {@link Tagging#requestTags()} says, and refused if any is
+     * denied: the sets its handler reads, the sets under any other spelling, and no tags where its handler reads none.
+     * So a deny on a tag holds whichever reading a handler applies, and a create that requires a tag gets it only
+     * where the handler applies it.
      */
     static List<Map<String, List<String>>> requestTagContexts(Tagging tagging) {
         List<Map<String, List<String>>> contexts = new ArrayList<>();
@@ -524,7 +527,7 @@ final class TagOnCreate {
             contexts.add(new HashMap<>());
         }
         for (TagSet set : tagging.checked()) {
-            contexts.add(requestTagContext(set));
+            contexts.add(requestTagContext(tagging.requestTagKeys(), set));
         }
         return contexts;
     }
@@ -533,12 +536,20 @@ final class TagOnCreate {
      * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
      */
     static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
-        return requestTagContext(new TagSet(null, tags));
+        return requestTagContext(List.of(), new TagSet(null, tags));
     }
 
-    private static Map<String, List<String>> requestTagContext(TagSet set) {
+    /**
+     * {@code set}'s tags as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and as each of {@code typedKeys}, the
+     * keys naming a resource type's tags that act on the request's tags when it creates that resource
+     * ({@code s3tables:TableBucketTag/<key>}).
+     */
+    private static Map<String, List<String>> requestTagContext(List<String> typedKeys, TagSet set) {
         Map<String, List<String>> context = new HashMap<>();
-        set.tags().forEach((key, value) -> context.put("aws:RequestTag/" + key, List.of(value)));
+        set.tags().forEach((key, value) -> {
+            context.put("aws:RequestTag/" + key, List.of(value));
+            typedKeys.forEach(prefix -> context.put(prefix + key, List.of(value)));
+        });
         context.put("aws:TagKeys", List.copyOf(set.tags().keySet()));
         return context;
     }

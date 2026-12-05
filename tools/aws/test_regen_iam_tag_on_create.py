@@ -53,7 +53,8 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch):
     """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "QUERY_MEMBERS", "TAG_ACTION_SOURCES"):
+    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "QUERY_MEMBERS", "TAG_ACTION_SOURCES",
+                 "REQUEST_TAG_KEY_SOURCES"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     return monkeypatch
@@ -400,6 +401,57 @@ def test_a_document_reading_tags_for_several_actions_validates_only_as_its_sourc
     assert any("not one tagging action" in problem for problem in r.validate(document))
     tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"]}])
     assert r.validate(document) == []
+
+
+def request_tag_key_source(corrections, tmp_path, keys: list[dict]):
+    """A vendored source granted for svc, giving the keys naming a resource type's tags each create's request tags go
+    to."""
+    path = tmp_path / "svc-tag-keys.json"
+    path.write_text(json.dumps({"_source": {"pages": ["https://example.com"],
+                                            "fetcher": "tools/aws/fetch_svc_tag_keys.py"},
+                                "keys": keys}), encoding="utf-8")
+    corrections.setattr(r, "REQUEST_TAG_KEY_SOURCES", {"svc": path})
+
+
+def test_a_key_a_vendored_source_says_acts_on_the_request_s_tags_is_given_them(corrections, tmp_path):
+    request_tag_key_source(corrections, tmp_path, [{"key": "svc:ThingTag/", "operation": "CreateThing"}])
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", request_tags=True), SIMPLE) == {
+        "tagging": ["svc:TagResource"], "requestTags": True, "requestTagKeys": ["svc:ThingTag/"],
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    write_models(tmp_path, SIMPLE)
+    document = r.build([reference("svc", {"CreateThing": ["svc:TagResource"]},
+                                  keys={"CreateThing": ["aws:RequestTag/${TagKey}", "svc:ThingTag/${TagKey}"]})],
+                       "test", tmp_path, "botocore test")
+    assert document["operations"]["svc:CreateThing"]["requestTagKeys"] == ["svc:ThingTag/"]
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+
+
+@pytest.mark.parametrize("keys, problem", [
+    ({"CreateThing": ["svc:ThingTag/${TagKey}"]},
+     "which the reference does not list with a tagging action and the request's tags"),
+    ({"CreateThing": ["aws:RequestTag/${TagKey}"]}, "which the reference does not give its action"),
+])
+def test_a_vendored_key_the_reference_does_not_give_the_create_fails(corrections, tmp_path, keys, problem):
+    write_models(tmp_path, SIMPLE)
+    request_tag_key_source(corrections, tmp_path, [{"key": "svc:ThingTag/", "operation": "CreateThing"}])
+    with pytest.raises(ValueError, match=f"REQUEST_TAG_KEY_SOURCES gives svc:CreateThing svc:ThingTag/, {problem}"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]}, keys=keys)], "test", tmp_path,
+                "botocore test")
+
+
+def test_a_document_gives_the_request_s_tags_only_the_keys_its_source_names(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:A"]["requestTagKeys"] = ["svc:ThingTag/"]
+    problem = ("svc:A reads the request's tags as {}, not the keys REQUEST_TAG_KEY_SOURCES gives an operation whose "
+               "own action takes them")
+    assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
+    request_tag_key_source(corrections, tmp_path, [{"key": "svc:ThingTag/", "operation": "A"}])
+    assert r.validate(document) == []
+    del document["operations"]["svc:A"]["requestTags"]
+    assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
+    del document["operations"]["svc:A"]["requestTagKeys"]
+    assert r.validate(document) == [problem.format([])]
 
 
 def test_verify_fails_when_a_vendored_source_s_page_says_something_else(corrections, tmp_path):
