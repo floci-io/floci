@@ -2,6 +2,7 @@ package io.floci.aws.services.iot;
 
 import io.floci.aws.testing.IotWebSocketSigV4;
 import io.floci.aws.testing.ServicesOffSettingsProfile;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -60,9 +60,8 @@ class IotMqttWebSocketLazyStartIntegrationTest {
         try {
             assertTrue(client.isConnected());
             assertTrue(broker.isRunning(), "the upgrade started the broker");
-            try (Socket tcp = new Socket()) {
-                tcp.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
-            }
+            InetSocketAddress listener = new InetSocketAddress("127.0.0.1", PORT);
+            assertTrue(TcpListenerProbe.accepts(listener), "expected MQTT to accept connections on " + listener);
         } finally {
             client.disconnect();
             client.close();
