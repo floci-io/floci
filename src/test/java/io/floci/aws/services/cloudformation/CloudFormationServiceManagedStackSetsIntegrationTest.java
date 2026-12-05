@@ -483,6 +483,39 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
     }
 
     @Test
+    void aStackSetCreatedAgainUnderADeletedOnesNameStartsWithoutItsTargetsOrOperations() {
+        String management = "949494949494";
+        String rootId = createOrganizationWithTrustedAccess(management);
+        String emptyOu = organizationsFixture.createOu(management, rootId, "EmptyTarget");
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String stackSet = "reused-name-" + suffix;
+        createAutoDeployingStackSet(management, stackSet, "reused-name-q-" + suffix, "false");
+        String oldStackSetId = stackSetId(management, stackSet);
+        createStackInstances(management, stackSet, emptyOu, REGION);
+        cloudFormation(management, "ListStackSetAutoDeploymentTargets")
+                .formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200)
+                .body(containsString("<OrganizationalUnitId>" + emptyOu + "</OrganizationalUnitId>"));
+        assertEquals(1, operationIds(management, stackSet).size());
+
+        cloudFormation(management, "DeleteStackSet")
+                .formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200);
+        createAutoDeployingStackSet(management, stackSet, "reused-name-q-" + suffix, "false");
+
+        assertNotEquals(oldStackSetId, stackSetId(management, stackSet));
+        cloudFormation(management, "ListStackSetAutoDeploymentTargets")
+                .formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200)
+                .body(not(containsString(emptyOu)));
+        cloudFormation(management, "DescribeStackSet")
+                .formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200)
+                .body(not(containsString("<OrganizationalUnitIds>")));
+        assertEquals(List.of(), operationIds(management, stackSet));
+    }
+
+    @Test
     void autoDeploymentFollowsAnAccountIntoAndOutOfATargetedOrganizationalUnit() {
         String management = "626262626262";
         String rootId = createOrganizationWithTrustedAccess(management);
@@ -696,6 +729,13 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
 
     private String createOrganizationWithTrustedAccess(String management) {
         return organizationsFixture.createWithTrustedAccess(management);
+    }
+
+    private String stackSetId(String management, String stackSet) {
+        return cloudFormation(management, "DescribeStackSet")
+                .formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200)
+                .extract().xmlPath().getString("DescribeStackSetResponse.DescribeStackSetResult.StackSet.StackSetId");
     }
 
     private List<String> operationIds(String management, String stackSet) {
