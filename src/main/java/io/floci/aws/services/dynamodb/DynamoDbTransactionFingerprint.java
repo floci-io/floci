@@ -21,9 +21,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -61,9 +59,9 @@ final class DynamoDbTransactionFingerprint {
         JsonNode content = attributeValue.get(type);
         ObjectNode result = FACTORY.objectNode();
         switch (type) {
-            case "N" -> result.put("N", number(JsonNodes.asText(content)));
-            case "NS" -> result.set("NS", set(content, true));
-            case "SS", "BS" -> result.set(type, set(content, false));
+            case "N" -> result.put("N", DynamoDbNumberUtils.validateAndNormalize(JsonNodes.asText(content)));
+            case "NS" -> result.set("NS", content.isArray() ? DynamoDbNumberUtils.normalizedNumberSet(content) : content);
+            case "SS", "BS" -> result.set(type, DynamoDbSetOrder.sorted(type, content));
             case "L" -> result.set("L", list(content));
             case "M" -> result.set("M", map(content));
             case "NULL" -> result.put("NULL", true);
@@ -78,26 +76,6 @@ final class DynamoDbTransactionFingerprint {
         }
         JsonNode node = request.path(member);
         return node.isNull() || node.isMissingNode() ? "NONE" : JsonNodes.asText(node);
-    }
-
-    private static String number(String text) {
-        BigDecimal number = new BigDecimal(text).stripTrailingZeros();
-        return number.signum() == 0 ? "0" : number.toString();
-    }
-
-    private static JsonNode set(JsonNode content, boolean numbers) {
-        if (!content.isArray()) {
-            return content;
-        }
-        List<String> members = new ArrayList<>();
-        for (JsonNode member : content) {
-            String text = JsonNodes.asText(member);
-            members.add(numbers ? number(text) : text);
-        }
-        members.sort(null);
-        ArrayNode result = FACTORY.arrayNode();
-        members.forEach(result::add);
-        return result;
     }
 
     private static JsonNode list(JsonNode content) {
@@ -201,23 +179,15 @@ final class DynamoDbTransactionFingerprint {
     }
 
     private static JsonNode path(List<String> segments, JsonNode names) {
-        ArrayNode result = FACTORY.arrayNode();
-        result.add("path");
+        ArrayNode result = array("path");
         for (String segment : segments) {
-            if (segment.startsWith("#")) {
-                result.add(nameOf(segment, names));
-            } else if (segment.startsWith("[")) {
+            if (segment.startsWith("[")) {
                 result.add(new BigInteger(segment.substring(1, segment.length() - 1)));
             } else {
-                result.add(segment);
+                result.add(ExpressionEvaluator.resolveAttributeName(segment, names));
             }
         }
         return result;
-    }
-
-    static String nameOf(String reference, JsonNode names) {
-        JsonNode name = names == null ? null : names.get(reference);
-        return name == null || name.isNull() ? reference : JsonNodes.asText(name);
     }
 
     static JsonNode placeholderValue(String placeholder, JsonNode values) {
@@ -225,7 +195,7 @@ final class DynamoDbTransactionFingerprint {
         return value == null ? FACTORY.textNode(placeholder) : value(value);
     }
 
-    private static ArrayNode array(String tag, JsonNode... members) {
+    static ArrayNode array(String tag, JsonNode... members) {
         ArrayNode result = FACTORY.arrayNode();
         result.add(tag);
         for (JsonNode member : members) {

@@ -69,11 +69,8 @@ final class DynamoDbUpdateExpressionSyntax {
         syntax.readSections();
         List<ArrayNode> resolved = new ArrayList<>();
         for (Action action : syntax.actions) {
-            ArrayNode node = JsonNodeFactory.instance.arrayNode();
-            node.add(action.section());
-            node.add(syntax.resolved(action.target()));
-            node.add(action.value() == null ? JsonNodeFactory.instance.nullNode() : syntax.resolved(action.value()));
-            resolved.add(node);
+            resolved.add(DynamoDbTransactionFingerprint.array(action.section(), syntax.resolved(action.target()),
+                    action.value() == null ? JsonNodeFactory.instance.nullNode() : syntax.resolved(action.value())));
         }
         resolved.sort(Comparator.comparing(ArrayNode::toString));
         ArrayNode result = JsonNodeFactory.instance.arrayNode();
@@ -84,41 +81,28 @@ final class DynamoDbUpdateExpressionSyntax {
     private ArrayNode resolved(Operand operand) {
         return switch (operand) {
             case PathOperand path -> resolvedPath(path);
-            case ValueOperand value -> {
-                ArrayNode node = JsonNodeFactory.instance.arrayNode();
-                node.add("value");
-                node.add(DynamoDbTransactionFingerprint.placeholderValue(value.placeholder().value(), values));
-                yield node;
-            }
+            case ValueOperand value -> DynamoDbTransactionFingerprint.array("value",
+                    DynamoDbTransactionFingerprint.placeholderValue(value.placeholder().value(), values));
             case Call call -> {
-                ArrayNode node = JsonNodeFactory.instance.arrayNode();
-                node.add("call");
-                node.add(call.function().value());
-                ArrayNode arguments = node.addArray();
+                ArrayNode arguments = JsonNodeFactory.instance.arrayNode();
                 for (Operand argument : call.arguments()) {
                     arguments.add(resolved(argument));
                 }
-                yield node;
+                yield DynamoDbTransactionFingerprint.array("call",
+                        JsonNodeFactory.instance.textNode(call.function().value()), arguments);
             }
-            case Sum sum -> {
-                ArrayNode node = JsonNodeFactory.instance.arrayNode();
-                node.add("sum");
-                node.add(sum.sign().value());
-                node.add(resolved(sum.left()));
-                node.add(resolved(sum.right()));
-                yield node;
-            }
+            case Sum sum -> DynamoDbTransactionFingerprint.array("sum",
+                    JsonNodeFactory.instance.textNode(sum.sign().value()), resolved(sum.left()), resolved(sum.right()));
             case Group group -> resolved(group.inner());
         };
     }
 
     private ArrayNode resolvedPath(PathOperand path) {
-        ArrayNode node = JsonNodeFactory.instance.arrayNode();
-        node.add("path");
+        ArrayNode node = DynamoDbTransactionFingerprint.array("path");
         for (Token element : path.elements()) {
             switch (element.type()) {
                 case NUMBER -> node.add(new BigInteger(element.value()));
-                case NAME_REF -> node.add(DynamoDbTransactionFingerprint.nameOf(element.value(), names));
+                case NAME_REF -> node.add(ExpressionEvaluator.resolveAttributeName(element.value(), names));
                 default -> node.add(element.value());
             }
         }
