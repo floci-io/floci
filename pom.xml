@@ -16,14 +16,14 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <jackson.version>3.1.9</jackson.version>
+        <jackson.version>3.3.0</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
-        <jackson2.version>2.22.4</jackson2.version>
+        <jackson2.version>2.23.0</jackson2.version>
         <apicurio.version>2.6.13.Final</apicurio.version>
         <everit.json.schema.version>1.14.6</everit.json.schema.version>
-        <wire.version>7.1.2</wire.version>
-        <aws.sdk.version>2.59.7</aws.sdk.version>
+        <wire.version>7.2.2</wire.version>
+        <aws.sdk.version>2.59.11</aws.sdk.version>
         <!-- Nightly checks skip unless -Dnightly.checks.enabled=true, but a skipped @QuarkusTest still
              costs its profile's application: Quarkus builds every profile's application while JUnit
              discovers the tests, before any class is skipped, and keeps it for the rest of the JVM.
@@ -133,7 +133,7 @@
         <dependency>
             <groupId>io.opentelemetry.proto</groupId>
             <artifactId>opentelemetry-proto</artifactId>
-            <version>1.3.2-alpha</version>
+            <version>1.11.1-alpha</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -302,19 +302,19 @@
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcprov-jdk18on</artifactId>
-            <version>1.86</version>
+            <version>1.87</version>
         </dependency>
         <dependency>
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcpkix-jdk18on</artifactId>
-            <version>1.86</version>
+            <version>1.87</version>
         </dependency>
 
         <!-- JSONata expression engine (Step Functions) -->
         <dependency>
             <groupId>com.dashjoin</groupId>
             <artifactId>jsonata</artifactId>
-            <version>0.9.10</version>
+            <version>0.9.11</version>
         </dependency>
 
         <!-- Apache Velocity Template Engine (API Gateway VTL mapping templates) -->
@@ -335,7 +335,7 @@
         <dependency>
             <groupId>io.swagger.parser.v3</groupId>
             <artifactId>swagger-parser</artifactId>
-            <version>2.1.48</version>
+            <version>2.1.49</version>
         </dependency>
 
         <!-- Glue Schema Registry: Apicurio format utilities (parsing, canonicalization, compatibility) -->
@@ -816,7 +816,7 @@
         <dependency>
             <groupId>com.amazon.ion</groupId>
             <artifactId>ion-java</artifactId>
-            <version>1.12.1</version>
+            <version>1.12.2</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -964,7 +964,7 @@
                     <dependency>
                         <groupId>com.puppycrawl.tools</groupId>
                         <artifactId>checkstyle</artifactId>
-                        <version>14.3.0</version>
+                        <version>14.4.0</version>
                     </dependency>
                 </dependencies>
                 <configuration>
@@ -983,7 +983,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-enforcer-plugin</artifactId>
-                <version>3.6.3</version>
+                <version>3.7.0</version>
                 <executions>
                     <execution>
                         <id>enforce-java</id>
