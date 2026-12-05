@@ -97,10 +97,35 @@ class DynamoDbTransactionFingerprintTest {
                         + "]},\"ns\":{\"NS\":[\"" + number + "\",\"7\"]}"));
     }
 
+    private static Arguments valuePair(String expression, String first, String second) {
+        return pair(request(update(expression, null, "{\":v\":" + first + "}")),
+                request(update(expression, null, "{\":v\":" + second + "}")));
+    }
+
+    private static Stream<Arguments> unknownMembers() {
+        String ignored = "{\"N\":\"1\",\"ignored\":\"x\"}";
+        return Stream.of(
+                valuePair("ADD n :v", ignored, "{\"N\":\"1.0\",\"ignored\":\"x\"}"),
+                valuePair("ADD n :v", ignored, "{\"N\":\"1\"}"),
+                valuePair("ADD n :v", ignored, "{\"N\":\"1\",\"ignored\":\"y\"}"),
+                valuePair("ADD n :v", "{\"ignored\":\"x\",\"N\":\"1\"}", "{\"N\":\"1.0\"}"),
+                valuePair("ADD n :v", "{\"N\":\"1\",\"ignored\":{\"a\":[1]}}", "{\"N\":\"1.0\"}"),
+                valuePair("SET v = :v", "{\"L\":[{\"N\":\"1\",\"ignored\":\"x\"}]}", "{\"L\":[{\"N\":\"1.0\"}]}"),
+                valuePair("SET v = :v", "{\"S\":\"a\",\"ignored\":\"x\"}", "{\"S\":\"a\"}"),
+                valuePair("SET v = :v", "{\"BOOL\":true,\"ignored\":\"x\"}", "{\"BOOL\":true}"),
+                valuePair("SET v = :v", "{\"NULL\":true,\"ignored\":\"x\"}", "{\"NULL\":true}"),
+                valuePair("SET v = :v", "{\"SS\":[\"b\",\"a\"],\"ignored\":\"x\"}", "{\"SS\":[\"a\",\"b\"]}"),
+                valuePair("SET v = :v", "{\"M\":{\"k\":{\"N\":\"1\",\"ignored\":\"x\"}},\"ignored\":\"y\"}",
+                        "{\"M\":{\"k\":{\"N\":\"1.0\"}}}"),
+                pair(request(put("\"pk\":{\"S\":\"x\"},\"v\":{\"N\":\"1\",\"ignored\":\"x\"}")),
+                        request(put("\"pk\":{\"S\":\"x\"},\"v\":{\"N\":\"1.0\"}"))));
+    }
+
     private static Stream<Arguments> sameRequests() {
         String sameNames = "{\"#n\":\"n\"}";
         return Stream.of(
                 numberSpellings(),
+                unknownMembers(),
                 Stream.of(
                         pair(request(put("\"pk\":{\"S\":\"x\"},\"s\":{\"SS\":[\"a\",\"b\",\"c\"]}")),
                                 request(put("\"pk\":{\"S\":\"x\"},\"s\":{\"SS\":[\"c\",\"a\",\"b\"]}"))),
@@ -194,6 +219,7 @@ class DynamoDbTransactionFingerprintTest {
         String values = "{\":w\":{\"N\":\"1\"},\":v\":{\"N\":\"2\"}}";
         String item = update("ADD n :v", null, ONE);
         return Stream.of(
+                valuePair("ADD n :v", "{\"N\":\"1\",\"ignored\":\"x\"}", "{\"N\":\"2\"}"),
                 pair(request(update("ADD n :v", null, "{\":v\":{\"N\":\"1\"}}")),
                         request(update("ADD n :v", null, "{\":v\":{\"N\":\"2\"}}"))),
                 pair(request(update("ADD n :v", null, "{\":v\":{\"S\":\"1\"}}")),

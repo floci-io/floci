@@ -53,22 +53,21 @@ final class DynamoDbTransactionFingerprint {
     }
 
     static JsonNode value(JsonNode attributeValue) {
-        if (!attributeValue.isObject() || attributeValue.size() != 1) {
+        List<String> types = DynamoDbAttributeValueValidator.typesOf(attributeValue);
+        if (types.size() != 1) {
             return attributeValue;
         }
-        Map.Entry<String, JsonNode> member = attributeValue.properties().iterator().next();
-        JsonNode content = member.getValue();
+        String type = types.getFirst();
+        JsonNode content = attributeValue.get(type);
         ObjectNode result = FACTORY.objectNode();
-        switch (member.getKey()) {
+        switch (type) {
             case "N" -> result.put("N", number(JsonNodes.asText(content)));
             case "NS" -> result.set("NS", set(content, true));
-            case "SS", "BS" -> result.set(member.getKey(), set(content, false));
+            case "SS", "BS" -> result.set(type, set(content, false));
             case "L" -> result.set("L", list(content));
             case "M" -> result.set("M", map(content));
             case "NULL" -> result.put("NULL", true);
-            default -> {
-                return attributeValue;
-            }
+            default -> result.set(type, content);
         }
         return result;
     }
