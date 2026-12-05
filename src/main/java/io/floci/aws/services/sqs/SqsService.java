@@ -2574,6 +2574,14 @@ public class SqsService implements Resettable, ResourceProvider {
         return queueStore.get(storageKey);
     }
 
+    /**
+     * The account a queue URL names, read the way this service keys a queue: the first of the last two
+     * path segments, when it is a twelve-digit account id. Null when the URL names none.
+     */
+    public static String queueAccount(String queueUrl) {
+        return accountFromQueueUrl(queueUrl);
+    }
+
     private static String accountFromQueueUrl(String queueUrl) {
         String path = extractQueuePath(queueUrl); // "/000000000001/queueName"
         if (path == null || path.isEmpty()) {

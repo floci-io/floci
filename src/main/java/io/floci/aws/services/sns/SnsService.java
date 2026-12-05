@@ -102,6 +102,10 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SMS_ATTRIBUTE_NAMES = Set.of("MonthlySpendLimit",
             "DeliveryStatusIAMRole", "DeliveryStatusSuccessSamplingRate", "DefaultSenderID",
             "DefaultSMSType", "UsageReportS3Bucket");
+    private static final Set<String> READ_ONLY_SUBSCRIPTION_ATTRIBUTES = Set.of("PendingConfirmation",
+            "ConfirmationToken", "ConfirmationWasAuthenticated", "SubscriptionArn", "TopicArn", "Protocol",
+            "Endpoint", "Owner");
+    private static final Set<String> ARN_ENDPOINT_PROTOCOLS = Set.of("sqs", "lambda", "firehose");
     private static final Pattern SMS_SENDER_ID = Pattern.compile("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}");
     /** The format AWS accepts for a number it opts in or checks the opt-out status of. */
     private static final Pattern E164_PHONE_NUMBER = Pattern.compile("\\+[1-9][0-9]{1,14}");
@@ -714,11 +718,14 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
         Set<String> deleted = new HashSet<>();
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
-            deleted.add(sub.getSubscriptionArn());
+        // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
+        synchronized (this) {
+            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+                subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
+                deleted.add(sub.getSubscriptionArn());
+            }
+            topicStore.delete(key);
         }
-        topicStore.delete(key);
         cancelPendingRetries(deleted);
         LOG.infov("Deleted SNS topic: {0}", topicArn);
     }
@@ -1089,10 +1096,75 @@ public class SnsService implements Resettable, ResourceProvider {
     public SubscriptionCreation subscribeWithStatus(String topicArn, String protocol,
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
-        String topicKey = topicKey(region, topicArn);
-        if (topicStore.get(topicKey).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
+        if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
+        String subscriber = regionResolver.getAccountId();
+        requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn, attributes);
+        // A subscription belongs to the topic, so it is stored with the topic's account, where the
+        // topic's own fan-out looks for it, whichever account asked to subscribe.
+        return asTopicOwner(topicArn,
+                () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber));
+    }
+
+    private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
+                                             Map<String, String> attributes) {
+        String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
+        requireDeadLetterQueueOf(subscriber, attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY),
+                topicOwner);
+        if (subscriber.equals(topicOwner)) {
+            return;
+        }
+        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(protocol, endpoint, topicOwner);
+        // A queue of another account is subscribed pending its owner's confirmation; the other
+        // ARN-addressed endpoints cannot confirm, so they stay refused.
+        boolean endpointForeign = protocol != null && endpoint != null
+                && ARN_ENDPOINT_PROTOCOLS.contains(protocol)
+                && (endpointOwner == null
+                    || (!subscriber.equals(endpointOwner) && !"sqs".equals(protocol)));
+        if (endpointForeign) {
+            throw new AwsException("AuthorizationError",
+                    "Not authorized to subscribe an endpoint of another account to this topic.", 403);
+        }
+    }
+
+    /** A dead-letter queue is written to without its owner's consent, so it must be the subscription owner's own. */
+    private void requireDeadLetterQueueOf(String owner, String redrivePolicy, String topicOwner) {
+        String deadLetterArn = deadLetterTargetArn(redrivePolicy, "subscription");
+        if (deadLetterArn != null && !owner.equals(queueAccount(deadLetterArn, topicOwner))) {
+            throw new AwsException("AuthorizationError",
+                    "Not authorized to use a dead-letter queue of another account.", 403);
+        }
+    }
+
+    /**
+     * The account an endpoint delivers into. A queue is read exactly as delivery reads it: its URL is
+     * rebuilt as delivery does, and SQS names the account from that URL's last two path segments, so an
+     * ARN or URL cannot claim one account for the consent check and reach another at delivery.
+     */
+    private String endpointAccount(String protocol, String endpoint, String topicOwner) {
+        if (!"sqs".equals(protocol)) {
+            return AwsArnUtils.isArn(endpoint) ? AwsArnUtils.parse(endpoint).accountId() : null;
+        }
+        return queueAccount(endpoint, topicOwner);
+    }
+
+    /** A bare queue name is completed in the topic owner's account, the account the fan-out runs as. */
+    private String queueAccount(String queueEndpoint, String defaultAccount) {
+        // A value with a colon that is neither an ARN nor a URL names no queue.
+        if (queueEndpoint == null
+                || (queueEndpoint.contains(":") && !queueEndpoint.contains("://") && !AwsArnUtils.isArn(queueEndpoint))) {
+            return null;
+        }
+        String url = sqsArnToUrl(queueEndpoint);
+        if (!url.contains("://")) {
+            url = baseUrl + "/" + defaultAccount + "/" + url;
+        }
+        return SqsService.queueAccount(url);
+    }
+
+    private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
+                                                  Map<String, String> attributes, String subscriber) {
         if (protocol == null || protocol.isBlank()) {
             throw new AwsException("InvalidParameter", "Protocol is required.", 400);
         }
@@ -1111,8 +1183,14 @@ public class SnsService implements Resettable, ResourceProvider {
             requireLargePayloadProtocol(protocol);
         }
 
+        String queueOwner = "sqs".equals(protocol) && endpoint != null
+                ? endpointAccount(protocol, endpoint, AwsArnUtils.accountOrDefault(topicArn, subscriber)) : null;
+        boolean foreignQueue = queueOwner != null && !subscriber.equals(queueOwner);
         Subscription subscription;
         synchronized (this) {
+            if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+                throw new AwsException("NotFound", "Topic does not exist.", 404);
+            }
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
                 if (protocol.equals(existing.getProtocol())
                         && Objects.equals(endpoint, existing.getEndpoint())) {
@@ -1122,12 +1200,11 @@ public class SnsService implements Resettable, ResourceProvider {
             }
 
             String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
-            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
-                    regionResolver.getAccountId());
+            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint, subscriber);
             subscription.setAccountId(regionResolver.getAccountId());
             if (attributes != null) subscription.getAttributes().putAll(attributes);
 
-            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol)) {
+            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
                 String token = UUID.randomUUID().toString().replace("-", "")
                         + UUID.randomUUID().toString().replace("-", "");
                 subscription.getAttributes().put("PendingConfirmation", "true");
@@ -1147,6 +1224,9 @@ public class SnsService implements Resettable, ResourceProvider {
         if (("http".equals(protocol) || "https".equals(protocol)) && endpoint != null) {
             sendSubscriptionConfirmation(subscription, topicArn, region);
         }
+        if (foreignQueue) {
+            sendQueueSubscriptionConfirmation(subscription, topicArn, region);
+        }
 
         return new SubscriptionCreation(subscription, true);
     }
@@ -1162,22 +1242,53 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public String confirmSubscription(String topicArn, String token, String region) {
-        if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+        if (findTopic(topicArn, region).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
-                sub.getAttributes().put("PendingConfirmation", "false");
-                sub.getAttributes().remove("ConfirmationToken");
-                subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
-                LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
-                return sub.getSubscriptionArn();
+        return asTopicOwner(topicArn, () -> confirmOnTopic(topicArn, token, region));
+    }
+
+    private String confirmOnTopic(String topicArn, String token, String region) {
+        // Held with topic deletion so a confirmation cannot write a subscription back after its topic is gone.
+        synchronized (this) {
+            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+                if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
+                    sub.getAttributes().put("PendingConfirmation", "false");
+                    sub.getAttributes().remove("ConfirmationToken");
+                    subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
+                    LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
+                    return sub.getSubscriptionArn();
+                }
             }
         }
         throw new AwsException("AuthorizationError", "Token is invalid for this topic.", 403);
     }
 
     public void unsubscribe(String subscriptionArn, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            removeSubscription(subscriptionArn, region);
+            return null;
+        });
+    }
+
+    /**
+     * A subscription lives in its topic's account, but the account that subscribed owns it and must be
+     * able to manage it. Runs the action in the topic's account when the caller is that subscription's owner.
+     */
+    private <T> T asSubscriptionHolder(String subscriptionArn, String region, Supplier<T> action) {
+        String caller = regionResolver.getAccountId();
+        String topicOwner = AwsArnUtils.accountOrDefault(subscriptionArn, caller);
+        if (topicOwner == null || topicOwner.equals(caller)) {
+            return action.get();
+        }
+        boolean ownedByCaller = RequestScopes.callAs(topicOwner, () -> subscriptionStore
+                .get(subKey(region, subscriptionArn))
+                .map(sub -> caller.equals(sub.getOwner()))
+                .orElse(false));
+        return ownedByCaller ? RequestScopes.callAs(topicOwner, action) : action.get();
+    }
+
+    private void removeSubscription(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         if (subscriptionStore.get(key).isEmpty()) {
             throw new AwsException("NotFound", "Subscription does not exist.", 404);
@@ -1687,6 +1798,10 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public Map<String, String> getSubscriptionAttributes(String subscriptionArn, String region) {
+        return asSubscriptionHolder(subscriptionArn, region, () -> subscriptionAttributes(subscriptionArn, region));
+    }
+
+    private Map<String, String> subscriptionAttributes(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         Subscription sub = subscriptionStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
@@ -1712,14 +1827,39 @@ public class SnsService implements Resettable, ResourceProvider {
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
-        String key = subKey(region, subscriptionArn);
-        Subscription sub = subscriptionStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
-        if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
-            requireFirehoseRoleArn(attributeValue);
+        if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
+            String caller = regionResolver.getAccountId();
+            String owner = RequestScopes.callAs(AwsArnUtils.accountOrDefault(subscriptionArn, caller),
+                    () -> subscriptionStore.get(subKey(region, subscriptionArn)).map(Subscription::getOwner)
+                            .orElse(caller));
+            requireDeadLetterQueueOf(owner == null ? caller : owner, attributeValue,
+                    AwsArnUtils.accountOrDefault(subscriptionArn, caller));
         }
-        sub.getAttributes().put(attributeName, attributeValue);
-        subscriptionStore.put(key, sub);
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
+            return null;
+        });
+    }
+
+    private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
+                                             String attributeValue, String region) {
+        if (attributeName == null || attributeName.isBlank()) {
+            throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
+        }
+        if (READ_ONLY_SUBSCRIPTION_ATTRIBUTES.contains(attributeName)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
+        }
+        String key = subKey(region, subscriptionArn);
+        // Held with topic deletion so an update cannot write a subscription back after its topic is gone.
+        synchronized (this) {
+            Subscription sub = subscriptionStore.get(key)
+                    .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
+            if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
+                requireFirehoseRoleArn(attributeValue);
+            }
+            sub.getAttributes().put(attributeName, attributeValue);
+            subscriptionStore.put(key, sub);
+        }
     }
 
     private static void requireFirehoseRoleArn(String roleArn) {
@@ -2944,7 +3084,10 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {
-        String redrivePolicy = sub.getAttributes().get(SUBSCRIPTION_REDRIVE_POLICY);
+        return deadLetterTargetArn(sub.getAttributes().get(SUBSCRIPTION_REDRIVE_POLICY), sub.getSubscriptionArn());
+    }
+
+    private String deadLetterTargetArn(String redrivePolicy, String subscriptionArn) {
         if (redrivePolicy == null || redrivePolicy.isBlank()) {
             return null;
         }
@@ -2954,7 +3097,7 @@ public class SnsService implements Resettable, ResourceProvider {
             return AwsArnUtils.isArnFor(targetArn, "sqs") ? targetArn : null;
         } catch (Exception e) {
             LOG.warnv("Ignoring invalid SNS subscription RedrivePolicy for {0}: {1}",
-                    sub.getSubscriptionArn(), e.getMessage());
+                    subscriptionArn, e.getMessage());
             return null;
         }
     }
@@ -3110,23 +3253,26 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    private String subscriptionConfirmationBody(Subscription subscription, String topicArn, String region) {
+        String token = subscription.getAttributes().get("ConfirmationToken");
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("Type", "SubscriptionConfirmation");
+        node.put("MessageId", UUID.randomUUID().toString());
+        node.put("TopicArn", topicArn);
+        node.put("Timestamp", MESSAGE_TIMESTAMP.format(Instant.now()));
+        node.put("Message", "You have chosen to subscribe to the topic " + topicArn
+                + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
+        node.put("SubscribeURL", baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token);
+        node.put("Token", token);
+        messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
+                "SigningCertURL");
+        return objectMapper.writeValueAsString(node);
+    }
+
     private void sendSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
         if (httpClient == null) return;
         try {
-            String token = subscription.getAttributes().get("ConfirmationToken");
-            String subscribeUrl = baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token;
-            String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
-            ObjectNode node = objectMapper.createObjectNode();
-            node.put("Type", "SubscriptionConfirmation");
-            node.put("MessageId", UUID.randomUUID().toString());
-            node.put("TopicArn", topicArn);
-            node.put("Timestamp", timestamp);
-            node.put("Message", "You have chosen to subscribe to the topic " + topicArn + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
-            node.put("SubscribeURL", subscribeUrl);
-            node.put("Token", token);
-            messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
-                    "SigningCertURL");
-            String body = objectMapper.writeValueAsString(node);
+            String body = subscriptionConfirmationBody(subscription, topicArn, region);
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getEndpoint()))
@@ -3140,6 +3286,26 @@ public class SnsService implements Resettable, ResourceProvider {
             postScreenedAsync(request, subscription.getEndpoint(), "Sent SubscriptionConfirmation");
         } catch (Exception e) {
             LOG.warnv("Failed to send SubscriptionConfirmation to {0}: {1}", subscription.getEndpoint(), e.getMessage());
+        }
+    }
+
+    /** The queue's owner confirms the subscription from the message it receives, as with an HTTP endpoint. */
+    private void sendQueueSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
+        if (sqsService == null) {
+            return;
+        }
+        try {
+            String body = subscriptionConfirmationBody(subscription, topicArn, region);
+            String queueRegion = AwsArnUtils.isArn(subscription.getEndpoint())
+                    ? extractRegionFromArn(subscription.getEndpoint()) : region;
+            boolean fifoQueue = subscription.getEndpoint().endsWith(".fifo");
+            sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), body,
+                    null, fifoQueue ? "SubscriptionConfirmation" : null,
+                    fifoQueue ? UUID.randomUUID().toString() : null, Map.of(), null,
+                    ServicePrincipals.of("sns"), queueRegion != null ? queueRegion : region);
+        } catch (RuntimeException e) {
+            LOG.warnv("Failed to send SubscriptionConfirmation to queue {0}: {1}",
+                    subscription.getEndpoint(), e.getMessage());
         }
     }
 
