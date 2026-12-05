@@ -255,7 +255,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         }
         // The usage says what the key is for, so a key without one is not a key: the service
         // refuses it rather than guessing a purpose for it.
-        String usage = usage(attributes);
+        String usage = PaymentCryptographyKeyRules.usageOf(attributes);
         // A key created by the service must carry a usage the reference lists; an imported
         // key keeps the usage its block carries, which is not gated here.
         if (ORIGIN_SERVICE.equals(origin)
@@ -1558,20 +1558,6 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private static String string(Map<String, Object> attributes, String name, String fallback) {
         Object value = attributes.get(name);
         return value == null ? fallback : String.valueOf(value);
-    }
-
-    /**
-     * The usage of the key the attributes name.
-     *
-     * <p>The service requires it, as the reference does: a key's usage says
-     * what the key is for, and a key without one is not a key.
-     */
-    private static String usage(Map<String, Object> attributes) {
-        Object value = attributes.get("KeyUsage");
-        if (value == null || String.valueOf(value).isBlank()) {
-            throw new AwsException("ValidationException", "KeyUsage is required", 400);
-        }
-        return String.valueOf(value);
     }
 
     @Override
