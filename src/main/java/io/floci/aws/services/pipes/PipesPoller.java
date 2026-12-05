@@ -51,7 +51,7 @@ import java.util.function.LongSupplier;
 public class PipesPoller implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(PipesPoller.class);
-    private static final long POLL_INTERVAL_MS = 1000;
+    static final long POLL_INTERVAL_MS = 1000;
     private static final int DEFAULT_BATCH_SIZE = 10;
     private static final String RETRY_ATTEMPTS_EXHAUSTED = "RetryAttemptsExhausted";
     private static final String RECORD_AGE_EXCEEDED = "RecordAgeExceeded";
@@ -78,6 +78,7 @@ public class PipesPoller implements Resettable {
     private final String baseUrl;
     private final RegionResolver regionResolver;
     private volatile LongSupplier clockMs = System::currentTimeMillis;
+    private volatile long pollIntervalMs = POLL_INTERVAL_MS;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> kinesisIterators = new ConcurrentHashMap<>();
@@ -116,6 +117,11 @@ public class PipesPoller implements Resettable {
         this.clockMs = clockMs;
     }
 
+    /** Lets a test start pipes whose timer does not fire while it drives their polls itself. */
+    void setPollIntervalForTest(long pollIntervalMs) {
+        this.pollIntervalMs = pollIntervalMs;
+    }
+
     @PreDestroy
     void shutdown() {
         pollExecutor.shutdownNow();
@@ -142,7 +148,7 @@ public class PipesPoller implements Resettable {
         // failure where no later poll looks.
         dynamoDbProgress.computeIfPresent(pipeKey, (key, progress) -> new DynamoDbProgress(
                 progress.committed(), progress.finished(), new ConcurrentHashMap<>()));
-        long timerId = vertx.setPeriodic(POLL_INTERVAL_MS, id -> pollAndInvoke(pipe));
+        long timerId = vertx.setPeriodic(pollIntervalMs, id -> pollAndInvoke(pipe));
         timerIds.put(pipeKey, timerId);
         LOG.infov("Pipe {0}: started polling source {1}", pipe.getName(), pipe.getSource());
     }
@@ -648,17 +654,9 @@ public class PipesPoller implements Resettable {
                 .put("approximateArrivalOfLastRecord", arrivalOf(records.getLast()))
                 .put("batchSize", records.size())
                 .put("streamArn", pipe.getSource());
-        try {
-            // A stream source's dead-letter queue can be an SNS topic as well as an SQS queue.
-            if (dlqArn.contains(":sns:")) {
-                targetInvoker.publishDeadLetter(dlqArn, message.toString(), region);
-            } else {
-                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), message.toString(), 0, region);
-            }
-            LOG.infov("Pipe {0}: sent failed records to DLQ {1}", pipe.getName(), dlqArn);
-        } catch (Exception e) {
-            LOG.errorv("Pipe {0}: DLQ {1} refused DynamoDB Stream record(s) {2} to {3} on {4}, dropped: {5}",
-                    pipe.getName(), dlqArn, first, last, shardId, e.getMessage());
+        if (!sendToDeadLetterQueue(pipe, message.toString(), region)) {
+            LOG.warnv("Pipe {0}: DLQ {1} refused DynamoDB Stream record(s) {2} to {3} on {4}, dropped",
+                    pipe.getName(), dlqArn, first, last, shardId);
         }
     }
 
@@ -969,8 +967,12 @@ public class PipesPoller implements Resettable {
             return false;
         }
         try {
-            String queueUrl = AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl);
-            sqsService.sendMessage(queueUrl, payload, 0, region);
+            // A dead-letter queue can be an SNS topic as well as an SQS queue.
+            if (dlqArn.contains(":sns:")) {
+                targetInvoker.publishDeadLetter(dlqArn, payload, region);
+            } else {
+                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, 0, region);
+            }
             LOG.infov("Pipe {0}: sent failed records to DLQ {1}", pipe.getName(), dlqArn);
             return true;
         } catch (Exception e) {

@@ -91,6 +91,11 @@ Floci emulates EventBridge Pipes with the following supported source and target 
 - Amazon DynamoDB streams
 - Kafka topics (MSK and self-managed via `smk://`)
 
+An SQS, Kinesis or DynamoDB stream source's `DeadLetterConfig` can name an SQS queue or an SNS topic
+(AWS accepts both on Kinesis and DynamoDB stream sources). What the message holds depends on the
+source: the failed records, except on a DynamoDB stream source (see
+[DynamoDB Streams Source](#dynamodb-streams-source)).
+
 **Targets:**
 - Lambda functions
 - SQS queues

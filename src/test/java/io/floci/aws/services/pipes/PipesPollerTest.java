@@ -277,6 +277,23 @@ class PipesPollerTest {
         assertEquals(Instant.ofEpochMilli(7), message.getFirstReceiveTimestamp());
     }
 
+    @Test
+    void pollSqs_aRecordTheTargetRefusesGoesToADeadLetterTopic() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:pipe-dlq-topic";
+        Message message = new Message("{\"n\":1}");
+        message.setMessageId("m1");
+        message.setReceiptHandle("rh1");
+        Pipe pipe = sqsDeliveryPipe(message);
+        pipe.setSourceParameters(MAPPER.readTree("{\"SqsQueueParameters\":{\"DeadLetterConfig\":{\"Arn\":\"" + topic + "\"}}}"));
+        doThrow(new RuntimeException("target gone")).when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.pollSqs(pipe, "us-east-1");
+
+        verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"messageId\":\"m1\""), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService).deleteMessage(anyString(), eq("rh1"), eq("us-east-1"));
+    }
+
     private Pipe sqsDeliveryPipe(Message message) {
         Pipe pipe = new Pipe();
         pipe.setName("sqs-record");
