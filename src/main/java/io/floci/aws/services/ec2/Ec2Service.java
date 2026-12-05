@@ -1891,12 +1891,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static <T> Optional<T> getForOwner(StorageBackend<String, T> store, AccountAwareStorageBackend.AccountEntry<T> entry) {
+        return getForOwner(store, entry.accountId(), entry.key());
+    }
+
+    private static <T> Optional<T> getForOwner(StorageBackend<String, T> store, String accountId, String resourceKey) {
         if (store instanceof AccountAwareStorageBackend<?> rawAccountAware) {
             @SuppressWarnings("unchecked")
             AccountAwareStorageBackend<T> accountAware = (AccountAwareStorageBackend<T>) rawAccountAware;
-            return accountAware.getForAccount(entry.accountId(), entry.key());
+            return accountAware.getForAccount(accountId, resourceKey);
         }
-        return store.get(entry.key());
+        return store.get(resourceKey);
     }
 
     private static <T> void deleteForOwner(StorageBackend<String, T> store, AccountAwareStorageBackend.AccountEntry<T> entry) {
@@ -10277,22 +10281,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (mac == null || mac.isBlank()) {
                     continue;
                 }
-                NetworkInterface stored = metadataResource(networkInterfaces, account, key(region, attached.getNetworkInterfaceId()));
+                NetworkInterface stored = getForOwner(networkInterfaces, account,
+                        key(region, attached.getNetworkInterfaceId())).orElse(null);
                 if (stored != null && (stored.getAttachment() == null
                         || !current.getInstanceId().equals(stored.getAttachment().getInstanceId()))) {
                     continue;
                 }
-                Subnet subnet = metadataResource(subnets, account, key(region, attached.getSubnetId()));
-                Vpc vpc = metadataResource(vpcs, account, key(region, attached.getVpcId()));
+                Subnet subnet = getForOwner(subnets, account, key(region, attached.getSubnetId())).orElse(null);
+                Vpc vpc = getForOwner(vpcs, account, key(region, attached.getVpcId())).orElse(null);
                 result.put(mac, Ec2NetworkMetadata.fields(attached, stored, subnet, vpc));
             }
             return result;
         }
-    }
-
-    private static <T> T metadataResource(StorageBackend<String, T> storage, String account, String resourceKey) {
-        return (storage instanceof AccountAwareStorageBackend<T> aware
-                ? aware.getForAccount(account, resourceKey) : storage.get(resourceKey)).orElse(null);
     }
 
     public Instance findInstanceById(String instanceId) {

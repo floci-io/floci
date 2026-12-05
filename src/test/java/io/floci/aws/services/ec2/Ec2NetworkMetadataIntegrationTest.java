@@ -105,8 +105,13 @@ class Ec2NetworkMetadataIntegrationTest {
                 attachment = client.attachNetworkInterface(r -> r.instanceId(id).networkInterfaceId(eniId).deviceIndex(1))
                         .attachmentId();
                 String secondaryMac = secondary.macAddress();
+                Instance registered = Ec2MetadataTestFixture.instance(id);
+                registered.setOwnerId(ACCOUNT);
+                registered.setRegion(REGION.id());
+                registered.setMetadataOptions(instance.getMetadataOptions());
+                registered.setNetworkInterfaces(new ArrayList<>(instance.getNetworkInterfaces()));
                 try (Ec2MetadataTestFixture fixture = new Ec2MetadataTestFixture().withEc2(service)) {
-                    fixture.start(null, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), instance);
+                    fixture.start(null, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), registered);
                     assertEquals(200, fixture.putToken("60").statusCode());
                     String token = fixture.putToken("60").body();
                     assertEquals(primaryMac, fixture.get("/latest/meta-data/mac", token).body());
@@ -141,6 +146,8 @@ class Ec2NetworkMetadataIntegrationTest {
                             fixture.get(path + "/ipv6s", token).body());
                     assertEquals(subnetIpv6, fixture.get(path + "/subnet-ipv6-cidr-blocks", token).body());
                     assertEquals(vpcIpv6, fixture.get(path + "/vpc-ipv6-cidr-blocks", token).body());
+                    assertEquals(secondary.ipv6Addresses().getFirst().ipv6Address(),
+                            fixture.get(PREFIX + "/" + secondaryMac.toUpperCase(Locale.ROOT) + "/ipv6s", token).body());
                     assertTrue(fixture.get(path, token).body().contains("ipv6s"));
                     String primaryPath = PREFIX + "/" + primaryMac;
                     assertEquals(instance.getPrivateIpAddress(), fixture.get(primaryPath + "/local-ipv4s", token).body());
@@ -150,28 +157,41 @@ class Ec2NetworkMetadataIntegrationTest {
                     for (String absent : List.of("ipv4-prefix", "public-ipv4s", "missing", "mac/extra")) {
                         assertEquals(404, fixture.get(path + "/" + absent, token).statusCode(), absent);
                     }
-                    assertEquals(404, fixture.get(PREFIX + "/00:00:00:00:00:00/interface-id", token).statusCode());
+                    for (String field : List.of("interface-id", "ipv6s", "subnet-ipv6-cidr-blocks", "vpc-ipv6-cidr-blocks")) {
+                        assertEquals(404, fixture.get(PREFIX + "/00:00:00:00:00:00/" + field, token).statusCode(), field);
+                    }
                     String otherId = client.runInstances(r -> r.imageId("ami-test").instanceType("t3.micro")
                             .minCount(1).maxCount(1).subnetId(subnetId)).instances().getFirst().instanceId();
                     instances.add(otherId);
                     Instance other = service.findInstanceForAccount(ACCOUNT, REGION.id(), otherId).orElseThrow();
                     fixture.server().registerContainer(Ec2MetadataTestFixture.CALLER_IP, otherId, other);
-                    assertEquals(401, fixture.get(path + "/local-ipv4s", token).statusCode());
                     String otherToken = fixture.putToken("60").body();
-                    assertEquals(404, fixture.get(path + "/local-ipv4s", otherToken).statusCode());
-                    fixture.server().registerContainer(Ec2MetadataTestFixture.CALLER_IP, id, instance);
+                    List<String> addressFields = List.of("local-ipv4s", "ipv6s", "subnet-ipv6-cidr-blocks", "vpc-ipv6-cidr-blocks");
+                    for (String field : addressFields) {
+                        assertEquals(401, fixture.get(path + "/" + field, token).statusCode(), field);
+                        assertEquals(404, fixture.get(path + "/" + field, otherToken).statusCode(), field);
+                    }
+                    fixture.server().registerContainer(Ec2MetadataTestFixture.CALLER_IP, id, registered);
                     String attachmentId = attachment;
                     client.detachNetworkInterface(r -> r.attachmentId(attachmentId));
                     attachment = null;
-                    assertEquals(404, fixture.get(path + "/local-ipv4s", token).statusCode());
+                    // The token still references the pre-detach interface list; every field must use live EC2 state.
+                    assertTrue(registered.getNetworkInterfaces().stream()
+                            .anyMatch(network -> secondaryMac.equals(network.getMacAddress())));
+                    for (String field : addressFields) {
+                        assertEquals(404, fixture.get(path + "/" + field, token).statusCode(), field);
+                    }
                     assertFalse(fixture.get(PREFIX, token).body().contains(secondaryMac));
                     Instance wrongScope = Ec2MetadataTestFixture.instance(id);
                     wrongScope.setOwnerId("135792468013");
                     wrongScope.setRegion(REGION.id());
+                    wrongScope.setNetworkInterfaces(registered.getNetworkInterfaces());
                     assertTrue(service.networkMetadata(wrongScope).isEmpty());
+                    assertScopedMetadataAbsent(fixture, wrongScope, path, addressFields);
                     wrongScope.setOwnerId(ACCOUNT);
                     wrongScope.setRegion("us-east-1");
                     assertTrue(service.networkMetadata(wrongScope).isEmpty());
+                    assertScopedMetadataAbsent(fixture, wrongScope, path, addressFields);
                 }
             } finally {
                 if (attachment != null) {
@@ -191,6 +211,18 @@ class Ec2NetworkMetadataIntegrationTest {
                 }
                 client.deleteVpc(r -> r.vpcId(vpc));
             }
+        }
+    }
+
+    private static void assertScopedMetadataAbsent(Ec2MetadataTestFixture fixture, Instance instance,
+                                                   String path, List<String> fields) throws Exception {
+        fixture.server().registerContainer(Ec2MetadataTestFixture.CALLER_IP, instance.getInstanceId(), instance);
+        String token = fixture.putToken("60").body();
+        assertEquals(404, fixture.get(PREFIX, token).statusCode());
+        assertEquals(404, fixture.get(PREFIX + "/", token).statusCode());
+        assertEquals(404, fixture.get(path, token).statusCode());
+        for (String field : fields) {
+            assertEquals(404, fixture.get(path + "/" + field, token).statusCode(), field);
         }
     }
 }

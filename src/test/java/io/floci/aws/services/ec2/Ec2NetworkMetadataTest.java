@@ -16,6 +16,23 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class Ec2NetworkMetadataTest {
     @Test
+    void ipv6FieldsArePresentOnlyWhenTheInterfaceHasValues() {
+        InstanceNetworkInterface attached = new InstanceNetworkInterface();
+        attached.setIpv6Addresses(List.of("2001:db8:1::10", "2001:db8:1::11"));
+        attached.setSubnetIpv6CidrBlocks(List.of("2001:db8:1::/64"));
+        attached.setVpcIpv6CidrBlocks(List.of("2001:db8::/56"));
+        Map<String, String> fields = Ec2NetworkMetadata.fields(attached, null, null, null);
+        assertEquals("2001:db8:1::10\n2001:db8:1::11", fields.get("ipv6s"));
+        assertEquals("2001:db8:1::/64", fields.get("subnet-ipv6-cidr-blocks"));
+        assertEquals("2001:db8::/56", fields.get("vpc-ipv6-cidr-blocks"));
+
+        Map<String, String> ipv4Only = Ec2NetworkMetadata.fields(new InstanceNetworkInterface(), null, null, null);
+        assertFalse(ipv4Only.containsKey("ipv6s"));
+        assertFalse(ipv4Only.containsKey("subnet-ipv6-cidr-blocks"));
+        assertFalse(ipv4Only.containsKey("vpc-ipv6-cidr-blocks"));
+    }
+
+    @Test
     void storedAddressesAndGroupsOverrideTheAttachmentSnapshot() {
         InstanceNetworkInterface attached = new InstanceNetworkInterface();
         attached.setPrivateIpAddress("10.0.0.10");
