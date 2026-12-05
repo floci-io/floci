@@ -3225,6 +3225,65 @@ def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
 
 
+def test_a_key_in_the_format_a_vendored_page_gives_is_the_tag_of_the_one_type_listing_it(tmp_path, monkeypatch):
+    """The DMS User Guide gives the format `dms:{resource type}-tag/{tag key}`, a key that "matches a resource with the
+    given tag": each key of the format is the stored-tag prefix of the one type the reference lists it on. The word
+    the format keeps for a request's tags (`dms:req-tag/`), a key of another namespace or spelling and a key naming
+    one tag key are not read, nor a key of the format in a namespace with no source; a key of the format listed on two
+    types, or a source giving another namespace's format, is refused."""
+    source = tmp_path / "dms-tag-keys.json"
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_dms_tag_keys.py"}, "namespace": "dms", "prefix": "dms:",
+                "suffix": "-tag/", "request": {"type": "req"}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    monkeypatch.setattr(r, "TAG_KEY_FORMAT_SOURCES", {"dms": source})
+    formats = {"dms": {"ReplicationInstance": "arn:${Partition}:dms:${Region}:${Account}:rep:${resourcename}",
+                       "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"},
+               "rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}"}}
+    documents = [{"Name": "dms", "Resources": [
+        {"Name": "ReplicationInstance", "ConditionKeys": [
+            "aws:ResourceTag/${TagKey}", "dms:rep-tag/${TagKey}", "dms:req-tag/${TagKey}", "dms:rep-tag/stage",
+            "other:rep-tag/${TagKey}", "dms:Rep-tag/${TagKey}", "dms:rep-label/${TagKey}"]},
+        {"Name": "Endpoint", "ConditionKeys": ["dms:endpoint-tag/tag-key"]}]},
+        {"Name": "rds", "Resources": [{"Name": "pg", "ConditionKeys": ["rds:pg-tag/${TagKey}", "rds:par-tag/${TagKey}"]}]}]
+    assert r.resource_tag_keys(documents, formats) == {
+        "dms": {"Endpoint": ["dms:endpoint-tag/"], "ReplicationInstance": ["aws:ResourceTag/", "dms:rep-tag/"]},
+        "rds": {"pg": ["rds:pg-tag/"]}}
+    assert r.tag_key_formats(formats) == {"dms": {"prefix": "dms:", "suffix": "-tag/", "request": "req"}}
+    assert r.tag_key_formats({"rds": formats["rds"]}) == {}
+    documents[0]["Resources"][1]["ConditionKeys"].append("dms:rep-tag/${TagKey}")
+    with pytest.raises(ValueError, match="on several types"):
+        r.resource_tag_keys(documents, formats)
+    source.write_text(json.dumps(dict(vendored, namespace="rds", prefix="rds:")), encoding="utf-8")
+    with pytest.raises(ValueError, match="fetch_dms_tag_keys"):
+        r.resource_tag_keys(documents, formats)
+
+
+def test_a_key_in_a_tag_key_format_needs_the_format_and_the_format_its_namespace():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    keys = "resourceTagKeys is not stored-tag prefixes for supported resource types"
+    written = ("tagKeyFormats is not the part of a key for a resource's tag before and after its resource type, and "
+               "the word naming a request's tags there, of supported namespaces")
+    assert table["resourceTagKeys"]["dms"]["ReplicationInstance"] == ["aws:ResourceTag/", "dms:rep-tag/"]
+    assert table["tagKeyFormats"] == {"dms": {"prefix": "dms:", "suffix": "-tag/", "request": "req"}}
+    assert keys not in r.validate(table) and written not in r.validate(table)
+    for wrong in (["aws:ResourceTag/", "dms:req-tag/"], ["aws:ResourceTag/", "dms:Rep-tag/"],
+                  ["aws:ResourceTag/", "rds:rep-tag/"], ["aws:ResourceTag/", "dms:rep-label/"]):
+        changed = json.loads(json.dumps(table))
+        changed["resourceTagKeys"]["dms"]["ReplicationInstance"] = wrong
+        assert keys in r.validate(changed), wrong
+    without = json.loads(json.dumps(table))
+    del without["tagKeyFormats"]
+    assert keys in r.validate(without)
+    for wrong in ({"dms": {"prefix": "rds:", "suffix": "-tag/", "request": "req"}},
+                  {"nowhere": {"prefix": "nowhere:", "suffix": "-tag/", "request": "req"}},
+                  {"dms": {"prefix": "dms:", "suffix": "tag/", "request": "req"}},
+                  {"dms": {"prefix": "dms:", "suffix": "-tag/"}},
+                  {"dms": {"prefix": "dms:", "suffix": "-tag/", "request": "Req"}}, []):
+        changed = json.loads(json.dumps(table))
+        changed["tagKeyFormats"] = wrong
+        assert written in r.validate(changed), wrong
+
+
 def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
     # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
     # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
@@ -4704,6 +4763,12 @@ def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_ag
     assert document["tagParents"] == {}
     document["tagParents"] = {"svc": {"listener": {"type": "accelerator", "arn": formats["accelerator"]}}}
     assert any("tagParents differ from the tag inheritance sources" in problem
+               for problem in r.derive(document, tmp_path))
+    document["tagParents"] = {}
+    document["narrowerFormats"] = {"svc": {"accelerator": ["endpointgroup", "listener"], "listener": ["endpointgroup"]}}
+    assert document["tagKeyFormats"] == {} and r.derive(document, tmp_path) == []
+    document["tagKeyFormats"] = {"svc": {"prefix": "svc:", "suffix": "-tag/", "request": "req"}}
+    assert any("tagKeyFormats differ from the tag key format sources" in problem
                for problem in r.derive(document, tmp_path))
 
 
