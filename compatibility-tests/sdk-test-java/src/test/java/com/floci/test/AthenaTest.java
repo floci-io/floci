@@ -474,4 +474,34 @@ class AthenaTest {
             }
         }
     }
+
+    @Test
+    @Order(13)
+    @DisplayName("to_iso8601 writes a zoned timestamp with the wall time and offset of its zone")
+    void toIso8601WritesAZonedTimestampInItsZone() throws InterruptedException {
+        String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                .queryString("SELECT "
+                        + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', 'Asia/Tokyo')) AS named, "
+                        + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', '+09:00')) AS by_offset, "
+                        + "to_iso8601(from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00')) AS parsed, "
+                        + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50.946', 'UTC')) AS utc")
+                .workGroup("primary")
+                .resultConfiguration(ResultConfiguration.builder()
+                        .outputLocation("s3://floci-athena-results/sdk-tests/")
+                        .build())
+                .build()).queryExecutionId();
+
+        QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+        assertThat(status.state())
+                .as("Athena query did not succeed: %s", status.stateChangeReason())
+                .isEqualTo(QueryExecutionState.SUCCEEDED);
+
+        ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
+        assertThat(results.rows()).hasSize(2);
+        assertThat(results.rows().get(0).data()).extracting(Datum::varCharValue)
+                .containsExactly("named", "by_offset", "parsed", "utc");
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue)
+                .containsExactly("2026-12-02T17:22:50.946+09:00", "2026-12-02T17:22:50.946+09:00",
+                        "2026-12-02T17:22:50.946+09:00", "2026-12-02T08:22:50.946Z");
+    }
 }
