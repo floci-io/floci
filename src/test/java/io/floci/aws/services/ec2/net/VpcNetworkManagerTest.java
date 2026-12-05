@@ -524,6 +524,72 @@ class VpcNetworkManagerTest {
         assertEquals("10.0.0.5", placed.getValue().getIpamConfig().getIpv4Address());
     }
 
+    /** A VPC peering router: the containers on the network fill .2 to .9, so it takes .10, which no instance gets. */
+    @Test
+    void anAddressAContainerHoldsIsGivenToNoInstance() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+        Map<String, Network.ContainerNetworkConfig> endpoints = new LinkedHashMap<>();
+        for (int host = 2; host < 10; host++) {
+            Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
+            when(endpoint.getIpv4Address()).thenReturn("10.0.0." + host + "/16");
+            endpoints.put("container-" + host, endpoint);
+        }
+        existingNetwork(manager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16", ourLabels("vpc-1", "4650"),
+                endpoints);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
+        when(docker.inspectContainerCmd("router-1")).thenReturn(inspect);
+
+        assertEquals(Optional.of("10.0.0.10"),
+                manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-1", "router-1"));
+
+        assertEquals(Optional.of("10.0.0.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        assertFalse(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.10"));
+    }
+
+    /** Docker refuses the address picked, and puts it at one an instance has leased: it leaves rather than hold it. */
+    @Test
+    void aContainerDockerPutsAtALeasedAddressHoldsNoneAndLeaves() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+        String networkName = manager.networkName(ACCOUNT, REGION, "vpc-1");
+        existingNetwork(networkName, "10.0.0.0/16", ourLabels("vpc-1", "4650"), Map.of());
+        assertEquals(Optional.of("10.0.0.10"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        InspectContainerResponse detached = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        InspectContainerResponse attached = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        ContainerNetwork onTheNetwork = mock(ContainerNetwork.class);
+        when(onTheNetwork.getIpAddress()).thenReturn("10.0.0.10");
+        when(attached.getNetworkSettings().getNetworks()).thenReturn(Map.of(networkName, onTheNetwork));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(detached, attached);
+        when(docker.inspectContainerCmd("router-1")).thenReturn(inspect);
+        ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
+        doThrow(new ConflictException("Address already in use")).doNothing().when(connect).exec();
+        DisconnectFromNetworkCmd disconnect = docker.disconnectFromNetworkCmd();
+
+        assertEquals(Optional.empty(), manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-1", "router-1"));
+
+        verify(disconnect).withContainerId("router-1");
+        verify(disconnect).exec();
+        // The address it was refused at is held no more.
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.2"));
+    }
+
+    /** As a restart finds a router there before the subnet is planned; given back once the router goes. */
+    @Test
+    void aHeldAddressIsGivenToNoInstanceOfASubnetPlannedLaterUntilReleased() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        assertTrue(manager.holdAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.10"));
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+
+        assertEquals(Optional.of("10.0.0.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        assertFalse(manager.holdAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.11"));
+
+        manager.releaseAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.10");
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.10"));
+    }
+
     @Test
     void aContainerDockerRefusesAtThePickedAddressIsAttachedWhereDockerPutsIt() {
         manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");

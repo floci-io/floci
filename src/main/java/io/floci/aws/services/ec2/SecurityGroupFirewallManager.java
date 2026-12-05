@@ -349,6 +349,15 @@ public class SecurityGroupFirewallManager {
                 "/docker/network-helper.Dockerfile");
     }
 
+    /**
+     * The network helper image ({@code iproute2}, {@code nftables}), built first when it is Floci's local one, for
+     * another container that works on network namespaces, as a VPC peering router does.
+     */
+    public String networkHelperImage() {
+        ensureHelperImage();
+        return config.network().securityGroupEnforcement().helperImage();
+    }
+
     /** Registers only after the default-deny table exists, before workload startup. */
     public synchronized void register(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
                                       Map<String, List<String>> prefixLists) {
