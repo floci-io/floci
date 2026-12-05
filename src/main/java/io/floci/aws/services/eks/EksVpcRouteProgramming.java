@@ -14,7 +14,17 @@ public final class EksVpcRouteProgramming {
 
     private EksVpcRouteProgramming() {}
 
-    public record VpcRouteEntry(String destinationCidrBlock, String gatewayIp) {}
+    /**
+     * A route through {@code gatewayIp}; with {@code tunnel}, a VPC peering connection's router, reached over IP-in-IP
+     * ({@link VpcRoutes.Entry#tunnel}).
+     */
+    public record VpcRouteEntry(String destinationCidrBlock, String gatewayIp, boolean tunnel) {
+
+        /** A route through an instance or a network interface. */
+        public VpcRouteEntry(String destinationCidrBlock, String gatewayIp) {
+            this(destinationCidrBlock, gatewayIp, false);
+        }
+    }
 
     public static boolean isValidIpv4Cidr(String cidr) {
         return VpcRoutes.isValidIpv4Cidr(cidr);
@@ -49,7 +59,7 @@ public final class EksVpcRouteProgramming {
                     .append(" proto boot 2>/dev/null || true\n"));
         }
         return script.append(VpcRoutes.script(routes.stream()
-                .map(route -> new VpcRoutes.Entry(route.destinationCidrBlock(), route.gatewayIp(), null))
+                .map(route -> new VpcRoutes.Entry(route.destinationCidrBlock(), route.gatewayIp(), null, route.tunnel()))
                 .toList(), flociHosts, flociHostsIfResolvable)).toString();
     }
 
@@ -66,7 +76,7 @@ public final class EksVpcRouteProgramming {
         return VpcRoutes.resolve("EKS cluster " + cluster.getName(), clusterAccountId(cluster), region,
                         applicableTables, ec2Service).stream()
                 .filter(entry -> VpcRoutes.notLinkLocal("EKS cluster " + cluster.getName(), entry))
-                .map(entry -> new VpcRouteEntry(entry.destinationCidrBlock(), entry.gatewayIp()))
+                .map(entry -> new VpcRouteEntry(entry.destinationCidrBlock(), entry.gatewayIp(), entry.tunnel()))
                 .toList();
     }
 

@@ -6,10 +6,10 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -37,11 +37,7 @@ class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireLinuxDocker() {
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
-        } catch (Exception e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(docker);
     }
 
     /**

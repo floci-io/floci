@@ -76,6 +76,35 @@ class Ec2InstanceRoutesTest {
         assertEquals(throughRouter, routes.routesOf(app));
     }
 
+    /** Over IP-in-IP to the router of the connection on the instance's VPC network, while it has one. */
+    @Test
+    void aRouteToAPeeringConnectionGoesThroughItsRouterAndIsABlackholeWithoutOne() {
+        Route toPeer = new Route();
+        toPeer.setDestinationCidrBlock("10.98.0.0/16");
+        toPeer.setVpcPeeringConnectionId("pcx-1");
+        subnetTable.getRoutes().add(toPeer);
+        when(ec2.vpcPeeringRouterAddress("pcx-1", ACCOUNT, REGION, VPC)).thenReturn(Optional.of("10.0.0.3"));
+
+        assertEquals(List.of(new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.3", null, true)), routes.routesOf(app));
+
+        when(ec2.vpcPeeringRouterAddress("pcx-1", ACCOUNT, REGION, VPC)).thenReturn(Optional.empty());
+
+        assertEquals(List.of(new VpcRoutes.Entry("10.98.0.0/16", null, null)), routes.routesOf(app));
+    }
+
+    /** Its firewall would check the tunnel's packets as the router's, so the traffic is dropped, not lost unexplained. */
+    @Test
+    void aRouteToAPeeringConnectionIsABlackholeUnderSecurityGroupEnforcement() {
+        Route toPeer = new Route();
+        toPeer.setDestinationCidrBlock("10.98.0.0/16");
+        toPeer.setVpcPeeringConnectionId("pcx-1");
+        subnetTable.getRoutes().add(toPeer);
+        when(ec2.vpcPeeringRouterAddress("pcx-1", ACCOUNT, REGION, VPC)).thenReturn(Optional.of("10.0.0.3"));
+        when(ec2.isSecurityGroupEnforcementEnabled()).thenReturn(true);
+
+        assertEquals(List.of(new VpcRoutes.Entry("10.98.0.0/16", null, null)), routes.routesOf(app));
+    }
+
     @Test
     void anInstanceOfASubnetWithoutItsOwnTableGetsTheMainTablesRoutes() {
         Instance other = instance("i-other", "subnet-b", "10.0.2.4");
@@ -318,7 +347,8 @@ class Ec2InstanceRoutesTest {
     @Test
     void theScriptDeletesFlocisOtherRoutesAndSetsEachOfItsOwn() {
         String script = VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
-                new VpcRoutes.Entry("192.0.2.7/32", null, "i-other")), FLOCI_HOSTS);
+                new VpcRoutes.Entry("192.0.2.7/32", null, "i-other"),
+                new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.3", null, true)), FLOCI_HOSTS);
 
         assertEquals("""
                 status=0
@@ -349,7 +379,18 @@ class Ec2InstanceRoutesTest {
                 n($i); if (x >= base && x < base + size) found = 1 } }
                     END { exit !found }'
                 }
+                tunnel() {
+                  src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
+                  [ -n "$src" ] || return 1
+                  case "$(ip -d link show "$2" 2>/dev/null)" in
+                    *"remote $1 local $src "*) ;;
+                    *) ip link del "$2" 2>/dev/null; ip link add "$2" type ipip local "$src" remote "$1" || return \
+                1 ;;
+                  esac
+                  ip addr replace "$src/32" dev "$2" && ip link set "$2" up && tunnels="$tunnels $2 "
+                }
                 keep=' '
+                tunnels=' '
                 if covers 10.99.0.0/16; then
                   echo 'left out the route to 10.99.0.0/16: it covers an address the namespace reaches Floci at' >&2
                 else
@@ -359,6 +400,11 @@ class Ec2InstanceRoutesTest {
                   echo 'left out the route to 192.0.2.7/32: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}192.0.2.7/32 192.0.2.7 "
+                fi
+                if covers 10.98.0.0/16; then
+                  echo 'left out the route to 10.98.0.0/16: it covers an address the namespace reaches Floci at' >&2
+                else
+                  keep="${keep}10.98.0.0/16 "
                 fi
                 ip -4 route show proto 252 | while read -r type destination rest; do
                   [ "$type" = blackhole ] || { destination=$type; type=; }
@@ -379,6 +425,17 @@ class Ec2InstanceRoutesTest {
                     *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac
+                case "$keep" in *" 10.98.0.0/16 "*)
+                  case "$(ip -4 route show exact 10.98.0.0/16)" in
+                    ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
+                src "$src" proto 252 || { echo 'could not route 10.98.0.0/16 through the peering router 10.0.0.3' \
+                >&2; status=1; } ;;
+                    *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                  esac ;;
+                esac
+                for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(flp[0-9a-f]*\\)[@:].*/\\1/p'); do
+                  case "$tunnels" in *" $device "*) ;; *) ip link del "$device" ;; esac
+                done
                 exit $status
                 """, script);
     }
