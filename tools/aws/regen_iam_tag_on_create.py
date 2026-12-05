@@ -116,7 +116,8 @@ from regen_iam_authorized_actions import fetch_references
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
                                     namespace_of, namespace_problems, verify_vendored_sources)
 from regen_partitions import resolve_botocore_data
-from regen_rest_routes import MODELS as REST_MODELS
+from regen_rest_routes import MODELS as REST_CLIENTS
+from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
@@ -335,18 +336,18 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
 def rest_operations(data: Path) -> dict[str, set[str]]:
     """The operation names of each botocore model whose REST routes Floci reads under a namespace the file reads."""
     return {client: set(model["operations"])
-            for client, model in load_models(data, {client for client, namespace in REST_MODELS.items()
+            for client, model in load_models(data, {client for client, namespace in rest_scopes(data).items()
                                                     if namespace in NAMESPACES}).items()}
 
 
-def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
-                         given: dict[str, set[str]]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each
-    given as its operation names: an operation `upstream` has gets the model among its clients, and one the reference
-    lists for none of its clients is read as the action of its own name, needing the tagging actions `upstream` gives
-    the operations of its namespace that the reference lists that action for, and taking the request's tags when that
-    action does. One with no action of its name, or no tagging action going with it, is left out, so `--verify`
-    reports a vendored one as no longer listed."""
+def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
+                         scopes: dict[str, str]) -> dict[str, dict]:
+    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    as its operation names and read under the namespace `scopes` gives it: an operation `upstream` has gets the model
+    among its clients, and one the reference lists for none of its clients is read as the action of its own name,
+    needing the tagging actions `upstream` gives the operations of its namespace that the reference lists that action
+    for, and taking the request's tags when that action does. One with no action of its name, or no tagging action going
+    with it, is left out, so `--verify` reports a vendored one as no longer listed."""
     actions = _actions(documents)
     lowered = {key.lower(): action for key, action in actions.items()}
     resource_keys = _resource_keys(documents)
@@ -362,7 +363,7 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
                         f"{namespace}:{operation['Name']}")
     found = dict(upstream)
     for client, names in sorted(given.items()):
-        namespace = REST_MODELS[client]
+        namespace = scopes[client]
         for name in sorted(names):
             operation = f"{namespace}:{name}"
             if operation in found:
@@ -591,7 +592,8 @@ def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = with_rest_operations(tag_on_create_operations(documents), documents, rest_operations(data))
+    upstream = with_rest_operations(tag_on_create_operations(documents), documents, rest_operations(data),
+                                    rest_scopes(data))
     covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
     _check_overrides(covered)
     keyed = request_tag_key_problems(documents, covered)
@@ -860,10 +862,11 @@ def main(argv: list[str] | None = None) -> int:
         try:
             documents, provenance = fetch_references(args.source_dir)
             listed = tag_on_create_operations(documents)
+            scopes = rest_scopes(resolve_botocore_data(args.botocore_data)[0])
             upstream = with_rest_operations(listed, documents, {
                 client: {operation.split(":", 1)[1] for operation in document["operations"]
                          if namespace_of(operation) == namespace and operation not in listed}
-                for client, namespace in REST_MODELS.items() if client in document["namespaces"].get(namespace, [])})
+                for client, namespace in scopes.items() if client in document["namespaces"].get(namespace, [])}, scopes)
             arns = resource_arns(documents, set(document.get("resourceArns", {})))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)

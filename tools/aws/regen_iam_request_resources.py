@@ -396,7 +396,8 @@ from regen_iam_passed_roles import (
 from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir
-from regen_rest_routes import MODELS as REST_MODELS
+from regen_rest_routes import MODELS as REST_CLIENTS
+from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
@@ -2397,7 +2398,7 @@ def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, 
         if len(set(places.values())) == 1 and not in_body.get(name):
             shared[name] = next(iter(places.values()))
             continue
-        unrouted = sorted(client for client in places if client not in REST_MODELS)
+        unrouted = sorted(client for client in places if client not in REST_CLIENTS)
         if unrouted:
             raise ValueError(f"{operation}'s {name} is located apart by {', '.join(sorted(places))}, and "
                              f"{', '.join(unrouted)} has no vendored routes to tell its requests apart")
@@ -6066,25 +6067,25 @@ def documented_through(models: dict[str, dict], formats: dict[str, str]) -> dict
 def rest_operations(data: Path) -> dict[str, set[str]]:
     """The operation names of each botocore model whose REST routes Floci reads under a namespace the file reads."""
     return {client: set(model["operations"])
-            for client, model in load_models(data, {client for client, namespace in REST_MODELS.items()
+            for client, model in load_models(data, {client for client, namespace in rest_scopes(data).items()
                                                     if namespace in NAMESPACES}).items()}
 
 
-def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
-                         given: dict[str, set[str]]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each
-    given as its operation names: an operation the reference lists gets the model among its clients, and one it lists
-    for none of them is checked as the action of its own name, or the one the reference maps it to, with that
-    action's resource types, when the reference has that action; one it does not have is left out, so `--verify`
-    reports a vendored one as no longer listed. The reference lists the operations of one client of a namespace:
-    OpenSearch Service's are the `es` client's alone, while the `opensearch` client's are named after `es` actions all
-    the same."""
+def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
+                         scopes: dict[str, str]) -> dict[str, dict]:
+    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    as its operation names and read under the namespace `scopes` gives it: an operation the reference lists gets the
+    model among its clients, and one it lists for none of them is checked as the action of its own name, or the one the
+    reference maps it to, with that action's resource types, when the reference has that action; one it does not have is
+    left out, so `--verify` reports a vendored one as no longer listed. The reference lists the operations of one client
+    of a namespace: OpenSearch Service's are the `es` client's alone, while the `opensearch` client's are named after
+    `es` actions all the same."""
     mapped = action_mapping(documents)
     actions = {document["Name"]: {action["Name"].lower(): action for action in document.get("Actions", [])}
                for document in documents}
     found = dict(upstream)
     for client, names in sorted(given.items()):
-        namespace = REST_MODELS[client]
+        namespace = scopes[client]
         for name in sorted(names):
             operation = f"{namespace}:{name}"
             if operation in found:
@@ -6104,7 +6105,7 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict],
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = with_rest_operations(checked_actions(documents), documents, rest_operations(data))
+    upstream = with_rest_operations(checked_actions(documents), documents, rest_operations(data), rest_scopes(data))
     covered = {operation: value for operation, value in upstream.items() if reads(operation)}
     _check_overrides(covered)
     read_namespaces = set(NAMESPACES)
@@ -6585,7 +6586,7 @@ def validate(document: dict) -> list[str]:
                             f"its query")
         apart = entry.get("locatedApart", {})
         if not isinstance(apart, dict) or not apart and "locatedApart" in entry or not all(
-                client in REST_MODELS and isinstance(found, dict) and found and all(
+                client in REST_CLIENTS and isinstance(found, dict) and found and all(
                     isinstance(member, str) and PATH_RE.match(member) and isinstance(where, str)
                     and LOCATED_RE.match(where) for member, where in found.items())
                 for client, found in apart.items()):
@@ -7017,10 +7018,11 @@ def main(argv: list[str] | None = None) -> int:
         try:
             documents, provenance = fetch_references(args.source_dir)
             listed = checked_actions(documents)
+            scopes = rest_scopes(resolve_botocore_data(args.botocore_data)[0])
             upstream = with_rest_operations(listed, documents, {
                 client: {operation.split(":", 1)[1] for operation in document["operations"]
                          if namespace_of(operation) == namespace and operation not in listed}
-                for client, namespace in REST_MODELS.items() if client in document["namespaces"].get(namespace, [])})
+                for client, namespace in scopes.items() if client in document["namespaces"].get(namespace, [])}, scopes)
             formats = arn_formats(documents, set(document["namespaces"]))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
