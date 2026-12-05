@@ -79,7 +79,9 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
      * Applies the batch in the request's Region as one delegate batch, each key prefixed with the Region as
      * {@link #put} and {@link #delete} store it. In the default Region they also drop a key's regionless copy,
      * and so does this: a deleted key's always, a put key's when one is stored. A batch that drops one is a
-     * delegate batch of puts and deletes together, which a WAL delegate rejects.
+     * delegate batch of puts and deletes together, which a WAL delegate rejects. Whether a put key has a regionless
+     * copy is read in place, so preparing a batch that is then rejected moves nothing: a read through an
+     * {@link AccountAwareStorageBackend} would otherwise move a pre-account entry into the account first.
      */
     @Override
     public void apply(StorageBatch<String, V> batch) {
@@ -94,7 +96,7 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
         }
         batch.puts().forEach((key, value) -> {
             puts.put(prefix + key, value);
-            if (regionlessHere(key) && delegate.get(key).isPresent()) {
+            if (regionlessHere(key) && storedRegionless(key)) {
                 deletes.add(key);
             }
         });
@@ -195,6 +197,12 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
 
     private boolean defaultRegion() {
         return regions.getRegion().equals(regions.getDefaultRegion());
+    }
+
+    /** Whether {@code key} is stored regionless in the request's account, read in place (see {@link #apply}). */
+    private boolean storedRegionless(String key) {
+        String accountId = delegate instanceof AccountAwareStorageBackend<V> accounts ? accounts.accountId() : null;
+        return AccountAwareStorageBackend.readInAccount(delegate, accountId, key).isPresent();
     }
 
     private boolean regionlessHere(String key) {

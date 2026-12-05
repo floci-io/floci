@@ -10,10 +10,12 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -187,6 +189,33 @@ class RegionScopedStorageTest {
         assertEquals(Optional.of("before-accounts"), east.readInAccount("000000000000", "us-east-1", "oldest"));
         assertEquals(Optional.empty(), east.readInAccount("111111111111", "us-east-1", "oldest"));
         assertEquals(Set.of("111111111111/us-west-2/app", "111111111111/older", "oldest"), raw.keys());
+    }
+
+    /**
+     * A put batch in the default Region drops a key's regionless copy, so over a store of the default account it is a
+     * batch of puts and deletes. When the backend rejects that, as a WAL does, the entry stored before accounts must
+     * still be where it was: preparing the batch reads it in place instead of moving it into the account.
+     */
+    @Test
+    void aRejectedBatchMovesNoEntryStoredBeforeAccounts() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, String> batch) {
+                if (!batch.puts().isEmpty() && !batch.deletes().isEmpty()) {
+                    throw new UnsupportedOperationException("puts and deletes together");
+                }
+                super.apply(batch);
+            }
+        };
+        RegionScopedStorage<String> east = new RegionScopedStorage<>(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"), regions("us-east-1"));
+        raw.put("oldest", "before-accounts");
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> east.apply(StorageBatch.puts(Map.of("oldest", "new"))));
+
+        assertEquals(Set.of("oldest"), raw.keys());
+        assertEquals(Optional.of("before-accounts"), raw.get("oldest"));
     }
 
     private static RegionScopedStorage<String> store(StorageFactory factory, String region) {
