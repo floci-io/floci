@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -72,6 +73,11 @@ final class CognitoAuthFlowHandler {
     private static final List<String> PREFERRED_CHALLENGES =
             List.of("PASSWORD", "PASSWORD_SRP", "SMS_OTP", "EMAIL_OTP", "WEB_AUTHN");
     private static final String CODE_MISMATCH = "Invalid verification code provided, please try again.";
+    /** The {@code ChallengeNameType} enum of the Cognito model, the names RespondToAuthChallenge accepts. */
+    private static final Set<String> CHALLENGE_NAME_TYPES = Set.of("SMS_MFA", "EMAIL_OTP", "SOFTWARE_TOKEN_MFA",
+            "SELECT_MFA_TYPE", "MFA_SETUP", "PASSWORD_VERIFIER", "CUSTOM_CHALLENGE", "SELECT_CHALLENGE",
+            "DEVICE_SRP_AUTH", "DEVICE_PASSWORD_VERIFIER", "ADMIN_NO_SRP_AUTH", "NEW_PASSWORD_REQUIRED", "SMS_OTP",
+            "PASSWORD", "WEB_AUTHN", "PASSWORD_SRP");
     private static final String MANAGED_LOGIN_NEW_PASSWORD = "This user must set a new password, which this "
             + "sign-in page does not support. Set a permanent password with AdminSetUserPassword.";
 
@@ -1760,10 +1766,23 @@ final class CognitoAuthFlowHandler {
         }
         CustomAuthSession state = token.state();
         if (!state.userPoolId.equals(pool.getId()) || !state.clientId.equals(client.getClientId())
-                || !challengeName.equals(state.currentChallengeName)) {
+                || !challengeName.equals(answeredAs(state.currentChallengeName))) {
             throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
         }
         return state;
+    }
+
+    /**
+     * The {@code ChallengeName} that answers a custom auth session's current challenge. DefineAuthChallenge can
+     * name the challenge anything, but RespondToAuthChallenge takes only {@code ChallengeNameType} values, so a name
+     * outside them labels a custom challenge, answered as {@code CUSTOM_CHALLENGE}; the label is what the session's
+     * history and the next challenge response carry.
+     */
+    private static String answeredAs(String challengeName) {
+        if (challengeName == null || CHALLENGE_NAME_TYPES.contains(challengeName)) {
+            return challengeName;
+        }
+        return "CUSTOM_CHALLENGE";
     }
 
     private void consumeCustomSession(String session, CustomAuthSession state) {

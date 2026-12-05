@@ -2093,6 +2093,55 @@ class CognitoLambdaTriggersTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    void aChallengeDefineAuthChallengeNamesIsAnsweredAsCustomChallenge(boolean admin) throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of(
+                "DefineAuthChallenge", "arn:aws:lambda:::define",
+                "CreateAuthChallenge", "arn:aws:lambda:::create",
+                "VerifyAuthChallengeResponse", "arn:aws:lambda:::verify"));
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::define"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("issueTokens", true)));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("publicChallengeParameters", Map.of("question", "q"),
+                        "privateChallengeParameters", Map.of("answer", "ok"))));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::verify"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("answerCorrect", false)))
+                .thenReturn(ok(Map.of("answerCorrect", true)));
+        Map<String, Object> init = admin
+                ? service.adminInitiateAuth(pool.getId(), client.getClientId(), "CUSTOM_AUTH",
+                        Map.of("USERNAME", "alice"))
+                : service.initiateAuth(client.getClientId(), "CUSTOM_AUTH", Map.of("USERNAME", "alice"));
+        assertEquals("MY_CHALLENGE", init.get("ChallengeName"));
+
+        Map<String, Object> retry = respondToCustomChallenge(pool, client, admin, (String) init.get("Session"), "no");
+        assertEquals("MY_CHALLENGE", retry.get("ChallengeName"));
+        Map<String, Object> tokens = respondToCustomChallenge(pool, client, admin, (String) retry.get("Session"), "ok");
+
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService, times(3)).invoke(anyString(), eq("arn:aws:lambda:::define"), payload.capture(), any());
+        JsonNode session = MAPPER.readTree(payload.getValue()).path("request").path("session");
+        assertEquals("MY_CHALLENGE", session.get(0).path("challengeName").asString());
+        assertFalse(session.get(0).path("challengeResult").asBoolean());
+        assertEquals("MY_CHALLENGE", session.get(1).path("challengeName").asString());
+        assertTrue(session.get(1).path("challengeResult").asBoolean());
+    }
+
+    private Map<String, Object> respondToCustomChallenge(UserPool pool, UserPoolClient client, boolean admin,
+                                                         String session, String answer) {
+        Map<String, String> responses = Map.of("USERNAME", "alice", "ANSWER", answer);
+        return admin
+                ? service.adminRespondToAuthChallenge(pool.getId(), client.getClientId(), "CUSTOM_CHALLENGE",
+                        session, responses)
+                : service.respondToAuthChallenge(client.getClientId(), "CUSTOM_CHALLENGE", session, responses);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void customAuthWithoutCreateMatchesNoOpCreate(boolean configureCreate) throws Exception {
         Map<String, Object> config = new HashMap<>(Map.of(
                 "DefineAuthChallenge", "arn:aws:lambda:::define",
