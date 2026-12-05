@@ -2230,7 +2230,7 @@ public interface EmulatorConfig {
         Optional<String> defaultMariadbImage();
 
         /** Docker image used for SQL Server instances when no override is configured. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04")
+        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04")
         String defaultSqlServerImage();
 
         /** Hostname advertised for RDS endpoints. Uses published Docker ports when configured. */
