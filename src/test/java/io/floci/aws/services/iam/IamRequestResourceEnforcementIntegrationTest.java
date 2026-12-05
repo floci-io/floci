@@ -76,6 +76,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static final String REDSHIFT = "arn:aws:redshift:" + REGION + ":" + ACCOUNT + ":";
     /** The X-Amz-Target prefix of ECS operations. */
     private static final String ECS_API = "AmazonEC2ContainerServiceV20141113.";
+    /** The X-Amz-Target prefix of Network Firewall operations. */
+    private static final String NFW_API = "NetworkFirewall_20201112.";
     private static final String WORKGROUPS = "arn:aws:redshift-serverless:" + REGION + ":" + ACCOUNT + ":workgroup/";
     /** The AWS Load Balancer Controller's create, tag-on-create and listener statements (its policy v2.14.0). */
     private static final String CONTROLLER_CREATE = "{\"Effect\":\"Allow\",\"Action\":[\"elasticloadbalancing:CreateLoadBalancer\","
@@ -4157,6 +4159,124 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("athena:GetNamedQuery", workgroups + "reports"));
         refusedJson(send(user, "athena", "AmazonAthena.GetNamedQuery", "1.1", "{\"NamedQueryId\":\"" + id + "\"}"),
                 "athena:GetNamedQuery");
+    }
+
+    /**
+     * A Network Firewall request is checked on the firewall it names by its name or its ARN, the ARN Floci mints
+     * ({@code firewall/<name>}): with no grant the read is refused, a grant on one firewall reads it and refuses
+     * another, and a deny on one refuses it beside an allow on every resource. An {@code aws:ResourceTag} condition
+     * reads the tags Network Firewall keeps on the firewall, and on the firewall policy a tag call names by its ARN.
+     */
+    @Test
+    void aNetworkFirewallRequestIsCheckedOnTheFirewallItNames() {
+        String policy = firewallPolicy("data");
+        String otherPolicy = firewallPolicy("web");
+        String tagged = networkFirewall(policy, "data");
+        String other = networkFirewall(policy, "web");
+        String firewalls = "arn:aws:network-firewall:" + REGION + ":" + ACCOUNT + ":firewall/";
+        String describe = "network-firewall:DescribeFirewall";
+
+        User user = user("res-nfw");
+        user.policy(allowOn("network-firewall:ListFirewalls", "*"));
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}"), describe);
+        user.policy(allowOn(describe, firewalls + tagged));
+        describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}").statusCode(200);
+        describeFirewall(user, "{\"FirewallArn\":\"" + firewalls + tagged + "\"}").statusCode(200);
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + other + "\"}"), describe);
+        refusedJson(describeFirewall(user, "{\"FirewallArn\":\"" + firewalls + other + "\"}"), describe);
+
+        user.policy(allowOn(describe, "*") + "," + denyOn(describe, firewalls + tagged));
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}"), describe);
+        describeFirewall(user, "{\"FirewallName\":\"" + other + "\"}").statusCode(200);
+
+        user.policy(onTeam(describe) + "," + onTeam("network-firewall:ListTagsForResource"));
+        describeFirewall(user, "{\"FirewallName\":\"" + tagged + "\"}").statusCode(200);
+        refusedJson(describeFirewall(user, "{\"FirewallName\":\"" + other + "\"}"), describe);
+        send(user, "network-firewall", NFW_API + "ListTagsForResource", "1.0", "{\"ResourceArn\":\"" + policy + "\"}")
+                .statusCode(200);
+        refusedJson(send(user, "network-firewall", NFW_API + "ListTagsForResource", "1.0",
+                "{\"ResourceArn\":\"" + otherPolicy + "\"}"), "network-firewall:ListTagsForResource");
+    }
+
+    /**
+     * A Network Firewall rule group is checked on the ARN a request names it by, and one named by its name and type
+     * on {@code *}, as the table reads it. A firewall a request makes is checked on the firewall policy it names as
+     * well as on itself: a grant on every firewall alone refuses the create, and one on the policy beside it lets it
+     * run, tagging the firewall it makes as a grant of {@code TagResource} lets it.
+     */
+    @Test
+    void aNetworkFirewallRuleGroupIsCheckedOnItsArnAndACreateOnThePolicyItNames() {
+        String edge = ruleGroup();
+        String core = ruleGroup();
+        String rules = "network-firewall:DescribeRuleGroup";
+        User user = user("res-nfw-rules");
+        user.policy(allowOn(rules, edge));
+        describeRuleGroup(user, "{\"RuleGroupArn\":\"" + edge + "\"}").statusCode(200);
+        refusedJson(describeRuleGroup(user, "{\"RuleGroupArn\":\"" + core + "\"}"), rules);
+        refusedJson(describeRuleGroup(user, "{\"RuleGroupName\":\"" + edge.substring(edge.lastIndexOf('/') + 1)
+                + "\",\"Type\":\"STATEFUL\"}"), rules);
+
+        String policy = firewallPolicy("data");
+        String firewalls = "arn:aws:network-firewall:" + REGION + ":" + ACCOUNT + ":firewall/";
+        String create = "network-firewall:CreateFirewall";
+        String name = deletedAfterwards("res-nfw-made-" + suffix());
+        String request = firewallRequest(name, policy, teamTag("data"));
+        String tagging = allowOn("network-firewall:TagResource", firewalls + "*");
+        user.policy(allowOn(create, firewalls + "*") + "," + tagging);
+        refusedJson(send(user, "network-firewall", NFW_API + "CreateFirewall", "1.0", request), create);
+        user.policy(allowOn(create, firewalls + "*") + "," + allowOn(create, policy) + "," + tagging);
+        send(user, "network-firewall", NFW_API + "CreateFirewall", "1.0", request).statusCode(200);
+    }
+
+    /** A Network Firewall stateful rule group, deleted afterwards; its ARN. */
+    private String ruleGroup() {
+        String arn = adminJson("network-firewall", NFW_API + "CreateRuleGroup", "1.0")
+                .body("{\"RuleGroupName\":\"res-nfw-rules-" + suffix() + "\",\"Type\":\"STATEFUL\",\"Capacity\":10}")
+                .post("/").then().statusCode(200).extract().path("RuleGroupResponse.RuleGroupArn");
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteRuleGroup", "1.0")
+                .body("{\"RuleGroupArn\":\"" + arn + "\"}").post("/"));
+        return arn;
+    }
+
+    /** A Network Firewall firewall policy passing every packet, tagged with the team, deleted afterwards; its ARN. */
+    private String firewallPolicy(String team) {
+        String arn = adminJson("network-firewall", NFW_API + "CreateFirewallPolicy", "1.0")
+                .body("{\"FirewallPolicyName\":\"res-nfw-policy-" + suffix() + "\",\"FirewallPolicy\":"
+                        + "{\"StatelessDefaultActions\":[\"aws:pass\"],\"StatelessFragmentDefaultActions\":"
+                        + "[\"aws:pass\"]},\"Tags\":" + teamTag(team) + "}")
+                .post("/").then().statusCode(200).extract().path("FirewallPolicyResponse.FirewallPolicyArn");
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteFirewallPolicy", "1.0")
+                .body("{\"FirewallPolicyArn\":\"" + arn + "\"}").post("/"));
+        return arn;
+    }
+
+    /** A firewall on the policy, tagged with the team, without delete protection, deleted afterwards; its name. */
+    private String networkFirewall(String policy, String team) {
+        String name = deletedAfterwards("res-nfw-" + suffix());
+        adminJson("network-firewall", NFW_API + "CreateFirewall", "1.0")
+                .body(firewallRequest(name, policy, teamTag(team))).post("/").then().statusCode(200);
+        return name;
+    }
+
+    /** The name of a firewall, which is deleted afterwards if a request makes it. */
+    private String deletedAfterwards(String name) {
+        cleanup.register(() -> adminJson("network-firewall", NFW_API + "DeleteFirewall", "1.0")
+                .body("{\"FirewallName\":\"" + name + "\"}").post("/"));
+        return name;
+    }
+
+    /** A CreateFirewall request for a firewall of the name on the policy, without delete protection, with the tags. */
+    private static String firewallRequest(String name, String policy, String tags) {
+        return "{\"FirewallName\":\"" + name + "\",\"FirewallPolicyArn\":\"" + policy + "\",\"VpcId\":\"vpc-1\","
+                + "\"SubnetMappings\":[{\"SubnetId\":\"subnet-1\"}],\"DeleteProtection\":false,\"Tags\":" + tags + "}";
+    }
+
+    private static ValidatableResponse describeFirewall(User user, String body) {
+        return send(user, "network-firewall", NFW_API + "DescribeFirewall", "1.0", body);
+    }
+
+    private static ValidatableResponse describeRuleGroup(User user, String body) {
+        return send(user, "network-firewall", NFW_API + "DescribeRuleGroup", "1.0", body);
     }
 
     private static ValidatableResponse glue(String operation, String body) {

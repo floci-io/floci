@@ -309,6 +309,14 @@ def test_a_create_makes_no_resource_its_request_names_by_arn():
     root = {"type": "rootcatalog", "fill": {}}
     assert r.with_made([target, catalog, root], "glue:CreateCatalog", formats) == [
         target, dict(catalog, made=True), dict(root, made=True)]
+    # Nor one it names through another member, whose resource the service finds among those the caller has: a firewall
+    # Network Firewall's CreateFirewall names through its VpcId, beside the firewall its FirewallName fills, which it
+    # makes.
+    firewalls = {"Firewall": "arn:${Partition}:network-firewall:${Region}:${Account}:firewall/${Name}"}
+    through = {"types": ["Firewall"], "through": "VpcId"}
+    firewall = {"type": "Firewall", "fill": {"Name": "FirewallName"}}
+    assert r.with_made([firewall, through], "network-firewall:CreateFirewall", firewalls) == [
+        dict(firewall, made=True), through]
 
 
 def test_a_create_named_with_a_version_makes_what_its_subject_names():
