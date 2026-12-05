@@ -1329,6 +1329,7 @@ public class ApiGatewayController {
     @GET
     @Path("/domainnames")
     public Response getDomainNames(@Context HttpHeaders headers,
+                                   @QueryParam("limit") String limit, @QueryParam("position") String position,
                                    @Context UriInfo uriInfo) {
         String resourceOwner = uriInfo.getQueryParameters().getFirst("resourceOwner");
         List<String> owners = List.of("SELF", "OTHER_ACCOUNTS");
@@ -1337,11 +1338,9 @@ public class ApiGatewayController {
                     SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
         }
         String region = regionResolver.resolveRegion(headers);
-        List<CustomDomain> domains = service.getDomainNames(region);
-        ObjectNode root = objectMapper.createObjectNode();
-        ArrayNode items = root.putArray("item");
-        domains.forEach(d -> items.add(toDomainNode(region, d)));
-        return Response.ok(root.toString()).type(MediaType.APPLICATION_JSON).build();
+        PaginatedResult<CustomDomain> page =
+                service.getDomainNamePage(region, pageLimit(limit), requestedPosition(position, uriInfo));
+        return pageResponse(page, domain -> toDomainNode(region, domain));
     }
 
     @GET

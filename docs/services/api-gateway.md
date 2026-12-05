@@ -210,6 +210,12 @@ A nonterminal page includes `position`; the final page omits it. An unknown or b
 is a `BadRequestException`. `includeValues` applies to every page. `name` keeps the keys whose
 name starts with it and `customerId` the keys of that customer; both apply before paging.
 
+### Domain Name Pagination
+
+`GetDomainNames` accepts `limit` and `position`, returns 25 domain names by default and caps pages
+at 500. A nonterminal page includes `position`; the final page omits it. An unknown or blank
+`position` is a `BadRequestException`.
+
 ### Base Path Mapping Pagination
 
 `GetBasePathMappings` accepts `limit` and `position`, returns 25 mappings by default,
