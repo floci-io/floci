@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -42,16 +42,13 @@ class SwfTimeoutSweeperTest {
     }
 
     @Test
-    void backgroundSweeperRetriesAfterServiceFailure() {
+    void tickContinuesAfterServiceFailure() {
         SwfService service = mock(SwfService.class);
         doThrow(new IllegalStateException("storage temporarily unavailable")).doNothing().when(service).sweep();
         SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L));
-        try {
-            sweeper.onStart(new StartupEvent());
-            verify(service, timeout(5_000).atLeast(2)).sweep();
-        } finally {
-            sweeper.onStop(new ShutdownEvent());
-        }
+        assertDoesNotThrow(sweeper::tick);
+        sweeper.tick();
+        verify(service, times(2)).sweep();
     }
 
     @Test

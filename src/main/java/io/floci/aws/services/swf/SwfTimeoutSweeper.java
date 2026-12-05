@@ -74,7 +74,7 @@ public class SwfTimeoutSweeper {
         executor.shutdownNow();
     }
 
-    private void tick() {
+    void tick() {
         try {
             swfService.sweep();
         } catch (RuntimeException e) {
