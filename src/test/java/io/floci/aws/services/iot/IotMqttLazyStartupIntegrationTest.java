@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.testing.ServicesOffSettingsProfile;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -9,11 +10,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
-import java.net.Socket;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class IotMqttLazyStartupIntegrationTest {
 
     private static final int PORT = ServicesOffSettingsProfile.MQTT_PORT;
+    private static final InetSocketAddress LISTENER = new InetSocketAddress("127.0.0.1", PORT);
 
     @Inject
     IotMqttBrokerService mqttBrokerService;
@@ -33,12 +34,8 @@ class IotMqttLazyStartupIntegrationTest {
     }
 
     @Test
-    void enabledMqttDoesNotListenUntilEndpointDiscovery() throws Exception {
-        assertThrows(Exception.class, () -> {
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", PORT), 250);
-            }
-        });
+    void enabledMqttDoesNotListenUntilEndpointDiscovery() {
+        assertFalse(TcpListenerProbe.accepts(LISTENER, 250), "MQTT already accepts connections on " + LISTENER);
 
         given()
         .when()
@@ -46,19 +43,12 @@ class IotMqttLazyStartupIntegrationTest {
         .then()
             .statusCode(200);
 
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", PORT), 2_000);
-            assertTrue(socket.isConnected());
-        }
+        assertTrue(TcpListenerProbe.accepts(LISTENER, 2_000), "expected MQTT to accept connections on " + LISTENER);
     }
 
     @Test
-    void createThingStartsMqttWhenEnabled() throws Exception {
-        assertThrows(Exception.class, () -> {
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", PORT), 250);
-            }
-        });
+    void createThingStartsMqttWhenEnabled() {
+        assertFalse(TcpListenerProbe.accepts(LISTENER, 250), "MQTT already accepts connections on " + LISTENER);
 
         given()
             .contentType("application/json")
@@ -69,9 +59,6 @@ class IotMqttLazyStartupIntegrationTest {
             .statusCode(200)
             .body("thingName", equalTo("phase-six-lazy-create"));
 
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", PORT), 2_000);
-            assertTrue(socket.isConnected());
-        }
+        assertTrue(TcpListenerProbe.accepts(LISTENER, 2_000), "expected MQTT to accept connections on " + LISTENER);
     }
 }
