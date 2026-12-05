@@ -312,7 +312,7 @@ public class VpcNetworkManager {
         List<Cidr4> siblings = vpc.subnets.values().stream().map(s -> s.effective).filter(c -> c != null).toList();
 
         if (vpc.effective == null) {
-            return new SubnetBinding(subnetId, declared.orElse(null), null, true);
+            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc.held);
         }
         // The common, quiet path: the VPC kept its declared CIDR and the subnet sits inside it.
         if (!vpc.substituted && declared.isPresent()
@@ -327,7 +327,7 @@ public class VpcNetworkManager {
             LOG.warnv("Subnet {0} in VPC {1}: no free /{2} slice remains inside {3}; instances in this "
                             + "subnet fall back to synthesised private addresses.",
                     subnetId, vpc.vpcId, String.valueOf(desiredPrefix), vpc.effective);
-            return new SubnetBinding(subnetId, declared.orElse(null), null, true);
+            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc.held);
         }
         LOG.warnv("Subnet {0} in VPC {1}: declared CIDR {2} cannot be used ({3}). Substituting {4}: "
                         + "reported private IPs for this subnet will NOT match the declared CIDR.",
@@ -354,9 +354,9 @@ public class VpcNetworkManager {
                             + "broadcast address are already spoken for). Instances in this subnet fall "
                             + "back to synthesised private addresses.",
                     subnetId, vpc.vpcId, effective, String.valueOf(effective.size()));
-            return new SubnetBinding(subnetId, declared, null, true);
+            return new SubnetBinding(subnetId, declared, null, true, vpc.held);
         }
-        return new SubnetBinding(subnetId, declared, effective, substituted);
+        return new SubnetBinding(subnetId, declared, effective, substituted, vpc.held);
     }
 
     /**
@@ -455,7 +455,7 @@ public class VpcNetworkManager {
                 long to = pass == 0 ? limit : Math.min(subnet.nextOffset, limit);
                 for (long offset = from; offset < to; offset++) {
                     Optional<String> address = subnet.effective.addressAt(offset);
-                    if (address.isPresent() && !subnet.leased.contains(address.get())) {
+                    if (address.isPresent() && !subnet.taken(address.get())) {
                         subnet.leased.add(address.get());
                         subnet.nextOffset = offset + 1;
                         return address;
@@ -527,7 +527,7 @@ public class VpcNetworkManager {
             return false;
         }
         synchronized (subnet) {
-            if (!subnet.leased.add(address)) {
+            if (subnet.held.contains(address) || !subnet.leased.add(address)) {
                 if (restoring) {
                     LOG.warnv("Address {0} in subnet {1} is claimed by more than one instance; the later "
                             + "claim is ignored.", address, subnetId);
@@ -566,7 +566,7 @@ public class VpcNetworkManager {
             for (long start = (subnet.effective.size() - PREFIX_SIZE - 1) / PREFIX_SIZE * PREFIX_SIZE;
                  start >= subnet.firstOffset && leased.size() < count; start -= PREFIX_SIZE) {
                 List<String> addresses = prefixAddresses(subnet.effective.network() + start);
-                if (addresses.stream().noneMatch(address -> subnet.leased.contains(address) || held.contains(address))) {
+                if (addresses.stream().noneMatch(address -> subnet.taken(address) || held.contains(address))) {
                     subnet.leased.addAll(addresses);
                     leased.add(Cidr4.parse(addresses.getFirst() + "/" + PREFIX_LENGTH).orElseThrow());
                 }
@@ -601,7 +601,7 @@ public class VpcNetworkManager {
         }
         List<String> addresses = prefixAddresses(prefix.network());
         synchronized (subnet) {
-            if (addresses.stream().anyMatch(address -> subnet.leased.contains(address) || held.contains(address))) {
+            if (addresses.stream().anyMatch(address -> subnet.taken(address) || held.contains(address))) {
                 LOG.warnv("Cannot reserve prefix {0} in subnet {1}: another holder has one of its addresses.",
                         prefix, subnetId);
                 return false;
@@ -666,7 +666,7 @@ public class VpcNetworkManager {
      * none left, and Docker chooses then.
      */
     private static Optional<String> unleasedAddress(VpcBinding vpc, Set<String> attached) {
-        Set<String> leased = new HashSet<>();
+        Set<String> leased = new HashSet<>(vpc.held);
         vpc.subnets.values().forEach(subnet -> leased.addAll(subnet.leased));
         for (long offset = MIN_HOST_OFFSET; offset < vpc.effective.size() - 1; offset++) {
             String address = Cidr4.format(vpc.effective.network() + offset);
@@ -816,6 +816,138 @@ public class VpcNetworkManager {
                     containerId, networkName, e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * {@link #attachContainer}, keeping the address the container takes on the VPC's network from every instance, prefix
+     * and other attachment until {@link #releaseAddress}: for a container that stays on the network without being an
+     * instance (a VPC peering connection's router), which a subnet starting at the VPC's own block would otherwise hand
+     * to an instance, whose attachment Docker then refuses. A container attached already keeps the address it has.
+     *
+     * @return the address held, empty when the container isn't attached
+     */
+    public Optional<String> attachContainerHoldingAddress(String accountId, String region, String vpcId,
+                                                          String containerId) {
+        if (!enabled() || containerId == null || vpcId == null) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        if (vpc == null || vpc.effective == null) {
+            return Optional.empty();
+        }
+        String networkName = materialise(vpc);
+        if (networkName == null) {
+            return Optional.empty();
+        }
+        try {
+            Optional<String> current = addressOn(containerId, networkName);
+            if (current.isPresent()) {
+                holdOrWarn(vpc, current.get(), containerId);
+                return current;
+            }
+            Set<String> skipped = new HashSet<>(endpointAddresses(networkName).orElse(Set.of()));
+            Optional<String> address = unleasedAddress(vpc, skipped);
+            // Held before Docker is asked, so no allocation hands it out meanwhile; one leased since is passed over.
+            while (address.isPresent() && !hold(vpc, address.get(), false)) {
+                skipped.add(address.get());
+                address = unleasedAddress(vpc, skipped);
+            }
+            if (address.isPresent()) {
+                try {
+                    dockerClient.connectToNetworkCmd()
+                            .withContainerId(containerId)
+                            .withNetworkId(networkName)
+                            .withContainerNetwork(new ContainerNetwork()
+                                    .withIpamConfig(new ContainerNetwork.Ipam().withIpv4Address(address.get())))
+                            .exec();
+                    LOG.infov("Attached container {0} to VPC network {1} at {2}", containerId, networkName,
+                            address.get());
+                    return address;
+                } catch (RuntimeException refused) {
+                    vpc.held.remove(address.get());
+                    LOG.debugv("Docker refused container {0} at {1} on VPC network {2}, so it picks the address: {3}",
+                            containerId, address.get(), networkName, refused.getMessage());
+                }
+            }
+            dockerClient.connectToNetworkCmd().withContainerId(containerId).withNetworkId(networkName).exec();
+            Optional<String> placed = addressOn(containerId, networkName);
+            if (placed.isEmpty() || !hold(vpc, placed.get(), false)) {
+                // Docker's pick is one an instance has leased, its container not attached yet: it gives way.
+                disconnect(networkName, containerId);
+                LOG.warnv("Container {0} left VPC network {1}: Docker gave it {2}, which it can't hold", containerId,
+                        networkName, placed.orElse("no address"));
+                return Optional.empty();
+            }
+            LOG.infov("Attached container {0} to VPC network {1} at {2}", containerId, networkName, placed.get());
+            return placed;
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not attach container {0} to VPC network {1}: {2}", containerId, networkName,
+                    e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Keeps {@code address}, which a container attached through {@link #attachContainerHoldingAddress} holds on the VPC's
+     * network, from every instance, prefix and other attachment, as a restart finds it there.
+     *
+     * @return false when a subnet has it leased already
+     */
+    public boolean holdAddress(String accountId, String region, String vpcId, String address) {
+        if (!enabled() || vpcId == null || address == null) {
+            return false;
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        return vpc != null && hold(vpc, address, true);
+    }
+
+    /** Gives back an address {@link #attachContainerHoldingAddress} or {@link #holdAddress} held. */
+    public void releaseAddress(String accountId, String region, String vpcId, String address) {
+        VpcBinding vpc = vpcId == null ? null : bindings.get(key(accountId, region, vpcId));
+        if (vpc != null && address != null) {
+            vpc.held.remove(address);
+        }
+    }
+
+    /**
+     * Holds {@code address} in {@code vpc}, under the lock of the subnet whose range has it, which allocations of that
+     * subnet take too, and under the VPC's declaration lock, so no subnet planned meanwhile misses it.
+     *
+     * @param again whether the caller holds it already (a container attached at it), or it must be newly held
+     * @return false when that subnet has it leased, or, not {@code again}, another holder has it
+     */
+    private static boolean hold(VpcBinding vpc, String address, boolean again) {
+        Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
+        if (parsed.isEmpty()) {
+            return false;
+        }
+        synchronized (vpc.declarationLock) {
+            for (SubnetBinding subnet : vpc.subnets.values()) {
+                if (subnet.effective != null && subnet.effective.containsAddress(parsed.get().network())) {
+                    synchronized (subnet) {
+                        return !subnet.leased.contains(address) && (vpc.held.add(address) || again);
+                    }
+                }
+            }
+            return vpc.held.add(address) || again;
+        }
+    }
+
+    private static void holdOrWarn(VpcBinding vpc, String address, String containerId) {
+        if (!hold(vpc, address, true)) {
+            LOG.warnv("Container {0} holds {1} on VPC {2}''s network, which a subnet has leased too; Docker refuses "
+                    + "the other holder''s attachment", containerId, address, vpc.vpcId);
+        }
+    }
+
+    /** The address the container has on the network {@code networkName}, if it is attached. */
+    private Optional<String> addressOn(String containerId, String networkName) {
+        InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
+        ContainerNetwork attached = inspect.getNetworkSettings() == null
+                || inspect.getNetworkSettings().getNetworks() == null
+                ? null : inspect.getNetworkSettings().getNetworks().get(networkName);
+        return attached == null || attached.getIpAddress() == null || attached.getIpAddress().isBlank()
+                ? Optional.empty() : Optional.of(attached.getIpAddress());
     }
 
     /**
@@ -1342,6 +1474,11 @@ public class VpcNetworkManager {
         final Object declarationLock = new Object();
         final Map<String, String> subnetDeclarations = new LinkedHashMap<>();
         final Map<String, SubnetBinding> subnets = new ConcurrentHashMap<>();
+        /**
+         * Addresses of the network that containers attached through {@link #attachContainerHoldingAddress} keep, which
+         * no subnet hands out, a subnet planned later included, until {@link #releaseAddress}.
+         */
+        final Set<String> held = ConcurrentHashMap.newKeySet();
         volatile boolean planned;
         volatile boolean created;
         volatile String flociContainerId;
@@ -1362,17 +1499,25 @@ public class VpcNetworkManager {
         final Cidr4 effective;
         final boolean substituted;
         final Set<String> leased = ConcurrentHashMap.newKeySet();
+        /** Its VPC's {@link VpcBinding#held}. */
+        final Set<String> held;
         /** Scaled to the block: a /29 cannot spare the ten addresses a /24 hands over freely. */
         final long firstOffset;
         long nextOffset;
 
-        SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted) {
+        SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted, Set<String> held) {
             this.subnetId = subnetId;
+            this.held = held;
             this.declared = declared;
             this.effective = effective;
             this.substituted = substituted;
             this.firstOffset = effective == null ? FIRST_HOST_OFFSET : firstHostOffset(effective);
             this.nextOffset = this.firstOffset;
+        }
+
+        /** Whether the subnet must not hand out {@code address}: leased, or held by a container of its VPC. */
+        boolean taken(String address) {
+            return leased.contains(address) || held.contains(address);
         }
     }
 }

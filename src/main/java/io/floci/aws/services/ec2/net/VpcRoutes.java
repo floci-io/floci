@@ -21,8 +21,8 @@ import java.util.regex.Pattern;
 
 /**
  * The routes of a VPC route table that a container on the VPC's network can be given: which table applies to a
- * subnet, and the address each route's instance or network interface target answers at. An EKS cluster's server
- * container and an EC2 instance get theirs from here.
+ * subnet, and the address each route's instance, network interface or VPC peering connection target answers at. An
+ * EKS cluster's server container and an EC2 instance get theirs from here.
  */
 public final class VpcRoutes {
 
@@ -35,13 +35,27 @@ public final class VpcRoutes {
     private static final Cidr4 LINK_LOCAL = Cidr4.parse("169.254.0.0/16").orElseThrow();
     /** A host name or IPv4 address, nothing a shell would read otherwise. */
     private static final Pattern HOST = Pattern.compile("[A-Za-z0-9.-]+");
+    /**
+     * The prefix of the IP-in-IP devices the script gives a namespace for its routes through a VPC peering
+     * connection's router, one per router, named after its address.
+     */
+    public static final String TUNNEL_PREFIX = "flp";
 
     /**
      * A route to program: traffic for {@code destinationCidrBlock} goes through {@code gatewayIp}, an address of the
      * instance {@code targetInstanceId} (the route's own target, or the instance its network interface is attached to).
-     * A null {@code gatewayIp} is a blackhole: the target can't take the traffic, and AWS drops it.
+     * A null {@code gatewayIp} is a blackhole: the target can't take the traffic, and AWS drops it. With
+     * {@code tunnel}, {@code gatewayIp} is the address of a VPC peering connection's router on the VPC's network, which
+     * the traffic reaches over IP-in-IP: Docker drops a routed frame bound for another network, and would masquerade
+     * its source.
      */
-    public record Entry(String destinationCidrBlock, String gatewayIp, String targetInstanceId) {}
+    public record Entry(String destinationCidrBlock, String gatewayIp, String targetInstanceId, boolean tunnel) {
+
+        /** A route through an instance or a network interface, or a blackhole. */
+        public Entry(String destinationCidrBlock, String gatewayIp, String targetInstanceId) {
+            this(destinationCidrBlock, gatewayIp, targetInstanceId, false);
+        }
+    }
 
     public static boolean isValidIpv4Cidr(String cidr) {
         return cidr != null && !cidr.contains(" ") && Cidr4.parse(cidr.trim()).isPresent();
@@ -87,8 +101,9 @@ public final class VpcRoutes {
     }
 
     /**
-     * The routes of {@code tables} whose target is an instance or a network interface, each with the address its
-     * target answers at. The default route is left out: it is the container's way to Floci and the internet. A
+     * The routes of {@code tables} whose target is an instance, a network interface or a VPC peering connection, each
+     * with the address its target answers at (a peering connection's, its router's on the table's VPC network, while
+     * the connection is active). The default route is left out: it is the container's way to Floci and the internet. A
      * route whose target can't be found or has no address is logged as one that can't be programmed for
      * {@code programmedFor} (for example {@code "EC2 instance i-1"}) and left out.
      *
@@ -149,6 +164,21 @@ public final class VpcRoutes {
                                 dest, programmedFor, route.getInstanceId());
                         continue;
                     }
+                } else if (isSet(route.getVpcPeeringConnectionId())) {
+                    Optional<String> router = ec2Service.vpcPeeringRouterAddress(route.getVpcPeeringConnectionId(),
+                            accountId != null ? accountId : table.getOwnerId(), region, table.getVpcId());
+                    if (router.isEmpty() || !isValidIpv4Address(router.get())) {
+                        if (blackhole(resolved, dest, null, blackholes)) {
+                            continue;
+                        }
+                        LOG.warnv("Cannot program route {0} for {1}: VPC peering connection {2} has no router: it is "
+                                        + "not active, or its VPCs have no Docker network to join",
+                                dest, programmedFor, route.getVpcPeeringConnectionId());
+                        continue;
+                    }
+                    String canonicalDest = Cidr4.parse(dest).map(Cidr4::toString).orElse(dest.trim());
+                    resolved.put(canonicalDest, new Entry(canonicalDest, router.get(), null, true));
+                    continue;
                 } else if (isSet(route.getNetworkInterfaceId())) {
                     try {
                         NetworkInterface ni = ec2Service.describeNetworkInterfaces(accountId, region,
@@ -293,6 +323,11 @@ public final class VpcRoutes {
      * unless the namespace has a route to that destination that isn't Floci's (the guest's own, or the connected
      * route of a subnet it is on), which is kept and reported. A route that can't be set is reported and the others
      * still are; the script then exits non-zero.
+     *
+     * <p>A {@link Entry#tunnel} route goes through an IP-in-IP device to its router ({@value #TUNNEL_PREFIX} and the
+     * router's address in hex), from the address the namespace reaches the router at, which the device carries too:
+     * the source the peer VPC sees, and the one a pod's traffic is masqueraded to. Last, the devices no route goes
+     * through any more are deleted.
      */
     public static String script(List<Entry> routes, Collection<String> flociHosts) {
         return script(routes, flociHosts, List.of());
@@ -340,7 +375,19 @@ public final class VpcRoutes {
                 .append(" for (i = 1; i <= NF; i++) { x = n($i); if (x >= base && x < base + size) found = 1 } }\n")
                 .append("    END { exit !found }'\n")
                 .append("}\n")
-                .append("keep=' '\n");
+                // The device to router $1 named $2, from the address the namespace reaches it at, set as $src.
+                .append("tunnel() {\n")
+                .append("  src=$(ip -4 route get \"$1\" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\n")
+                .append("  [ -n \"$src\" ] || return 1\n")
+                .append("  case \"$(ip -d link show \"$2\" 2>/dev/null)\" in\n")
+                .append("    *\"remote $1 local $src \"*) ;;\n")
+                .append("    *) ip link del \"$2\" 2>/dev/null; ip link add \"$2\" type ipip local \"$src\" remote \"$1\"")
+                .append(" || return 1 ;;\n")
+                .append("  esac\n")
+                .append("  ip addr replace \"$src/32\" dev \"$2\" && ip link set \"$2\" up && tunnels=\"$tunnels $2 \"\n")
+                .append("}\n")
+                .append("keep=' '\n")
+                .append("tunnels=' '\n");
         StringBuilder replace = new StringBuilder();
         for (Entry route : routes) {
             Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
@@ -348,7 +395,8 @@ public final class VpcRoutes {
             if (destination.isEmpty() || (!blackhole && !isValidIpv4Address(route.gatewayIp()))) {
                 continue;
             }
-            String via = blackhole ? "blackhole" : "via " + route.gatewayIp();
+            String device = route.tunnel() && !blackhole ? tunnelDevice(route.gatewayIp()) : null;
+            String via = blackhole ? "blackhole" : device != null ? "dev " + device : "via " + route.gatewayIp();
             String cidr = destination.get().toString();
             // iproute2 lists a host route without its /32.
             String listed = cidr.endsWith("/32") ? cidr + " " + cidr.substring(0, cidr.length() - 3) : cidr;
@@ -361,9 +409,12 @@ public final class VpcRoutes {
             replace.append("case \"$keep\" in *\" ").append(cidr).append(" \"*)\n")
                     .append("  case \"$(ip -4 route show exact ").append(cidr).append(")\" in\n")
                     .append("    ''|*'proto ").append(ROUTE_PROTOCOL).append("'*) ")
+                    .append(device != null ? "tunnel " + route.gatewayIp() + " " + device + " && " : "")
                     .append(blackhole ? "ip route replace blackhole " + cidr : "ip route replace " + cidr + " " + via)
+                    .append(device != null ? " src \"$src\"" : "")
                     .append(" proto ").append(ROUTE_PROTOCOL)
-                    .append(" || { echo 'could not route ").append(cidr).append(" ").append(via)
+                    .append(" || { echo 'could not route ").append(cidr).append(" ")
+                    .append(device != null ? "through the peering router " + route.gatewayIp() : via)
                     .append("' >&2; status=1; } ;;\n")
                     .append("    *) echo 'kept the route to ").append(cidr)
                     .append(" that is not Floci'\"'\"'s' >&2 ;;\n")
@@ -378,8 +429,17 @@ public final class VpcRoutes {
                 .append(ROUTE_PROTOCOL).append(" || echo \"could not delete $destination\" >&2 ;; esac\n")
                 .append("done\n")
                 .append(replace)
+                .append("for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(").append(TUNNEL_PREFIX)
+                .append("[0-9a-f]*\\)[@:].*/\\1/p'); do\n")
+                .append("  case \"$tunnels\" in *\" $device \"*) ;; *) ip link del \"$device\" ;; esac\n")
+                .append("done\n")
                 .append("exit $status\n")
                 .toString();
+    }
+
+    /** The device the script reaches the peering router at {@code router} through: its address in hex. */
+    public static String tunnelDevice(String router) {
+        return TUNNEL_PREFIX + String.format("%08x", Cidr4.parse(router + "/32").orElseThrow().network());
     }
 
     private static boolean isGoing(String state) {

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -81,6 +82,33 @@ class EksVpcRouteProgrammingTest {
 
         assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
                 EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2));
+    }
+
+    /** Over IP-in-IP to the connection's router; left out while it has none, as a route to a gone instance is. */
+    @Test
+    void resolveProgrammableRoutesGoesThroughAPeeringConnectionsRouter() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Cluster cluster = new Cluster();
+        cluster.setName("test-cluster");
+        cluster.setArn("arn:aws:eks:us-east-1:123456789012:cluster/test-cluster");
+        Route toPeer = new Route("10.98.0.0/16", null, "CreateRoute");
+        toPeer.setVpcPeeringConnectionId("pcx-1");
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId("rtb-1");
+        rt.setVpcId("vpc-1");
+        rt.setRoutes(List.of(toPeer));
+        when(ec2.vpcPeeringRouterAddress("pcx-1", "123456789012", "us-east-1", "vpc-1"))
+                .thenReturn(Optional.of("172.18.0.3"));
+
+        List<EksVpcRouteProgramming.VpcRouteEntry> routes =
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2);
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.98.0.0/16", "172.18.0.3", true)), routes);
+        assertEquals(VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", "172.18.0.3", null, true)),
+                List.of("floci")), EksVpcRouteProgramming.script(routes, List.of(), List.of("floci")));
+
+        when(ec2.vpcPeeringRouterAddress("pcx-1", "123456789012", "us-east-1", "vpc-1")).thenReturn(Optional.empty());
+
+        assertEquals(List.of(), EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2));
     }
 
     @Test
