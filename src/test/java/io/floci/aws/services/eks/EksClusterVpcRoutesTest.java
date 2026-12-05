@@ -100,8 +100,8 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
         manager.configureVpcRoutes(cluster, CONTAINER_ID);
 
-        verify(firewall).runInNamespace(CONTAINER_ID,
-                EksVpcRouteProgramming.script(due, List.of("10.99.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+        verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due,
+                List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due, List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(manager, times(1)).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
     }
@@ -117,7 +117,7 @@ class EksClusterVpcRoutesTest {
 
         verify(firewall, times(2)).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
-                List.of("10.99.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+                List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(manager, never()).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
     }
 
@@ -133,8 +133,8 @@ class EksClusterVpcRoutesTest {
 
         // The test endpoint names no host with embedded DNS, which the guard fails closed on.
         verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(
-                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")), List.of(),
-                List.of("172.17.0.1", "", "172.18.0.53"), IF_RESOLVABLE), 30);
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
+                List.of("10.100.0.0/16"), List.of("172.17.0.1", "", "172.18.0.53"), IF_RESOLVABLE), 30);
     }
 
     @Test

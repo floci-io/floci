@@ -321,6 +321,7 @@ public class EksClusterManager
     jakarta.enterprise.inject.Instance<EksAddonService> addonServiceInstance;
     /** Runs the route script in a server container's namespace; looked up on use, as {@link #ec2ServiceInstance} is. */
     @Inject
+    // CDI's Instance shares its simple name with the imported EC2 model Instance.
     jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewallManagerInstance;
     private EksAddonService addonService;
     private final StorageBackend<String, Nodegroup> nodeGroupStorage;
@@ -3970,11 +3971,16 @@ public class EksClusterManager
                         : EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, region, applicable, ec2);
 
                 Boolean mayHoldRoutes = routedClusters.get(clusterKey);
-                Set<String> legacyRoutes = Set.of();
+                Set<String> recordedRoutes = Set.of();
+                Set<String> legacyRoutes = new LinkedHashSet<>();
                 if (mayHoldRoutes == null) {
                     RoutesFound found = inspectProgrammedRoutes(containerId);
-                    legacyRoutes = found.legacy();
-                    mayHoldRoutes = found.mayHoldFlociRoutes() || !legacyRoutes.isEmpty();
+                    recordedRoutes = found.legacy();
+                    legacyRoutes.addAll(recordedRoutes);
+                    // An earlier Floci wrote its record after setting the routes, so one that stopped in between
+                    // left them unrecorded: a route of the kernel's protocol to a destination due now is taken as its.
+                    entries.forEach(entry -> legacyRoutes.add(entry.destinationCidrBlock()));
+                    mayHoldRoutes = found.mayHoldFlociRoutes() || !recordedRoutes.isEmpty();
                 }
                 if (entries.isEmpty() && !mayHoldRoutes) {
                     routedClusters.put(clusterKey, false);
@@ -3995,7 +4001,7 @@ public class EksClusterManager
                             cluster.getName(), result.timedOut() ? "timed out" : result.summary());
                     return;
                 }
-                if (!legacyRoutes.isEmpty()) {
+                if (!recordedRoutes.isEmpty()) {
                     execInContainerForResult(containerId,
                             new String[]{"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE}, 15);
                 }

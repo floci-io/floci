@@ -45,9 +45,9 @@ class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
     }
 
     /**
-     * A route an earlier Floci set, with the kernel's protocol and listed in its record, is deleted; the cluster's
-     * routes are set with Floci's protocol, except one covering where the container reaches Floci; a later run
-     * without a route deletes it.
+     * A route an earlier Floci set, with the kernel's protocol, listed in its record or to a destination due, is
+     * deleted; the cluster's routes are set with Floci's protocol, except one covering where the container reaches
+     * Floci; a later run without a route deletes it.
      */
     @Test
     void theServerContainersRoutesAreProgrammedAndAnEarlierFlocisAreDeleted() {
@@ -60,15 +60,18 @@ class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
                     .build()).containerId();
             String gateway = run(container, "ip -4 route show default | awk '{print $3}'").stdout().trim();
             run(container, "ip route add 10.123.0.0/16 via " + gateway);
+            // One an earlier Floci set but didn't record, covering where the container reaches Floci.
+            run(container, "ip route add 192.0.2.0/24 via " + gateway);
 
             ContainerExec.Result programmed = firewall.runInNamespace(container, EksVpcRouteProgramming.script(List.of(
                     new EksVpcRouteProgramming.VpcRouteEntry("10.124.0.0/16", gateway),
                     new EksVpcRouteProgramming.VpcRouteEntry("192.0.2.0/24", gateway)),
-                    List.of("10.123.0.0/16"), FLOCI), 60);
+                    List.of("10.123.0.0/16", "10.124.0.0/16", "192.0.2.0/24"), FLOCI), 60);
             assertEquals(0, programmed.exitCode(), programmed.summary());
             assertEquals("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
                     programmed.stdout().trim());
             assertEquals("", run(container, "ip -4 route show 10.123.0.0/16").stdout().trim());
+            assertEquals("", run(container, "ip -4 route show 192.0.2.0/24").stdout().trim());
             assertEquals("10.124.0.0/16 via " + gateway + " dev eth0", flociRoutes(container));
 
             // A name guarded only when it resolves, which this one doesn't, leaves the routes as they are.
