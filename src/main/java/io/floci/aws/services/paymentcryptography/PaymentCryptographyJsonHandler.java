@@ -246,8 +246,8 @@ public class PaymentCryptographyJsonHandler {
         String aliasName = aliasName(request);
         PaymentCryptographyAlias alias = service.findAlias(region, aliasName);
         if (alias == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Alias " + aliasName + " is not found", 400);
+            throw PaymentCryptographyKeyRules.notFound("Alias " + aliasName + " is not found",
+                    aliasName, 400);
         }
         return Map.of("Alias", aliasObject(alias));
     }
@@ -631,8 +631,8 @@ public class PaymentCryptographyJsonHandler {
         }
         PaymentCryptographyKey key = service.findKey(region, identifier);
         if (key == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Key not found: " + identifier, 400);
+            throw PaymentCryptographyKeyRules.notFound("Key not found: " + identifier, identifier,
+                    400);
         }
         return key;
     }
