@@ -390,6 +390,25 @@ final class RequestResourceMembers {
     }
 
     /**
+     * The format a namespace names a key for a resource's own tag in ({@code tagKeyFormats}), from the page its
+     * generator vendors: the part before the resource type, the part after it, and the word a key limiting the tags of
+     * a request has in the resource type's place, DMS's {@code dms:}, {@code -tag/} and {@code req}.
+     */
+    private record TagKeyFormat(String prefix, String suffix, String request) {
+
+        private static final Pattern TYPE = Pattern.compile("[a-z][a-z0-9-]*");
+
+        /** Whether {@code key} is a resource type between the format's two parts, other than the request's word. */
+        boolean names(String key) {
+            if (!key.startsWith(prefix) || !key.endsWith(suffix) || key.length() <= prefix.length() + suffix.length()) {
+                return false;
+            }
+            String type = key.substring(prefix.length(), key.length() - suffix.length());
+            return TYPE.matcher(type).matches() && !type.equals(request);
+        }
+    }
+
+    /**
      * A request an operation's service makes to another service as the caller: {@code action}, on that service's
      * resource of {@code type} which the record of the operation's resource of type {@code of} holds in
      * {@code member} (a Redshift Serverless snapshot's {@code kmsKeyId}), sent from the operation's endpoint prefix
@@ -629,6 +648,7 @@ final class RequestResourceMembers {
                 }
             });
         });
+        Map<String, TagKeyFormat> tagKeyFormats = tagKeyFormats(document, formats);
         Map<String, Map<String, List<String>>> resourceTagKeys = new LinkedHashMap<>();
         if (!document.path("resourceTagKeys").isMissingNode() && !document.path("resourceTagKeys").isObject()) {
             throw new IllegalStateException(RESOURCE_NAME + " has malformed resource tag keys");
@@ -648,7 +668,9 @@ final class RequestResourceMembers {
                     String prefix = JsonNodes.asText(key, "");
                     if ((!prefix.matches("[a-z0-9-]+:(?i:ResourceTag)/")
                             && !prefix.equals(namespace.getKey() + ":" + type.getKey() + "-tag/")
-                            && !prefix.equalsIgnoreCase(namespace.getKey() + ":" + type.getKey() + "Tag/"))
+                            && !prefix.equalsIgnoreCase(namespace.getKey() + ":" + type.getKey() + "Tag/")
+                            && !(tagKeyFormats.containsKey(namespace.getKey())
+                                    && tagKeyFormats.get(namespace.getKey()).names(prefix)))
                             || keys.contains(prefix)) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource tag keys");
                     }
@@ -952,6 +974,33 @@ final class RequestResourceMembers {
     }
 
     /** Each resource type's member-named condition keys, by namespace, refusing a type or ARN type with no format. */
+    /**
+     * Each namespace's format of a key for a resource's own tag ({@code tagKeyFormats}), which a key of
+     * {@code resourceTagKeys} may take: its part before the resource type is the namespace's, its part after a word
+     * between a hyphen and a slash, and the request's word a word.
+     */
+    private static Map<String, TagKeyFormat> tagKeyFormats(JsonNode document,
+                                                           Map<String, Map<String, ArnFormat>> formats) {
+        JsonNode section = document.path("tagKeyFormats");
+        if (!section.isMissingNode() && !section.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has malformed tag key formats");
+        }
+        Map<String, TagKeyFormat> result = new LinkedHashMap<>();
+        section.properties().forEach(namespace -> {
+            JsonNode written = namespace.getValue();
+            String prefix = JsonNodes.asText(written.path("prefix"), "");
+            String suffix = JsonNodes.asText(written.path("suffix"), "");
+            String request = JsonNodes.asText(written.path("request"), "");
+            if (!formats.containsKey(namespace.getKey()) || !written.isObject() || written.size() != 3
+                    || !prefix.equals(namespace.getKey() + ":") || !suffix.matches("-[a-z]+/")
+                    || !request.matches("[a-z]+")) {
+                throw new IllegalStateException(RESOURCE_NAME + " has malformed tag key formats");
+            }
+            result.put(namespace.getKey(), new TagKeyFormat(prefix, suffix, request));
+        });
+        return Map.copyOf(result);
+    }
+
     private static Map<String, Map<String, Map<String, ResourceKey>>> resourceKeys(
             JsonNode document, Map<String, Map<String, ArnFormat>> formats) {
         JsonNode section = document.path("resourceKeys");

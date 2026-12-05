@@ -126,7 +126,9 @@ examples supply a missing VPC endpoint prefix. Each generated
 resolved ARNs use the corresponding target's condition context. Every other request of those namespaces is read by
 the ordinary rules, its EC2 Query wire names (`ec2Query`) from botocore. `resourceTagKeys` gives every type of the
 namespaces read its Service Reference resource-tag condition keys (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`),
-which the condition resolver fills with the tags the type's service holds on the resource an ARN names;
+and those of the format a vendored page gives a key for a resource's own tag (`TAG_KEY_FORMAT_SOURCES`: DMS's
+`dms:rep-tag/` on a replication instance, the format given as `tagKeyFormats`, which the reader checks such a key
+against), which the condition resolver fills with the tags the type's service holds on the resource an ARN names;
 `containerTagKeys` gives a type each such key the reference names after another type whose resource path its own
 continues, with that type's format in its variables, filled with the tags of the resource it lies in (an S3 object's
 `s3:BucketTag/` holds its bucket's tags, AWS saying the key "Filters access by the tags associated with the bucket");
@@ -365,6 +367,7 @@ import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
 import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
+import fetch_dms_tag_keys
 import fetch_dynamodb_permissions
 import fetch_ec2_id_examples
 import fetch_ec2_request_samples
@@ -700,6 +703,20 @@ TAG_INHERITANCE_FETCHERS = {
     "s3": fetch_s3_tag_inheritance,
 }
 
+# TAG_KEY_FORMAT_SOURCES: the namespaces that name a key for a resource's own tag after neither the tag key alone nor
+# one of their types, and the vendored page that gives the format such a key takes. Granted for DMS. Its User Guide says
+# "The tag keys are prefixed with "dms", the resource type, and the "tag" prefix", listing the format
+# `dms:{resource type}-tag/{tag key}={tag value}`, and that such a key "matches a resource with the given tag", while
+# "the tag prefix is "req"" for a key limiting the tags a request applies; the Service Reference lists each key of the
+# format on the one type it is for (`dms:rep-tag/${TagKey}` on a replication instance). tools/aws/fetch_dms_tag_keys.py
+# vendors the page, and `formatted_tag_keys` takes the format as it stands. Nothing about a key is stated here.
+TAG_KEY_FORMAT_SOURCES: dict[str, Path] = {
+    "dms": REPO_ROOT / "tools/aws/sources/dms-tag-keys.json",
+}
+TAG_KEY_FORMAT_FETCHERS = {
+    "dms": fetch_dms_tag_keys,
+}
+
 # Fetched API response examples supplement the identifier prefixes in botocore.
 ID_EXAMPLE_SOURCES = {"ec2": fetch_ec2_id_examples.OUTPUT}
 ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
@@ -969,17 +986,63 @@ def typed_tag_keys(namespace: str, keys: list[str], kinds: dict[str, str]) -> di
     return found
 
 
+def tag_key_format(namespace: str) -> dict[str, str] | None:
+    """The format the namespace's vendored source (`TAG_KEY_FORMAT_SOURCES`) gives a key for a resource's own tag: the
+    part before the resource type (`prefix`), the part after it (`suffix`), and the word the source names in that place
+    in a key limiting the tags of a request (`request`); None for a namespace it is not granted. A source giving another
+    namespace's format is refused."""
+    path = TAG_KEY_FORMAT_SOURCES.get(namespace)
+    if path is None:
+        return None
+    source = json.loads(path.read_text(encoding="utf-8"))
+    if source.get("namespace") != namespace or source.get("prefix") != f"{namespace}:":
+        raise ValueError(f"{path.name} gives the key format of {source.get('namespace')}, not of {namespace}: run "
+                         f"{source['_source']['fetcher']}")
+    return {"prefix": source["prefix"], "suffix": source["suffix"], "request": source["request"]["type"]}
+
+
+def tag_key_formats(formats: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+    """The format of a key for a resource's own tag (`tag_key_format`) of each namespace read that has a vendored
+    source of it, which the reader checks such a key in `resourceTagKeys` against."""
+    return {namespace: tag_key_format(namespace) for namespace in sorted(TAG_KEY_FORMAT_SOURCES) if namespace in formats}
+
+
+def in_tag_key_format(prefix: str, written: dict[str, str] | None) -> bool:
+    """Whether the prefix of a key is in the format `written` (`tag_key_format`), a resource type between its two
+    parts, other than the word naming the tags of a request: `dms:rep-tag/`, and not `dms:req-tag/`."""
+    if written is None:
+        return False
+    match = re.fullmatch(rf"{re.escape(written['prefix'])}(?P<type>[a-z][a-z0-9-]*){re.escape(written['suffix'])}",
+                         prefix)
+    return match is not None and match.group("type") != written["request"]
+
+
+def formatted_tag_keys(namespace: str, keys: list[str]) -> set[str]:
+    """The prefixes of the keys among `keys` in the format the namespace's vendored source gives a key for a resource's
+    own tag (`in_tag_key_format`), each named after the tag key it compares: `dms:rep-tag/` of
+    `dms:rep-tag/${TagKey}`, which the DMS User Guide says "matches a resource with the given tag"."""
+    written = tag_key_format(namespace)
+    if written is None:
+        return set()
+    tails = (re.fullmatch(r"(?P<prefix>.+/)(?:\$\{TagKey}|tag-key)", key) for key in keys)
+    return {tail.group("prefix") for tail in tails
+            if tail is not None and in_tag_key_format(tail.group("prefix"), written)}
+
+
 def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
     """Stored-tag key prefixes for every resource type of the namespaces read that has an ARN format (`formats`), as
     the Service Reference gives each type's resource-tag condition keys: one key per tag the resource holds, named
-    after its tag key (`RESOURCE_TAG_KEY_RE`), or after its own type (`typed_tag_keys`). A key naming one tag key of
-    its own is not a prefix, nor one naming another type, whose tags `container_tag_keys` reads."""
+    after its tag key (`RESOURCE_TAG_KEY_RE`), after its own type (`typed_tag_keys`), or in the format a vendored page
+    gives (`formatted_tag_keys`), each of those for the one type the reference lists it on: a key of the format listed
+    on two types is refused, the format naming one resource type. A key naming one tag key of its own is not a prefix,
+    nor one naming another type, whose tags `container_tag_keys` reads."""
     result = {}
     for document in documents:
         namespace = document["Name"]
         if namespace not in formats:
             continue
         types = {}
+        listed: dict[str, list[str]] = {}
         for resource in document.get("Resources", []):
             kind = resource["Name"]
             if kind not in formats[namespace]:
@@ -993,7 +1056,15 @@ def resource_tag_keys(documents: list[dict], formats: dict[str, dict[str, str]])
             # The S3 storage services write the type before `Tag`: the bucket's own `s3:BucketTag/${TagKey}`.
             prefixes |= {prefix for prefix, named in typed_tag_keys(namespace, keys, formats[namespace]).items()
                          if named == kind}
+            # DMS names the type in a format its User Guide gives: a replication instance's `dms:rep-tag/${TagKey}`.
+            for prefix in formatted_tag_keys(namespace, keys):
+                listed.setdefault(prefix, []).append(kind)
+                prefixes.add(prefix)
             types[kind] = sorted(prefixes)
+        shared = {prefix: kinds for prefix, kinds in sorted(listed.items()) if len(kinds) > 1}
+        if shared:
+            raise ValueError(f"the Service Reference lists {namespace}'s keys {shared} on several types, where "
+                             f"{TAG_KEY_FORMAT_SOURCES[namespace].name}'s format names one resource type in a key")
         types = {kind: keys for kind, keys in types.items() if keys}
         if types:
             result[namespace] = dict(sorted(types.items()))
@@ -6064,6 +6135,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "arnFormats": formats,
         "pathFormats": path_formats,
         "resourceTagKeys": resource_tag_keys(documents, formats),
+        "tagKeyFormats": tag_key_formats(formats),
         "containerTagKeys": container_tag_keys(documents, formats),
         "resourceKeys": keys,
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
@@ -6236,7 +6308,7 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
-                "resourceTagKeys", "containerTagKeys",
+                "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
@@ -6314,12 +6386,22 @@ def validate(document: dict) -> list[str]:
                 return [f"integerVariables names no ARN variables for {namespace}:{kind}"]
             if variables != sorted(set(variables)):
                 return [f"integerVariables repeats or misorders variables for {namespace}:{kind}"]
+    tag_formats = document.get("tagKeyFormats", {})
+    if not isinstance(tag_formats, dict) or any(
+            namespace not in formats or not isinstance(written, dict) or set(written) != {"prefix", "suffix", "request"}
+            or written["prefix"] != f"{namespace}:" or not isinstance(written["suffix"], str)
+            or not re.fullmatch(r"-[a-z]+/", written["suffix"]) or not isinstance(written["request"], str)
+            or not re.fullmatch(r"[a-z]+", written["request"]) for namespace, written in tag_formats.items()):
+        problems.append("tagKeyFormats is not the part of a key for a resource's tag before and after its resource "
+                        "type, and the word naming a request's tags there, of supported namespaces")
+        tag_formats = {}
     tag_keys = document.get("resourceTagKeys", {})
     if not isinstance(tag_keys, dict) or any(
             not isinstance(kinds, dict) or any(kind not in formats.get(namespace, {})
                 or not isinstance(keys, list) or not all(isinstance(key, str) for key in keys) or keys != sorted(set(keys))
                 or any(not isinstance(key, str) or (not re.fullmatch(r"[a-z0-9-]+:(?i:ResourceTag)/", key)
-                    and key != f"{namespace}:{kind}-tag/" and key.lower() != f"{namespace}:{kind}tag/".lower())
+                    and key != f"{namespace}:{kind}-tag/" and key.lower() != f"{namespace}:{kind}tag/".lower()
+                    and not in_tag_key_format(key, tag_formats.get(namespace)))
                     for key in keys)
                 for kind, keys in kinds.items()) for namespace, kinds in tag_keys.items()):
         problems.append("resourceTagKeys is not stored-tag prefixes for supported resource types")
@@ -6701,6 +6783,9 @@ def derive(document: dict, data: Path) -> list[str]:
     parents = tag_parents(document["arnFormats"], document.get("pathFormats", {}))
     if document.get("tagParents", {}) != parents:
         problems.append(f"tagParents differ from the tag inheritance sources: expected {json.dumps(parents)}")
+    written = tag_key_formats(document["arnFormats"])
+    if document.get("tagKeyFormats", {}) != written:
+        problems.append(f"tagKeyFormats differ from the tag key format sources: expected {json.dumps(written)}")
     narrower = narrower_formats(document["arnFormats"], document.get("pathFormats", {}), alternates)
     if document.get("narrowerFormats", {}) != narrower:
         problems.append(f"narrowerFormats differ from the formats: expected {json.dumps(narrower)}")
@@ -6942,6 +7027,8 @@ def main(argv: list[str] | None = None) -> int:
                                       **TAG_INHERITANCE_FETCHERS})
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
+            # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
+            untrue += verify_sources(TAG_KEY_FORMAT_SOURCES, TAG_KEY_FORMAT_FETCHERS)
             untrue += verify_required_type_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

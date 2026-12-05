@@ -724,7 +724,18 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
 	tools/aws/sources/required-resource-types.json tools/aws/fetch_required_resource_types.py \
-	tools/aws/test_fetch_required_resource_types.py
+	tools/aws/test_fetch_required_resource_types.py \
+	tools/aws/sources/apigateway-tag-inheritance.json tools/aws/fetch_apigateway_tag_inheritance.py \
+	tools/aws/test_fetch_apigateway_tag_inheritance.py \
+	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
+	tools/aws/test_fetch_s3_tag_inheritance.py \
+	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \
+	tools/aws/test_fetch_backup_arn_formats.py \
+	tools/aws/sources/dms-arn-formats.json tools/aws/fetch_dms_arn_formats.py \
+	tools/aws/test_fetch_dms_arn_formats.py \
+	tools/aws/sources/dms-tag-keys.json tools/aws/fetch_dms_tag_keys.py tools/aws/test_fetch_dms_tag_keys.py \
+	tools/aws/sources/codeartifact-permissions.json tools/aws/fetch_codeartifact_permissions.py \
+	tools/aws/test_fetch_codeartifact_permissions.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
@@ -967,8 +978,8 @@ iam-request-resources-verify: ## CI gate (online): every vendored operation must
 		exit 1; \
 	fi
 
-iam-request-resources-test: ## Run the IAM request resource generator's unit tests
-	$(PYTHON) -m pytest tools/aws/test_regen_iam_request_resources.py tools/aws/test_fetch_ec2_id_examples.py tools/aws/test_fetch_ec2_request_samples.py tools/aws/test_fetch_ssm_session_permissions.py -q
+iam-request-resources-test: ## Run the IAM request resource generator's unit tests and those of each page it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(IAM_REQUEST_RESOURCES_PATHS)) -q
 
 cfn-property-types-sync: ## Regenerate src/main/resources/aws/cfn-property-types.json from AWS's resource schemas (commit the result)
 	$(PYTHON) tools/aws/regen_cfn_property_types.py

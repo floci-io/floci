@@ -4109,8 +4109,10 @@ floci populates:
   once per resource and denied when any of them fails the condition, as on AWS.
   Any other ARN a request is checked on
   takes the resource-tag keys the generated `resourceTagKeys` table in `iam-request-resources.json` gives
-  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, and a key named after the type itself, RDS's
-  `rds:pg-tag/` or S3's `s3:BucketTag/` on a bucket), which `regen_iam_request_resources.py`
+  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, a key named after the type itself, RDS's
+  `rds:pg-tag/` or S3's `s3:BucketTag/` on a bucket, and a key in the format the DMS User Guide gives,
+  `dms:{resource type}-tag/{tag key}`, which "matches a resource with the given tag": `dms:rep-tag/` on a
+  replication instance, `dms:endpoint-tag/` on an endpoint), which `regen_iam_request_resources.py`
   reads from the Service Reference for every namespace it reads, valued from the tags the type's service
   holds on that resource (`StoredResourceArns.storedTags`); a service that holds none leaves them absent.
   Secrets Manager answers for its secrets, S3 Tables for its table buckets and tables, EventBridge Scheduler for

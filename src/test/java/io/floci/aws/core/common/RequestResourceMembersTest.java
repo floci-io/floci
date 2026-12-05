@@ -361,6 +361,48 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * A namespace the table gives a format of a key for a resource's own tag ({@code tagKeyFormats}) may name a type in
+     * that format, as DMS names a replication instance's {@code dms:rep-tag/}, and not with the word the format keeps
+     * for a request's tags.
+     */
+    @Test
+    void aTagKeyFormatLetsAResourceTagKeyNameItsTypeThatWay() throws Exception {
+        assertEquals(List.of("aws:ResourceTag/", "dms:rep-tag/"),
+                RequestResourceMembers.table().resourceTagKeys().get("dms").get("ReplicationInstance"));
+        assertEquals(List.of("aws:ResourceTag/", "dms:subgrp-tag/"),
+                RequestResourceMembers.table().resourceTagKeys().get("dms").get("ReplicationSubnetGroup"));
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {"namespaces":{"example":["example"]},"arnFormats":{"example":{
+                "thing":"arn:${Partition}:example:${Region}:${Account}:thing/${ThingId}"}},
+                "resourceTagKeys":{"example":{"thing":["example:th-tag/"]}},
+                "tagKeyFormats":{"example":{"prefix":"example:","suffix":"-tag/","request":"req"}},
+                "operations":{"example:Read":{"resources":[]}}}
+                """);
+        assertEquals(List.of("example:th-tag/"),
+                parse(document.toString()).resourceTagKeys().get("example").get("thing"));
+        for (String invalid : List.of("[\"example:req-tag/\"]", "[\"vendor:th-tag/\"]", "[\"example:Th-tag/\"]",
+                "[\"example:-tag/\"]", "[\"example:th-label/\"]")) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("resourceTagKeys").path("example")).set("thing", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+        for (String invalid : List.of("{\"vendor\":{\"prefix\":\"vendor:\",\"suffix\":\"-tag/\",\"request\":\"req\"}}",
+                "{\"example\":{\"prefix\":\"vendor:\",\"suffix\":\"-tag/\",\"request\":\"req\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"tag/\",\"request\":\"req\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"-tag/\",\"request\":\"\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"-tag/\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"-tag/\",\"request\":\"req\",\"other\":\"x\"}}",
+                "{\"example\":\"example:{resource type}-tag/\"}", "[]")) {
+            // No key of the format, so the format alone is what is refused.
+            ObjectNode changed = document.deepCopy();
+            changed.set("resourceTagKeys", MAPPER.readTree("{\"example\":{\"thing\":[\"aws:ResourceTag/\"]}}"));
+            parse(changed.toString());
+            changed.set("tagKeyFormats", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+    }
+
     @Test
     void forwardedRequestsJoinTheirActionsRecordedTypeAndViaServiceKeyAndRefuseAnythingElse() throws Exception {
         assertEquals(List.of(new RequestResourceMembers.Forwarded("kms:Decrypt", "key", "snapshot", "kmsKeyId",

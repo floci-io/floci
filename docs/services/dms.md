@@ -146,6 +146,13 @@ returned.
   AWS documents it on.
 - Tag keys are 1 to 128 characters, values at most 256, and neither may start with `aws:`
   or `dms:`.
+- With [IAM enforcement](iam.md#iam-enforcement-mode) on, a resource's stored tags fill
+  `aws:ResourceTag/<key>` and the key the DMS User Guide names after its resource type,
+  `dms:{resource type}-tag/{tag key}`: `dms:endpoint-tag/<key>`, `dms:rep-tag/<key>` for a
+  replication instance, `dms:task-tag/<key>`, `dms:cert-tag/<key>` and `dms:subgrp-tag/<key>`,
+  for the five types Floci serves. The Service Reference names such a key for the other DMS types
+  too (`dms:data-provider-tag/<key>` and the rest), which Floci does not serve, so those keys hold
+  nothing. `dms:req-tag/<key>`, the tags a request applies, is not read yet.
 - An ARN that is unparseable, names a different DMS resource type, names another account
   or Region, or names a group that does not exist returns `ResourceNotFoundFault`. Tagging
   is not a cross-account or cross-Region operation on AWS and is not one here either.
