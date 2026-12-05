@@ -2920,6 +2920,12 @@ public class ApiGatewayController {
         }
         if (i.getConnectionType() != null) node.put("connectionType", i.getConnectionType());
         if (i.getConnectionId() != null) node.put("connectionId", i.getConnectionId());
+        if (i.getPassthroughBehavior() != null) {
+            node.put("passthroughBehavior", i.getPassthroughBehavior());
+        }
+        if (i.getContentHandlingStrategy() != null) {
+            node.put("contentHandlingStrategy", i.getContentHandlingStrategy());
+        }
         if (i.getTlsConfig() != null) {
             ObjectNode tlsConfig = node.putObject("tlsConfig");
             if (i.getTlsConfig().getServerNameToVerify() != null) {

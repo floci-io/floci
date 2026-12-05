@@ -798,12 +798,19 @@ public class ApiGatewayV2Service {
 
         Integration integration = new Integration();
         integration.setIntegrationId(shortId(8));
-        integration.setDescription(integrationDescription(request));
+        integration.setDescription(stringMember(request, "description", "Description"));
         integration.setIntegrationType((String) request.get("integrationType"));
         integration.setIntegrationSubtype(integrationSubtype);
         integration.setCredentialsArn((String) request.get("credentialsArn"));
         integration.setIntegrationUri((String) request.get("integrationUri"));
-        integration.setConnectionType((String) request.get("connectionType"));
+        // AWS defaults an omitted ConnectionType to INTERNET; CloudFormation passes the key with a null value.
+        String connectionType = (String) request.get("connectionType");
+        integration.setConnectionType(connectionType != null ? connectionType : "INTERNET");
+        if ("WEBSOCKET".equals(api.getProtocolType())) { // both members are WebSocket-only in AWS
+            integration.setPassthroughBehavior(stringMember(request, "passthroughBehavior", "PassthroughBehavior"));
+            integration.setContentHandlingStrategy(
+                    stringMember(request, "contentHandlingStrategy", "ContentHandlingStrategy"));
+        }
         integration.setPayloadFormatVersion(payloadFormatVersion);
         integration.setIntegrationMethod((String) request.get("integrationMethod"));
         integration.setTemplateSelectionExpression((String) request.get("templateSelectionExpression"));
@@ -861,6 +868,23 @@ public class ApiGatewayV2Service {
         integrationStore.put(integrationKey(region, apiId, integrationId), resource);
     }
 
+    /** Clears members a CloudFormation update removed; UpdateIntegration keeps a member it is not given. */
+    public void clearIntegrationMembers(String region, String apiId, String integrationId,
+                                        boolean description, boolean passthroughBehavior,
+                                        boolean contentHandlingStrategy) {
+        Integration resource = new Integration(getIntegration(region, apiId, integrationId));
+        if (description) {
+            resource.setDescription(null);
+        }
+        if (passthroughBehavior) {
+            resource.setPassthroughBehavior(null);
+        }
+        if (contentHandlingStrategy) {
+            resource.setContentHandlingStrategy(null);
+        }
+        integrationStore.put(integrationKey(region, apiId, integrationId), resource);
+    }
+
     public Integration updateIntegration(String region, String apiId, String integrationId,
                                          Map<String, Object> request) {
         Integration integration = getIntegration(region, apiId, integrationId);
@@ -881,7 +905,13 @@ public class ApiGatewayV2Service {
                 updatedValue(request, "integrationSubtype", integration.getIntegrationSubtype()),
                 payloadFormatVersion, requestParameters);
 
-        String description = integrationDescription(request);
+        // Description and the WebSocket members are checked before the stored object changes.
+        String description = stringMember(request, "description", "Description");
+        boolean websocket = "WEBSOCKET".equals(getApi(region, apiId).getProtocolType());
+        String passthroughBehavior = websocket
+                ? stringMember(request, "passthroughBehavior", "PassthroughBehavior") : null;
+        String contentHandlingStrategy = websocket
+                ? stringMember(request, "contentHandlingStrategy", "ContentHandlingStrategy") : null;
         if (description != null) {
             integration.setDescription(description);
         }
@@ -890,6 +920,12 @@ public class ApiGatewayV2Service {
         }
         if (request.containsKey("integrationType") && request.get("integrationType") != null) {
             integration.setIntegrationType((String) request.get("integrationType"));
+        }
+        if (passthroughBehavior != null) {
+            integration.setPassthroughBehavior(passthroughBehavior);
+        }
+        if (contentHandlingStrategy != null) {
+            integration.setContentHandlingStrategy(contentHandlingStrategy);
         }
         if (request.get("integrationSubtype") != null) {
             integration.setIntegrationSubtype((String) request.get("integrationSubtype"));
@@ -933,12 +969,12 @@ public class ApiGatewayV2Service {
         return integration;
     }
 
-    private static String integrationDescription(Map<String, Object> request) {
-        Object description = request.get("description");
-        if (description != null && !(description instanceof String)) {
-            throw new AwsException("BadRequestException", "Description must be a string.", 400);
+    private static String stringMember(Map<String, Object> request, String key, String label) {
+        Object value = request.get(key);
+        if (value != null && !(value instanceof String)) {
+            throw new AwsException("BadRequestException", label + " must be a string.", 400);
         }
-        return (String) description;
+        return (String) value;
     }
 
     private static Integration.TlsConfig integrationTlsConfig(Object value) {

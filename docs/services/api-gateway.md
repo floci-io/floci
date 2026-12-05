@@ -901,6 +901,8 @@ preserves the stored value; setting it to an empty string clears the description
 The JSON 1.1 compatibility endpoint exposes the same field as `Description`.
 Non-null descriptions must be strings. Other JSON types return `400 BadRequestException`
 before the integration is created or changed.
+Integrations default `ConnectionType` to `INTERNET`, and return `PassthroughBehavior` and
+`ContentHandlingStrategy` on WebSocket APIs only; on HTTP APIs both are left unset.
 
 ### HTTP and WebSocket integration credentials
 
