@@ -51,14 +51,16 @@ public class IotController {
 
     private final IotService iotService;
     private final IotTagHandler iotTagHandler;
+    private final IotJobTemplateService jobTemplateService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public IotController(IotService iotService, IotTagHandler iotTagHandler, RegionResolver regionResolver,
-                         ObjectMapper objectMapper) {
+    public IotController(IotService iotService, IotTagHandler iotTagHandler, IotJobTemplateService jobTemplateService,
+                         RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.iotService = iotService;
         this.iotTagHandler = iotTagHandler;
+        this.jobTemplateService = jobTemplateService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -664,8 +666,9 @@ public class IotController {
                               @PathParam("jobId") String jobId,
                               String body) {
         try {
-            IotJob job = iotService.createJob(jobId, objectMapper.readTree(body == null || body.isBlank() ? "{}" : body),
-                    regionResolver.resolveRegion(headers));
+            String region = regionResolver.resolveRegion(headers);
+            JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            IotJob job = iotService.createJob(jobId, jobTemplateService.applyTemplate(request, region), region);
             ObjectNode response = objectMapper.createObjectNode();
             response.put("jobArn", job.getJobArn());
             response.put("jobId", job.getJobId());
@@ -1057,6 +1060,9 @@ public class IotController {
         ArrayNode targets = response.putArray("targets");
         job.getTargets().forEach(targets::add);
         response.put("description", job.getDescription());
+        if (job.getJobTemplateArn() != null) {
+            response.put("jobTemplateArn", job.getJobTemplateArn());
+        }
         putEpoch(response, "createdAt", job.getCreatedAt());
         putEpoch(response, "lastUpdatedAt", job.getLastUpdatedAt());
         return response;
@@ -1110,6 +1116,12 @@ public class IotController {
         response.put("version", group.getVersion());
         ObjectNode metadata = response.putObject("thingGroupMetadata");
         putEpoch(metadata, "creationDate", group.getCreationDate());
+        if (group.dynamic()) {
+            response.put("indexName", group.getIndexName());
+            response.put("queryString", group.getQueryString());
+            response.put("queryVersion", group.getQueryVersion());
+            response.put("status", "ACTIVE");
+        }
         return response;
     }
 
