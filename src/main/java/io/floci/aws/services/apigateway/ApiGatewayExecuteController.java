@@ -1529,8 +1529,7 @@ public class ApiGatewayExecuteController {
         if (integrationAuthorizer == null) {
             return true;
         }
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String sourceArn = buildMethodArn(functionRegion != null ? functionRegion : apiRegion, apiId, stageName,
+        String sourceArn = buildMethodArn(LambdaArnUtils.invokeRegion(functionName, apiRegion), apiId, stageName,
                 httpMethod, requestPath);
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
