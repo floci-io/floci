@@ -276,7 +276,7 @@ class RedshiftServerlessCfnProvisionerTest {
                 .thenAnswer(inv -> namespace(inv.getArgument(0)));
         StackResource created = resource(NAMESPACE_TYPE, null);
 
-        ObjectNode before = mapper.createObjectNode();
+        ObjectNode before = mapper.createObjectNode().put("AdminUsername", "admin");
         provisioner.provision(created, before, ctx(null));
 
         String generated = created.getPhysicalId();
@@ -290,12 +290,26 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         StackResource updated = resource(NAMESPACE_TYPE, generated);
 
-        provisioner.provision(updated, before.deepCopy().put("KmsKeyId", "custom-key"), ctx(generated, before));
+        ObjectNode updatedProps = before.deepCopy().put("KmsKeyId", "custom-key");
+        provisioner.provision(updated, updatedProps, ctx(generated, before));
 
         assertEquals(generated, updated.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(updated));
         verify(service).reconcileNamespace(eq(generated), any(), any(), eq("custom-key"), any(), anyList(), anyList(), eq(false),
                 isNull(), eq(REGION));
+
+        provisioner.clearUpdate(updated);
+        Namespace replacement = namespace("other-ns");
+        replacement.setAdminUsername(null);
+        when(service.createNamespace(eq("other-ns"), isNull(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
+                isNull(), isNull(), eq(REGION))).thenReturn(replacement);
+        ObjectNode replacementProps = mapper.createObjectNode().put("NamespaceName", "other-ns");
+        assertEquals("admin", updated.getAttributes().get("Namespace.AdminUsername"));
+
+        provisioner.provision(updated, replacementProps, ctx(generated, updatedProps));
+
+        assertEquals("other-ns", updated.getPhysicalId());
+        assertFalse(updated.getAttributes().containsKey("Namespace.AdminUsername"), "unset on the replacement namespace");
     }
 
     @Test
@@ -505,8 +519,9 @@ class RedshiftServerlessCfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"my-wg, other-ns", ", other-ns"})
-    void workgroupReplacesWhenItsNameIsDroppedOrAnUnnamedWorkgroupMoves(String explicitName, String targetNamespace) {
+    @CsvSource({"my-wg, other-ns,", ", other-ns,", ", other-ns, 64"})
+    void workgroupReplacesWhenItsNameIsDroppedOrAnUnnamedWorkgroupMoves(
+            String explicitName, String targetNamespace, Integer priorMaxCapacity) {
         String prior = explicitName == null ? GENERATED_NAME : explicitName;
         ObjectNode before = mapper.createObjectNode().put("NamespaceName", "my-ns");
         if (explicitName != null) {
@@ -517,11 +532,16 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.createWorkgroup(any(), eq(targetNamespace), any(), anyMap(), eq(REGION)))
                 .thenAnswer(inv -> workgroup(inv.getArgument(0), targetNamespace));
         StackResource r = resource(WORKGROUP_TYPE, prior);
+        if (priorMaxCapacity != null) {
+            before.put("MaxCapacity", priorMaxCapacity);
+            r.getAttributes().put("Workgroup.MaxCapacity", priorMaxCapacity.toString());
+        }
         provisioner.provision(r, mapper.createObjectNode().put("NamespaceName", targetNamespace), ctx(prior, before));
         assertNotEquals(prior, r.getPhysicalId());
         assertTrue(r.getPhysicalId().startsWith("my-stack-myresource-"));
         verify(service).createWorkgroup(eq(r.getPhysicalId()), eq(targetNamespace), any(), anyMap(), eq(REGION));
         assertEquals(prior, provisioner.updateCleanupPhysicalId(r));
+        assertFalse(r.getAttributes().containsKey("Workgroup.MaxCapacity"), "unset on the replacement workgroup");
     }
 
     @ParameterizedTest

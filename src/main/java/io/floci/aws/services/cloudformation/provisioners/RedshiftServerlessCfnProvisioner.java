@@ -42,7 +42,8 @@ import static io.floci.aws.services.cloudformation.provisioners.CfnRollback.REDS
  * <p>The registry schema declares every read-only attribute under a nested pointer
  * ({@code /properties/Namespace/NamespaceArn}), so {@code Fn::GetAtt} takes the dotted form
  * ({@code Namespace.NamespaceArn}, {@code Workgroup.Endpoint.Address}) and each is set under that
- * exact key.
+ * exact key. An update carries the prior attributes forward, so attributes absent from the live
+ * resource must be removed.
  */
 @ApplicationScoped
 public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner {
@@ -201,11 +202,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put("Namespace.LogExports", String.join(",", namespace.getLogExports()));
         if (namespace.getAdminUsername() != null) {
             r.getAttributes().put("Namespace.AdminUsername", namespace.getAdminUsername());
+        } else {
+            r.getAttributes().remove("Namespace.AdminUsername");
         }
         if (namespace.getDefaultIamRoleArn() != null) {
             r.getAttributes().put("Namespace.DefaultIamRoleArn", namespace.getDefaultIamRoleArn());
         } else {
-            // An update carries the prior attributes forward, so a role the template dropped must be removed.
             r.getAttributes().remove("Namespace.DefaultIamRoleArn");
         }
         return change;
@@ -252,6 +254,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put("Workgroup.Endpoint.Port", String.valueOf(workgroup.getEndpoint().getPort()));
         if (workgroup.getMaxCapacity() != null) {
             r.getAttributes().put("Workgroup.MaxCapacity", String.valueOf(workgroup.getMaxCapacity()));
+        } else {
+            r.getAttributes().remove("Workgroup.MaxCapacity");
         }
         return change;
     }
