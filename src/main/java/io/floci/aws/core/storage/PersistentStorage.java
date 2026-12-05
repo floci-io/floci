@@ -57,17 +57,20 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     }
 
     @Override
-    public synchronized void putAllAtomically(Map<K, V> entries) {
-        Map<K, V> replacements = Map.copyOf(entries);
-        if (replacements.isEmpty()) {
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
             return;
         }
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.putAll(replacements);
+        // Applied in Map.copyOf / Set.copyOf order, so the file written from the map is laid out as before.
+        candidate.keySet().removeAll(Set.copyOf(batch.deletes()));
+        candidate.putAll(Map.copyOf(batch.puts()));
         try {
             StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
         } catch (JacksonException | IOException exception) {
-            throw new UncheckedIOException("Failed to commit atomic batch to " + filePath, JacksonExceptions.asIOException(exception));
+            String what = batch.puts().isEmpty() ? "atomic deletions" : "atomic batch";
+            throw new UncheckedIOException("Failed to commit " + what + " to " + filePath,
+                    JacksonExceptions.asIOException(exception));
         }
         store = candidate;
     }
@@ -81,21 +84,6 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     public synchronized void delete(K key) {
         store.remove(key);
         persistToDisk();
-    }
-
-    @Override
-    public synchronized void deleteAllAtomically(Set<K> keys) {
-        if (keys.isEmpty()) {
-            return;
-        }
-        ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.keySet().removeAll(Set.copyOf(keys));
-        try {
-            StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
-        } catch (JacksonException | IOException exception) {
-            throw new UncheckedIOException("Failed to commit atomic deletions to " + filePath, JacksonExceptions.asIOException(exception));
-        }
-        store = candidate;
     }
 
     @Override

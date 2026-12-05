@@ -30,18 +30,35 @@ public interface StorageBackend<K, V> {
      * Callers must not mutate values already stored here. Persistent and WAL backends
      * report write failures before publishing; hybrid retains its asynchronous durability.
      * Unsupported backends reject the operation without changing any entries.
+     * Same as {@code apply(StorageBatch.puts(entries))}.
      */
     default void putAllAtomically(Map<K, V> entries) {
-        throw new UnsupportedOperationException("Atomic batches are not supported by this backend");
+        apply(StorageBatch.puts(entries));
     }
 
     Optional<V> get(K key);
 
     void delete(K key);
 
-    /** Remove keys as one storage commit, with the same durability guarantees as atomic puts. */
+    /**
+     * Remove keys as one storage commit, with the same durability guarantees as atomic puts.
+     * Same as {@code apply(StorageBatch.deletes(keys))}.
+     */
     default void deleteAllAtomically(Set<K> keys) {
-        throw new UnsupportedOperationException("Atomic deletions are not supported by this backend");
+        apply(StorageBatch.deletes(keys));
+    }
+
+    /**
+     * Applies the batch as one change: readers of this backend see all of it or none of it, and where
+     * the backend's on-disk format has a batch record, a reload sees all of it or none of it too.
+     * Deletes run before puts. An empty batch changes no entries. The default throws
+     * {@link UnsupportedOperationException} without changing any entries; every core backend but
+     * {@link PartitionedFileStorage} overrides it.
+     */
+    default void apply(StorageBatch<K, V> batch) {
+        throw new UnsupportedOperationException(batch.puts().isEmpty() && !batch.deletes().isEmpty()
+                ? "Atomic deletions are not supported by this backend"
+                : "Atomic batches are not supported by this backend");
     }
 
     /**
