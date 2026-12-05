@@ -710,6 +710,12 @@ class PassedRolesTest {
         // A member taking only an ARN passes nothing for a name.
         assertEquals(List.of(), PassedRoles.of("codebuild:CreateProject",
                 json("{\"name\":\"p\",\"serviceRole\":\"app-role\"}"), LOOKUPS));
+        // An AppConfig extension's actions are a map of lists: the role of each action under each action point.
+        assertEquals(List.of(passed("first", "appconfig.amazonaws.com"), passed("second", "appconfig.amazonaws.com"),
+                passed("third", "appconfig.amazonaws.com")), PassedRoles.of("appconfig:CreateExtension", json("""
+                {"Name":"e","Actions":{"ON_DEPLOYMENT_START":[{"RoleArn":"%1$sfirst"},{"RoleArn":"%1$ssecond"}],
+                 "ON_DEPLOYMENT_COMPLETE":[{"RoleArn":"%1$sthird"}],"ON_DEPLOYMENT_BAKING":[]}}""".formatted(ROLES)),
+                LOOKUPS));
     }
 
     @Test

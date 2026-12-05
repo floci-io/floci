@@ -116,6 +116,10 @@ class TagOnCreateMembersTest {
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"key\":\"K\",\"value\":\"V\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"query\":\"Tag[]\"}"));
+        // Tags are one list or map, never a list or map of them.
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}[]\",\"key\":\"K\",\"value\":\"V\"}"));
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
+                + "\"query\":\"Tag{}[]\"}"));
         // A resource type belongs to a list of tag specifications, and its namespace's types need ARNs.
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
                 + "\"resourceType\":\"ResourceType\"}"));

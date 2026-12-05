@@ -146,7 +146,7 @@ final class TagOnCreateMembers {
 
     private static Member member(String operation, JsonNode member) {
         String path = JsonNodes.asText(member.path("member"), "");
-        List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
+        List<PassedRoleMembers.Step> steps = named(PassedRoleMembers.steps(path));
         String key = member.hasNonNull("key") ? JsonNodes.asText(member.get("key")) : null;
         String value = member.hasNonNull("value") ? JsonNodes.asText(member.get("value")) : null;
         PassedRoleMembers.Into last = steps == null ? null : steps.getLast().into();
@@ -156,7 +156,7 @@ final class TagOnCreateMembers {
                     + ", which is no path to a tag list or map");
         }
         List<PassedRoleMembers.Step> querySteps = member.hasNonNull("query")
-                ? PassedRoleMembers.steps(JsonNodes.asText(member.get("query"))) : steps;
+                ? named(PassedRoleMembers.steps(JsonNodes.asText(member.get("query")))) : steps;
         if (querySteps == null || querySteps.getLast().into() != last) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + " from a form by no path to a tag list or map");
@@ -167,5 +167,10 @@ final class TagOnCreateMembers {
                     + " by resource type, though they are no list of tag specifications");
         }
         return new Member(path, steps, querySteps, key, value, resourceType);
+    }
+
+    /** The steps of a path, or null for none or for one stepping into a list's or map's own lists or maps. */
+    private static List<PassedRoleMembers.Step> named(List<PassedRoleMembers.Step> steps) {
+        return steps == null || steps.stream().anyMatch(step -> step.name() == null) ? null : steps;
     }
 }
