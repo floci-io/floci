@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
+import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
@@ -504,8 +505,16 @@ class AthenaServiceTest {
                 .pollInSameThread()
                 .pollInterval(10, TimeUnit.MILLISECONDS)
                 .atMost(10, TimeUnit.SECONDS)
-                .until(() -> service.getQueryExecution(REGION, id).getStatus().getState(),
+                .until(() -> readQueryState(id),
                         state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
         assertEquals(expectedTerminalState, actual, "final state of query " + id);
+    }
+
+    private QueryExecutionState readQueryState(String id) {
+        QueryExecution execution = service.getQueryExecution(REGION, id);
+        // The worker holds this lock until it finishes writing the reason or completion time.
+        synchronized (execution) {
+            return execution.getStatus().getState();
+        }
     }
 }
