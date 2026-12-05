@@ -171,10 +171,34 @@ def test_an_xml_body_is_read_below_its_payload_by_the_names_its_members_are_seri
                                      {"type": "map", "key": {"shape": "String"}, "value": {"shape": "Target"}}])
 def test_an_xml_role_member_reached_through_a_map_or_a_flattened_list_fails(nesting):
     shapes = {"In": structure(Targets="Targets"), "Targets": nesting, "Target": structure(RoleArn="String")}
-    with pytest.raises(ValueError, match="map or a flattened list"):
+    with pytest.raises(ValueError, match="which PassedRoles does not read in an XML body"):
         r.role_members(model({"Op": "In"}, shapes, protocol="rest-xml"), "Op")
     # A JSON body nests them as the paths do.
     assert len(r.role_members(model({"Op": "In"}, shapes), "Op")) == 1
+
+
+def test_a_map_of_lists_is_written_one_step_after_another_and_read_back():
+    # AppConfig's CreateExtension: the RoleArn of each action of each action point.
+    shapes = {"In": structure(Actions="ActionsMap"),
+              "ActionsMap": {"type": "map", "key": {"shape": "Point"}, "value": {"shape": "ActionList"}},
+              "Point": {"type": "string", "enum": ["ON_DEPLOYMENT_START"]},
+              "ActionList": {"type": "list", "member": {"shape": "Action"}},
+              "Action": structure(Name="String", RoleArn="String")}
+    m = model({"Op": "In"}, shapes)
+    assert r.role_members(m, "Op") == {"Actions{}[].RoleArn": False}
+    assert r.member_exists(m, "Op", "Actions{}[].RoleArn")
+    assert r.member_exists(m, "Op", "Actions{ON_DEPLOYMENT_START}[].RoleArn")
+    assert not r.member_exists(m, "Op", "Actions{OTHER}[].RoleArn")
+    assert not r.member_exists(m, "Op", "Actions[]{}.RoleArn")
+    assert not r.member_exists(m, "Op", "Actions{}[][].RoleArn")
+
+
+def test_an_xml_role_member_reached_through_a_list_of_lists_fails():
+    shapes = {"In": structure(Grid="Grid"), "Grid": {"type": "list", "member": {"shape": "Row"}},
+              "Row": {"type": "list", "member": {"shape": "Target"}}, "Target": structure(RoleArn="String")}
+    with pytest.raises(ValueError, match="a list of lists"):
+        r.role_members(model({"Op": "In"}, shapes, protocol="rest-xml"), "Op")
+    assert r.role_members(model({"Op": "In"}, shapes), "Op") == {"Grid[][].RoleArn": False}
 
 
 def test_a_member_path_with_a_map_key_exists_only_for_a_key_the_enum_lists():

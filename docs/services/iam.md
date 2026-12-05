@@ -3379,7 +3379,9 @@ botocore's models, `src/main/resources/aws/iam-passed-roles.json`. A request mem
 when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or one of those followed by
 `Update` or `Override`) and it holds a string, or a list or map of them; it is read from a JSON or
 CBOR body, from Query form parameters, in either list form, or from a REST-XML body by the elements
-botocore names, and its role is passed to the service the Service Reference names. A JSON number or
+botocore names, and its role is passed to the service the Service Reference names. In a JSON body a
+member is also read through a list or map whose values are lists or maps, as an AppConfig extension's
+`Actions` maps each action point to a list of actions, each passing the role its `RoleArn` names. A JSON number or
 Boolean in such a member is read as the text a handler reads it as, so `"JobFlowRole":123456` names
 the instance profile `123456`, as EMR takes it. Form parameters
 are read only from a request the Query protocol dispatches, a form posted to the root path, so a
@@ -3430,7 +3432,7 @@ when the caller may not pass the role.
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
   the generator reads as soon as a release that has it is pinned. EC2's `RequestSpotFleet` names
   its roles in EC2's own protocol, one of them as an instance profile. A REST service is read once
-  Floci routes its requests by operation, as Access Analyzer, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
+  Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read, nor OpenSearch's `AssociatePackage`, whose role is in the `opensearch` client's
   request while the Service Reference lists only the `es` client for it.

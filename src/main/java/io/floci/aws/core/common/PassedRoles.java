@@ -444,14 +444,15 @@ final class PassedRoles {
     }
 
     /**
-     * The elements a member path names in an XML body, joined by dots; empty for one stepping into a map, which
-     * {@code regen_iam_passed_roles.py} gives no REST-XML operation, as it gives none a flattened list.
+     * The elements a member path names in an XML body, joined by dots; empty for one stepping into a map, or into the
+     * elements of a list's elements, which {@code regen_iam_passed_roles.py} gives no REST-XML operation, as it gives
+     * none a flattened list.
      */
     private static Optional<String> xmlPath(List<PassedRoleMembers.Step> steps) {
         List<String> elements = new ArrayList<>();
         for (PassedRoleMembers.Step step : steps) {
-            if (step.into() == PassedRoleMembers.Into.MAP || step.into() == PassedRoleMembers.Into.KEY
-                    || step.into() == PassedRoleMembers.Into.MATCH) {
+            if (step.name() == null || step.into() == PassedRoleMembers.Into.MAP
+                    || step.into() == PassedRoleMembers.Into.KEY || step.into() == PassedRoleMembers.Into.MATCH) {
                 return Optional.empty();
             }
             elements.add(step.name());
@@ -565,7 +566,7 @@ final class PassedRoles {
             return;
         }
         PassedRoleMembers.Step step = steps.get(index);
-        JsonNode value = node.get(step.name());
+        JsonNode value = step.name() == null ? node : node.get(step.name());
         switch (step.into()) {
             case NONE -> collect(value, steps, index + 1, found);
             case KEY -> collect(value == null ? null : value.get(step.key()), steps, index + 1, found);

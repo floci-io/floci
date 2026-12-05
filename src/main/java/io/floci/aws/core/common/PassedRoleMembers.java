@@ -36,10 +36,15 @@ final class PassedRoleMembers {
 
     /**
      * One step of a member path: a member, then each element of a list, each element of a list whose field holds a
-     * value ({@code [path=/credentials]}), each value of a map, or one key's value.
+     * value ({@code [path=/credentials]}), each value of a map, or one key's value, one after another where a list or
+     * map holds lists or maps ({@code Actions{}[]}, each element of each value).
      */
     private static final Pattern STEP = Pattern.compile(
-            "([A-Za-z][A-Za-z0-9_]*)(?:\\[([A-Za-z0-9_]*)]|\\[([A-Za-z0-9_]+=/[A-Za-z0-9_]+)]|\\{([A-Za-z0-9_]*)})?");
+            "([A-Za-z][A-Za-z0-9_]*)((?:\\[[A-Za-z0-9_]*]|\\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+]|\\{[A-Za-z0-9_]*})*)");
+
+    /** One step into a list's elements or a map's values, of those {@link #STEP} gives after a member's name. */
+    private static final Pattern INTO = Pattern.compile(
+            "\\[([A-Za-z0-9_]*)]|\\[([A-Za-z0-9_]+=/[A-Za-z0-9_]+)]|\\{([A-Za-z0-9_]*)}");
 
     /** How a member path goes on from a member. */
     enum Into { NONE, LIST, MATCH, MAP, KEY }
@@ -48,7 +53,8 @@ final class PassedRoleMembers {
      * A step of a member path: the member {@code name}, then for {@link Into#LIST} each element, named
      * {@code key} in the Query protocol when its shape names it, for {@link Into#MATCH} each element whose field
      * holds the value {@code key} gives as {@code field=value}, for {@link Into#MAP} each value, and for
-     * {@link Into#KEY} the value under {@code key}.
+     * {@link Into#KEY} the value under {@code key}. A null {@code name} names no member: the step goes on into the
+     * value the step before reached, each element or value of a list or map that holds lists or maps.
      */
     record Step(String name, Into into, String key) {
     }
@@ -196,15 +202,19 @@ final class PassedRoleMembers {
             if (!matcher.matches()) {
                 return null;
             }
-            Into into = matcher.group(2) != null ? Into.LIST : matcher.group(3) != null ? Into.MATCH
-                    : matcher.group(4) == null ? Into.NONE : matcher.group(4).isEmpty() ? Into.MAP : Into.KEY;
-            String key = switch (into) {
-                case LIST -> matcher.group(2);
-                case MATCH -> matcher.group(3);
-                case KEY -> matcher.group(4);
-                case NONE, MAP -> null;
-            };
-            steps.add(new Step(matcher.group(1), into, key));
+            String name = matcher.group(1);
+            Matcher into = INTO.matcher(matcher.group(2));
+            if (!into.find()) {
+                steps.add(new Step(name, Into.NONE, null));
+                continue;
+            }
+            do {
+                steps.add(into.group(1) != null ? new Step(name, Into.LIST, into.group(1))
+                        : into.group(2) != null ? new Step(name, Into.MATCH, into.group(2))
+                        : new Step(name, into.group(3).isEmpty() ? Into.MAP : Into.KEY,
+                                into.group(3).isEmpty() ? null : into.group(3)));
+                name = null;
+            } while (into.find());
         }
         return List.copyOf(steps);
     }
@@ -221,10 +231,12 @@ final class PassedRoleMembers {
             if (step.into() == Into.KEY || step.into() == Into.MATCH) {
                 return null;
             }
-            if (!regex.isEmpty()) {
-                regex.append("\\.");
+            if (step.name() != null) {
+                if (!regex.isEmpty()) {
+                    regex.append("\\.");
+                }
+                regex.append(Pattern.quote(step.name()));
             }
-            regex.append(Pattern.quote(step.name()));
             if (step.into() == Into.LIST) {
                 regex.append(step.key().isEmpty() ? "(\\.member)?" : "(\\.member|\\." + Pattern.quote(step.key()) + ")?")
                         .append("\\.\\d+");
