@@ -2,7 +2,9 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -170,7 +172,7 @@ final class TrinoSqlCompatibility {
         if (sql == null) {
             return null;
         }
-        return translateSyntax(withZonedToIso8601(sql, holdsGroupBy(sql)));
+        return translateSyntax(withZonedToIso8601(sql, false));
     }
 
     /** {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax. */
@@ -580,12 +582,13 @@ final class TrinoSqlCompatibility {
      * <p>Any other argument is left to the {@code to_iso8601} macro, which writes UTC: a column, an alias, or a
      * producer under another function or operator ({@code with_timezone(x, z) + INTERVAL '1' DAY}).
      *
-     * <p>In a {@code grouped} statement, one holding a {@code GROUP BY}, the argument may be a grouping
-     * expression, outside which DuckDB lets no column be named. So there the call is rewritten only where the
-     * rewrite names none: {@code with_timezone} with a literal zone, which keeps the expression as written, and
-     * {@code from_iso8601_timestamp} of a literal.
+     * <p>In a grouped query the argument may be a grouping expression, outside which DuckDB lets no column be
+     * named. So there the call is rewritten only where the rewrite names none: {@code with_timezone} with a
+     * literal zone, which keeps the expression as written, and {@code from_iso8601_timestamp} of a literal. The
+     * call is in a grouped query when {@code enclosingGrouped} says the text around {@code sql} is, or when a
+     * {@code GROUP BY} of {@code sql} governs it (see {@link #groupedAt}).
      */
-    private static Rewrite zonedToIso8601(String sql, int i, boolean grouped) {
+    private static Rewrite zonedToIso8601(String sql, int i, boolean enclosingGrouped) {
         // A name ending in to_iso8601, or a qualified one, is some other function.
         if (!sql.regionMatches(true, i, TO_ISO8601, 0, TO_ISO8601.length())
                 || i > 0 && (isIdentifierChar(sql.charAt(i - 1)) || sql.charAt(i - 1) == '.')) {
@@ -596,6 +599,7 @@ final class TrinoSqlCompatibility {
         if (close < 0) {
             return null;
         }
+        boolean grouped = enclosingGrouped || groupedAt(sql, i);
         ZonedValue value = zonedValue(withoutEnclosingParentheses(withoutComments(sql.substring(open + 1, close))),
                 grouped);
         if (value == null) {
@@ -605,7 +609,10 @@ final class TrinoSqlCompatibility {
                 + withZonedToIso8601(value.zone(), grouped) + ")", close + 1);
     }
 
-    /** {@code sql} with each {@code to_iso8601} that {@link #zonedToIso8601} rewrites given its zone. */
+    /**
+     * {@code sql} with each {@code to_iso8601} that {@link #zonedToIso8601} rewrites given its zone;
+     * {@code grouped} says whether {@code sql} is text taken from inside a grouped query.
+     */
     private static String withZonedToIso8601(String sql, boolean grouped) {
         StringBuilder out = new StringBuilder(sql.length());
         int i = 0;
@@ -628,8 +635,13 @@ final class TrinoSqlCompatibility {
         return out.toString();
     }
 
-    /** Whether {@code sql} holds a {@code GROUP BY} outside its literals, quoted names and comments. */
-    private static boolean holdsGroupBy(String sql) {
+    /**
+     * Whether a {@code GROUP BY} of {@code sql} governs the position {@code at}: one written outside every
+     * parenthesis, or inside parentheses that enclose {@code at} too. That is the query the position is in and
+     * each query around it, whose columns a subquery may name, and not a subquery beside or below it.
+     */
+    private static boolean groupedAt(String sql, int at) {
+        Deque<Integer> open = new ArrayDeque<>();
         int i = 0;
         while (i < sql.length()) {
             int skipped = skipLiteralOrComment(sql, i);
@@ -637,16 +649,33 @@ final class TrinoSqlCompatibility {
                 i = skipped;
                 continue;
             }
-            if (sql.regionMatches(true, i, "GROUP", 0, 5) && (i == 0 || !isIdentifierChar(sql.charAt(i - 1)))) {
-                int by = skipSpaceAndComments(sql, i + 5);
-                if (by > i + 5 && sql.regionMatches(true, by, "BY", 0, 2)
-                        && (by + 2 == sql.length() || !isIdentifierChar(sql.charAt(by + 2)))) {
-                    return true;
-                }
+            char c = sql.charAt(i);
+            if (c == '(') {
+                open.push(i);
+            } else if (c == ')' && !open.isEmpty()) {
+                open.pop();
+            } else if (groupByStartsAt(sql, i) && (open.isEmpty() || encloses(sql, open.peek(), at))) {
+                return true;
             }
             i++;
         }
         return false;
+    }
+
+    /** Whether the parenthesis opening at {@code open} holds the position {@code at}; one never closed does. */
+    private static boolean encloses(String sql, int open, int at) {
+        int close = matchingParen(sql, open);
+        return open < at && (close < 0 || at < close);
+    }
+
+    /** Whether the words {@code GROUP BY} start at {@code i}. */
+    private static boolean groupByStartsAt(String sql, int i) {
+        if (!sql.regionMatches(true, i, "GROUP", 0, 5) || i > 0 && isIdentifierChar(sql.charAt(i - 1))) {
+            return false;
+        }
+        int by = skipSpaceAndComments(sql, i + 5);
+        return by > i + 5 && sql.regionMatches(true, by, "BY", 0, 2)
+                && (by + 2 == sql.length() || !isIdentifierChar(sql.charAt(by + 2)));
     }
 
     /** Whether {@code text} is one string literal. */
@@ -758,9 +787,10 @@ final class TrinoSqlCompatibility {
 
     /**
      * Whether comment-free {@code text} can only be one operand of {@code AT TIME ZONE}: outside its literals,
-     * quoted names and parentheses it holds names, dots and spaces alone, and no word that is an operator or
-     * part of a {@code CASE}. So a literal ({@code TIMESTAMP '...'}, {@code 'Asia/Tokyo'}), a column, a call and
-     * another {@code AT TIME ZONE} are, and {@code a + b} is not.
+     * quoted names, parentheses and square brackets it holds names, dots and spaces alone, and no word that is
+     * an operator or part of a {@code CASE}. So a literal ({@code TIMESTAMP '...'}, {@code 'Asia/Tokyo'}), a
+     * column, a call, an array element ({@code created[1]}) and another {@code AT TIME ZONE} are, and
+     * {@code a + b} is not.
      */
     private static boolean isOperand(String text) {
         if (text.isEmpty()) {
@@ -772,8 +802,8 @@ final class TrinoSqlCompatibility {
             int skipped = skipLiteralOrComment(text, i);
             if (skipped > i) {
                 i = skipped;
-            } else if (c == '(') {
-                int close = matchingParen(text, i);
+            } else if (c == '(' || c == '[') {
+                int close = c == '(' ? matchingParen(text, i) : matchingBracket(text, i);
                 if (close < 0) {
                     return false;
                 }
@@ -1016,6 +1046,27 @@ final class TrinoSqlCompatibility {
             if (c == '(') {
                 depth++;
             } else if (c == ')' && --depth == 0) {
+                return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** Index of the {@code ]} closing the {@code [} at {@code open}, outside literals and comments, or -1. */
+    private static int matchingBracket(String sql, int open) {
+        int depth = 0;
+        int i = open;
+        while (i < sql.length()) {
+            int skipped = skipLiteralOrComment(sql, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            char c = sql.charAt(i);
+            if (c == '[') {
+                depth++;
+            } else if (c == ']' && --depth == 0) {
                 return i;
             }
             i++;

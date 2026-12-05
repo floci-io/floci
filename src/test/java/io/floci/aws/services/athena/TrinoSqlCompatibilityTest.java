@@ -208,6 +208,10 @@ class TrinoSqlCompatibilityTest {
         assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(with_timezone(created, 'UTC'), 'UTC'), 'Asia/Tokyo')",
                 TrinoSqlCompatibility.translate(
                         "SELECT to_iso8601(with_timezone(created, 'UTC') AT TIME ZONE 'Asia/Tokyo')"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created[1], 'UTC'), zones['a, b'])",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(created[1] AT TIME ZONE zones['a, b'])"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(ARRAY[a, b][1], 'UTC'), 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(ARRAY[a, b][1] AT TIME ZONE 'Asia/Tokyo')"));
     }
 
     @Test
@@ -271,6 +275,30 @@ class TrinoSqlCompatibilityTest {
         assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created, 'UTC'), 'Asia/Tokyo') AS \"group by\" FROM grouped_by",
                 TrinoSqlCompatibility.translate(
                         "SELECT to_iso8601(created AT TIME ZONE 'Asia/Tokyo') AS \"group by\" FROM grouped_by"));
+    }
+
+    /** A GROUP BY restricts the query it is written in and the subqueries of that query, and no other. */
+    @Test
+    void aGroupByBesideOrBelowACallLeavesItsRewriteWhole() {
+        assertEquals("WITH keys AS (SELECT k FROM t GROUP BY k) "
+                        + "SELECT floci_to_iso8601_zoned(with_timezone(created, zone), zone) FROM u",
+                TrinoSqlCompatibility.translate("WITH keys AS (SELECT k FROM t GROUP BY k) "
+                        + "SELECT to_iso8601(with_timezone(created, zone)) FROM u"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created, 'UTC'), zone), (SELECT max(k) FROM t GROUP BY g) "
+                        + "FROM (SELECT created, zone FROM u GROUP BY created, zone) AS grouped",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(created AT TIME ZONE zone), (SELECT max(k) FROM t GROUP BY g) "
+                        + "FROM (SELECT created, zone FROM u GROUP BY created, zone) AS grouped"));
+        for (String sql : List.of(
+                "SELECT v FROM (SELECT to_iso8601(with_timezone(created, zone)) AS v FROM t GROUP BY 1) AS grouped",
+                "SELECT (SELECT to_iso8601(with_timezone(t.created, t.zone))) FROM t GROUP BY with_timezone(t.created, t.zone)",
+                "SELECT to_iso8601(with_timezone((SELECT max(created) FROM u), zone)) FROM t GROUP BY zone")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+        assertEquals("SELECT v FROM (SELECT to_iso8601(with_timezone(created, zone)) AS v FROM t GROUP BY 1) AS grouped "
+                        + "WHERE v <> floci_to_iso8601_zoned(with_timezone(created, zone), zone)",
+                TrinoSqlCompatibility.translate(
+                        "SELECT v FROM (SELECT to_iso8601(with_timezone(created, zone)) AS v FROM t GROUP BY 1) AS grouped "
+                                + "WHERE v <> to_iso8601(with_timezone(created, zone))"));
     }
 
     /** Brackets count when splitting arguments, so a JSON function given an array element still gets its path. */

@@ -471,6 +471,29 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
                 + rows + "created AT TIME ZONE 'Asia/Tokyo'").get("v"));
     }
 
+    /** A GROUP BY in a subquery or a CTE groups that query alone, so the query around it keeps its zones. */
+    @Test
+    void toIso8601BesideAGroupedSubqueryIsWrittenInItsZone() {
+        Map<String, Object> row = row(duck, "WITH keys AS (SELECT zone FROM (VALUES ('Asia/Tokyo')) AS z(zone) GROUP BY zone) "
+                + "SELECT to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50', zone)) AS from_cte, "
+                + "to_iso8601(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE zone) AS shown, "
+                + "(SELECT to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50', k)) FROM (VALUES ('Asia/Tokyo')) AS g(k) "
+                + "GROUP BY with_timezone(TIMESTAMP '2026-12-02 17:22:50', k)) AS grouped "
+                + "FROM keys");
+
+        assertEquals("2026-12-02T17:22:50.000+09:00", row.get("from_cte"));
+        assertEquals("2026-12-03T05:00:00.000+09:00", row.get("shown"));
+        assertEquals("2026-12-02T08:22:50.000Z", row.get("grouped"));
+    }
+
+    @Test
+    void toIso8601OfAnArrayElementAtTimeZoneIsWrittenInItsZone() {
+        Map<String, Object> row = row(duck, "SELECT to_iso8601(created[1] AT TIME ZONE zones[1]) AS v "
+                + "FROM (VALUES (ARRAY[TIMESTAMP '2026-12-02 20:00:00'], ARRAY['Asia/Tokyo'])) AS t(created, zones)");
+
+        assertEquals("2026-12-03T05:00:00.000+09:00", row.get("v"));
+    }
+
     /** DuckDB keeps no zone on a value, so one that reaches to_iso8601 through a column is written in UTC. */
     @Test
     void toIso8601WritesAZonedValueThatPassedThroughAColumnInUtc() {
