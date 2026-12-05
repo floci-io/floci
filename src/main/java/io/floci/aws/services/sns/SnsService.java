@@ -1140,24 +1140,7 @@ public class SnsService implements Resettable, ResourceProvider {
         if (AwsArnUtils.isArn(endpoint)) {
             return AwsArnUtils.parse(endpoint).accountId();
         }
-        try {
-            String path = URI.create(endpoint).getPath();
-            if (path == null) {
-                return null;
-            }
-            // SQS keys a queue by the last two segments of its path, /<account>/<name>, and reads the
-            // account from the first of them, so the consent check must read the URL the same way.
-            int last = path.lastIndexOf('/');
-            int previous = last > 0 ? path.lastIndexOf('/', last - 1) : -1;
-            String queuePath = previous > 0 ? path.substring(previous) : path;
-            String trimmed = queuePath.startsWith("/") ? queuePath.substring(1) : queuePath;
-            int slash = trimmed.indexOf('/');
-            String candidate = slash > 0 ? trimmed.substring(0, slash) : trimmed;
-            return candidate.matches("\\d{12}") ? candidate : null;
-        } catch (IllegalArgumentException ignored) {
-            // an endpoint that is neither an ARN nor a URI names no account, so it is refused
-            return null;
-        }
+        return SqsService.queueAccount(endpoint);
     }
 
     private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
