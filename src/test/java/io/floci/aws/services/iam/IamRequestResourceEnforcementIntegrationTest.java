@@ -9,12 +9,14 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.path.json.config.JsonPathConfig;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
@@ -68,6 +70,9 @@ import static org.mockito.Mockito.when;
 class IamRequestResourceEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
+    /** The management account of the organization a test of Organizations makes, and the account it invites. */
+    private static final String ORGANIZATION_OWNER = "868686868686";
+    private static final String INVITEE = "868686868699";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String ELB = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT + ":";
@@ -4111,6 +4116,86 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * An Organizations request naming an account or an OU by its id alone is checked on the ARN its organization holds
+     * for it, which carries the organization's id beside the one the request gives
+     * ({@code account/o-<organization>/<account>}): a grant on one account's ARN reads it and refuses another, and an
+     * {@code aws:ResourceTag} condition reads the tags Organizations keeps on an OU. A member's request on an OU is
+     * judged across accounts, refused on the member's own grant alone and allowed where the organization's resource
+     * policy grants it too. The account the organization invites reads the handshake inviting it on its own policies,
+     * on the handshake's ARN in the management account, whatever the organization's resource policy grants.
+     */
+    @Test
+    void anOrganizationsRequestIsCheckedOnTheResourceItsIdNames() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ORGANIZATION_OWNER, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        String dev = organizations.createAccount(ORGANIZATION_OWNER, "res-dev-" + suffix() + "@example.com", "Dev");
+        String ops = organizations.createAccount(ORGANIZATION_OWNER, "res-ops-" + suffix() + "@example.com", "Ops");
+        String root = organizations.request(ORGANIZATION_OWNER, "ListRoots", "{}").post("/").then().statusCode(200)
+                .extract().path("Roots[0].Id");
+        JsonPath dataUnit = organizations.request(ORGANIZATION_OWNER, "CreateOrganizationalUnit",
+                organizationalUnit(root, "data")).post("/").then().statusCode(200).extract().jsonPath();
+        String data = dataUnit.getString("OrganizationalUnit.Id");
+        String web = organizations.request(ORGANIZATION_OWNER, "CreateOrganizationalUnit", organizationalUnit(root,
+                "web")).post("/").then().statusCode(200).extract().path("OrganizationalUnit.Id");
+        String devArn = organizations.request(ORGANIZATION_OWNER, "DescribeAccount", "{\"AccountId\":\"" + dev + "\"}")
+                .post("/").then().statusCode(200).extract().path("Account.Arn");
+
+        User user = userIn(ORGANIZATION_OWNER, "res-org");
+        String account = "organizations:DescribeAccount";
+        user.policy(allowOn(account, devArn));
+        organizations(user, "DescribeAccount", "{\"AccountId\":\"" + dev + "\"}").statusCode(200);
+        refusedJson(organizations(user, "DescribeAccount", "{\"AccountId\":\"" + ops + "\"}"), account);
+        String unit = "organizations:DescribeOrganizationalUnit";
+        user.policy(onTeam(unit));
+        organizations(user, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + data + "\"}")
+                .statusCode(200);
+        refusedJson(organizations(user, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + web + "\"}"),
+                unit);
+
+        User member = userIn(dev, "res-member");
+        member.policy(allowOn(unit, "*"));
+        refusedJson(organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + data + "\"}"),
+                unit);
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy",
+                delegation(dev, unit, dataUnit.getString("OrganizationalUnit.Arn"))).post("/").then().statusCode(200);
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "DeleteResourcePolicy", "{}").post("/"));
+        organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + data + "\"}")
+                .statusCode(200);
+        refusedJson(organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + web + "\"}"),
+                unit);
+
+        JsonPath invitation = organizations.request(ORGANIZATION_OWNER, "InviteAccountToOrganization",
+                "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}}").post("/").then().statusCode(200)
+                .extract().jsonPath();
+        String handshake = "{\"HandshakeId\":\"" + invitation.getString("Handshake.Id") + "\"}";
+        cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "CancelHandshake", handshake).post("/"));
+        User invitee = userIn(INVITEE, "res-invitee");
+        String read = "organizations:DescribeHandshake";
+        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn")));
+        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
+        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn") + "0"));
+        refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+    }
+
+    /** PutResourcePolicy's body: a delegation policy letting the account run the action on the resource. */
+    private static String delegation(String account, String action, String resource) {
+        return "{\"Content\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\","
+                + "\\\"Principal\\\":{\\\"AWS\\\":\\\"arn:aws:iam::" + account + ":root\\\"},"
+                + "\\\"Action\\\":\\\"" + action + "\\\",\\\"Resource\\\":\\\"" + resource + "\\\"}]}\"}";
+    }
+
+    /** CreateOrganizationalUnit's body: an OU under the parent, named and tagged after the team. */
+    private static String organizationalUnit(String parent, String team) {
+        return "{\"ParentId\":\"" + parent + "\",\"Name\":\"res-" + team + "\",\"Tags\":" + teamTag(team) + "}";
+    }
+
+    private static ValidatableResponse organizations(User user, String action, String body) {
+        return send(user, "organizations", "AWSOrganizationsV20161128." + action, "1.1", body);
+    }
+
+    /**
      * An Athena query execution is checked on its workgroup in the Region it was started in, whichever Region the
      * request is sent to: a grant on another Region's workgroup of the same name does not reach it, a deny on its own
      * workgroup is not passed by through another Region, and a grant on its own workgroup lets the caller read it.
@@ -4632,8 +4717,13 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     private User user(String name) {
+        return userIn(ADMIN, name);
+    }
+
+    /** An IAM user of the account whose root key is {@code root}, which that root makes. */
+    private User userIn(String root, String name) {
         String userName = name + "-" + suffix();
-        return new User(userName, EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ADMIN, "iam"),
+        return new User(root, userName, EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(root, "iam"),
                 userName).accessKeyId());
     }
 
@@ -4645,11 +4735,12 @@ class IamRequestResourceEnforcementIntegrationTest {
         return Long.toString(System.nanoTime(), 36);
     }
 
-    /** An IAM user whose one inline policy each test replaces. */
-    private record User(String name, String accessKeyId) {
+    /** An IAM user of the account whose root key is {@code root}, whose one inline policy each test replaces. */
+    private record User(String root, String name, String accessKeyId) {
 
         void policy(String statements) {
-            admin("iam").formParam("Action", "PutUserPolicy").formParam("UserName", name)
+            given().header("Authorization", auth(root, "iam")).formParam("Action", "PutUserPolicy")
+                    .formParam("UserName", name)
                     .formParam("PolicyName", "p")
                     .formParam("PolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}")
                     .post("/").then().statusCode(200);
