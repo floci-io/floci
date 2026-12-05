@@ -140,7 +140,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceReady(app, false);
         routes.namespaceReady(app, false);
 
-        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter, FLOCI_HOSTS)),
+        verify(containers, times(2)).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)),
                 anyInt());
     }
 
@@ -163,7 +163,7 @@ class Ec2InstanceRoutesTest {
         routes.onRouteTableUpdated(REGION, subnetTable);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     /** Stored stopped or terminated before the instances of its VPC hear of it. */
@@ -176,7 +176,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceGone(router);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(
                 List.of(new VpcRoutes.Entry("10.99.0.0/16", null, "i-router")), FLOCI_HOSTS)), anyInt());
     }
 
@@ -189,7 +189,7 @@ class Ec2InstanceRoutesTest {
         routes.namespaceReady(router, false);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(
                 List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.77", "i-router")), FLOCI_HOSTS)), anyInt());
     }
 
@@ -212,7 +212,7 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
     }
 
     /** Its namespace may hold Floci's routes from before Floci restarted, even with none due now. */
@@ -221,7 +221,7 @@ class Ec2InstanceRoutesTest {
         routes.restored(app);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     /** A restore reconciles the instance once; its VPC, without routes, still runs nothing for later events. */
@@ -244,7 +244,7 @@ class Ec2InstanceRoutesTest {
         routes.vpcChanged(ACCOUNT, REGION, VPC);
         routes.awaitUpdates();
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(throughRouter, FLOCI_HOSTS)), anyInt());
     }
 
     /** Where the instance reaches its metadata; routes covering Floci's own addresses are left out by the script. */
@@ -267,7 +267,7 @@ class Ec2InstanceRoutesTest {
                 ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || ip \
                 route del "$type" proto 252; done
                 exit 3
-                """, Ec2InstanceRoutes.script(List.of(
+                """, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
                 new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), List.of("floci.test; reboot")));
     }
@@ -277,7 +277,7 @@ class Ec2InstanceRoutesTest {
     void aNamespaceThatMayHoldRoutesIsReconciledEvenWithNoneDue() {
         routes.namespaceReady(app, true);
 
-        verify(containers).runInNetworkNamespace(eq(app), eq(Ec2InstanceRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
+        verify(containers).runInNetworkNamespace(eq(app), eq(VpcRoutes.script(List.of(), FLOCI_HOSTS)), anyInt());
     }
 
     /** Only the primary interface's address is assigned in Docker. */
@@ -317,7 +317,7 @@ class Ec2InstanceRoutesTest {
 
     @Test
     void theScriptDeletesFlocisOtherRoutesAndSetsEachOfItsOwn() {
-        String script = Ec2InstanceRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
+        String script = VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
                 new VpcRoutes.Entry("192.0.2.7/32", null, "i-other")), FLOCI_HOSTS);
 
         assertEquals("""
@@ -325,7 +325,7 @@ class Ec2InstanceRoutesTest {
                 floci=''
                 addresses=$(getent ahostsv4 'floci.test' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve floci.test, where the instance reaches Floci: none programmed, blackholes kept' \
+                  echo 'could not resolve floci.test, where the namespace reaches Floci: none programmed, blackholes kept' \
                 >&2
                   ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
                 ip route del "$type" proto 252; done
@@ -334,7 +334,7 @@ class Ec2InstanceRoutesTest {
                 floci="$floci $addresses"
                 addresses=$(getent ahostsv4 '10.0.9.9' | awk '{print $1}' | sort -u)
                 if [ -z "$addresses" ]; then
-                  echo 'could not resolve 10.0.9.9, where the instance reaches Floci: none programmed, blackholes kept' \
+                  echo 'could not resolve 10.0.9.9, where the namespace reaches Floci: none programmed, blackholes kept' \
                 >&2
                   ip -4 route show proto 252 | while read -r type destination rest; do [ "$type" = blackhole ] || \
                 ip route del "$type" proto 252; done
@@ -351,12 +351,12 @@ class Ec2InstanceRoutesTest {
                 }
                 keep=' '
                 if covers 10.99.0.0/16; then
-                  echo 'left out the route to 10.99.0.0/16: it covers an address the instance reaches Floci at' >&2
+                  echo 'left out the route to 10.99.0.0/16: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}10.99.0.0/16 "
                 fi
                 if covers 192.0.2.7/32; then
-                  echo 'left out the route to 192.0.2.7/32: it covers an address the instance reaches Floci at' >&2
+                  echo 'left out the route to 192.0.2.7/32: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}192.0.2.7/32 192.0.2.7 "
                 fi

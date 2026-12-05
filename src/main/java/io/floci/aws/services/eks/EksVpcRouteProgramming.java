@@ -3,13 +3,12 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.Cluster;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 
 public final class EksVpcRouteProgramming {
 
@@ -25,66 +24,33 @@ public final class EksVpcRouteProgramming {
         return VpcRoutes.isValidIpv4Address(ip);
     }
 
-    public static Optional<String[]> buildRoutingCommand(List<VpcRouteEntry> routes) {
-        return buildRoutingCommand(routes, Collections.emptyList());
+    /**
+     * Where an earlier Floci recorded the routes it set in the server container. Those carry the kernel's protocol,
+     * not {@link VpcRoutes#ROUTE_PROTOCOL}, so {@link #script} deletes them once by this record.
+     */
+    public static final String LEGACY_ROUTES_FILE = "/run/floci-vpc-routes.txt";
+
+    /**
+     * The {@code sh} script that brings the server container's namespace to {@code routes}: {@link VpcRoutes#script},
+     * which leaves out a route covering an address in {@code flociHosts} or the default gateway, after deleting
+     * {@code legacyRoutes}, the destinations an earlier Floci listed in {@link #LEGACY_ROUTES_FILE}.
+     */
+    public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
+            Collection<String> flociHosts) {
+        return script(routes, legacyRoutes, flociHosts, List.of());
     }
 
-    public static Optional<String[]> buildRoutingCommand(List<VpcRouteEntry> routesToApply,
-                                                         Collection<String> routesToDelete) {
-        boolean hasApply = routesToApply != null && !routesToApply.isEmpty();
-        boolean hasDelete = routesToDelete != null && !routesToDelete.isEmpty();
-        if (!hasApply && !hasDelete) {
-            return Optional.empty();
+    /** As above; a name of {@code flociHostsIfResolvable} is guarded only when it resolves in the namespace. */
+    public static String script(List<VpcRouteEntry> routes, Collection<String> legacyRoutes,
+            Collection<String> flociHosts, Collection<String> flociHostsIfResolvable) {
+        StringBuilder script = new StringBuilder();
+        for (String destination : legacyRoutes) {
+            Cidr4.parse(destination.trim()).ifPresent(cidr -> script.append("ip route del ").append(cidr)
+                    .append(" proto boot 2>/dev/null || true\n"));
         }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("set -eu\n");
-        sb.append("IP=$(command -v ip 2>/dev/null || command -v /sbin/ip 2>/dev/null || command -v /bin/ip 2>/dev/null || true)\n");
-        sb.append("if [ -z \"$IP\" ]; then\n");
-        sb.append("  echo 'ip command not found in container' >&2\n");
-        sb.append("  exit 1\n");
-        sb.append("fi\n");
-
-        boolean actionAdded = false;
-        if (hasDelete) {
-            for (String dest : routesToDelete) {
-                if (isValidIpv4Cidr(dest)) {
-                    sb.append("if [ -n \"$($IP route show \"").append(dest).append("\" 2>/dev/null)\" ]; then\n");
-                    sb.append("  $IP route del \"").append(dest).append("\"\n");
-                    sb.append("fi\n");
-                    actionAdded = true;
-                }
-            }
-        }
-
-        if (hasApply) {
-            for (VpcRouteEntry entry : routesToApply) {
-                if (entry != null && isValidIpv4Cidr(entry.destinationCidrBlock())
-                        && isValidIpv4Address(entry.gatewayIp())) {
-                    sb.append("$IP route replace \"").append(entry.destinationCidrBlock())
-                      .append("\" via \"").append(entry.gatewayIp()).append("\"\n");
-                    actionAdded = true;
-                }
-            }
-        }
-
-        if (!actionAdded) {
-            return Optional.empty();
-        }
-
-        sb.append("mkdir -p /run\n");
-        sb.append("cat << 'EOF' > /run/floci-vpc-routes.txt\n");
-        if (hasApply) {
-            for (VpcRouteEntry entry : routesToApply) {
-                if (entry != null && isValidIpv4Cidr(entry.destinationCidrBlock())
-                        && isValidIpv4Address(entry.gatewayIp())) {
-                    sb.append(entry.destinationCidrBlock()).append("\n");
-                }
-            }
-        }
-        sb.append("EOF\n");
-
-        return Optional.of(new String[]{"sh", "-c", sb.toString().trim()});
+        return script.append(VpcRoutes.script(routes.stream()
+                .map(route -> new VpcRoutes.Entry(route.destinationCidrBlock(), route.gatewayIp(), null))
+                .toList(), flociHosts, flociHostsIfResolvable)).toString();
     }
 
     public static List<RouteTable> findApplicableRouteTables(String vpcId, List<String> subnetIds, List<RouteTable> vpcRouteTables) {
@@ -99,6 +65,7 @@ public final class EksVpcRouteProgramming {
         }
         return VpcRoutes.resolve("EKS cluster " + cluster.getName(), clusterAccountId(cluster), region,
                         applicableTables, ec2Service).stream()
+                .filter(entry -> VpcRoutes.notLinkLocal("EKS cluster " + cluster.getName(), entry))
                 .map(entry -> new VpcRouteEntry(entry.destinationCidrBlock(), entry.gatewayIp()))
                 .toList();
     }
