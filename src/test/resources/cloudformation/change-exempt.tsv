@@ -12,7 +12,6 @@ AWS::ApiGateway::UsagePlanKey	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Api	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::ApiMapping	update not yet on the engine's changes (#6606)
 AWS::ApiGatewayV2::Deployment	update not yet on the engine's changes (#6606)
-AWS::ApiGatewayV2::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ApiGatewayV2::VpcLink	update not yet on the engine's changes (#6606)
 AWS::AppConfig::Application	update not yet on the engine's changes (#6606)
 AWS::AppConfig::DeploymentStrategy	update not yet on the engine's changes (#6606)
@@ -135,7 +134,6 @@ AWS::Redshift::Cluster	prior entity found by reusesPriorEntity; moves to the eng
 AWS::Redshift::ClusterParameterGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Redshift::ClusterSecurityGroup	update not yet on the engine's changes (#6606)
 AWS::Redshift::ClusterSubnetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::Redshift::EventSubscription	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::RedshiftServerless::Namespace	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::RedshiftServerless::Workgroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Route53::HealthCheck	update not yet on the engine's changes (#6606)
