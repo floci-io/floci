@@ -481,6 +481,8 @@ class CloudWatchLogsHandlerTest {
         AwsException error = assertThrows(AwsException.class,
                 () -> handler.handle("FilterLogEvents", request, REGION));
         assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("Cannot call FilterLogEvents with both logStreamNames and logStreamNamePrefix",
+                error.getMessage());
     }
 
     @Test

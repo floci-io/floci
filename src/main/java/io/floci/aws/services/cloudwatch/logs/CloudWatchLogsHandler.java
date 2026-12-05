@@ -494,7 +494,7 @@ public class CloudWatchLogsHandler {
         if (request.hasNonNull("logStreamNames")) {
             if (streamNamePrefix != null) {
                 throw new AwsException("InvalidParameterException",
-                        "logStreamNames and logStreamNamePrefix cannot both be specified.", 400);
+                        "Cannot call FilterLogEvents with both logStreamNames and logStreamNamePrefix", 400);
             }
             requireListSize(request.path("logStreamNames"), "logStreamNames", 1, 100);
         }
