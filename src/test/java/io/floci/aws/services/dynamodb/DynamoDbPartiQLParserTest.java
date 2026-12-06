@@ -1385,6 +1385,12 @@ class DynamoDbPartiQLParserTest {
                 .replace("NWF ", "Statement wasn't well formed, can't be processed: ");
     }
 
+    private static String valueMessage(String message) {
+        return tupleKeyMessage(message
+                .replace("UDT ", "Unsupported data type: ")
+                .replace("BAG", "Unsupported data type in Bag. DynamoDB only supports either numbers or strings in bags"));
+    }
+
     private static String tupleKeyRefusal(String statement) {
         JsonNode parameter = JacksonConfig.jsonMapper().readTree("{\"S\":\"k\"}");
         List<JsonNode> values = statement.chars().filter(c -> c == '?').mapToObj(c -> parameter).toList();
@@ -1573,6 +1579,233 @@ class DynamoDbPartiQLParserTest {
             """)
     void refusesTheWhereClauseBeforeTupleKeysInSet(String statement, String message) {
         assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        'v': yes       | UDT yes under key root at 1:72:3
+        'v': Yes       | UDT Yes under key root at 1:72:3
+        'v': "foo"     | UDT foo under key root at 1:72:5
+        'v': $a        | UDT $a under key root at 1:72:2
+        'v': a1        | UDT a1 under key root at 1:72:2
+        'v': a_b       | UDT a_b under key root at 1:72:3
+        'v': "select"  | UDT select under key root at 1:72:8
+        'v': foo.bar   | UDT PATH under key root at 1:72:3
+        'v': foo[0]    | UDT PATH under key root at 1:72:3
+        'v': foo[0][1] | UDT PATH under key root at 1:72:3
+        'v': a.b.c     | UDT PATH under key root at 1:72:1
+        'v': a[0].b    | UDT PATH under key root at 1:72:1
+        'v': "a"."b"   | UDT PATH under key root at 1:72:3
+        'v': "foo"[0]  | UDT PATH under key root at 1:72:5
+        'v': foo."bar" | UDT PATH under key root at 1:72:3
+        'v': missing   | UDT MISSING under key root at 1:72:7
+        'v': MISSING   | UDT MISSING under key root at 1:72:7
+            """)
+    void refusesAnItemValueThatIsNotALiteral(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        'm': {'a': foo}          | UDT Id under key root.a at 1:78:3
+        'm': {'a': 1, 'b': foo}  | UDT Id under key root.b at 1:86:3
+        'm': {'a': {'b': foo}}   | UDT Id under key root.a.b at 1:84:3
+        'l': [foo]               | UDT Id under key root[0] at 1:73:3
+        'l': [1, foo]            | UDT Id under key root[1] at 1:76:3
+        'l': [[foo]]             | UDT Id under key root[0][0] at 1:74:3
+        'm': {'a': [foo]}        | UDT Id under key root.a[0] at 1:79:3
+        'l': [{'a': foo}]        | UDT Id under key root[0].a at 1:79:3
+        'l': [[foo], [bar]]      | UDT Id under key root[0][0] at 1:74:3
+        'm': {'a': [{'b': foo}]} | UDT Id under key root.a[0].b at 1:85:3
+        'm': {'a': "foo"}        | UDT Id under key root.a at 1:78:5
+        'l': ["foo"]             | UDT Id under key root[0] at 1:73:5
+        'l': [$a]                | UDT Id under key root[0] at 1:73:2
+        'm': {'a': FOO}          | UDT Id under key root.a at 1:78:3
+        'm': {'a': _x}           | UDT Id under key root.a at 1:78:2
+        'm': {'a': "select"}     | UDT Id under key root.a at 1:78:8
+        'm': {'a': foo.bar}      | UDT Path under key root.a at 1:78:3
+        'm': {'a': foo[0]}       | UDT Path under key root.a at 1:78:3
+        'm': {'a': foo[0].b}     | UDT Path under key root.a at 1:78:3
+        'l': [foo.bar]           | UDT Path under key root[0] at 1:73:3
+        'l': [foo.bar[0]]        | UDT Path under key root[0] at 1:73:3
+        'm': {'a': "a"."b"}      | UDT Path under key root.a at 1:78:3
+        'l': ["a"."b"]           | UDT Path under key root[0] at 1:73:3
+        'm': {'a': missing}      | UDT Missing under key root.a at 1:78:7
+        'm': {'a': MISSING}      | UDT Missing under key root.a at 1:78:7
+        'l': [missing]           | UDT Missing under key root[0] at 1:73:7
+            """)
+    void refusesAMemberThatIsNotALiteral(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        's': <<foo>>                | BAG at 1:74:3
+        's': <<foo, 'a'>>           | BAG at 1:74:3
+        's': <<"foo">>              | BAG at 1:74:5
+        's': <<"foo", 'a'>>         | BAG at 1:74:5
+        's': <<foo.bar>>            | BAG at 1:74:3
+        's': <<foo.bar, 1>>         | BAG at 1:74:3
+        's': <<foo[0]>>             | BAG at 1:74:3
+        's': <<missing>>            | BAG at 1:74:7
+        's': <<missing, 'a'>>       | BAG at 1:74:7
+        's': <<true>>               | BAG at 1:74:4
+        's': <<null>>               | BAG at 1:74:4
+        's': <<null, 'a'>>          | BAG at 1:74:4
+        's': <<[1]>>                | BAG at 1:74:1
+        's': <<{'a': 1}>>           | BAG at 1:74:1
+        's': <<<<1>>>>              | BAG at 1:74:2
+        's': <<<<>>>>               | BAG at 1:74:2
+        's': <<[foo]>>              | BAG at 1:74:1
+        's': <<[1e200]>>            | BAG at 1:74:1
+        's': <<foo, bar>>           | BAG at 1:74:3
+        's': <<true, foo>>          | BAG at 1:74:4
+        's': <<foo, true>>          | BAG at 1:74:3
+        'm': {'a': <<foo>>}         | BAG at 1:80:3
+        'l': [<<true>>]             | BAG at 1:75:4
+        'm': {'a': {'b': <<true>>}} | BAG at 1:86:4
+            """)
+    void reportsTheFirstSetMemberWithItsPosition(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        's': <<'a', foo>>           | UDT Id under key root at 1:79:3
+        's': <<1, foo>>             | UDT Id under key root at 1:77:3
+        's': <<'a', "foo">>         | UDT Id under key root at 1:79:5
+        's': <<1, "foo">>           | UDT Id under key root at 1:77:5
+        's': <<'a', foo.bar>>       | UDT Path under key root at 1:79:3
+        's': <<1, foo.bar>>         | UDT Path under key root at 1:77:3
+        's': <<1, foo[0]>>          | UDT Path under key root at 1:77:3
+        's': <<'a', missing>>       | UDT Missing under key root at 1:79:7
+        's': <<1, missing>>         | UDT Missing under key root at 1:77:7
+        's': <<'a', foo, true>>     | UDT Id under key root at 1:79:3
+        's': <<1, foo, 'a'>>        | UDT Id under key root at 1:77:3
+        's': <<'a', foo, null>>     | UDT Id under key root at 1:79:3
+        's': <<'a', missing, null>> | UDT Missing under key root at 1:79:7
+        's': <<1, missing, null>>   | UDT Missing under key root at 1:77:7
+        's': <<1, foo, 1e200>>      | UDT Id under key root at 1:77:3
+        's': <<'a', 'a', foo>>      | UDT Id under key root at 1:84:3
+        's': <<1, 1, foo>>          | UDT Id under key root at 1:80:3
+        'm': {'a': <<'a', foo>>}    | UDT Id under key root.a at 1:85:3
+        'l': [<<'a', foo>>]         | UDT Id under key root[0] at 1:80:3
+        's': <<1, 'a', foo>>        | BAG
+            """)
+    void refusesALaterSetMemberThatIsNotALiteral(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        'a': 1e200, 'b': bar             | OVERFLOW under root
+        'a': bar, 'b': 1e200             | UDT bar under key root at 1:72:3
+        'm': {'x': foo}, 'b': bar        | UDT Id under key root.x at 1:78:3
+        'a': bar, 'm': {'x': foo}        | UDT bar under key root at 1:72:3
+        'm': {foo: 1}, 'b': bar          | KEY Id under root at 1:73:3
+        'a': bar, foo: 1                 | UDT bar under key root at 1:72:3
+        'a': bar, 'm': {foo: 1}          | UDT bar under key root at 1:72:3
+        's': <<>>, 'b': bar              | Empty bags are not supported
+        'a': bar, 's': <<>>              | UDT bar under key root at 1:72:3
+        'a': foo(1), 'b': bar            | UDT foo under key root at 1:72:3
+        'a': bar, 'b': foo(1)            | UDT bar under key root at 1:72:3
+        'a': missing, 'b': 1e200         | UDT MISSING under key root at 1:72:7
+        'a': 1e200, 'b': missing         | OVERFLOW under root
+        'a': foo.bar, 'b': bar           | UDT PATH under key root at 1:72:3
+        'l': [foo, 1e200]                | UDT Id under key root[0] at 1:73:3
+        'l': [1e200, foo]                | OVERFLOW under root[0]
+        'l': [missing, foo]              | UDT Missing under key root[0] at 1:73:7
+        'm': {'a': 1e200, 'b': foo}      | OVERFLOW under root.a
+        's': <<true>>, 'b': bar          | BAG at 1:74:4
+        'a': bar, 's': <<true>>          | UDT bar under key root at 1:72:3
+        's': <<true>>, 'n': 1e200        | BAG at 1:74:4
+        'n': 1e200, 's': <<true>>        | OVERFLOW under root
+        's': <<'a', foo>>, 'm': {bar: 1} | UDT Id under key root at 1:79:3
+        's': <<foo>>, 'm': {bar: 1}      | BAG at 1:74:3
+        'a': 1, 'a': bar                 | UDT bar under key root at 1:80:3
+        'a': bar, 'a': 1                 | UDT bar under key root at 1:72:3
+        'a': 1, 'b': bar, 'a': 2         | UDT bar under key root at 1:80:3
+        'v': missing, 'v': 1             | UDT MISSING under key root at 1:72:7
+        'm': {'a': 1, 'a': foo}          | UDT Id under key root.a at 1:86:3
+        'm': {'a': foo, 'a': 1}          | UDT Id under key root.a at 1:78:3
+        'm': {'a': missing, 'a': 1}      | UDT Missing under key root.a at 1:78:7
+        'l': [bar, {'a': 1, 'a': 2}]     | UDT Id under key root[0] at 1:73:3
+        'a': bar, '': 1                  | UDT bar under key root at 1:72:3
+        'm': {'a': foo, '': 1}           | UDT Id under key root.a at 1:78:3
+        'm': {'': 1, 'a': foo}           | EMPTY
+            """)
+    void refusesValuesThatAreNotLiteralsInStatementOrder(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        INSERT INTO "pl1t0000000000000" VALUE {'pk': foo, 'sk': 's'}                                     | UDT foo under key root at 1:46:3
+        INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': missing}                                 | UDT MISSING under key root at 1:57:7
+        UPDATE "pl1t0000000000000" SET m = {'a': foo} WHERE pk = 'p' AND sk = 'u'                        | UDT Id under key root.a at 1:42:3
+        UPDATE "pl1t0000000000000" SET l = [foo] WHERE pk = 'p' AND sk = 'u'                             | UDT Id under key root[0] at 1:37:3
+        UPDATE "pl1t0000000000000" SET l = [missing] WHERE pk = 'p' AND sk = 'u'                         | UDT Missing under key root[0] at 1:37:7
+        UPDATE "pl1t0000000000000" SET m = {'a': missing} WHERE pk = 'p' AND sk = 'u'                    | UDT Missing under key root.a at 1:42:7
+        UPDATE "pl1t0000000000000" SET m = {'a': foo.bar} WHERE pk = 'p' AND sk = 'u'                    | UDT Path under key root.a at 1:42:3
+        UPDATE "pl1t0000000000000" SET s = <<foo>> WHERE pk = 'p' AND sk = 'u'                           | BAG at 1:38:3
+        UPDATE "pl1t0000000000000" SET s = <<'a', foo>> WHERE pk = 'p' AND sk = 'u'                      | UDT Id under key root at 1:43:3
+        UPDATE "pl1t0000000000000" SET l = list_append(l, [foo]) WHERE pk = 'p' AND sk = 'u'             | UDT Id under key root[0] at 1:52:3
+        UPDATE "pl1t0000000000000" SET s = set_add(s, <<foo>>) WHERE pk = 'p' AND sk = 'u'               | BAG at 1:49:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'a': foo}                              | UDT Id under key root.a at 1:64:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = <<foo>>                                 | BAG at 1:60:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = <<true>>                                | BAG at 1:60:4
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = <<'a', foo>>                            | UDT Id under key root at 1:65:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = [foo]                                   | UDT Id under key root[0] at 1:59:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = [missing]                               | UDT Missing under key root[0] at 1:59:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo, missing]             | UDT Id under key root[0] at 1:72:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = {'a': missing}             | UDT Missing under key root.a at 1:77:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [[missing]]               | UDT Missing under key root[0] at 1:74:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [[foo]]                   | UDT Id under key root[0] at 1:74:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [{'a': foo.bar}]          | UDT Path under key root.a at 1:79:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [<<foo>>]                 | BAG at 1:75:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v BETWEEN [foo] AND [1]        | UDT Id under key root[0] at 1:78:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND contains(v, [foo])             | UDT Id under key root[0] at 1:80:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND begins_with(v, {'a': missing}) | UDT Missing under key root.a at 1:88:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND contains(v, <<foo>>)           | BAG at 1:81:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND size([foo]) = 1                | UDT Id under key root[0] at 1:73:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND NOT v = [foo]                  | UDT Id under key root[0] at 1:76:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND (v = [foo] OR v = 1)           | UDT Id under key root[0] at 1:73:3
+        DELETE FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo]                        | UDT Id under key root[0] at 1:70:3
+            """)
+    void refusesMembersThatAreNotLiteralsInAnyStatement(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo] AND a = 1e200    | UDT Id under key root[0] at 1:72:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND a = 1e200 AND v = [foo]    | OVERFLOW under root
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo] AND w = <<true>> | UDT Id under key root[0] at 1:72:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND w = <<true>> AND v = [foo] | BAG at 1:73:4
+        UPDATE "pl1t0000000000000" SET l = [foo] WHERE pk = 'p' AND sk = 'u' AND v = [bar]           | UDT Id under key root[0] at 1:79:3
+        UPDATE "pl1t0000000000000" SET l = [foo] WHERE pk = 'p' AND sk = 'u' AND v = <<true>>        | BAG at 1:80:4
+        UPDATE "pl1t0000000000000" SET s = <<true>> WHERE pk = 'p' AND sk = 'u' AND a = 1e200        | OVERFLOW under root
+            """)
+    void refusesMembersThatAreNotLiteralsInClauseOrder(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            SELECT * FROM "pl1t0000000000000" WHERE pk = foo AND v = [bar]                                         | UDT Id under key root[0] at 1:59:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]                | UDT Id under key root[0] at 1:84:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND w = [bar] AND v = foo                | UDT Id under key root[0] at 1:72:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo.bar AND w = {'a': bar}       | UDT Id under key root.a at 1:93:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [foo] AND w = <<bar>>           | BAG at 1:88:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = <<'a', bar>>         | UDT Id under key root at 1:90:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND attribute_exists(a, c) AND v = [bar] | UDT Id under key root[0] at 1:99:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [bar] AND attribute_exists(a, c) | UDT Id under key root[0] at 1:72:3
+            DELETE FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]                  | UDT Id under key root[0] at 1:82:3
+            UPDATE "pl1t0000000000000" SET x = 1 WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]             | UDT Id under key root[0] at 1:87:3
+            UPDATE "pl1t0000000000000" SET x = foo WHERE pk = 'p' AND sk = 'u' AND w = [bar]                       | UDT Id under key root[0] at 1:77:3
+            """)
+    void refusesAMemberBeforeAnEarlierNameOperand(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
     }
 
     @Test
