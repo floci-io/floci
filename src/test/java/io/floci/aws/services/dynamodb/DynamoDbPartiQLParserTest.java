@@ -1790,6 +1790,24 @@ class DynamoDbPartiQLParserTest {
         assertEquals(valueMessage(message), tupleKeyRefusal(statement));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            SELECT * FROM "pl1t0000000000000" WHERE pk = foo AND v = [bar]                                         | UDT Id under key root[0] at 1:59:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]                | UDT Id under key root[0] at 1:84:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND w = [bar] AND v = foo                | UDT Id under key root[0] at 1:72:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo.bar AND w = {'a': bar}       | UDT Id under key root.a at 1:93:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [foo] AND w = <<bar>>           | BAG at 1:88:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = <<'a', bar>>         | UDT Id under key root at 1:90:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND attribute_exists(a, c) AND v = [bar] | UDT Id under key root[0] at 1:99:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [bar] AND attribute_exists(a, c) | UDT Id under key root[0] at 1:72:3
+            DELETE FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]                  | UDT Id under key root[0] at 1:82:3
+            UPDATE "pl1t0000000000000" SET x = 1 WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]             | UDT Id under key root[0] at 1:87:3
+            UPDATE "pl1t0000000000000" SET x = foo WHERE pk = 'p' AND sk = 'u' AND w = [bar]                       | UDT Id under key root[0] at 1:77:3
+            """)
+    void refusesAMemberBeforeAnEarlierNameOperand(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
     @Test
     void keepsTupleKeysThatDifferOnlyInCase() {
         Stmt.Insert insert = assertInstanceOf(Stmt.Insert.class,
