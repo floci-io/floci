@@ -13,6 +13,7 @@ import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -25,11 +26,8 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -58,7 +56,7 @@ class AccountServiceTest {
     private AccountService service;
     private OrganizationsService organizations;
     private SnsService sns;
-    private MutableClock clock;
+    private ManualClock clock;
 
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -79,7 +77,7 @@ class AccountServiceTest {
                 .thenReturn((AccountAwareStorageBackend) verificationStore);
         organizations = mock(OrganizationsService.class);
         sns = mock(SnsService.class);
-        clock = new MutableClock(Instant.parse("2026-12-01T12:00:00Z"));
+        clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
         service = new AccountService(storageFactory, organizations, sns, clock);
     }
 
@@ -993,32 +991,5 @@ class AccountServiceTest {
         assertEquals("AccessDeniedException", error.getErrorCode());
         assertEquals(403, error.getHttpStatus());
         assertTrue(error.getMessage().contains("management account of the organization"), error.getMessage());
-    }
-
-    private static final class MutableClock extends Clock {
-        private Instant now;
-
-        MutableClock(Instant start) {
-            now = start;
-        }
-
-        void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 }
