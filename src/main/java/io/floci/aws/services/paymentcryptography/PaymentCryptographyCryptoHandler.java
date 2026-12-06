@@ -567,10 +567,6 @@ public class PaymentCryptographyCryptoHandler {
                 // or an AES one.
                 requireMode(key, mode, what);
                 requireUsage(key, CMAC_USAGES, what);
-                // The CMAC is the CMAC of RFC 4493 over the block of the cipher the key is
-                // for, which is a whole block wide, so it is cut to a length the caller
-                // asks for. The guide lets the key of the CMAC usage be a Triple DES one
-                // or an AES one.
                 requireEitherFamily(key, what);
                 boolean aes = PaymentCryptographyService.isAes(key);
                 return new MacLeg(aes ? PaymentCryptographyCrypto::cmac

@@ -53,7 +53,7 @@ final class PaymentCryptographyCrypto {
      * The reduction constant of the eight-byte block: the exclusive-or of the whole block
      * with the value, which is the one the sixty-four bit doubling uses.
      */
-    static final byte[] TDES_RB = {0, 0, 0, 0, 0, 0, 0, (byte) 0x1b};
+    private static final byte[] TDES_RB = {0, 0, 0, 0, 0, 0, 0, (byte) 0x1b};
 
     /** The initialization vector of a CBC encryption, in bytes. */
     private static final int IV_LENGTH = 16;
@@ -230,7 +230,7 @@ final class PaymentCryptographyCrypto {
      * @param encrypt the encryption of one block under a key
      * @return the two subkeys
      */
-    static byte[][] cmacSubkeys(byte[] key, int blockSize, byte[] rb, BlockEncrypt encrypt) {
+    private static byte[][] cmacSubkeys(byte[] key, int blockSize, byte[] rb, BlockEncrypt encrypt) {
         byte[] k1 = shiftLeft(encrypt.encrypt(new byte[blockSize], key), rb);
         return new byte[][] {k1, shiftLeft(k1, rb)};
     }
@@ -243,6 +243,16 @@ final class PaymentCryptographyCrypto {
      */
     static byte[][] cmacSubkeys(byte[] key) {
         return cmacSubkeys(key, BLOCK, AES_RB, Ciphers::aesEcbEncrypt);
+    }
+
+    /**
+     * The two CMAC subkeys of a Triple DES key: the first and the second.
+     *
+     * <p>The same rule over the eight-byte block of Triple DES, with the reduction
+     * constant that goes with a sixty-four bit block.
+     */
+    static byte[][] cmacSubkeysTdes(byte[] key) {
+        return cmacSubkeys(key, TDES_BLOCK, TDES_RB, Ciphers::tdes2Encrypt);
     }
 
     /** The encryption of one block under a key. */

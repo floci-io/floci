@@ -26,8 +26,6 @@ final class PaymentCryptographyTr31 {
     /** The initialization vector block of the type D key derivation. */
     private static final String AES_IV_CONST = "80000000000000000000000000000000";
 
-    /** The reduction constant of Triple DES. */
-
     /** The length of the header, in characters. */
     private static final int HEADER_LENGTH = 16;
 
@@ -403,13 +401,8 @@ final class PaymentCryptographyTr31 {
      * padded with the second, which is what the reference implementation does.
      */
     private static byte[][] masksOf(byte[] macKey, boolean aes) {
-        if (aes) {
-            byte[][] subkeys = PaymentCryptographyCrypto.cmacSubkeys(macKey);
-            return new byte[][] {subkeys[0], subkeys[1]};
-        }
-        byte[][] subkeys = PaymentCryptographyCrypto.cmacSubkeys(macKey, 8,
-                PaymentCryptographyCrypto.TDES_RB, Ciphers::tdes2Encrypt);
-        return new byte[][] {subkeys[0], subkeys[1]};
+        return aes ? PaymentCryptographyCrypto.cmacSubkeys(macKey)
+                : PaymentCryptographyCrypto.cmacSubkeysTdes(macKey);
     }
 
     /**
@@ -519,8 +512,7 @@ final class PaymentCryptographyTr31 {
         }
         byte[] wide = Ciphers.widenTdesKey(protectionKey);
         int parts = bits == 192 ? 3 : 2;
-        byte[] seed = PaymentCryptographyCrypto.cmacSubkeys(wide, 8,
-                PaymentCryptographyCrypto.TDES_RB, Ciphers::tdes2Encrypt)[0];
+        byte[] seed = PaymentCryptographyCrypto.cmacSubkeysTdes(wide)[0];
         byte[] encryptionKey = new byte[parts * 8];
         byte[] macKey = new byte[parts * 8];
         for (int counter = 1; counter <= parts; counter++) {
