@@ -83,7 +83,6 @@ public class EventBridgeV2Service implements Resettable {
     static final int ID_LENGTH = 25;
     private static final int MAX_TAGS = 200;
     private static final int MAX_STORED_TAGS = 50;
-    private static final int MAX_ENTRIES = 100;
     static final int MAX_LIST_RESULTS = 100;
     private static final List<String> UPDATABLE_SETTINGS = List.of("Description", "State", "FilterConfiguration",
             "BatchConfiguration", "Transformer", "RetryPolicy", "OnFailureConfiguration", "LogConfiguration");
@@ -741,15 +740,16 @@ public class EventBridgeV2Service implements Resettable {
      * refused on its own.
      */
     public List<PutEventsResult> putEvents(JsonNode request, String region) {
-        String eventBusArn = requireText(request, "EventBusArn");
-        JsonNode entries = request.get("Entries");
-        if (entries == null || !entries.isArray() || entries.isEmpty() || entries.size() > MAX_ENTRIES) {
-            throw invalidInput("Entries must hold 1 to " + MAX_ENTRIES + " entries.");
+        JsonNode entries = request.path("Entries");
+        for (JsonNode entry : entries) {
+            if (entry.isObject() && entry.hasNonNull("Time") && !entry.get("Time").isNumber()) {
+                throw new AwsException("SerializationException", null, 400);
+            }
         }
+        EventBridgeV2RequestShapes.check("PutEvents", request);
+        String eventBusArn = text(request, "EventBusArn");
         List<Instant> times = new ArrayList<>();
         for (JsonNode entry : entries) {
-            requireText(entry, "Source");
-            requireText(entry, "DetailType");
             times.add(AwsJsonTimestamp.epochSeconds(entry, "Time", "InvalidInputException"));
         }
         boolean contentBased = contentBasedDeduplication(request);
@@ -1052,20 +1052,7 @@ public class EventBridgeV2Service implements Resettable {
 
     /** Whether {@code DeduplicationConfiguration} asks for {@code CONTENT_BASED}. */
     private static boolean contentBasedDeduplication(JsonNode request) {
-        JsonNode configuration = optionalStructure(request, "DeduplicationConfiguration");
-        if (configuration == null) {
-            return false;
-        }
-        String type = text(configuration, "DeduplicationType");
-        String path = "deduplicationConfiguration.deduplicationType";
-        if (type == null) {
-            throw SmithyValidationErrors.exception("InvalidInputException", SmithyValidationErrors.notNull(path));
-        }
-        if (!WebhookEvents.CONTENT_BASED.equals(type)) {
-            throw SmithyValidationErrors.exception("InvalidInputException",
-                    SmithyValidationErrors.notInEnum(type, path, List.of(WebhookEvents.CONTENT_BASED)));
-        }
-        return true;
+        return request.hasNonNull("DeduplicationConfiguration");
     }
 
     /** The hash of the entry's Source, DetailType, Detail as sent and Resources. Time is left out. */

@@ -873,12 +873,39 @@ class EventBridgeV2ServiceTest {
         AwsException e = assertThrows(AwsException.class, () -> service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\",\"Time\":\"yesterday\"}]}"), REGION));
-        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertNull(e.getMessage());
         verify(delivery, never()).deliver(any(), any());
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         assertEquals("1", results.getFirst().sequenceNumber());
+    }
+
+    @Test
+    void putEvents_timeOfTheWrongTypeAfterAnEmptySource_serializationExceptionWins() {
+        String bus = bus("orders");
+
+        AwsException e = assertThrows(AwsException.class, () -> service.putEvents(json("{\"EventBusArn\":\"" + bus
+                + "\",\"Entries\":[{\"Source\":\"\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\",\"Time\":\"yesterday\"}]}"),
+                REGION));
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertNull(e.getMessage());
+    }
+
+    @Test
+    void putEvents_emptyEntries_quotesTheEmptyList() {
+        String bus = bus("orders");
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[]}"), REGION));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals("1 validation error detected: Value '[]' at 'entries' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
     }
 
     @Test

@@ -93,6 +93,8 @@ of Floci's own, so it does not equal the hash AWS gives. The ids are kept in mem
 
 An entry without `Detail` fails alone with `ValidationError`. It is checked before deduplication.
 
+`PutEvents` is checked against the model constraints of the request, and violations are worded as AWS words them.
+
 Patterns support exact values, `prefix`, `suffix`, `equals-ignore-case`, `anything-but`, `numeric`,
 `exists` and `$or`. As on AWS, a wildcard is rejected, as are two filters of one scope and patterns
 over 4,096 bytes in all, a field given a single value rather than a list, and a `numeric` matcher
