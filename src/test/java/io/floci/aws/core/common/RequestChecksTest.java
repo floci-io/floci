@@ -70,8 +70,11 @@ class RequestChecksTest {
     /** An operation whose passed roles are read by hand, from a request of its own, is refused rather than misread. */
     @Test
     void anOperationPassingRolesReadByHandIsNotReadFromABody() {
-        assertThrows(IllegalArgumentException.class,
-                () -> checks("pipes:CreatePipe", "{\"Name\":\"p\",\"RoleArn\":\"arn:aws:iam::000000000000:role/r\"}"));
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> checks("logs:PutAccountPolicy", "{\"policyName\":\"p\",\"policyType\":"
+                        + "\"SUBSCRIPTION_FILTER_POLICY\",\"policyDocument\":\"{\\\"RoleArn\\\":"
+                        + "\\\"arn:aws:iam::000000000000:role/r\\\"}\"}"));
+        assertEquals("logs:PutAccountPolicy passes roles read by hand, from a request of its own", refused.getMessage());
     }
 
     /**

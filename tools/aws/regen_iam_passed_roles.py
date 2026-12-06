@@ -171,17 +171,8 @@ BY_HAND = {
                                              "instance",
     "autoscaling:UpdateAutoScalingGroup": "the roles of each launch template's instance profile, and the "
                                           "service-linked and lifecycle hook roles",
-    "cloudformation:ContinueUpdateRollback": "the stack's service role",
-    "cloudformation:CreateChangeSet": "the stack's service role",
-    "cloudformation:CreateStack": "the stack's service role",
     "cloudformation:CreateStackSet": "the administration role, named or the default one",
-    "cloudformation:DeleteStack": "the stack's service role",
-    "cloudformation:UpdateStack": "the stack's service role",
     "cloudformation:UpdateStackSet": "the administration role, by the StackSet's permission model",
-    "dms:CreateEndpoint": "the endpoint's role and the roles of the settings structures DMS stores",
-    "dms:CreateReplicationInstance": "the role of the Kerberos settings",
-    "dms:ModifyEndpoint": "the endpoint's role and the roles of the settings structures DMS stores",
-    "dms:ModifyReplicationInstance": "the role of the Kerberos settings",
     "ec2:AssociateIamInstanceProfile": "the roles of the instance profile it names",
     "ec2:CreateFlowLogs": "the delivery role",
     "ec2:CreateLaunchTemplate": "the roles of the instance profile the template names",
@@ -198,40 +189,7 @@ BY_HAND = {
     "ecs:UpdateCapacityProvider": "the infrastructure role, by name or ARN",
     "ecs:UpdateService": "the task definition's roles and the service's infrastructure roles",
     "eks:CreateAccessEntry": "the principal, for the node types alone",
-    "eks:CreatePodIdentityAssociation": "the association's role, not its target role",
-    "eks:UpdatePodIdentityAssociation": "the association's role, not its target role",
-    "events:PutTargets": "each target's role",
-    "iam:AddRoleToInstanceProfile": "the role it adds, on the ARN IAM holds it under",
-    "lambda:CreateWebFunction": "the execution role",
-    "lambda:CreateWebFunctionRevision": "the execution role",
-    "pipes:CreatePipe": "the pipe's role",
-    "pipes:UpdatePipe": "the pipe's role",
-    "rds:AddRoleToDBCluster": "the role it adds",
-    "rds:AddRoleToDBInstance": "the role it adds",
-    "rds:CreateDBCluster": "the directory, monitoring and associated roles",
-    "rds:CreateDBInstance": "the directory and monitoring roles",
-    "rds:CreateDBInstanceReadReplica": "the directory and monitoring roles",
-    "rds:CreateDBProxy": "the proxy's role",
-    "rds:ModifyDBCluster": "the directory and monitoring roles",
-    "rds:ModifyDBInstance": "the directory and monitoring roles",
-    "rds:ModifyDBProxy": "the proxy's role",
     "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
-    "rds:RemoveRoleFromDBCluster": "the role it removes",
-    "rds:RemoveRoleFromDBInstance": "the role it removes",
-    "rds:RestoreDBClusterFromSnapshot": "the directory, monitoring and associated roles",
-    "rds:RestoreDBClusterToPointInTime": "the directory, monitoring and associated roles",
-    "rds:RestoreDBInstanceFromDBSnapshot": "the directory role",
-    "rds:RestoreDBInstanceToPointInTime": "the directory role",
-    "rds:StartExportTask": "the export role",
-    "redshift:CreateCluster": "the roles it associates",
-    "redshift:ModifyClusterIamRoles": "the roles it associates",
-    "redshift:RestoreFromClusterSnapshot": "the roles it associates",
-    "redshift-serverless:CreateNamespace": "the namespace's roles and its default",
-    "redshift-serverless:CreateScheduledAction": "the scheduled action's role",
-    "redshift-serverless:UpdateNamespace": "the namespace's roles and its default",
-    "redshift-serverless:UpdateScheduledAction": "the scheduled action's role",
-    "scheduler:CreateSchedule": "the target's role",
-    "scheduler:UpdateSchedule": "the target's role",
 }
 
 BY_HAND.update({
@@ -296,19 +254,20 @@ NOT_READ = {
 }
 
 # ROLE_SOURCES: the namespaces whose documentation says which role a request member names and the service that role is
-# for, where the reference passes an operation's roles to several services without saying which member's goes where,
-# and the vendored pages that say so. Granted for EKS: the API reference describes CreateCluster's roleArn as the
-# cluster role, linking the user guide's page of it, whose trust policy names "eks.amazonaws.com", and EKS Auto Mode's
-# computeConfig.nodeRoleArn as "the IAM Role EKS will assign to EC2 Managed Instances", naming the guide's IAM
-# reference for EKS Auto Mode, whose section of the node role links the guide's page of it, whose trust policy names
-# "ec2.amazonaws.com"; tools/aws/fetch_eks_roles.py vendors those pages and `vendored_service` reads them, choosing
-# among the services the reference names. And granted for EMR: the management guide's page of each role RunJobFlow
-# takes names its default role ("The default role name is EMR_EC2_DefaultRole"), and the full access policy it gives
-# users passes each default role to its service alone ("iam:PassedToService": "ec2.amazonaws.com*"); the API reference
-# says JobFlowRole names an instance profile ("Also called instance profile and Amazon EC2 role"), whose roles are the
-# ones passed, the CLI reference's create-cluster examples give the others by name ("--service-role EMR_DefaultRole"),
-# and the guide's page on runtime roles that access to StepExecutionRoleArn's runtime role is controlled
-# by a condition key ("You can control access to the runtime role with the condition key
+# for, where the reference passes an operation's roles to several services without saying which member's goes where, and
+# the vendored pages that say so. Granted for EKS: the API reference describes CreateCluster's roleArn as the cluster
+# role, linking the user guide's page of it, whose trust policy names "eks.amazonaws.com", and EKS Auto Mode's
+# computeConfig.nodeRoleArn as "the IAM Role EKS will assign to EC2 Managed Instances", naming the guide's IAM reference
+# for EKS Auto Mode, whose section of the node role links the guide's page of it, whose trust policy names
+# "ec2.amazonaws.com", and a Pod Identity association's targetRoleArn as a role passing none, "This role is assumed by
+# using the EKS Pod Identity association role"; tools/aws/fetch_eks_roles.py vendors those pages and `vendored_service`
+# reads them, choosing among the services the reference names. And granted for EMR: the management guide's page of each
+# role RunJobFlow takes names its default role ("The default role name is EMR_EC2_DefaultRole"), and the full access
+# policy it gives users passes each default role to its service alone ("iam:PassedToService": "ec2.amazonaws.com*"); the
+# API reference says JobFlowRole names an instance profile ("Also called instance profile and Amazon EC2 role"), whose
+# roles are the ones passed, the CLI reference's create-cluster examples give the others by name ("--service-role
+# EMR_DefaultRole"), and the guide's page on runtime roles that access to StepExecutionRoleArn's runtime role is
+# controlled by a condition key ("You can control access to the runtime role with the condition key
 # elasticmapreduce:ExecutionRoleArn"), so it passes none; tools/aws/fetch_emr_roles.py vendors those pages and
 # `vendored_role` reads them. And granted for API Gateway: its API references say which members take a role where no
 # name the rule knows does ("To specify an IAM role for API Gateway to assume, use the role's Amazon Resource Name
@@ -318,42 +277,45 @@ NOT_READ = {
 # tools/aws/fetch_apigateway_roles.py vendors those pages and `vendored_role_names`, `patch_role_members` and
 # `document_members` read them. And granted for Batch: its API reference describes CreateComputeEnvironment's and
 # UpdateComputeEnvironment's serviceRole as the role "that allows AWS Batch to make calls to other AWS services on your
-# behalf", a compute resource's instanceRole as "the Amazon ECS instance profile applied to Amazon EC2 instances" and its
-# spotIamFleetRole as "the Amazon EC2 Spot Fleet IAM role", each linking the user guide's page of the role, whose trust
-# policies, or the service-linked role's "trusts the following services", name "batch.amazonaws.com",
+# behalf", a compute resource's instanceRole as "the Amazon ECS instance profile applied to Amazon EC2 instances" and
+# its spotIamFleetRole as "the Amazon EC2 Spot Fleet IAM role", each linking the user guide's page of the role, whose
+# trust policies, or the service-linked role's "trusts the following services", name "batch.amazonaws.com",
 # "ec2.amazonaws.com" and "spotfleet.amazonaws.com", and a managed instances provider's infrastructureRoleArn as needing
 # "the iam:PassRole permission for this role with the condition iam:PassedToService: ecs.amazonaws.com";
 # tools/aws/fetch_batch_roles.py vendors those pages and `vendored_service` reads them. And granted for Backup: its
 # developer guide's malware protection page names the two roles StartScanJob takes, the scanner role, which "trusts
 # malware-protection.guardduty.amazonaws.com", and the backup role, "the same role found in ... the BackupSelection
-# API", linking CreateBackupSelection, whose role the reference passes to backup alone;
-# tools/aws/fetch_backup_roles.py vendors that page and `vendored_service` reads it. And granted for Observability
-# Admin: the CloudWatch user guide's page on confused deputy prevention says a dataset integration's execution role is
-# one "that CloudWatch Logs assumes on your behalf", its trust policy naming "logs.amazonaws.com"; the Observability
-# Admin API reference says a telemetry pipeline's Configuration holds the configuration in its Body ("The
-# configuration is specified in YAML format"), and the guide's pipeline pages which parameters of a configuration's
-# source and extension name a role ("The ARN of the IAM role to assume"), the source type of each use case with the
-# section of its source role's policies, whose trust policy names the service the role is for, and that "For
-# third-party pipelines that use a lookup processor or conditional routing, also allow logs.amazonaws.com in
-# iam:PassedToService"; tools/aws/fetch_observabilityadmin_roles.py vendors those pages and `vendored_service` and
-# `pipeline_members` read them. And granted for Bedrock AgentCore: its Control API reference describes
-# CreateCapacityProvider's PermissionsConfiguration.capacityProviderOperatorRoleArn as "the IAM role that AgentCore
-# assumes to manage the capacity provider", and AWS's AgentCore capacity provider sample says that role, the one "Passed
-# to `create_capacity_provider(permissionsConfiguration=…)`", and the runtime's execution role "Both must trust
-# `bedrock-agentcore.amazonaws.com`"; LaunchParameters.instanceProfileArn as "the IAM instance profile to associate with
-# launched instances", whose role's trust policy the IAM user guide's page on roles for EC2 instances gives as naming
-# "ec2.amazonaws.com"; tools/aws/fetch_bedrock_agentcore_roles.py vendors those pages and `vendored_role_names` and
-# `vendored_service` read them. And granted for Budgets, CodePipeline, Cognito user pools, ECS, OpenSearch, Firehose,
-# Glue, SageMaker, Service Catalog and Systems Manager: each one's API reference or guide says a member the rule reads
-# names no role the request passes (`passesNone`: "A list of roles to be attached", "This is assumed through the
-# roleArn for the pipeline", "The Snowflake role you wish to configure", "You must create this role in every account
-# that you want to target"), or that a member the rule does not read names one (`namesRole`: "This is the ARN of the
-# IAM role in your AWS account that Amazon Cognito will use to send SMS messages", "The LAUNCH_ROLE key accepts role
-# ARNs"), or describes the role a member names, linking by its words the guide's page of that role, whose trust policy
-# names the service it is for ("you must create a CodePipeline service role for your pipeline", "Amazon ECS task
-# execution IAM role"); tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`, `vendored_role`
-# and `vendored_service` read them. Each file is written by its own script from the pages, unchanged, and nothing about
-# an operation is stated here.
+# API", linking CreateBackupSelection, whose role the reference passes to backup alone; tools/aws/fetch_backup_roles.py
+# vendors that page and `vendored_service` reads it. And granted for Observability Admin: the CloudWatch user guide's
+# page on confused deputy prevention says a dataset integration's execution role is one "that CloudWatch Logs assumes on
+# your behalf", its trust policy naming "logs.amazonaws.com"; the Observability Admin API reference says a telemetry
+# pipeline's Configuration holds the configuration in its Body ("The configuration is specified in YAML format"), and
+# the guide's pipeline pages which parameters of a configuration's source and extension name a role ("The ARN of the IAM
+# role to assume"), the source type of each use case with the section of its source role's policies, whose trust policy
+# names the service the role is for, and that "For third-party pipelines that use a lookup processor or conditional
+# routing, also allow logs.amazonaws.com in iam:PassedToService"; tools/aws/fetch_observabilityadmin_roles.py vendors
+# those pages and `vendored_service` and `pipeline_members` read them. And granted for Bedrock AgentCore: its Control
+# API reference describes CreateCapacityProvider's PermissionsConfiguration.capacityProviderOperatorRoleArn as "the IAM
+# role that AgentCore assumes to manage the capacity provider", and AWS's AgentCore capacity provider sample says that
+# role, the one "Passed to `create_capacity_provider(permissionsConfiguration=…)`", and the runtime's execution role
+# "Both must trust `bedrock-agentcore.amazonaws.com`"; LaunchParameters.instanceProfileArn as "the IAM instance profile
+# to associate with launched instances", whose role's trust policy the IAM user guide's page on roles for EC2 instances
+# gives as naming "ec2.amazonaws.com"; tools/aws/fetch_bedrock_agentcore_roles.py vendors those pages and
+# `vendored_role_names` and `vendored_service` read them. And granted for Budgets, CodePipeline, Cognito user pools,
+# DMS, ECS, OpenSearch, Firehose, Glue, EventBridge Pipes, RDS, Redshift, Redshift Serverless, SageMaker, Service
+# Catalog and Systems Manager: each one's API reference or guide says a member the rule reads names no role the request
+# passes (`passesNone`: "A list of roles to be attached", "This is assumed through the roleArn for the pipeline", "The
+# Snowflake role you wish to configure", "You must create this role in every account that you want to target", "Zero or
+# more IAM roles in ARN format to disassociate from the cluster"), or that a member the rule does not read names one
+# (`namesRole`: "This is the ARN of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages",
+# "The LAUNCH_ROLE key accepts role ARNs"), or describes the role a member names, linking by its words the guide's page
+# of that role, whose trust policy names the service it is for ("you must create a CodePipeline service role for your
+# pipeline", "Amazon ECS task execution IAM role"), or gives a service the reference passes roles to as that of a
+# preview environment its own endpoint serves (`previews`: "To create an instance in the Database Preview Environment
+# using the RDS API or the AWS CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"), which a request
+# Floci serves passes none to; tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`,
+# `vendored_role`, `vendored_service` and `preview_services` read them. Each file is written by its own script from the
+# pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
@@ -595,6 +557,14 @@ def _role_source(namespace: str) -> tuple[dict, ...]:
     """The members the namespace's vendored role source (`ROLE_SOURCES`) gives; none for a namespace it is not
     granted."""
     return tuple(_role_document(namespace).get("members", ()))
+
+
+def preview_services(namespace: str) -> frozenset[str]:
+    """The services the namespace's vendored role source says serve its preview environment at an endpoint of their own
+    (`previews`): RDS's "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI,
+    use the following endpoint. rds-preview.us-east-2.amazonaws.com". A role the reference passes to one goes there
+    only from that endpoint, which Floci does not serve."""
+    return frozenset(entry["service"] for entry in _role_document(namespace).get("previews", ()))
 
 
 def vendored_role_names(namespace: str, client: str) -> frozenset[str]:
@@ -941,6 +911,8 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
     fields: dict[str, dict] = {}
     pipelines: dict[str, dict] = {}
     namespace = namespace_of(operation)
+    # The services the request's roles can go to from the endpoint Floci serves, which is no preview environment's.
+    served = [service for service in passed_to if service not in preview_services(namespace)]
     for client, model in models.items():
         named = vendored_role_names(namespace, client)
         for path, by_name in (role_members(model, name, named, vendored_named_roles(namespace, model, name))
@@ -949,7 +921,7 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, field in document_members(namespace, client, model, name).items():
             members[path] = False
             fields[path] = field
-        for path, field in pipeline_members(namespace, model, name, passed_to).items():
+        for path, field in pipeline_members(namespace, model, name, served).items():
             members[path] = False
             pipelines[path] = field
     # A member the vendored role source says names no role the request passes, or a role whose access a condition key
@@ -968,12 +940,12 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
             role.update(pipelines[path])
             roles.append(role)
             continue
-        if len(passed_to) == 1:
-            role["passedTo"] = passed_to[0]
-        elif passed_to:
-            vendored = vendored_service(operation, path, passed_to, models, passed)
+        if len(served) == 1:
+            role["passedTo"] = served[0]
+        elif served:
+            vendored = vendored_service(operation, path, served, models, passed)
             if vendored is None:
-                raise ValueError(f"{operation}: the role at {path} can go to any of {passed_to}; "
+                raise ValueError(f"{operation}: the role at {path} can go to any of {served}; "
                                  f"say which in a vendored role source (ROLE_SOURCES)")
             role["passedTo"] = vendored
         vendored = vendored_role(operation, path, models) or {}

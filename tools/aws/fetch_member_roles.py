@@ -7,13 +7,16 @@ role goes to from the Service Reference. Each page this script reads says one of
 reference cannot:
 
 - A member the rule reads names no role the request passes (`passesNone`): a role the request names for something
-  else, as the roles a Budgets IAM action attaches its policy to ("A list of roles to be attached", beside "The
-  Amazon Resource Name (ARN) of the policy to be attached"), one another role assumes ("This is assumed through the
-  roleArn for the pipeline"), one held elsewhere (the Redshift cluster's, "The IAM role attached to your Redshift
-  cluster", or one created "in every account that you want to target"), one the service's own role passes later
-  ("The SageMaker AI execution role also has the special permission called iam:PassRole which allows SageMaker AI to
-  pass temporary runtime execution roles"), or a role that is no IAM role at all ("The Snowflake role you wish to
-  configure").
+  else, as the roles a Budgets IAM action attaches its policy to ("A list of roles to be attached", beside "The Amazon
+  Resource Name (ARN) of the policy to be attached"), one another role assumes ("This is assumed through the roleArn
+  for the pipeline"), one held elsewhere (the Redshift cluster's, "The IAM role attached to your Redshift cluster", or
+  one created "in every account that you want to target"), one the service's own role passes later ("The SageMaker AI
+  execution role also has the special permission called iam:PassRole which allows SageMaker AI to pass temporary
+  runtime execution roles", or the roles of the ECS task a pipe's target call starts, a call for which "EventBridge
+  Pipes uses the IAM role that you specify on the pipe"), one the request takes away ("Zero or more IAM roles in ARN
+  format to disassociate from the cluster"), one the request names as the default of the roles it holds ("the IAM role
+  that was set as default for the cluster"), or a role that is no IAM role at all ("The Snowflake role you wish to
+  configure", "The Amazon Redshift system-defined roles that an IdP group can grant").
 - A member the rule does not read names one (`namesRole`), by its description ("This is the ARN of the IAM role in
   your AWS account that Amazon Cognito will use to send SMS messages"), the description of a key of the map it is
   ("The LAUNCH_ROLE key accepts role ARNs"), or a guide's page ("The IAM role that defines the view must have ... The
@@ -21,12 +24,17 @@ reference cannot:
 - The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
   (CLI)", `"Service": "codepipeline.amazonaws.com"`).
+- A service the reference passes a namespace's roles to that serves its preview environment at an endpoint of its own
+  (`previews`): "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the
+  following endpoint. rds-preview.us-east-2.amazonaws.com". The endpoint is the service's name, a Region and
+  amazonaws.com, so the service is the name before the Region: `rds-preview`.
 
-Each member is declared below by the page and entry describing it and the literal sentence saying it, each sentence a
-regular expression the page's text must match; a second page a sentence joins it to (`guide`) is declared the same
-way. A sentence that no longer matches fails the script, as a page whose layout changed does. This script copies each
-member's description as it stands, the sentences it matched, and the title and trust policies of the page of its
-role. Nothing in the output is written by hand.
+Each member is declared below by the page and entry describing it (by the entry's id, or on a page whose entries carry
+none, as the Redshift API reference's do, by the term it is listed under) and the literal sentence saying it, each
+sentence a regular expression the page's text must match; a second page a sentence joins it to (`guide`) is declared
+the same way. A sentence that no longer matches fails the script, as a page whose layout changed does. This script
+copies each member's description as it stands, the sentences it matched, and the title and trust policies of the page
+of its role. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_member_roles.py           # rewrite the vendored files from the pages
@@ -51,6 +59,7 @@ BUDGETS = "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/"
 CODEPIPELINE = "https://docs.aws.amazon.com/codepipeline/latest/APIReference/"
 CODEPIPELINE_GUIDE = "https://docs.aws.amazon.com/codepipeline/latest/userguide/"
 COGNITO = "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/"
+DMS = "https://docs.aws.amazon.com/dms/latest/APIReference/"
 ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
 ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
 FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
@@ -60,6 +69,13 @@ IAM_GUIDE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/"
 LAKE_FORMATION_GUIDE = "https://docs.aws.amazon.com/lake-formation/latest/dg/"
 OPENSEARCH = "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/"
 OPENSEARCH_GUIDE = "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/"
+PIPES = "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/"
+PIPES_GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
+RDS_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
+REDSHIFT = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
+REDSHIFT_DATABASE_GUIDE = "https://docs.aws.amazon.com/redshift/latest/dg/"
+REDSHIFT_GUIDE = "https://docs.aws.amazon.com/redshift/latest/mgmt/"
+REDSHIFT_SERVERLESS = "https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/"
 SAGEMAKER = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
 SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
 SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/dg/"
@@ -71,7 +87,8 @@ READS = ("passesNone", "namesRole", "trustedBy")
 
 # Each namespace's members, each by the request's own member of an operation (`operation`) or a member of a type a
 # request holds (`type`), and for a map, the key whose value names the role (`key`): the page and entry describing it
-# and the sentence of that description saying what it `reads`. A `guide` is a second page, or another entry of the
+# (`entry`, its id, or `term`, the term it is listed under on a page whose entries carry no id) and the sentence of
+# that description saying what it `reads`. A `guide` is a second page, or another entry of the
 # same page, whose sentence the first joins: its expression may name a group the first captures, as `{role}`. A map
 # key described on another page must be listed among the valid keys of the member's own entry (`keysIn`). A member
 # whose role goes to a service gives the page of that role (`rolePage`) and the title of that page (`roleTitle`) or its
@@ -112,6 +129,13 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "page": COGNITO + "API_EumsSmsConfigurationType.html",
          "entry": "CognitoUserPools-Type-EumsSmsConfigurationType-CallerArn",
          "says": r"The ARN of the IAM role that Amazon Cognito assumes to send SMS messages"},
+    ),
+    "dms": (
+        {"type": "KerberosAuthenticationSettings", "member": "KeyCacheSecretIamArn", "reads": "namesRole",
+         "page": DMS + "API_KerberosAuthenticationSettings.html",
+         "entry": "DMS-Type-KerberosAuthenticationSettings-KeyCacheSecretIamArn",
+         "says": r"Specifies the Amazon Resource Name \(ARN\) of the IAM role that grants AWS DMS access to the secret "
+                 r"containing key cache file for the kerberos authentication\."},
     ),
     "ecs": (
         {"operation": "CreateExpressGatewayService", "member": "executionRoleArn", "reads": "trustedBy",
@@ -192,6 +216,51 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                    "says": r"The IAM role that defines the view must have the following permissions: .*? The "
                            r"iam:PassRole permission for AWS Glue and Lake Formation\."}},
     ),
+    "pipes": tuple(
+        {"type": "EcsTaskOverride", "member": member, "reads": "passesNone",
+         "page": PIPES + "API_EcsTaskOverride.html", "entry": f"eventbridge-Type-EcsTaskOverride-{member}",
+         "says": says,
+         "guide": {"page": PIPES_GUIDE + "eb-pipes-permissions.html",
+                   "says": r"EventBridge Pipes uses the IAM role that you specify on the pipe for enrichment and "
+                           r"target calls using the IAM principal pipes\.amazonaws\.com ?\."}}
+        for member, says in (
+            ("ExecutionRoleArn", r"The Amazon Resource Name \(ARN\) of the task execution IAM role override for the "
+                                 r"task\."),
+            ("TaskRoleArn", r"The Amazon Resource Name \(ARN\) of the IAM role that containers in this task can "
+                            r"assume\."))),
+    # The rule reads RDS's members itself; its source gives the service of its preview environment (PREVIEWS).
+    "rds": (),
+    "redshift": (
+        *({"operation": operation, "member": "DefaultIamRoleArn", "reads": "passesNone",
+           "page": REDSHIFT + f"API_{operation}.html", "term": "DefaultIamRoleArn",
+           "says": r"The Amazon Resource Name \(ARN\) for the IAM role that was set as default for the cluster "
+                   r"when the cluster was (?:created|last modified)(?: while it was restored from a snapshot)?\.",
+           "guide": {"page": REDSHIFT_GUIDE + "default-iam-role.html",
+                     "says": r"The following AWS CLI command adds myrole2 to the Amazon Redshift cluster and sets "
+                             r"it as the default for the cluster\."}}
+          for operation in ("CreateCluster", "ModifyClusterIamRoles", "RestoreFromClusterSnapshot")),
+        {"operation": "ModifyClusterIamRoles", "member": "RemoveIamRoles", "reads": "passesNone",
+         "page": REDSHIFT + "API_ModifyClusterIamRoles.html", "term": "RemoveIamRoles.IamRoleArn.N",
+         "says": r"Zero or more IAM roles in ARN format to disassociate from the cluster\.",
+         "guide": {"page": REDSHIFT_GUIDE + "copy-unload-iam-role-associating-with-clusters.html",
+                   "says": r"To associate an IAM role with a cluster, a user must have iam:PassRole permission for "
+                           r"that IAM role\."}},
+        {"type": "SystemRolesFederationSetting", "member": "Roles", "reads": "passesNone",
+         "page": REDSHIFT + "API_SystemRolesFederationSetting.html", "term": "Roles.SystemRoleName.N",
+         "says": r"The Amazon Redshift system-defined roles that an IdP group can grant to a TIP for IAM federated "
+                 r"user with groups\.",
+         "guide": {"page": REDSHIFT_DATABASE_GUIDE + "r_roles-default.html",
+                   "says": r"System-specific roles start with a sys: prefix\."}},
+    ),
+    "redshift-serverless": (
+        {"type": "SystemRolesFederationSetting", "member": "roles", "reads": "passesNone",
+         "page": REDSHIFT_SERVERLESS + "API_SystemRolesFederationSetting.html",
+         "entry": "redshiftserverless-Type-SystemRolesFederationSetting-roles",
+         "says": r"The Amazon Redshift system-defined roles that an IdP group can grant to a TIP for IAM federated "
+                 r"user with groups\.",
+         "guide": {"page": REDSHIFT_DATABASE_GUIDE + "r_roles-default.html",
+                   "says": r"System-specific roles start with a sys: prefix\."}},
+    ),
     "sagemaker": (
         {"type": "RedshiftDatasetDefinition", "member": "ClusterRoleArn", "reads": "passesNone",
          "page": SAGEMAKER + "API_RedshiftDatasetDefinition.html",
@@ -252,9 +321,13 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
 }
 
 
-def entry_markup(page: str, url: str, entry: str) -> str:
-    """The markup of the entry `entry` describes on the page: its `<dd>`, with any list nested in it whole."""
-    match = re.search(r'<dt id="' + re.escape(entry) + r'"[^>]*>.*?</dt>\s*<dd[^>]*>', page, re.S)
+def entry_markup(page: str, url: str, entry: str | None = None, term: str | None = None) -> str:
+    """The markup of an entry on the page, found by its id (`entry`) or, on a page whose entries carry none, by the term
+    it is listed under (`term`): its `<dd>`, with any list nested in it whole."""
+    start = (r'<dt id="' + re.escape(entry) + r'"[^>]*>' if term is None else
+             r'<dt>\s*<span class="term">\s*<b>\s*' + re.escape(term) + r'\s*</b>\s*</span>')
+    match = re.search(start + r'.*?</dt>\s*<dd[^>]*>', page, re.S)
+    entry = entry if term is None else term
     if match is None:
         raise ValueError(f"{url} has no entry {entry}: its layout changed")
     depth, position = 1, match.end()
@@ -265,9 +338,9 @@ def entry_markup(page: str, url: str, entry: str) -> str:
     raise ValueError(f"{url}'s entry {entry} does not end: its layout changed")
 
 
-def description(page: str, url: str, entry: str) -> str:
+def description(page: str, url: str, entry: str | None = None, term: str | None = None) -> str:
     """The description of the entry, as text, its type and constraints left out."""
-    return text(re.split(r"<p>\s*Type:", entry_markup(page, url, entry), maxsplit=1)[0])
+    return text(re.split(r"<p>\s*Type:", entry_markup(page, url, entry, term), maxsplit=1)[0])
 
 
 def valid_keys(page: str, url: str, entry: str) -> list[str]:
@@ -287,13 +360,37 @@ def sentence(pattern: str, said: str, where: str) -> re.Match:
     return found[0]
 
 
+# A namespace whose preview environment is served at an endpoint of its own, by the page giving that endpoint and the
+# sentence giving it: the endpoint is the expression's `endpoint` group, a service's name, a Region and amazonaws.com,
+# so the preview environment's service is the name before the Region.
+PREVIEWS: dict[str, dict] = {
+    "rds": {"page": RDS_GUIDE + "create-db-instance-in-preview-environment.html",
+            "says": r"To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use "
+                    r"the following endpoint\. (?P<endpoint>[a-z0-9-]+\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com)"},
+}
+# An endpoint: the service's name, its Region and the domain.
+ENDPOINT_RE = re.compile(r"^(?P<service>[a-z0-9-]+)\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com$")
+
+
+def read_preview(declared: dict, fetch) -> dict:
+    """The endpoint the page says the preview environment is served at, and its service."""
+    said = sentence(declared["says"], text(body(fetch(declared["page"]))), declared["page"])
+    endpoint = said.group("endpoint")
+    found = ENDPOINT_RE.match(endpoint)
+    if found is None:
+        raise ValueError(f"{declared['page']} gives {endpoint!r}, not a service's endpoint in a Region: its wording "
+                         f"changed")
+    return {"page": declared["page"], "sentence": said.group(0), "endpoint": endpoint,
+            "service": found.group("service")}
+
+
 def read_member(declared: dict, fetch) -> dict:
     """What the pages say of one declared member."""
     if declared["reads"] not in READS:
         raise ValueError(f"{declared['member']} is declared to read {declared['reads']!r}, none of {READS}")
     url = declared["page"]
-    described = description(fetch(url), url, declared["entry"])
-    said = sentence(declared["says"], described, f"{url}'s entry {declared['entry']}")
+    described = description(fetch(url), url, declared.get("entry"), declared.get("term"))
+    said = sentence(declared["says"], described, f"{url}'s entry {declared.get('entry', declared.get('term'))}")
     scope = "operation" if "operation" in declared else "type"
     found: dict = {scope: declared[scope], "member": declared["member"]}
     if "key" in declared:
@@ -331,10 +428,12 @@ def read_member(declared: dict, fetch) -> dict:
 
 def build(namespace: str, fetch) -> dict:
     members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
+    previews = [read_preview(PREVIEWS[namespace], fetch)] if namespace in PREVIEWS else []
     pages = []
     for member in members:
         pages += [member["page"]] + [member[key] for key in ("keysPage", "guidePage", "rolePage") if key in member]
-    return {
+    pages += [preview["page"] for preview in previews]
+    built = {
         "_source": {
             "namespace": namespace,
             "pages": list(dict.fromkeys(pages)),
@@ -348,6 +447,11 @@ def build(namespace: str, fetch) -> dict:
         },
         "members": members,
     }
+    if previews:
+        built["_source"]["note"] += (" The endpoint a page says the namespace's preview environment is served at, "
+                                     "with its service (previews).")
+        built["previews"] = previews
+    return built
 
 
 def output(namespace: str) -> Path:
@@ -383,7 +487,8 @@ def fetch_all(fetch=fetch_url) -> tuple:
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
     """Whether the pages now give something other than the vendored file of the namespace it names, its date aside."""
-    return vendored.get("members") != build(vendored["_source"]["namespace"], lambda url: pages[url])["members"]
+    built = build(vendored["_source"]["namespace"], lambda url: pages[url])
+    return any(vendored.get(key) != built.get(key) for key in ("members", "previews"))
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

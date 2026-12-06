@@ -3205,7 +3205,12 @@ role each passes:
 - **EventBridge:** `PutRule` passes `RoleArn`, and `PutTargets` each target's `RoleArn`, to
   `events.amazonaws.com`. **EventBridge Scheduler:** `CreateSchedule` and `UpdateSchedule` pass the
   target's `RoleArn` to `scheduler.amazonaws.com`. **EventBridge Pipes:** `CreatePipe` and
-  `UpdatePipe` pass `RoleArn` to `pipes.amazonaws.com`.
+  `UpdatePipe` pass `RoleArn` to `pipes.amazonaws.com`, but not the roles an ECS target overrides
+  (`TargetParameters.EcsTaskParameters.Overrides`' `ExecutionRoleArn` and `TaskRoleArn`): the
+  EventBridge user guide has "EventBridge Pipes uses the IAM role that you specify on the pipe for
+  enrichment and target calls", so the pipe's role passes them when it starts the task.
+  `tools/aws/sources/pipes-roles.json`, written by `tools/aws/fetch_member_roles.py`, copies that
+  sentence and the API reference's description of each override.
 - **EKS:** `CreateCluster` passes `roleArn`, `CreateNodegroup` `nodeRole`, `CreateFargateProfile`
   `podExecutionRoleArn`, and `CreateAddon` and `UpdateAddon` `serviceAccountRoleArn` and each of
   their `podIdentityAssociations`' `roleArn`, to `eks.amazonaws.com`, all read from the table below.
@@ -3219,7 +3224,11 @@ role each passes:
   "the IAM Role EKS will assign to EC2 Managed Instances", the node IAM role (trusted by
   `ec2.amazonaws.com`). `CreatePodIdentityAssociation`
   and `UpdatePodIdentityAssociation` pass `roleArn` to `pods.eks.amazonaws.com`, but not
-  `targetRoleArn`, which the association's role assumes. `CreateAccessEntry` passes `principalArn`
+  `targetRoleArn`, which the association's role assumes. The same source gives that member: its API
+  reference description has "This role is assumed by using the EKS Pod Identity association role",
+  and the user guide's page of target roles "The EKS Pod Identity role must be in your EKS cluster's
+  account due to IAM PassRole requirements, while the Target IAM Role can be in any AWS account."
+  `CreateAccessEntry` passes `principalArn`
   to `ec2.amazonaws.com` when its `type` is `EC2_LINUX` or `EC2_WINDOWS`: "If you create an access
   entry with type EC2_LINUX or EC2_WINDOWS, the IAM principal creating the access entry must have
   the iam:PassRole permission." `CreateCapability`, `UpdateCapability` and `RegisterCluster`, which
@@ -3331,13 +3340,33 @@ role each passes:
   `application-autoscaling.amazonaws.com` when the request names one.
 - **Redshift:** `CreateCluster` and `RestoreFromClusterSnapshot` pass the roles in `IamRoles`, and
   `ModifyClusterIamRoles` those in `AddIamRoles`, to `redshift.amazonaws.com`, in any list form the
-  Redshift handler reads (`IamRoles.IamRoleArn.N`, `IamRoles.member.N` or `IamRoles.N`).
+  Redshift handler reads (`IamRoles.IamRoleArn.N`, `IamRoles.member.N` or `IamRoles.N`). The rule
+  reads `DefaultIamRoleArn`, `RemoveIamRoles` and the system-defined roles of an identity
+  configuration (`IdentityConfiguration.SystemRolesFederation.Roles`) as roles too, so
+  `tools/aws/sources/redshift-roles.json`, written by `tools/aws/fetch_member_roles.py`, copies what
+  the API reference and guides say of them: the default is "the IAM role that was set as default for
+  the cluster", one the management guide sets by adding it ("The following AWS CLI command adds
+  myrole2 to the Amazon Redshift cluster and sets it as the default for the cluster"); the removed
+  roles are those "to disassociate from the cluster", where the guide checks associating ("To
+  associate an IAM role with a cluster, a user must have iam:PassRole permission for that IAM
+  role"); and the system-defined roles are database roles ("System-specific roles start with a sys:
+  prefix"). None of them is checked.
   **Redshift Serverless:** `CreateNamespace` and `UpdateNamespace` pass the roles in `iamRoles` and
-  the one in `defaultIamRoleArn`, and `CreateScheduledAction` and `UpdateScheduledAction` pass
-  `roleArn`, to `redshift-serverless.amazonaws.com`.
+  the one in `defaultIamRoleArn`, each once, and `CreateScheduledAction` and `UpdateScheduledAction`
+  pass `roleArn`, to `redshift-serverless.amazonaws.com`. Neither Redshift nor Redshift Serverless
+  passes the system-defined roles of an identity configuration, which
+  `tools/aws/sources/redshift-serverless-roles.json` gives for Redshift Serverless as
+  `redshift-roles.json` does for Redshift.
 - **RDS:** `AddRoleToDBCluster`, `AddRoleToDBInstance`, `RemoveRoleFromDBCluster`,
   `RemoveRoleFromDBInstance`, `CreateDBProxy` and `ModifyDBProxy` pass `RoleArn`, and
-  `StartExportTask` passes `IamRoleArn`, to `rds.amazonaws.com`. `CreateDBInstance`,
+  `StartExportTask` passes `IamRoleArn`, to `rds.amazonaws.com`. The API reference describes
+  `IamRoleArn` as "The name of the IAM role to use for writing to the Amazon S3 bucket", so a name
+  there is checked on the ARN IAM holds the role under. The Service Reference passes the roles of
+  `AddRoleToDBInstance` and of the instance and cluster operations below to `rds` or `rds-preview`;
+  `tools/aws/sources/rds-roles.json` gives `rds-preview` as the service of the Database Preview
+  environment, served at its own endpoint ("To create an instance in the Database Preview Environment
+  using the RDS API or the AWS CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"),
+  so a request Floci serves passes them to `rds`. `CreateDBInstance`,
   `CreateDBInstanceReadReplica`, `ModifyDBInstance`, `CreateDBCluster`, `ModifyDBCluster`,
   `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime` pass the Enhanced Monitoring
   role, `MonitoringRoleArn`, there too. They, `RestoreDBInstanceFromDBSnapshot` and
@@ -3349,7 +3378,11 @@ role each passes:
   members the DMS model gives each engine's settings structure (`ServiceAccessRoleArn`,
   `SecretsManagerAccessRoleArn`, `SecretsManagerOracleAsmAccessRoleArn`), and
   `CreateReplicationInstance` and `ModifyReplicationInstance` pass
-  `KerberosAuthenticationSettings.KeyCacheSecretIamArn`, to `dms.amazonaws.com`.
+  `KerberosAuthenticationSettings.KeyCacheSecretIamArn`, to `dms.amazonaws.com`. The rule does not
+  read that member by its name, so it comes from `tools/aws/sources/dms-roles.json`, where
+  `tools/aws/fetch_member_roles.py` copies the DMS API reference's description of it: "Specifies the
+  Amazon Resource Name (ARN) of the IAM role that grants AWS DMS access to the secret containing key
+  cache file for the kerberos authentication".
 
 Launching an instance from a launch template does not check the template's role, as on AWS: the EC2
 user guide warns that a user who can create launch template versions "can potentially update a launch

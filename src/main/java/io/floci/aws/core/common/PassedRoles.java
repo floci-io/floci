@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,16 +64,13 @@ import java.util.regex.Pattern;
  * you must grant your user permission to pass the role to Amazon ECS"), task roles to
  * {@code ecs-tasks.amazonaws.com}.
  *
- * <p>EKS's cluster, node group, Fargate profile and add-on roles are read from the table, a cluster's
- * {@code roleArn} going to {@code eks.amazonaws.com} and its EKS Auto Mode {@code computeConfig.nodeRoleArn}
- * to {@code ec2.amazonaws.com}, as the vendored EKS role source gives them. A Pod Identity association passes its
- * {@code roleArn} to {@code pods.eks.amazonaws.com}: the EKS user guide has "The IAM principal that is
- * creating the association must have iam:PassRole." Its target role is not passed but assumed with the
- * association's role: "Pod Identity then automatically performs two role assumptions in sequence: first
- * assuming the EKS Pod Identity role, then using those credentials to assume the Target IAM Role." An
- * access entry passes its principal to {@code ec2.amazonaws.com} for the node types alone: "If you create
- * an access entry with type EC2_LINUX or EC2_WINDOWS, the IAM principal creating the access entry must
- * have the iam:PassRole permission."
+ * <p>EKS's cluster, node group, Fargate profile, add-on and Pod Identity association roles are read from the
+ * table, a cluster's {@code roleArn} going to {@code eks.amazonaws.com} and its EKS Auto Mode
+ * {@code computeConfig.nodeRoleArn} to {@code ec2.amazonaws.com}, as the vendored EKS role source gives them, and
+ * an association's {@code roleArn} to {@code pods.eks.amazonaws.com}. The association's target role is not passed
+ * but assumed with its role, as that source gives it. An access entry passes its principal to
+ * {@code ec2.amazonaws.com} for the node types alone: "If you create an access entry with type EC2_LINUX or
+ * EC2_WINDOWS, the IAM principal creating the access entry must have the iam:PassRole permission."
  *
  * <p>An EMR cluster's service and automatic scaling roles, given by name or ARN, and the roles of the instance
  * profile its {@code JobFlowRole} names are read from the table, to the services the vendored EMR role source gives
@@ -100,23 +98,22 @@ import java.util.regex.Pattern;
  * CreateStackSet or UpdateStackSet must have iam:PassRole permission for the
  * AWSCloudFormationStackSetAdministrationRole role."
  *
- * <p>A Redshift request passes the roles it associates with a cluster, to {@code redshift.amazonaws.com}:
- * the Redshift management guide has "To associate an IAM role with a cluster, a user must have
- * iam:PassRole permission for that IAM role." A role a request names only as the cluster's default
- * passes nothing of its own, since the default is one of the roles the cluster holds ("To set an
- * associated IAM role as the default for the cluster"). A Redshift Serverless namespace's roles and a
- * scheduled action's role go to {@code redshift-serverless.amazonaws.com}, and so does a namespace's
- * default, which Floci keeps whether or not the namespace's roles hold it. Redshift takes a role only
- * under the ARN IAM holds it under, path included, so the ARN as the request names it is the role it
+ * <p>A Redshift request's roles are read from the table, which passes the roles it associates with a cluster to
+ * {@code redshift.amazonaws.com} and, as the vendored Redshift role source gives them, not the roles it
+ * disassociates, the one it names as the cluster's default or the system-defined roles of its identity
+ * configuration. A Redshift Serverless namespace's roles and a scheduled action's role go to
+ * {@code redshift-serverless.amazonaws.com}, and so does a namespace's default, which Floci keeps whether or not
+ * the namespace's roles hold it, but not the system-defined roles of its identity configuration. Redshift takes a
+ * role only under the ARN IAM holds it under, path included, so the ARN as the request names it is the role it
  * passes.
  *
- * <p>An RDS request passes to {@code rds.amazonaws.com} every role it names for the instance or cluster:
- * the role it adds or removes, a proxy's role, an export task's role, the Enhanced Monitoring role (the
- * RDS user guide: "The user that enables Enhanced Monitoring must be granted the PassRole permission."),
- * the directory role it names by name, a cluster's associated roles, and the role an option takes in its
- * {@code IAM_ROLE_ARN} setting, as SQL Server's backup and audit options do. A DMS endpoint passes to
- * {@code dms.amazonaws.com} its service access role and the roles its settings name for each engine, and
- * a replication instance the role its Kerberos settings name.
+ * <p>An RDS request's roles are read from the table, every role it names for the instance or cluster going to
+ * {@code rds.amazonaws.com}: the role it adds or removes, a proxy's role, an export task's role, the Enhanced
+ * Monitoring role (the RDS user guide: "The user that enables Enhanced Monitoring must be granted the PassRole
+ * permission."), the directory role it names by name and a cluster's associated roles. The reference also lists
+ * {@code rds-preview.amazonaws.com}, which the vendored RDS role source gives as the service of the Database Preview
+ * environment, served at an endpoint of its own. The role an option takes in its {@code IAM_ROLE_ARN} setting, as
+ * SQL Server's backup and audit options do, is read here, and goes to {@code rds.amazonaws.com} too.
  *
  * <p>An SNS topic's delivery status roles are attributes, which "are used to give Amazon SNS write access
  * to use CloudWatch Logs on your behalf": {@code <ENDPOINT>SuccessFeedbackRoleArn} and
@@ -145,21 +142,13 @@ final class PassedRoles {
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
 
-    private static final String LAMBDA = ServicePrincipals.of("lambda");
     private static final String EC2 = ServicePrincipals.of("ec2");
     private static final String VPC_FLOW_LOGS = ServicePrincipals.of("vpc-flow-logs");
     private static final String ECS = ServicePrincipals.of("ecs");
     private static final String ECS_TASKS = ServicePrincipals.of("ecs-tasks");
-    private static final String EVENTS = ServicePrincipals.of("events");
-    private static final String SCHEDULER = ServicePrincipals.of("scheduler");
-    private static final String PIPES = ServicePrincipals.of("pipes");
-    private static final String EKS_PODS = ServicePrincipals.of("pods.eks");
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
     private static final String AUTOSCALING = ServicePrincipals.of("autoscaling");
-    private static final String REDSHIFT = ServicePrincipals.of("redshift");
-    private static final String REDSHIFT_SERVERLESS = ServicePrincipals.of("redshift-serverless");
     private static final String RDS = ServicePrincipals.of("rds");
-    private static final String DMS = ServicePrincipals.of("dms");
     private static final String SNS = ServicePrincipals.of("sns");
     private static final String LOGS = ServicePrincipals.of("logs");
     private static final String SERVICE_CATALOG = ServicePrincipals.of("servicecatalog");
@@ -182,42 +171,8 @@ final class PassedRoles {
             "ContinueAsNewWorkflowExecution", "continueAsNewWorkflowExecutionDecisionAttributes",
             "StartChildWorkflowExecution", "startChildWorkflowExecutionDecisionAttributes");
 
-    /** The RDS operations whose request takes a {@code MonitoringRoleArn}. */
-    private static final Set<String> RDS_MONITORING_ROLE = Set.of("rds:CreateDBCluster", "rds:CreateDBInstance",
-            "rds:CreateDBInstanceReadReplica", "rds:ModifyDBCluster", "rds:ModifyDBInstance",
-            "rds:RestoreDBClusterFromSnapshot", "rds:RestoreDBClusterToPointInTime");
-    /** The RDS operations whose request takes a cluster's {@code AssociatedRoles}. */
-    private static final Set<String> RDS_ASSOCIATED_ROLES = Set.of("rds:CreateDBCluster",
-            "rds:RestoreDBClusterFromSnapshot", "rds:RestoreDBClusterToPointInTime");
-    /** An associated role's ARN, in either list form the RDS handler reads, at any index. */
-    private static final Pattern ASSOCIATED_ROLE =
-            Pattern.compile("AssociatedRoles\\.(DBClusterAssociatedRole|member)\\.\\d+\\.RoleArn");
     /** The option setting SQL Server's backup and audit options take their role in. */
     private static final String OPTION_ROLE_SETTING = "IAM_ROLE_ARN";
-    private static final String DMS_SERVICE_ACCESS_ROLE = "ServiceAccessRoleArn";
-    private static final String DMS_SECRETS_ROLE = "SecretsManagerAccessRoleArn";
-    /**
-     * The role members of each DMS endpoint settings structure, as the DMS model gives them. Every structure
-     * here is one the DMS handler stores; the others ({@code KafkaSettings}, {@code RedisSettings},
-     * {@code TimestreamSettings}) name no role.
-     */
-    private static final Map<String, List<String>> DMS_SETTINGS_ROLES = Map.ofEntries(
-            Map.entry("DynamoDbSettings", List.of(DMS_SERVICE_ACCESS_ROLE)),
-            Map.entry("S3Settings", List.of(DMS_SERVICE_ACCESS_ROLE)),
-            Map.entry("DmsTransferSettings", List.of(DMS_SERVICE_ACCESS_ROLE)),
-            Map.entry("KinesisSettings", List.of(DMS_SERVICE_ACCESS_ROLE)),
-            Map.entry("ElasticsearchSettings", List.of(DMS_SERVICE_ACCESS_ROLE)),
-            Map.entry("NeptuneSettings", List.of(DMS_SERVICE_ACCESS_ROLE)),
-            Map.entry("RedshiftSettings", List.of(DMS_SERVICE_ACCESS_ROLE, DMS_SECRETS_ROLE)),
-            Map.entry("PostgreSQLSettings", List.of(DMS_SERVICE_ACCESS_ROLE, DMS_SECRETS_ROLE)),
-            Map.entry("MySQLSettings", List.of(DMS_SERVICE_ACCESS_ROLE, DMS_SECRETS_ROLE)),
-            Map.entry("MongoDbSettings", List.of(DMS_SECRETS_ROLE)),
-            Map.entry("OracleSettings", List.of(DMS_SECRETS_ROLE, "SecretsManagerOracleAsmAccessRoleArn")),
-            Map.entry("SybaseSettings", List.of(DMS_SECRETS_ROLE)),
-            Map.entry("MicrosoftSQLServerSettings", List.of(DMS_SECRETS_ROLE)),
-            Map.entry("IBMDb2Settings", List.of(DMS_SECRETS_ROLE)),
-            Map.entry("DocDbSettings", List.of(DMS_SECRETS_ROLE)),
-            Map.entry("GcpMySQLSettings", List.of(DMS_SECRETS_ROLE)));
 
     private static final String STACK_SET_ADMINISTRATION_ROLE = "AWSCloudFormationStackSetAdministrationRole";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
@@ -302,9 +257,6 @@ final class PassedRoles {
      */
     static List<PassedRole> byHand(String action, ContainerRequestContext ctx, Lookups lookups) {
         return switch (action) {
-            case "lambda:CreateWebFunction" ->
-                    fromJson(ctx, LAMBDA, "revisionConfig", "serviceConfig", "executionRoleArn");
-            case "lambda:CreateWebFunctionRevision" -> fromJson(ctx, LAMBDA, "serviceConfig", "executionRoleArn");
             case "ec2:RunInstances", "ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation" ->
                     fromInstanceProfile(ctx, lookups, "IamInstanceProfile");
             case "ec2:RequestSpotInstances" ->
@@ -312,18 +264,10 @@ final class PassedRoles {
             case "ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion" ->
                     fromInstanceProfile(ctx, lookups, "LaunchTemplateData.IamInstanceProfile");
             case "ec2:CreateFlowLogs" -> fromForm(ctx, VPC_FLOW_LOGS, "DeliverLogsPermissionArn");
-            case "iam:AddRoleToInstanceProfile" -> instanceProfileRole(ctx, lookups);
             case "ecs:RegisterTaskDefinition", "ecs:RunTask", "ecs:StartTask", "ecs:CreateService", "ecs:UpdateService",
-                 "ecs:CreateTaskSet", "ecs:CreateCapacityProvider", "ecs:UpdateCapacityProvider",
-                 "scheduler:CreateSchedule", "scheduler:UpdateSchedule" -> byHandOfBody(action, jsonBody(ctx), lookups);
-            case "events:PutTargets" -> fromJson(ctx, EVENTS, "Targets", "[]", "RoleArn");
-            case "pipes:CreatePipe", "pipes:UpdatePipe" -> fromJson(ctx, PIPES, "RoleArn");
-            case "eks:CreatePodIdentityAssociation", "eks:UpdatePodIdentityAssociation" ->
-                    fromJson(ctx, EKS_PODS, "roleArn");
+                 "ecs:CreateTaskSet", "ecs:CreateCapacityProvider", "ecs:UpdateCapacityProvider" ->
+                    byHandOfBody(action, jsonBody(ctx), lookups);
             case "eks:CreateAccessEntry" -> eksNodeAccessEntry(jsonBody(ctx));
-            case "cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:DeleteStack",
-                 "cloudformation:CreateChangeSet", "cloudformation:ContinueUpdateRollback" ->
-                    fromForm(ctx, CLOUDFORMATION, "RoleARN");
             case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" -> {
                 Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
                 yield stackSetAdministrationRole(form.get("AdministrationRoleARN"), form.get("PermissionModel"),
@@ -333,23 +277,7 @@ final class PassedRoles {
             case "autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup" ->
                     autoScalingGroup(ctx, lookups);
             case "autoscaling:StartInstanceRefresh" -> instanceRefresh(ctx, lookups);
-            case "redshift:CreateCluster", "redshift:RestoreFromClusterSnapshot" -> redshiftRoles(ctx, "IamRoles");
-            case "redshift:ModifyClusterIamRoles" -> redshiftRoles(ctx, "AddIamRoles");
-            case "redshift-serverless:CreateNamespace", "redshift-serverless:UpdateNamespace" -> namespaceRoles(ctx);
-            case "redshift-serverless:CreateScheduledAction", "redshift-serverless:UpdateScheduledAction" ->
-                    fromJson(ctx, REDSHIFT_SERVERLESS, "roleArn");
-            case "rds:AddRoleToDBCluster", "rds:AddRoleToDBInstance", "rds:RemoveRoleFromDBCluster",
-                 "rds:RemoveRoleFromDBInstance", "rds:CreateDBProxy", "rds:ModifyDBProxy" ->
-                    fromForm(ctx, RDS, "RoleArn");
-            case "rds:StartExportTask" -> fromForm(ctx, RDS, "IamRoleArn");
-            case "rds:CreateDBInstance", "rds:CreateDBInstanceReadReplica", "rds:ModifyDBInstance",
-                 "rds:RestoreDBInstanceFromDBSnapshot", "rds:RestoreDBInstanceToPointInTime", "rds:CreateDBCluster",
-                 "rds:ModifyDBCluster", "rds:RestoreDBClusterFromSnapshot", "rds:RestoreDBClusterToPointInTime" ->
-                    rdsDatabaseRoles(action, ctx, lookups);
             case "rds:ModifyOptionGroup" -> optionGroupRoles(ctx);
-            case "dms:CreateEndpoint", "dms:ModifyEndpoint" -> dmsEndpointRoles(jsonBody(ctx));
-            case "dms:CreateReplicationInstance", "dms:ModifyReplicationInstance" ->
-                    fromJson(ctx, DMS, "KerberosAuthenticationSettings", "KeyCacheSecretIamArn");
             case "sns:CreateTopic" -> snsAttributeRoles(ctx, "Attributes", SNS_TOPIC_ROLES);
             case "sns:SetTopicAttributes" -> snsAttributeRole(ctx, SNS_TOPIC_ROLES);
             case "sns:Subscribe" -> snsAttributeRoles(ctx, "Attributes", SNS_SUBSCRIPTION_ROLES);
@@ -368,8 +296,8 @@ final class PassedRoles {
     /**
      * The roles a JSON request for an operation read here passes, for one that is not an HTTP request of its own (a
      * state machine's task to its integrated service), read from the members a direct request's are read from: the
-     * same body for an ECS or a Scheduler request, and for a CloudFormation request the members its form parameters
-     * carry. Null for any other operation.
+     * same body for an ECS request, and for a CloudFormation StackSet request the members its form parameters carry.
+     * Null for any other operation.
      */
     private static List<PassedRole> byHandOfBody(String operation, JsonNode body, Lookups lookups) {
         return switch (operation) {
@@ -379,11 +307,6 @@ final class PassedRoles {
             case "ecs:CreateTaskSet" -> ecsTaskDefinitionRoles(body, lookups);
             case "ecs:CreateCapacityProvider", "ecs:UpdateCapacityProvider" ->
                     ecsRoles(values(body, "managedInstancesProvider", "infrastructureRoleArn"), ECS, lookups);
-            case "scheduler:CreateSchedule", "scheduler:UpdateSchedule" ->
-                    passed(values(body, "Target", "RoleArn"), SCHEDULER);
-            case "cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:DeleteStack",
-                 "cloudformation:CreateChangeSet", "cloudformation:ContinueUpdateRollback" ->
-                    passed(values(body, "RoleARN"), CLOUDFORMATION);
             case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" ->
                     stackSetAdministrationRole(text(body, "AdministrationRoleARN"), text(body, "PermissionModel"),
                             text(body, "StackSetName"), lookups, "cloudformation:UpdateStackSet".equals(operation));
@@ -491,6 +414,8 @@ final class PassedRoles {
      * The roles the members the table gives name in a form, a JSON body or, for a member holding an OpenAPI
      * definition, each definition its service says the request's body carries ({@code served}), read once for all
      * such members, or else the definition the member holds, the whole body ({@code raw}) where it is the payload.
+     * A role two members pass to the same service, as a Redshift Serverless namespace's default and its roles can,
+     * is passed once.
      */
     private static List<PassedRole> fromTable(List<PassedRoleMembers.Member> members, Map<String, String> form,
                                               JsonNode body, String raw, List<String> served,
@@ -535,7 +460,7 @@ final class PassedRoles {
             }
             passed.addAll(memberRoles(member, roles, named, profiles));
         }
-        return passed;
+        return new ArrayList<>(new LinkedHashSet<>(passed));
     }
 
     /**
@@ -841,16 +766,6 @@ final class PassedRoles {
         }
     }
 
-    /**
-     * The role AddRoleToInstanceProfile adds, which {@code RoleName} names without its path: the ARN IAM
-     * holds it under, or else the one the name gives, so a role IAM does not hold is checked as named.
-     */
-    private static List<PassedRole> instanceProfileRole(ContainerRequestContext ctx, Lookups lookups) {
-        String name = blankToNull(IamConditionContextResolver.formParameters(ctx).get("RoleName"));
-        return name == null
-                ? List.of() : passed(List.of(lookups.heldRoleArn(name).orElseGet(() -> lookups.roleArn(name))), EC2);
-    }
-
     private static List<PassedRole> ecsTaskDefinition(JsonNode body, Lookups lookups) {
         List<String> roles = new ArrayList<>(values(body, "taskRoleArn"));
         roles.addAll(values(body, "executionRoleArn"));
@@ -1027,60 +942,6 @@ final class PassedRoles {
     }
 
     /**
-     * The roles a Redshift request lists under {@code list}, every member the Redshift handler reads: the
-     * list's shape names them {@code IamRoleArn}.
-     */
-    private static List<PassedRole> redshiftRoles(ContainerRequestContext ctx, String list) {
-        Pattern member = AwsQueryLists.memberKeys(list, "IamRoleArn");
-        List<String> roles = new ArrayList<>();
-        IamConditionContextResolver.formParameters(ctx).forEach((key, value) -> {
-            if (member.matcher(key).matches()) {
-                roles.add(value);
-            }
-        });
-        return passed(roles, REDSHIFT);
-    }
-
-    /** A Redshift Serverless namespace's roles, and its default when they do not hold it. */
-    private static List<PassedRole> namespaceRoles(ContainerRequestContext ctx) {
-        JsonNode body = jsonBody(ctx);
-        List<String> roles = new ArrayList<>(values(body, "iamRoles", "[]"));
-        for (String defaultRole : values(body, "defaultIamRoleArn")) {
-            if (!roles.contains(defaultRole)) {
-                roles.add(defaultRole);
-            }
-        }
-        return passed(roles, REDSHIFT_SERVERLESS);
-    }
-
-    /**
-     * The roles an RDS instance or cluster request names: the directory role {@code DomainIAMRoleName}
-     * names without its path, which is checked on the ARN IAM holds it under as
-     * {@link #instanceProfileRole} checks a role name; and the {@code MonitoringRoleArn} and the
-     * {@code AssociatedRoles} where the operation takes them, every associated role at any index, as the RDS
-     * handler reads them.
-     */
-    private static List<PassedRole> rdsDatabaseRoles(String action, ContainerRequestContext ctx, Lookups lookups) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        List<String> roles = new ArrayList<>();
-        String directoryRole = blankToNull(form.get("DomainIAMRoleName"));
-        if (directoryRole != null) {
-            roles.add(lookups.heldRoleArn(directoryRole).orElseGet(() -> lookups.roleArn(directoryRole)));
-        }
-        if (RDS_MONITORING_ROLE.contains(action)) {
-            roles.add(form.get("MonitoringRoleArn"));
-        }
-        if (RDS_ASSOCIATED_ROLES.contains(action)) {
-            form.forEach((key, value) -> {
-                if (ASSOCIATED_ROLE.matcher(key).matches()) {
-                    roles.add(value);
-                }
-            });
-        }
-        return passed(roles, RDS);
-    }
-
-    /**
      * The role each option of a ModifyOptionGroup request takes in its {@code IAM_ROLE_ARN} setting, read
      * as the RDS handler reads {@code OptionsToInclude}: in either list form, each option from 1 up to the
      * first with no {@code OptionName}, each setting up to the first with no {@code Name}, and of an option
@@ -1106,24 +967,6 @@ final class PassedRoles {
         return passed(roles, RDS);
     }
 
-    /** A DMS endpoint's service access role, and the role members of each engine's settings structure it sets. */
-    private static List<PassedRole> dmsEndpointRoles(JsonNode body) {
-        List<String> roles = new ArrayList<>(values(body, DMS_SERVICE_ACCESS_ROLE));
-        if (body != null) {
-            for (Map.Entry<String, JsonNode> member : body.properties()) {
-                for (String role : DMS_SETTINGS_ROLES.getOrDefault(member.getKey(), List.of())) {
-                    roles.addAll(values(member.getValue(), role));
-                }
-            }
-        }
-        return passed(roles, DMS);
-    }
-
-    private static List<PassedRole> fromJson(ContainerRequestContext ctx, String service, String... path) {
-        return passed(values(jsonBody(ctx), path), service);
-    }
-
-    /** The strings at {@code path} in {@code node}, where a {@code []} step takes each element of an array. */
     /**
      * A member's value as the text a handler's {@code asText()} reads it as, a number or a Boolean included, as the
      * request resources and condition keys read a body's values: a handler that takes {@code 123456} as the name
@@ -1135,6 +978,7 @@ final class PassedRoles {
         }
     }
 
+    /** The strings at {@code path} in {@code node}, where a {@code []} step takes each element of an array. */
     static List<String> values(JsonNode node, String... path) {
         List<String> found = new ArrayList<>();
         collect(node, path, 0, found);
