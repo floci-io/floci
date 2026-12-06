@@ -7,6 +7,9 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -38,13 +41,13 @@ class PaymentCryptographyCryptoHandlerTest {
         handler = new PaymentCryptographyCryptoHandler(service);
     }
 
-    /** A TDES key, which is what the ISO 9797-1 MAC is computed under. */
+    /** A TDES key of the usage the ISO 9797-1 algorithm 3 MAC is computed under. */
     private PaymentCryptographyKey createTdesKey(String... modes) {
-        return createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY", modes);
+        return createKeyOf("TDES_2KEY", "TR31_M3_ISO_9797_3_MAC_KEY", modes);
     }
 
     private PaymentCryptographyKey createTdesKeyOf(String algorithm, String... modes) {
-        return createKeyOf(algorithm, "TR31_M6_ISO_9797_5_CMAC_KEY", modes);
+        return createKeyOf(algorithm, "TR31_M3_ISO_9797_3_MAC_KEY", modes);
     }
 
     /** A Triple DES key of the data encryption usage, which the data plane ciphers with. */
@@ -73,11 +76,11 @@ class PaymentCryptographyCryptoHandlerTest {
         return PaymentCryptographyCrypto.fromHex(hex);
     }
 
-    /** The MAC attributes of the ISO 9797-1 algorithm 3, the retail MAC. */
-    private static JsonNode iso9797() {
+    /** The MAC attributes of the algorithm the request names. */
+    private static JsonNode macAttributes(String algorithm) {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "ISO9797_ALGORITHM3");
+        attributes.put("Algorithm", algorithm);
         return attributes;
     }
 
@@ -228,7 +231,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
         Map<String, Object> mac = handler.generateMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", message, "MacLength", 8,
-                "GenerationAttributes", iso9797())), "us-east-1");
+                "GenerationAttributes", macAttributes("ISO9797_ALGORITHM3"))), "us-east-1");
         String value = (String) mac.get("Mac");
 
         // The reference counts the length of a mac in hexadecimal characters, so a length of
@@ -237,7 +240,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
         Map<String, Object> verified = handler.verifyMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", message, "Mac", value, "MacLength", 8,
-                "VerificationAttributes", iso9797())), "us-east-1");
+                "VerificationAttributes", macAttributes("ISO9797_ALGORITHM3"))), "us-east-1");
         assertEquals(key.getArn(), verified.get("KeyArn"));
     }
 
@@ -248,8 +251,7 @@ class PaymentCryptographyCryptoHandlerTest {
         // that asks for one of them is refused with the error that names the ones it makes.
         PaymentCryptographyKey key = createTdesKey("Generate", "Verify");
         String message = hex("a message".getBytes());
-        ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "AS2805_4_1");
+        JsonNode attributes = macAttributes("AS2805_4_1");
         AwsException refused = assertThrows(AwsException.class,
                 () -> handler.generateMac(request(Map.of(
                         "KeyIdentifier", key.getArn(), "MessageData", message,
@@ -275,8 +277,7 @@ class PaymentCryptographyCryptoHandlerTest {
         PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY",
                 "Generate", "Verify");
         String message = hex("a message".getBytes());
-        ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "HMAC");
+        JsonNode attributes = macAttributes("HMAC");
 
         Map<String, Object> mac = handler.generateMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", message,
@@ -292,13 +293,17 @@ class PaymentCryptographyCryptoHandlerTest {
         assertEquals(key.getArn(), verified.get("KeyArn"));
     }
 
-    @Test
-    void aHashedMacUnderAKeyThatCarriesAnotherHashIsRefused() {
-        // The hash a key carries is fixed at its creation, so a request that asks for
-        // another one is refused rather than answered with the hash the key holds.
-        PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY", "Generate");
-        ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "HMAC_SHA512");
+    @ParameterizedTest
+    @ValueSource(strings = {"HMAC_SHA256", "HMAC_SHA512"})
+    void aNamedHashUnderAKeyThatCarriesOneIsRefused(String named) {
+        // The reference's guide says that a key whose algorithm is an HMAC algorithm sets
+        // the hash itself, so the request names the family, and that the named hashes are
+        // for a Triple DES or an AES key of the hash usage only. So a named hash under a
+        // key that carries one is refused, whether it is the hash the key carries or
+        // another one.
+        PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY",
+                "Generate", "Verify");
+        JsonNode attributes = macAttributes(named);
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> handler.generateMac(request(Map.of(
@@ -309,12 +314,60 @@ class PaymentCryptographyCryptoHandlerTest {
     }
 
     @Test
+    void aMacUnderAnAlgorithmTheModelDoesNotNameIsRefused() {
+        // A name the model does not name is refused with the refusal the model names, and
+        // not answered with an internal error. The key is one of the hash usage that
+        // carries no hash, so the key does not refuse it either, and the request shapes
+        // refuse the name and say which names the model has.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M7_HMAC_KEY", "Generate");
+        String message = hex("a message".getBytes());
+        JsonNode attributes = macAttributes("HMAC_SHA999");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.generateMac(
+                request(Map.of("KeyIdentifier", key.getArn(), "MessageData", message,
+                        "GenerationAttributes", attributes)), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertTrue(refused.getMessage().contains("HMAC_SHA256"), refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "TR31_M3_ISO_9797_3_MAC_KEY, HMAC_SHA256, TR31_M7_HMAC_KEY",
+            "TR31_M6_ISO_9797_5_CMAC_KEY, ISO9797_ALGORITHM3, TR31_M3_ISO_9797_3_MAC_KEY"})
+    void aMacUnderAKeyOfAnotherMacUsageIsRefused(String usage, String algorithm, String wanted) {
+        // The reference's guide gives each kind of MAC its own usage, so a key that is meant
+        // for another kind of MAC is not a key this MAC is computed under.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", usage, "Generate");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.generateMac(request(Map.of(
+                        "KeyIdentifier", key.getArn(), "MessageData", hex("a message".getBytes()),
+                        "GenerationAttributes", macAttributes(algorithm))), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(wanted), refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"HMAC_SHA224, 28", "HMAC_SHA256, 32", "HMAC_SHA384, 48", "HMAC_SHA512, 64"})
+    void aHashedMacUnderAKeyThatCarriesNoHashIsComputedWithTheNamedHash(String named, int bytes) {
+        // A TDES key of the hash usage carries no hash of its own, so the request names the
+        // one it wants, and the mac is computed with that hash, and is the whole of it.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M7_HMAC_KEY", "Generate");
+        JsonNode attributes = macAttributes(named);
+
+        Map<String, Object> mac = handler.generateMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", hex("a message".getBytes()),
+                "GenerationAttributes", attributes)), "us-east-1");
+        assertEquals(bytes, hexBytes((String) mac.get("Mac")).length);
+    }
+
+    @Test
     void aHashedMacUnderAKeyThatCarriesNoHashIsRefused() {
         // A key of the hash usage that is not itself a keyed hash key carries no hash, so
         // the request has to name the one it wants.
         PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M7_HMAC_KEY", "Generate");
-        ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "HMAC");
+        JsonNode attributes = macAttributes("HMAC");
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> handler.generateMac(request(Map.of(
@@ -406,7 +459,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
         Map<String, Object> mac = handler.generateMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", message, "MacLength", 8,
-                "GenerationAttributes", iso9797())), "us-east-1");
+                "GenerationAttributes", macAttributes("ISO9797_ALGORITHM3"))), "us-east-1");
         String value = (String) mac.get("Mac");
 
         // The reference counts the length of a mac in hexadecimal characters, so a length of
@@ -415,7 +468,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
         Map<String, Object> verified = handler.verifyMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", message, "Mac", value, "MacLength", 8,
-                "VerificationAttributes", iso9797())), "us-east-1");
+                "VerificationAttributes", macAttributes("ISO9797_ALGORITHM3"))), "us-east-1");
         assertEquals(key.getArn(), verified.get("KeyArn"));
     }
 
@@ -425,13 +478,13 @@ class PaymentCryptographyCryptoHandlerTest {
         String mac = (String) handler.generateMac(request(Map.of(
                 "KeyIdentifier", key.getArn(),
                 "MessageData", hex("a message".getBytes()),
-                "GenerationAttributes", iso9797())), "us-east-1").get("Mac");
+                "GenerationAttributes", macAttributes("ISO9797_ALGORITHM3"))), "us-east-1").get("Mac");
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.verifyMac(request(Map.of(
                 "KeyIdentifier", key.getArn(),
                 "MessageData", hex("another message".getBytes()),
                 "Mac", mac,
-                "VerificationAttributes", iso9797())), "us-east-1"));
+                "VerificationAttributes", macAttributes("ISO9797_ALGORITHM3"))), "us-east-1"));
 
         assertEquals("VerificationFailedException", refused.getErrorCode());
     }
@@ -564,7 +617,7 @@ class PaymentCryptographyCryptoHandlerTest {
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.generateMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", "00".repeat(16),
-                "GenerationAttributes", iso9797(), "MacLength", "abc")), "us-east-1"));
+                "GenerationAttributes", macAttributes("ISO9797_ALGORITHM3"), "MacLength", "abc")), "us-east-1"));
 
         assertEquals("ValidationException", refused.getErrorCode());
     }
