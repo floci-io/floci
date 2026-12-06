@@ -305,9 +305,20 @@ public interface SparkJobRunner {
         /** The component label of an EMR cluster's core or task node's container, its storage's as the HDFS is. */
         public static final String NODE_COMPONENT = "emr-node";
 
+        /** The folder of an EMR cluster's primary node whose isbusy file says the cluster is busy. */
+        public static final String METRICS_COLLECTOR = "/emr/metricscollector";
+
         /** A cluster's volumes, before its HDFS runs. */
         public Storage(String home, String mnt) {
             this(home, mnt, null, null, null, null, null, null, 0, null, null, null);
+        }
+
+        /**
+         * The volume holding the cluster's {@link #METRICS_COLLECTOR} folder, beside its {@code /mnt}, which its steps
+         * share with its primary node.
+         */
+        public String metricsCollector() {
+            return mnt + "-metricscollector";
         }
 
         /** This storage, its HDFS's NameNode on {@code host}, at {@code address} on {@code network}. */
