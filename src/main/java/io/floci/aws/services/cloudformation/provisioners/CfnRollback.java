@@ -174,6 +174,20 @@ public final class CfnRollback {
     public static final String DASHBOARD_UPDATE_SNAPSHOT_ATTR = "__FlociDashboardUpdateSnapshot";
 
     /**
+     * The OTel enrichment filters an in-place update replaced, or the fact that it wrote none, so a failed stack
+     * update can put them back. Written and spent by {@code CloudWatchOTelEnrichmentCfnProvisioner}.
+     */
+    public static final String OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR = "__FlociOTelEnrichmentUpdateSnapshot";
+
+    /**
+     * The configuration an in-place update replaced the selections of, so a failed stack update can put them back; an
+     * update that wrote nothing keeps none. Written and spent by
+     * {@code CloudWatchResourceMetricsConfigurationCfnProvisioner}.
+     */
+    public static final String RESOURCE_METRICS_CONFIGURATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociResourceMetricsConfigurationUpdateSnapshot";
+
+    /**
      * The tags an EKS cluster carried before an in-place update changed them, so a failed stack
      * update can put them back. Written and spent by {@code EksCfnProvisioner}.
      */
@@ -231,6 +245,13 @@ public final class CfnRollback {
      */
     public static final String ROUTE53_RECORD_UPDATE_SNAPSHOT_ATTR = "__FlociRoute53RecordUpdate";
     public static final String S3_BUCKET_UPDATE_SNAPSHOT_ATTR = "__FlociS3BucketUpdateSnapshot";
+
+    /**
+     * The tags, image tag mutability, scan-on-push setting, lifecycle policy and repository policy an
+     * ECR repository carried before an in-place update changed them, so a failed stack update can put
+     * them back. Written and spent by {@code EcrCfnProvisioner}.
+     */
+    public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
 
     /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an

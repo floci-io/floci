@@ -6,7 +6,6 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.services.opensearch.OpenSearchVersions;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;

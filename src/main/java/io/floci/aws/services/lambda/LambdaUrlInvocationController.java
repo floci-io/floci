@@ -16,6 +16,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -37,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -112,6 +114,13 @@ public class LambdaUrlInvocationController {
         return invoke("PATCH", urlId, proxy, headers, uriInfo, body);
     }
 
+    @OPTIONS
+    @Path("/{proxy: .*}")
+    public Response handleOptions(@PathParam("urlId") String urlId, @PathParam("proxy") String proxy,
+                                  @Context HttpHeaders headers, @Context UriInfo uriInfo, byte[] body) {
+        return invoke("OPTIONS", urlId, proxy, headers, uriInfo, body);
+    }
+
     private Response invoke(String method, String urlId, String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
         Object target = lambdaService.getTargetByUrlId(urlId);
         String functionName;
@@ -141,6 +150,13 @@ public class LambdaUrlInvocationController {
         requestContext.setAccountId(accountId);
         requestContext.setRegion(region);
 
+        LambdaUrlConfig.Cors cors = urlConfig != null ? urlConfig.getCors() : null;
+        if (cors != null && "OPTIONS".equals(method)
+                && headers.getHeaderString("Origin") != null
+                && headers.getHeaderString("Access-Control-Request-Method") != null) {
+            return withCors(Response.ok().build(), cors, headers);
+        }
+
         String requestId = UUID.randomUUID().toString();
         String event = buildEvent(method, urlId, proxy, headers, uriInfo, body, requestId, region);
 
@@ -149,13 +165,56 @@ public class LambdaUrlInvocationController {
         boolean streamed = urlConfig != null && "RESPONSE_STREAM".equals(urlConfig.getInvokeMode());
         try {
             if (streamed) {
-                return invokeStreamed(functionArn, event.getBytes());
+                return withCors(invokeStreamed(functionArn, event.getBytes()), cors, headers);
             }
-            return buildResponse(lambdaService.invokeArn(
-                    functionArn, event.getBytes(), InvocationType.RequestResponse));
+            return withCors(buildResponse(lambdaService.invokeArn(
+                    functionArn, event.getBytes(), InvocationType.RequestResponse)), cors, headers);
         } catch (AwsException e) {
-            return Response.status(e.getHttpStatus()).entity(e.getMessage()).build();
+            return withCors(Response.status(e.getHttpStatus()).entity(e.getMessage()).build(), cors, headers);
         }
+    }
+
+    private static Response withCors(Response response, LambdaUrlConfig.Cors cors, HttpHeaders requestHeaders) {
+        if (cors == null) {
+            return response;
+        }
+        Response.ResponseBuilder builder = Response.fromResponse(response);
+        boolean variesByOrigin = response.getStringHeaders().entrySet().stream()
+                .filter(entry -> "Vary".equalsIgnoreCase(entry.getKey()))
+                .flatMap(entry -> entry.getValue().stream())
+                .flatMap(value -> Arrays.stream(value.split(",")))
+                .map(String::trim)
+                .anyMatch(value -> "Origin".equalsIgnoreCase(value) || "*".equals(value));
+        if (!variesByOrigin) {
+            builder.header("Vary", "Origin");
+        }
+        String origin = requestHeaders.getHeaderString("Origin");
+        String[] allowedOrigins = cors.getAllowOrigins();
+        if (origin == null || allowedOrigins == null) {
+            return builder.build();
+        }
+        boolean wildcard = List.of(allowedOrigins).contains("*");
+        if (!wildcard && Arrays.stream(allowedOrigins).noneMatch(origin::equalsIgnoreCase)) {
+            return builder.build();
+        }
+
+        builder.header("Access-Control-Allow-Origin", wildcard ? "*" : origin);
+        if (cors.getAllowMethods() != null && cors.getAllowMethods().length > 0) {
+            builder.header("Access-Control-Allow-Methods", String.join(", ", cors.getAllowMethods()));
+        }
+        if (cors.getAllowHeaders() != null && cors.getAllowHeaders().length > 0) {
+            builder.header("Access-Control-Allow-Headers", String.join(", ", cors.getAllowHeaders()));
+        }
+        if (cors.getExposeHeaders() != null && cors.getExposeHeaders().length > 0) {
+            builder.header("Access-Control-Expose-Headers", String.join(", ", cors.getExposeHeaders()));
+        }
+        if (cors.isAllowCredentials()) {
+            builder.header("Access-Control-Allow-Credentials", "true");
+        }
+        if (cors.getMaxAge() != null) {
+            builder.header("Access-Control-Max-Age", cors.getMaxAge());
+        }
+        return builder.build();
     }
 
     /**

@@ -377,6 +377,10 @@ public class XrayService implements Resettable {
     private static final int MAX_SAMPLING_RULES = 25;
     /** The daemon asks for targets every 10 seconds, so that is the quota's lifetime. */
     private static final int SAMPLING_INTERVAL_SECONDS = 10;
+    /** AWS allows fifty user tags on a sampling rule. */
+    private static final int MAX_TAGS = 50;
+    /** A tag call lists at most two hundred tags or tag keys. */
+    private static final int MAX_TAGS_PER_CALL = 200;
 
     /** One target the daemon should sample at, for a client and a rule. */
     public record Target(String ruleName, Double fixedRate, Integer reservoirQuota,
@@ -409,6 +413,13 @@ public class XrayService implements Resettable {
 
     private SamplingRule createSamplingRuleLocked(JsonNode request, String region) {
         SamplingRule requested = parseRule(requireObject(request.path("SamplingRule"), "SamplingRule"));
+        if (request.path("Tags").isArray()) {
+            Map<String, String> tags = tags(request.path("Tags"));
+            if (tags.size() > MAX_TAGS) {
+                throw validation("A sampling rule takes at most " + MAX_TAGS + " tags.");
+            }
+            requested.setTags(tags);
+        }
         String key = storageKey(region, requested.getRuleName());
         if (DEFAULT_RULE_NAME.equals(requested.getRuleName())) {
             throw validation("Sampling rule name " + DEFAULT_RULE_NAME + " is reserved.");
@@ -560,6 +571,98 @@ public class XrayService implements Resettable {
         LOG.debugv("Accepted {0} telemetry records from {1}", records.size(),
                 JsonNodes.asText(request.path("Hostname"), "an unnamed host"));
         return records.size();
+    }
+
+    public Map<String, String> tagsForResource(JsonNode request, String region) {
+        requireObject(request, "Request payload");
+        return taggedRule(request, region).getTags();
+    }
+
+    public void tagResource(JsonNode request, String region) {
+        requireObject(request, "Request payload");
+        synchronized (lockFor(region)) {
+            SamplingRule rule = taggedRule(request, region).copy();
+            rule.getTags().putAll(tags(request.path("Tags")));
+            if (rule.getTags().size() > MAX_TAGS) {
+                throw new AwsException("TooManyTagsException",
+                        "A sampling rule takes at most " + MAX_TAGS + " tags.", 400);
+            }
+            rules.put(storageKey(region, rule.getRuleName()), rule);
+        }
+    }
+
+    public void untagResource(JsonNode request, String region) {
+        requireObject(request, "Request payload");
+        synchronized (lockFor(region)) {
+            SamplingRule rule = taggedRule(request, region).copy();
+            JsonNode keys = request.path("TagKeys");
+            if (!keys.isArray() || keys.size() > MAX_TAGS_PER_CALL) {
+                throw validation("TagKeys must be a list of at most " + MAX_TAGS_PER_CALL + " keys.");
+            }
+            for (JsonNode key : keys) {
+                if (!isString(key, 1, 128)) {
+                    throw validation("Each TagKeys entry is a key of 1 to 128 characters.");
+                }
+                rule.getTags().remove(key.stringValue());
+            }
+            rules.put(storageKey(region, rule.getRuleName()), rule);
+        }
+    }
+
+    /** The tags IAM reads for the sampling rule an ARN names, in the ARN's own account and Region. */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith("sampling-rule/")) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(rules, parsed.accountId(),
+                        storageKey(parsed.region(), parsed.resource().substring("sampling-rule/".length())))
+                .filter(rule -> arn.equals(rule.getRuleArn()))
+                .map(SamplingRule::getTags)
+                .orElse(Map.of());
+    }
+
+    /**
+     * The stored rule a tag call's ResourceARN names. Groups are not served and the Default rule is
+     * synthesised, never stored, so neither is found.
+     */
+    private SamplingRule taggedRule(JsonNode request, String region) {
+        String arn = requiredText(request, "ResourceARN");
+        return rules.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(rule -> arn.equals(rule.getRuleArn()))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Resource " + arn + " not found", 404));
+    }
+
+    /** The tags a request lists, refused whole when one breaks the limits AWS documents for them. */
+    private static Map<String, String> tags(JsonNode list) {
+        if (!list.isArray() || list.size() > MAX_TAGS_PER_CALL) {
+            throw validation("Tags must be a list of at most " + MAX_TAGS_PER_CALL + " tags.");
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (JsonNode tag : list) {
+            JsonNode key = tag.path("Key");
+            JsonNode value = tag.path("Value");
+            if (!isString(key, 1, 128) || key.stringValue().startsWith("aws:") || !isString(value, 0, 256)) {
+                throw validation("Each tag needs a Key of 1 to 128 characters that does not begin with aws:"
+                        + " and a Value of at most 256.");
+            }
+            tags.put(key.stringValue(), value.stringValue());
+        }
+        return tags;
+    }
+
+    /** Whether a node is a string of min to max characters, counted by code point as AWS counts them. */
+    private static boolean isString(JsonNode node, int min, int max) {
+        if (!node.isString()) {
+            return false;
+        }
+        int characters = node.stringValue().codePointCount(0, node.stringValue().length());
+        return characters >= min && characters <= max;
     }
 
     /** The rule AWS serves in every Region, so a daemon always has something to sample at. */

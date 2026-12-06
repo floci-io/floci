@@ -5,6 +5,8 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +71,21 @@ class AwsQueryListsTest {
                 AwsQueryLists.members(params, "Audience", null),
                 "the bare numbered form is a member too, empty value and all");
         assertEquals(List.of(), AwsQueryLists.members(params, "Filter", null));
+    }
+
+    @Test
+    void eachMemberKeepsItsOwnKeysInTheOrderTheIndexesReadPastAGap() {
+        List<String> keys = List.of("Queries.member.3.Id", "Queries.member.1.Id",
+                "Queries.member.3.Dimensions.member.2.Name", "Queries.member.1.Label", "OtherQueries.member.1.Id");
+
+        Map<String, List<String>> byMember = AwsQueryLists.keysByMember(keys, "Queries");
+
+        assertEquals(List.of("Queries.member.1", "Queries.member.3"), List.copyOf(byMember.keySet()));
+        assertEquals(Set.of("Queries.member.1.Id", "Queries.member.1.Label"),
+                Set.copyOf(byMember.get("Queries.member.1")));
+        assertEquals(List.of(new AwsQueryLists.IndexedMember("Queries.member.3.Dimensions.member.2", "2")),
+                AwsQueryLists.members(byMember.get("Queries.member.3"), "Queries.member.3.Dimensions", null),
+                "a nested list is read from its own member's keys");
     }
 
     @Test

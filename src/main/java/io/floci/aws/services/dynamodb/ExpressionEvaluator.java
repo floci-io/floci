@@ -1081,7 +1081,7 @@ final class ExpressionEvaluator {
 
     // ── Helpers (self-contained, replicated from DynamoDbService) ──
 
-    private static String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
+    static String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
         if (nameOrPlaceholder.startsWith("#") && exprAttrNames != null) {
             JsonNode resolved = exprAttrNames.get(nameOrPlaceholder);
             if (resolved != null) {

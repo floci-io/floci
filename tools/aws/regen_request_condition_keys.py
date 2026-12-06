@@ -35,10 +35,12 @@ it. `SERVICES` names, for each namespace, the keys read and where:
   pattern leaving a field out names nothing. PutEvents, CreateEventSource and UpdateEventSource take `events:source`
   too, and PutEvents `events:detail-type`, from what they put or name, which the guide's table does not describe, so
   they are not read there.
+- `cloudwatch`: a Create, Get, Update or DeleteResourceMetricsConfiguration request is checked with the ARN of the
+  resource it configures as `cloudwatch:ResourceArn`, from its `ResourceArn` member.
 - `sts`: an AssumeRole request is checked with the session name and external ID it passes as
   `sts:RoleSessionName` and `sts:ExternalId`, so the caller's identity-based policy can require them as a
-  trust policy can; an AssumeRole without `ExternalId` names none. AssumeRoleWithWebIdentity carries
-  `RoleSessionName` too, but is not signed, so no identity-based policy is evaluated for it. An AssumeRole
+  trust policy can; an AssumeRole without `ExternalId` names none. AssumeRoleWithSAML and
+  AssumeRoleWithWebIdentity are served without credentials, so neither is read (below). An AssumeRole
   request is checked with the source identity it passes as `sts:SourceIdentity`, as the IAM user guide gives it
   (`CONDITION_SOURCES`). `sts:TransitiveTagKeys` and the session tags are not read here; the tags are the
   tag-on-create table's.
@@ -62,7 +64,9 @@ string member holding a JSON document is followed by `#` and the path inside the
 A Query request is read as a flat form, so its member must be top-level; an XML request is read from its body, so
 its member must not be in the URI or a header, nor reached through a map or a flattened list. A key read from the
 stored resource has no member, and an action whose request does not carry the key is in `not_in_request`, with
-the reason. `memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's
+the reason. An operation botocore marks as served without credentials (`authtype: none`, Smithy's `noAuth`), as STS's
+AssumeRoleWithSAML and AssumeRoleWithWebIdentity are, is read for no key: the table gives what the caller's
+identity-based policy is checked with, and no identity-based policy is evaluated for a call nobody signs. `memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's
 `DNSName`), and `protocols` each modelled namespace's protocol, which says how its requests are read.
 
 The two gates split along the sources:
@@ -141,6 +145,12 @@ SERVICES = {
                                                                "of its own request",
         },
     },
+    "cloudwatch": {
+        "model": "cloudwatch",
+        "request": {"cloudwatch:ResourceArn": "ResourceArn"},
+        "stored": (),
+        "not_in_request": {},
+    },
     "route53": {
         "model": "route53",
         "request": {"route53:ChangeResourceRecordSetsActions": "Action",
@@ -153,10 +163,7 @@ SERVICES = {
         "model": "sts",
         "request": {"sts:ExternalId": "ExternalId", "sts:RoleSessionName": "RoleSessionName"},
         "stored": (),
-        "not_in_request": {
-            ("sts:AssumeRoleWithSAML", "sts:RoleSessionName"): "the session name is the assertion's RoleSessionName "
-                                                               "attribute, not a request member",
-        },
+        "not_in_request": {},
     },
 }
 
@@ -260,13 +267,20 @@ def member_shapes(namespace: str, model: dict | None,
     return found
 
 
+def unsigned(model: dict | None, action: str) -> bool:
+    """Whether botocore marks the operation of `action` as served without credentials: `authtype: none`, Smithy's
+    `noAuth` alone. A namespace botocore does not model marks none."""
+    operation = (model or {}).get("operations", {}).get(action.split(":", 1)[1], {})
+    return operation.get("authtype") == "none" or operation.get("auth") == ["smithy.api#noAuth"]
+
+
 def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
     """Each (action, key, path, shape) of a key the namespace reads from its requests, the path as `members` gives
     it and the shape botocore gives the member (None for a namespace botocore does not model)."""
     service = SERVICES[namespace]
     protocol = model.get("metadata", {}).get("protocol") if model is not None else None
     for action, keys in sorted(actions.items()):
-        if not action.startswith(f"{namespace}:"):
+        if not action.startswith(f"{namespace}:") or unsigned(model, action):
             continue
         for key in keys:
             if key not in service["request"] or (action, key) in service["not_in_request"]:
@@ -402,6 +416,10 @@ def validate(document: dict) -> list[str]:
         problems.append(f"route53:ChangeResourceRecordSets does not give {record_name} the shape DNSName")
     if document.get("protocols", {}).get("route53") != "rest-xml":
         problems.append("route53 is not read as rest-xml")
+    if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
+            "ResourceArn"]:
+        problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
+                        "ResourceArn")
     return problems
 
 

@@ -7,10 +7,10 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Provisions {@code AWS::CloudWatch::Alarm}. */
 @ApplicationScoped
@@ -78,19 +78,21 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         addAlarmActions(props, "OKActions", ctx, alarm.getOkActions());
         addAlarmActions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
 
-        BigInteger interval = ctx.resolveOptionalBigInteger(props, "EvaluationInterval");
-        if (interval != null && declaresMetrics(props)) {
-            CloudWatchMetricsService.rejectEvaluationInterval(name, interval, true);
-        }
-        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), interval);
+        JsonNode criteria = props == null ? null : props.path("EvaluationCriteria").path("PromQLCriteria");
+        CloudWatchMetricsService.PromQlCriteria promQl = criteria != null && criteria.isObject()
+                ? new CloudWatchMetricsService.PromQlCriteria(ctx.resolveOptional(criteria, "Query"),
+                        ctx.resolveOptionalBigInteger(criteria, "PendingPeriod"),
+                        ctx.resolveOptionalBigInteger(criteria, "RecoveryPeriod"))
+                : null;
+        // The template's own members, which the defaults above do not count as: the engine has dropped
+        // AWS::NoValue by now.
+        Set<String> members = CloudWatchMetricsService.PROMQL_EXCLUDED_MEMBERS.stream()
+                .filter(member -> props != null && props.hasNonNull(member)).collect(Collectors.toSet());
+        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
+                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
         // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", alarm.getAlarmArn());
-    }
-
-    /** Whether the template sets a non-empty {@code Metrics} (the engine has dropped {@code AWS::NoValue} by now). */
-    private static boolean declaresMetrics(JsonNode props) {
-        return props != null && props.path("Metrics").size() > 0;
     }
 
     private void addAlarmActions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {

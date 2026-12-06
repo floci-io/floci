@@ -1,11 +1,14 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -13,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * One proxy instance per replication group.
  */
 @ApplicationScoped
-public class ElastiCacheProxyManager {
+public class ElastiCacheProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheProxyManager.class);
 
@@ -64,12 +67,36 @@ public class ElastiCacheProxyManager {
         }
     }
 
+    /**
+     * The credentials that sign a connection to the backend of {@code proxyKey}'s proxy in as its administrator, once
+     * the proxy has turned the backend's default user off; empty before that, and without a proxy.
+     */
+    public List<String> backendAdministrator(String proxyKey) {
+        ElastiCacheAuthProxy proxy = proxies.get(proxyKey);
+        return proxy == null ? List.of() : proxy.backendAdministrator();
+    }
+
     /** Applies a changed access string of {@code username} to the open sessions of the group's proxy. */
     public void refreshUser(String groupId, String username) {
         ElastiCacheAuthProxy proxy = proxies.get(groupId);
         if (proxy != null) {
             proxy.refreshUser(username);
         }
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ElastiCache proxy";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_PROXIES + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

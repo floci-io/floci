@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * The IAM action AWS checks for an operation whose action is not the operation's own name, read once
@@ -74,6 +75,8 @@ public final class IamAuthorizedActions {
     private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
+    private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -82,12 +85,37 @@ public final class IamAuthorizedActions {
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
      * reference's spelling of an action named as its operation in another case, the actions each operation needs
      * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
-     * {@code <namespace>:<Operation>}.
+     * {@code <namespace>:<Operation>}, and the condition keys a web identity token's claims are read as.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
-                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf) {
+                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims) {
+    }
+
+    /**
+     * How a web identity token's claims are read as the condition keys of a role's trust policy, as the IAM User
+     * Guide's Default mapping gives them for an identity provider it gives no mapping of its own: each key
+     * ({@code keys}), and the claims the token's audience is read from, the one AWS STS uses in place of the other
+     * first ({@code audience}): "AWS STS will use the value in the azp claim as the aud claim".
+     */
+    public record WebIdentityClaims(List<ClaimKey> keys, List<String> audience) {
+    }
+
+    /**
+     * A condition key a web identity token's {@code claim} is read as, under the issuer's host and path, and the claim
+     * it is read from when that claim has no value, or null where the guide names none: "If no value is set for azp,
+     * the aud condition key maps to the aud claim".
+     */
+    public record ClaimKey(String key, String claim, String otherwise) {
+
+        /**
+         * Whether the key reads the claims a token's audience is read from, in their order, as the guide's {@code aud}
+         * reads {@code azp} and then {@code aud}: the key that holds the one audience the token was accepted for.
+         */
+        public boolean readsAudience(List<String> audience) {
+            return otherwise != null && audience.equals(List.of(claim, otherwise));
+        }
     }
 
     /**
@@ -255,6 +283,11 @@ public final class IamAuthorizedActions {
                 .findFirst();
     }
 
+    /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
+    public static WebIdentityClaims webIdentityClaims() {
+        return Holder.TABLE.webIdentityClaims();
+    }
+
     /** The file's entries. */
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
@@ -283,7 +316,36 @@ public final class IamAuthorizedActions {
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
-                returnedOnlyIf(document.path("returnedOnlyIf")));
+                returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")));
+    }
+
+    /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
+    private static WebIdentityClaims webIdentityClaims(JsonNode claims) {
+        if (claims.isMissingNode()) {
+            return new WebIdentityClaims(List.of(), List.of());
+        }
+        List<ClaimKey> keys = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (JsonNode row : claims.path("default")) {
+            String key = JsonNodes.asText(row.path("key"), "");
+            String claim = JsonNodes.asText(row.path("claim"), "");
+            String otherwise = JsonNodes.asText(row.path("otherwise"), null);
+            if (!CLAIM.matcher(key).matches() || !CLAIM.matcher(claim).matches()
+                    || otherwise != null && !CLAIM.matcher(otherwise).matches() || !seen.add(key)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims the key " + row
+                        + ", which is not a key named once with the claim it is read from");
+            }
+            keys.add(new ClaimKey(key, claim, otherwise));
+        }
+        List<String> audience = claims.path("audience").valueStream().map(claim -> JsonNodes.asText(claim, ""))
+                .toList();
+        if (keys.isEmpty() || audience.size() != 2 || audience.stream().anyMatch(claim -> !CLAIM.matcher(claim)
+                .matches()) || audience.get(0).equals(audience.get(1))
+                || keys.stream().filter(key -> key.readsAudience(audience)).count() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims " + claims
+                    + ", which are not keys, one of them reading the two claims a token's audience is read from");
+        }
+        return new WebIdentityClaims(List.copyOf(keys), audience);
     }
 
     /** Each namespace's operations' members returned only with an action, keyed {@code <namespace>:<Operation>}. */

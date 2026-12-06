@@ -5,9 +5,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -17,7 +19,6 @@ import static io.floci.aws.services.lambda.LambdaLayerFixtures.layer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A layer version's deletion and the changes and reads of its policy hold one lock: a permission waiting while its
@@ -107,14 +108,9 @@ class LambdaLayerPolicyServiceTest {
         }
     }
 
-    /** Waits until the thread is waiting to take a lock, failing if it ends or ten seconds pass first. */
-    private static void awaitBlocked(Thread thread) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (thread.getState() != Thread.State.BLOCKED) {
-            if (!thread.isAlive() || System.nanoTime() > deadline) {
-                fail("the call did not wait for the layer version's lock (" + thread.getState() + ")");
-            }
-            Thread.onSpinWait();
-        }
+    private static void awaitBlocked(Thread worker) {
+        Thread.State state = ThreadStates.awaitBlockedOrTerminated(worker, Duration.ofSeconds(10),
+                "the layer version call");
+        assertEquals(Thread.State.BLOCKED, state, "the call finished without waiting for the layer version lock");
     }
 }

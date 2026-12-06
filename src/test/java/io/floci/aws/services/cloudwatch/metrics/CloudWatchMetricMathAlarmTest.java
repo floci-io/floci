@@ -48,8 +48,8 @@ class CloudWatchMetricMathAlarmTest {
         RegionResolver resolver = new RegionResolver(REGION, "000000000000");
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(), alarmStore, resolver);
         CloudWatchDashboardsService dashboards = new CloudWatchDashboardsService(new InMemoryStorage<>(), resolver);
-        jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboards, null, MAPPER);
-        queryHandler = new CloudWatchMetricsQueryHandler(service, dashboards, null);
+        jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboards, null, MAPPER, null, null);
+        queryHandler = new CloudWatchMetricsQueryHandler(service, dashboards, null, null, null);
     }
 
     @ParameterizedTest

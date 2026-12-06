@@ -11,6 +11,15 @@ its botocore shape each comes from, are generated from the Service Reference and
 every interface is checked against its own keys and tags before any tag changes; another
 interface's VPC or tags cannot authorize it. Authorization reads do not create default resources.
 
+A request acting on a VPC peering connection carries its `ec2:AccepterVpc` and
+`ec2:RequesterVpc` as the ARNs of the two VPCs it joins, each in its own Region and account,
+so a cross-account or cross-Region peering can be scoped by either side.
+`CreateVpcPeeringConnection` takes them for the connection from its request: `PeerVpcId`,
+`PeerOwnerId` and `PeerRegion` for the accepter, `VpcId` for the requester, the caller's
+account and the request's Region where the request leaves the peer's out. An accepter VPC
+Floci holds is in the account holding it, as the connection records it, whatever
+`PeerOwnerId` claims.
+
 With IAM enforcement enabled, `CreateTags` and `DeleteTags` check every VPC endpoint ID
 against its endpoint ARN before changing any batch member. botocore gives no `vpce-` example,
 so the generated request resource table takes the prefix from the response examples of the
@@ -134,6 +143,13 @@ The full catalog includes the virtual sizes of `c6g`, `c6gn`, `c7g`, `c8g`,
 these same entries. Catalog consumers also use their ARM64 architecture and
 CPU/memory capacity for launch validation and container resource limits.
 
+The virtual sizes of `c8gn`, medium through 48xlarge, come from AWS's
+[compute optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html)
+rather than that capture, with the interfaces of each network card from the
+[ENA queues table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ena-queues.html):
+`c8gn.48xlarge` has two network cards of 12 network interfaces each. Their fixture is
+`src/test/resources/ec2/c8gn-instance-types.csv`.
+
 `RunInstances` refuses an AMI whose architecture the instance type cannot run, as
 AWS does. An `x86_64` AMI on `m6g.large` answers `InvalidParameterValue` with
 `The architecture 'arm64' of the specified instance type does not match the
@@ -223,6 +239,12 @@ metadata.
 | `ami-rhel9` | | `registry.access.redhat.com/ubi9/ubi:9.5` |
 
 Any unrecognized AMI ID (including real AWS AMI IDs like `ami-0abc12345678`) falls back to the catalog `defaultDockerImage` (`public.ecr.aws/amazonlinux/amazonlinux:2023` by default).
+
+The Ubuntu entries belong to Canonical's account, `099720109477`, with the `amazon` image owner alias AWS gives
+verified publishers, so `DescribeImages` finds them with `Owners=099720109477` or `Owners=amazon`, as the Amazon Linux
+entries are found with `Owners=amazon`. The SUSE and Red Hat entries carry the `amazon` alias too, and the SUSE
+Marketplace listings `aws-marketplace`. An entry that names its owner account but no alias, as the Rocky Linux
+entries do, has none, so `Owners=amazon` leaves it out.
 
 ### Cloud-image-derived AMI guests
 
@@ -353,6 +375,9 @@ User data is returned as the original base64-decoded bytes, without decompressin
 | `GET /latest/meta-data/local-hostname` | Private DNS name |
 | `GET /latest/meta-data/hostname` | Private DNS name |
 | `GET /latest/meta-data/mac` | MAC address of first ENI |
+| `GET /latest/meta-data/network/interfaces/macs[/]` | MAC addresses of the instance's current attached interfaces |
+| `GET /latest/meta-data/network/interfaces/macs/{mac}[/]` | Available fields for that attached interface |
+| `GET /latest/meta-data/network/interfaces/macs/{mac}/{field}` | IPv4 interface identity, addresses, security groups, subnet and VPC CIDRs |
 | `GET /latest/meta-data/security-groups` | Security group names |
 | `GET /latest/meta-data/placement/availability-zone` | AZ |
 | `GET /latest/meta-data/placement/availability-zone-id` | AZ ID (for example `use1-az1`), the same ID `DescribeSubnets` reports for the zone |
@@ -364,6 +389,16 @@ User data is returned as the original base64-decoded bytes, without decompressin
 | `GET /latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance` | Instance identity role credentials |
 | `GET /latest/user-data` | Original user-data bytes, including compressed content |
 | `GET /latest/dynamic/instance-identity/document` | Identity document JSON |
+
+Network-interface metadata follows the registered instance's account and region,
+including primary and secondary addresses already represented in EC2 state.
+Detaching an interface removes it from this view. Unknown or unattached MACs and
+unavailable fields return `404`; IMDSv2 token requirements and instance isolation
+apply to every path. The modeled interfaces use network card zero. The existing
+IPv6 fields remain available for interfaces with IPv6 state. Delegated prefixes
+and public-address association metadata are not supplied by this view. These
+endpoints read existing state; they do not create guest interfaces or allocate
+addresses, and do not imply full VPC CNI compatibility.
 
 IAM credentials are served when the instance has an `IamInstanceProfile.Arn` that resolves to an existing instance profile with one role in the profile's account. The role list uses the role name, which can differ from the profile name. Missing profiles, missing roles, and requests for another role return `404`.
 
@@ -437,7 +472,7 @@ naming different VPCs find nothing.
 
 | Action | Description |
 |--------|-------------|
-| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. |
+| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. |
 | CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
 | DescribeInstances | Lists or returns stored EC2 instances. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. |
@@ -464,11 +499,17 @@ naming different VPCs find nothing.
 | DescribeDhcpOptions | Lists DHCP options sets by ID or filters, with paginated results. |
 | AssociateDhcpOptions | Associates an options set with a VPC; `default` leaves the VPC with no DHCP options. |
 | DeleteDhcpOptions | Deletes an unassociated DHCP options set. |
-| DescribeVpcEndpointServices | Lists common AWS interface endpoint services, and S3 and DynamoDB (gateway and interface), in every availability zone, named per partition (see [Partitions](../configuration/partitions.md)). A `ServiceName` filter is echoed back as asked. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeVpcEndpointServices | Lists common AWS interface endpoint services, and S3 and DynamoDB (gateway and interface), in every availability zone, named per partition (see [Partitions](../configuration/partitions.md)). A `ServiceName` filter is echoed back as asked. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. The account's own endpoint services are listed too, to that account only. |
 | CreateVpcEndpoint | Creates a VPC endpoint record, including its `PolicyDocument` and the per-subnet IPv4 and IPv6 addresses named by `SubnetConfiguration.N`. `IpAddressType` defaults to `ipv4`. Interface and gateway address types are stored as metadata. Synthesized endpoint interfaces still carry IPv4 only; IPv6 networking is not emulated. An `Ipv4` value outside the named subnet's CIDR, or among the first four or the last address AWS reserves in it, is rejected with `InvalidParameterValue`. |
 | DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. |
 | ModifyVpcEndpoint | Associates or disassociates route tables, subnets and security groups, sets or resets the endpoint policy, and updates stored `IpAddressType` metadata. Omitting the type preserves its current value; malformed types are rejected before changes are applied. `SubnetConfiguration.N` replaces the addresses pinned for a subnet, under the same address validation as CreateVpcEndpoint. `DnsOptions` is accepted and ignored. |
 | DeleteVpcEndpoints | Deletes VPC endpoint records. |
+| CreateVpcEndpointServiceConfiguration | Creates a PrivateLink endpoint service backed by existing network or gateway load balancers, `Available` at once, with `ClientToken` replay and `vpc-endpoint-service` tags. `AcceptanceRequired` defaults to `true`. A `PrivateDnsName` is reported `pendingVerification`; no verification runs. |
+| DescribeVpcEndpointServiceConfigurations | Lists the account's endpoint services in the region, filtered by `service-id`, `service-name`, `service-state`, `supported-ip-address-types` or tags, with pagination. |
+| ModifyVpcEndpointServiceConfiguration | Changes acceptance, private DNS name, load balancers, IP address types and supported regions. |
+| DeleteVpcEndpointServiceConfigurations | Deletes endpoint services and their tags, listing unknown IDs under `unsuccessful`. |
+| DescribeVpcEndpointServicePermissions | Lists the principals recorded as allowed on an endpoint service. |
+| ModifyVpcEndpointServicePermissions | Records or removes allowed principals (`*`, or an account root, user, role or organizational unit ARN). They are not enforced. |
 | DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. |
 | CreateDefaultVpc | Creates or returns the default VPC for the region. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC. |
@@ -476,6 +517,11 @@ naming different VPCs find nothing.
 
 `DescribeVpnGateways` provides discovery compatibility when no resources exist; virtual
 private gateway lifecycles are not modelled.
+
+Endpoint services are configuration only: no traffic is forwarded, other accounts cannot discover
+them, endpoint connections (`DescribeVpcEndpointConnections`, `AcceptVpcEndpointConnections`,
+`RejectVpcEndpointConnections`) are not served, and deleting a load balancer an endpoint service uses is
+not refused.
 
 ### Subnets
 
@@ -658,6 +704,17 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | CreateRoute | Adds a route to a route table. Accepts `InstanceId`, `NetworkInterfaceId`, and `VpcPeeringConnectionId` as targets (alongside `GatewayId`/`NatGatewayId`/`EgressOnlyInternetGatewayId`) and reports them back on `DescribeRouteTables`. |
 | ReplaceRoute | Replaces the target of an existing route, accepting `InstanceId`, `NetworkInterfaceId`, and `VpcPeeringConnectionId`. |
 | DeleteRoute | Removes a route from a route table. Refuses the route to the VPC CIDR that `CreateRouteTable` seeds with `InvalidParameterValue`, and reports a destination with no route as `InvalidRoute.NotFound`. |
+
+#### Routes inside instances
+
+With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, `true` by default), a running instance gets the routes of its subnet's route table (the table associated with the subnet, or the VPC's main table) whose target is an instance (`InstanceId`) or a network interface (`NetworkInterfaceId`), in its network namespace, as an EKS cluster's server container does ([EKS: VPC route table programming](eks.md#vpc-route-table-programming)):
+
+- **When**: at launch, before user data runs; when the instance starts again or reboots; when Floci restarts; when an instance of the VPC, which a route may go through, starts, stops or terminates, or a network interface is attached or detached; and whenever `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable` or `DisassociateRouteTable` changes a table of its VPC. A route the table no longer has is removed.
+- **How**: a short-lived container of the network helper image (`floci.network.security-group-enforcement.helper-image`) joins the instance's namespace, or its firewall helper's when security groups are enforced, with `CAP_NET_ADMIN`, and runs `ip route replace <destination> via <target address> proto 252`. Nothing is needed from the instance's image. Floci's routes carry protocol 252, so routes the guest sets itself are left alone.
+- **Through a target that can't take the traffic**: a route whose target instance is pending, stopping, stopped or terminated, or whose network interface is detached or gone, is programmed as a blackhole (`ip route replace <destination> blackhole proto 252`), as AWS keeps it: the traffic is dropped, not sent around a stopped firewall or NAT instance by another route. It goes through the instance's address again once it runs.
+- **Floci's own addresses**: a route whose destination covers an address the instance reaches Floci at (its metadata endpoint, its AWS endpoint, as the instance resolves their names) or its default gateway, or that is link-local, is never programmed: it would send the instance's metadata and AWS requests, role credentials among them, elsewhere. If one of those names doesn't resolve in the instance, Floci's routes through a gateway are removed and no route is set; its blackholes, which only drop traffic, are kept.
+- **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance or a network interface since Floci started are left alone.
+- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and VPC peering connections, transit gateways and prefix lists, which are kept as route table data only.
 
 ### VPC Peering Connections
 
@@ -1482,7 +1539,7 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. |
+| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. |
 | DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
@@ -1863,6 +1920,18 @@ The file uses the same schema as `src/main/resources/ec2/image-catalog.yaml` and
 include every image that process should expose. Missing or invalid files fail on first
 catalog use; leaving the setting unset preserves the bundled catalog. Containerized
 Floci needs the file mounted at the configured container path.
+
+To change or add a few entries without re-copying the whole catalog, set
+`FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH`
+(`floci.services.ec2.image-catalog-overlay-path`) to a YAML file in the same schema.
+Each of its entries replaces the entry of the catalog beneath it that has the same
+`imageId`, whole, aliases included; an entry whose `imageId` that catalog does not have
+is added, and its `defaultDockerImage` becomes the default only when the overlay states
+one. The merged catalog is then validated as one, so an overlay entry whose id or alias
+another entry already carries fails on first catalog use instead of shadowing it, and an id
+repeated within a single file fails the same way rather than letting the merge choose an
+entry. The overlay applies whether the catalog beneath it is the bundled one or a file named
+by `image-catalog-path`.
 
 For an image whose guest kubelet registers its own EKS Node, set
 `kubeletRegistersNode: true` on that image entry. This is explicit image capability

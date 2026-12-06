@@ -22,6 +22,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -107,7 +108,7 @@ class ElastiCacheServerlessServiceTest {
         kms = mock(KmsService.class);
         when(kms.describeKey(anyString(), anyString())).thenThrow(new AwsException("NotFoundException", "Missing key", 400));
         runtime = new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), factory,
-                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
+                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
         memcached = new ElastiCacheMemcachedService(mock(ElastiCacheMemcachedContainerManager.class), factory,
                 config, new ElastiCacheProvisioningIds(), resolver);
         service = new ElastiCacheServerlessService(factory, resolver, runtime, memcached);
@@ -411,7 +412,7 @@ class ElastiCacheServerlessServiceTest {
 
     private ElastiCacheService newRuntime(StorageFactory activeFactory) {
         return new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), activeFactory,
-                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
+                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
 
     @Test

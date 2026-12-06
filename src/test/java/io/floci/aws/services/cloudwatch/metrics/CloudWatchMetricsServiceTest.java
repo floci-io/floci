@@ -1060,16 +1060,16 @@ class CloudWatchMetricsServiceTest {
         assertEquals(2.0, store.scan(k -> true).getFirst().getValue());
     }
 
-    // M: MetricName, X: Metrics, C: neither (an EvaluationCriteria alarm); "-" is no interval
+    // M: MetricName, X: Metrics, C: neither, and no EvaluationCriteria either way; "-" is no interval
     @ParameterizedTest
     @CsvSource(nullValues = "-", value = {
             "5, M, true, LOW", "9, M, true, LOW", "9, C, true, LOW", "-99999999999999999999, C, true, LOW",
-            "10, M, true, COMBINATION", "45, M, true, COMBINATION", "60, X, true, COMBINATION",
-            "3600, M, true, COMBINATION", "3601, M, true, HIGH", "99999999999999999999, M, true, HIGH",
-            "60, C, true, STORED", "3600, C, true, STORED", "-, M, true, STORED",
+            "10, M, true, REQUIRED", "45, M, true, REQUIRED", "60, X, true, REQUIRED",
+            "3600, M, true, REQUIRED", "3601, M, true, HIGH", "99999999999999999999, M, true, HIGH",
+            "60, C, true, REQUIRED", "3600, C, true, REQUIRED", "-, M, true, STORED",
             "60, M, false, NAME", "60, C, false, NAME", "-, M, false, NAME",
             "5, M, false, NAME_LOW", "99999999999999999999, M, false, NAME_HIGH"})
-    void evaluationIntervalIsCheckedAfterTheNameThenItsRangeThenTheAlarmKind(String interval, String kind,
+    void evaluationIntervalIsCheckedAfterTheNameThenItsRangeThenNeedsCriteria(String interval, String kind,
             boolean named, String expected) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(named ? "a" : null);
@@ -1093,10 +1093,11 @@ class CloudWatchMetricsServiceTest {
         String range = "Value '" + interval + "' at 'evaluationInterval' failed to satisfy constraint: Member must "
                 + "have value " + bound;
         switch (expected) {
-            case "COMBINATION" -> {
-                assertEquals("InvalidParameterCombination", refused.getErrorCode());
-                assertEquals("EvaluationInterval cannot be specified for alarms configured with MetricName or "
-                        + "Metrics.", refused.getMessage());
+            case "REQUIRED" -> {
+                // AWS's answer to an interval on an alarm without PromQL criteria, a MetricName alarm's included.
+                assertEquals("ValidationError", refused.getErrorCode());
+                assertEquals("EvaluationCriteria is required when EvaluationInterval is specified",
+                        refused.getMessage());
             }
             case "NAME" -> assertEquals(nameOnly, refused.getMessage());
             case "LOW", "HIGH" -> assertEquals("1 validation error detected: " + range, refused.getMessage());

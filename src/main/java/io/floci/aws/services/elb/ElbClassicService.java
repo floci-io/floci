@@ -129,7 +129,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     /**
      * Restarts health checking for the load balancers of every account restored from disk.
-     * Called from {@code EmulatorLifecycle} once the bean is constructed, because nothing
+     * Called from {@link ElbClassicStartupHook} once the bean is constructed, because nothing
      * reachable from {@link #initializeStorage()} may touch an injected collaborator.
      */
     public void restorePersistedRuntime() {

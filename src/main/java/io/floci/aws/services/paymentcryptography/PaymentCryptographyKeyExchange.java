@@ -428,7 +428,7 @@ final class PaymentCryptographyKeyExchange {
         String cryptogram = text(material, "WrappedKeyCryptogram");
         String spec = text(material, "WrappingSpec");
         String digest = RsaOaep.digestFor(spec.isEmpty() ? "RSA_OAEP_SHA_256" : spec);
-        String usage = String.valueOf(attributes.get("KeyUsage"));
+        String usage = PaymentCryptographyKeyRules.usageOf(attributes);
         // The token is taken last, so a request that is refused for any other reason does not
         // spend it.
         String token = text(material, "ImportToken");
@@ -1019,7 +1019,7 @@ final class PaymentCryptographyKeyExchange {
      */
     private static void requireVerify(PaymentCryptographyKey key, String what) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes != null && !Boolean.TRUE.equals(modes.get("Verify"))) {
+        if (!Boolean.TRUE.equals(modes.get("Verify"))) {
             throw validation("the key " + key.getArn() + " does not have the mode of use Verify, "
                     + "so it cannot be used for " + what);
         }
@@ -1160,9 +1160,6 @@ final class PaymentCryptographyKeyExchange {
      */
     private static boolean allows(PaymentCryptographyKey key, String mode) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        if (modes == null) {
-            return true;
-        }
         if (Boolean.TRUE.equals(modes.get("NoRestrictions"))) {
             return true;
         }
@@ -1350,7 +1347,7 @@ final class PaymentCryptographyKeyExchange {
         Map<String, Object> attributes = object(material, "KeyAttributes");
         String algorithm = algorithmOf(publicKey);
         Map<String, Boolean> modes = modesOf(attributes);
-        return new Imported(algorithm, String.valueOf(attributes.get("KeyUsage")), modes, true,
+        return new Imported(algorithm, PaymentCryptographyKeyRules.usageOf(attributes), modes, true,
                 null, Base64.getEncoder().encodeToString(publicKey.getEncoded()), null,
                 certificatePem(certText), "PUBLIC_KEY");
     }

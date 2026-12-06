@@ -41,17 +41,25 @@ public final class LogCapture {
      * by side, and another one using {@code source} would otherwise land its own lines in the capture.
      */
     public static List<LogRecord> captureFromThisThread(Class<?> source, Runnable action) {
-        Thread caller = Thread.currentThread();
         List<LogRecord> records = new ArrayList<>();
+        listenFromThisThread(source, records::add, action);
+        return records;
+    }
+
+    /**
+     * Like {@link #captureFromThisThread}, handing each record to {@code listener} as it is logged rather than
+     * collecting them, so a test can interleave the log lines with the other events it records.
+     */
+    public static void listenFromThisThread(Class<?> source, Consumer<LogRecord> listener, Runnable action) {
+        Thread caller = Thread.currentThread();
         withHandler(source, record -> {
             if (Thread.currentThread() == caller) {
-                records.add(record);
+                listener.accept(record);
             }
         }, () -> {
             action.run();
             return null;
         });
-        return records;
     }
 
     /**

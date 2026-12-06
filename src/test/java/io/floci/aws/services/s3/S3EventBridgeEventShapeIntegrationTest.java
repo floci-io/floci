@@ -131,4 +131,40 @@ class S3EventBridgeEventShapeIntegrationTest {
                             .event(event.toString())).result(), "Consumers must be able to filter on the API reason and bucket ARN"));
         }
     }
+
+    /** Object Tags Added and Object Tags Deleted name no API reason on AWS. */
+    @ParameterizedTest
+    @CsvSource({
+            "PutObjectTagging,Object Tags Added",
+            "DeleteObjectTagging,Object Tags Deleted"
+    })
+    void taggingEventCarriesDetailTypeWithoutReason(String operation, String detailType) throws Exception {
+        String name = "s3-eb-tags-" + UUID.randomUUID();
+        String authorization = EnforcementFixtures.auth(ACCOUNT, "us-east-1", "s3");
+        String pattern = "{\"source\":[\"aws.s3\"],\"detail\":{\"bucket\":{\"name\":[\"" + name + "\"]}}}";
+        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, Region.US_EAST_1);
+                EventRuleQueue queue = EventRuleQueue.route(ACCOUNT, "us-east-1", name, pattern)) {
+            s3.createBucket(request -> request.bucket(name));
+            int port = RestAssured.port;
+            cleanup.register(() -> EnforcementFixtures.removeBucket(port, authorization, name));
+            s3.putObject(request -> request.bucket(name).key("tagged"), RequestBody.fromString("content"));
+            s3.putBucketNotificationConfiguration(request -> request.bucket(name)
+                    .notificationConfiguration(configuration -> configuration.eventBridgeConfiguration(bridge -> {})));
+
+            switch (operation) {
+                case "PutObjectTagging" -> s3.putObjectTagging(request -> request.bucket(name).key("tagged")
+                        .tagging(tagging -> tagging.tagSet(tag -> tag.key("verdict").value("clean"))));
+                case "DeleteObjectTagging" -> s3.deleteObjectTagging(request -> request.bucket(name).key("tagged"));
+                default -> throw new AssertionError("Unknown S3 API: " + operation);
+            }
+
+            List<JsonNode> messages = queue.drain();
+            assertEquals(1, messages.size(), "Expected the tagging event through EventBridge and SQS");
+            JsonNode event = messages.getFirst();
+            assertAll(
+                    () -> assertEquals(detailType, event.path("detail-type").asString()),
+                    () -> assertEquals("tagged", event.path("detail").path("object").path("key").asString()),
+                    () -> assertFalse(event.path("detail").has("reason"), "Tagging events carry no reason"));
+        }
+    }
 }

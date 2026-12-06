@@ -2,8 +2,13 @@ package io.floci.aws.core.common;
 
 import jakarta.ws.rs.core.MultivaluedMap;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,16 +64,46 @@ public final class AwsQueryLists {
      */
     public static List<IndexedMember> members(MultivaluedMap<String, String> params, String list,
                                               String member) {
-        String names = member == null ? "" : "|\\." + Pattern.quote(member);
-        Pattern keys = Pattern.compile("(" + Pattern.quote(list) + "(?:\\.member" + names
-                + ")?\\.(\\d+))(?:\\..*)?");
-        return params.keySet().stream()
-                .map(keys::matcher)
+        return members(params.keySet(), list, member);
+    }
+
+    /** As {@link #members(MultivaluedMap, String, String)}, among {@code keys} rather than a whole request's. */
+    public static List<IndexedMember> members(Collection<String> keys, String list, String member) {
+        Pattern pattern = memberPattern(list, member);
+        return keys.stream()
+                .map(pattern::matcher)
                 .filter(Matcher::matches)
                 .map(matcher -> new IndexedMember(matcher.group(1), matcher.group(2)))
                 .distinct()
                 .sorted(Comparator.comparingInt(one -> memberIndex(one.prefix())))
                 .toList();
+    }
+
+    /**
+     * The members of {@code list}, a list of structures, each with the keys of its own fields, by the prefix those
+     * fields arrive under, in the order the members' indexes read. One pass over {@code keys} groups them, so a list
+     * nested in each member is read from that member's keys rather than from the whole request again for each one.
+     */
+    public static Map<String, List<String>> keysByMember(Collection<String> keys, String list) {
+        Pattern pattern = memberPattern(list, null);
+        Map<String, List<String>> byMember = new HashMap<>();
+        for (String key : keys) {
+            Matcher matcher = pattern.matcher(key);
+            if (matcher.matches()) {
+                byMember.computeIfAbsent(matcher.group(1), ignored -> new ArrayList<>()).add(key);
+            }
+        }
+        Map<String, List<String>> ordered = new LinkedHashMap<>();
+        byMember.keySet().stream()
+                .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
+                .forEach(prefix -> ordered.put(prefix, List.copyOf(byMember.get(prefix))));
+        return ordered;
+    }
+
+    /** A member's key, its first group the prefix the member's fields arrive under and its second the index. */
+    private static Pattern memberPattern(String list, String member) {
+        String names = member == null ? "" : "|\\." + Pattern.quote(member);
+        return Pattern.compile("(" + Pattern.quote(list) + "(?:\\.member" + names + ")?\\.(\\d+))(?:\\..*)?");
     }
 
     /** The number a member's key ends in, or {@link Integer#MAX_VALUE} for a key that ends in none. */

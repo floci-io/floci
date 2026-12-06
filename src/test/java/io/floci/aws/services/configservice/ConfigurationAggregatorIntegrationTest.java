@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.ConfigRequests.call;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,15 +21,6 @@ class ConfigurationAggregatorIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static Response call(String action, String body) {
-        return given()
-            .header("X-Amz-Target", "StarlingDoveService." + action)
-            .contentType("application/x-amz-json-1.1")
-            .body(body)
-        .when()
-            .post("/");
     }
 
     private static final String ACCOUNTS = """

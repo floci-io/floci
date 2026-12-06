@@ -172,8 +172,9 @@ class PromQlSeriesTest {
                 .addDataPoints(exponential(MILLIS + 2000, 0, 1).setFlags(1)))
                 .build();
         Map<SortedMap<String, String>, List<String>> read = new LinkedHashMap<>();
-        PromQlSeries.forEachPoint(List.of(request(ResourceMetrics.newBuilder().addScopeMetrics(
-                        ScopeMetrics.newBuilder().addMetrics(latency))).toByteArray()), "111111111111", "eu-west-1",
+        PromQlSeries.forEachPoint(List.of(new OtlpMetricsService.StoredRequest(request(ResourceMetrics.newBuilder()
+                        .addScopeMetrics(ScopeMetrics.newBuilder().addMetrics(latency))).toByteArray(), false)),
+                "111111111111", "eu-west-1",
                 (labels, millis, value, histogram) -> {
                     // A point whose conversion Prometheus refuses has no sample.
                     PromQlHistogram converted = histogram.convert();
@@ -190,6 +191,26 @@ class PromQlSeriesTest {
         assertEquals(List.of(MILLIS + " {count:4, sum:6, (1,2]:1, (2,4]:3}"), read.get(labels));
     }
 
+    @Test
+    void aResourceTagReadsAsAnAwsTagOnlyInARequestOTelEnrichmentWrote() {
+        byte[] request = request(ResourceMetrics.newBuilder()
+                .setResource(Resource.newBuilder()
+                        .addAttributes(attribute("cloud.resource_id", text("arn:aws:sqs:us-east-1:123456789012:jobs")))
+                        .addAttributes(attribute("tag.Team", text("backend"))))
+                .addScopeMetrics(ScopeMetrics.newBuilder().addMetrics(gauge("NumberOfMessagesSent",
+                        point(MILLIS, 1))))).toByteArray();
+
+        SortedMap<String, String> enriched = read("123456789012", "us-east-1", true, request).keySet().iterator()
+                .next();
+        SortedMap<String, String> sent = read("123456789012", "us-east-1", false, request).keySet().iterator().next();
+
+        assertEquals("backend", enriched.get("@aws.tag.Team"));
+        assertEquals("arn:aws:sqs:us-east-1:123456789012:jobs", enriched.get("@resource.cloud.resource_id"));
+        assertFalse(enriched.containsKey("@resource.tag.Team"));
+        assertEquals("backend", sent.get("@resource.tag.Team"));
+        assertFalse(sent.containsKey("@aws.tag.Team"));
+    }
+
     private static ExponentialHistogramDataPoint.Builder exponential(long millis, int scale, long count) {
         return ExponentialHistogramDataPoint.newBuilder().setTimeUnixNano(millis * 1_000_000L).setScale(scale)
                 .setCount(count).setSum(6);
@@ -198,8 +219,18 @@ class PromQlSeriesTest {
     /** Each series' samples, as the stored requests' data points give them. */
     private static Map<SortedMap<String, String>, Map<Long, Double>> read(String account, String region,
                                                                          byte[]... requests) {
+        return read(account, region, false, requests);
+    }
+
+    /** As {@link #read(String, String, byte[]...)}, for requests a caller sent or OTel enrichment wrote. */
+    private static Map<SortedMap<String, String>, Map<Long, Double>> read(String account, String region,
+                                                                         boolean enriched, byte[]... requests) {
         Map<SortedMap<String, String>, Map<Long, Double>> series = new LinkedHashMap<>();
-        PromQlSeries.forEachPoint(List.of(requests), account, region,
+        List<OtlpMetricsService.StoredRequest> stored = new ArrayList<>();
+        for (byte[] request : requests) {
+            stored.add(new OtlpMetricsService.StoredRequest(request, enriched));
+        }
+        PromQlSeries.forEachPoint(stored, account, region,
                 (labels, millis, value, histogram) -> series.computeIfAbsent(labels, key -> new TreeMap<>())
                         .put(millis, value));
         return series;

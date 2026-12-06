@@ -94,17 +94,40 @@ class TagOnCreateMembersTest {
         }
     }
 
+    /**
+     * An operation whose tags need several tagging actions names each, as the Aurora User Guide has for a data group:
+     * "To add tags when you create a data group, grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *".
+     */
+    @Test
+    void anOperationWhoseTagsNeedSeveralTaggingActionsNamesEach() {
+        assertEquals(List.of("rds:AddTagsToDataGroup", "rds:AddTagsToResource"),
+                TagOnCreateMembers.of("rds:CreateDataGroup").tagging());
+        assertEquals(List.of("sqs:TagQueue"), TagOnCreateMembers.of("sqs:CreateQueue").tagging());
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:Tag\"]}}}"));
-        // Several tagging actions are checked by hand, never read from the table.
-        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\",\"a:U\"],"
+        // An operation whose tags the table reads names the tagging actions they need.
+        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
                 + "\"tags\":[{\"member\":\"Tags{}\"}]}}}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"key\":\"K\",\"value\":\"V\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"query\":\"Tag[]\"}"));
+        // Tags are one list or map, never a list or map of them.
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}[]\",\"key\":\"K\",\"value\":\"V\"}"));
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
+                + "\"query\":\"Tag{}[]\"}"));
+        // Request tag keys are key prefixes, for an operation whose own action takes the request's tags.
+        for (String keys : List.of("\"requestTagKeys\":[\"a:ThingTag/\"]",
+                "\"requestTags\":true,\"requestTagKeys\":[\"a:ThingTag\"]",
+                "\"requestTags\":true,\"requestTagKeys\":[]",
+                "\"requestTags\":true,\"requestTagKeys\":\"a:ThingTag/\"")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
+        }
         // A resource type belongs to a list of tag specifications, and its namespace's types need ARNs.
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
                 + "\"resourceType\":\"ResourceType\"}"));
@@ -142,7 +165,7 @@ class TagOnCreateMembersTest {
     private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
         return Optional.of(new TagOnCreate.Tagging(entry.tagging(), List.of(new TagOnCreate.TagSet(
                 member.resourceType() == null ? null : "thing", Map.of("team", "blue"))), List.of(), entry.createAction(),
-                entry.requestTags()));
+                entry.requestTags(), entry.requestTagKeys(), entry.anyResource()));
     }
 
     /**

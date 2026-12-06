@@ -7,6 +7,8 @@ import tools.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -105,14 +107,14 @@ class AiMockConfigLoaderTest {
     }
 
     @Test
-    void reloadsFileWhenModified() throws IOException, InterruptedException {
+    void reloadsFileWhenModified() throws IOException {
         Path file = tempDir.resolve("ai-mock-config.json");
         Files.writeString(file, CONFIG);
+        Files.setLastModifiedTime(file, FileTime.from(Instant.EPOCH));
         AiMockConfigLoader loader = new AiMockConfigLoader(Optional.of(file.toString()), JacksonConfig.jsonMapper());
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isPresent());
         assertFalse(loader.lookup("comprehend", "I hate this", "DetectSentiment").isPresent());
 
-        Thread.sleep(1100);
         Files.writeString(file, CONFIG.replace("I love this", "I hate this"));
         assertTrue(loader.lookup("comprehend", "I hate this", "DetectSentiment").isPresent());
         assertFalse(loader.lookup("comprehend", "I love this", "DetectSentiment").isPresent());

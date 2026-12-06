@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CleanupFailures;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
@@ -152,7 +153,7 @@ class RedshiftDataSessions implements AutoCloseable {
                 try {
                     retire(session);
                 } catch (RuntimeException cleanupFailure) {
-                    failure = accumulate(failure, cleanupFailure);
+                    failure = CleanupFailures.append(failure, cleanupFailure);
                 }
             }
         }
@@ -262,23 +263,13 @@ class RedshiftDataSessions implements AutoCloseable {
             try {
                 retire(session);
             } catch (RuntimeException cleanupFailure) {
-                failure = accumulate(failure, cleanupFailure);
+                failure = CleanupFailures.append(failure, cleanupFailure);
             }
         }
         history.clear();
         if (failure != null) {
             throw failure;
         }
-    }
-
-    private static RuntimeException accumulate(RuntimeException first, RuntimeException next) {
-        if (first == null) {
-            return next;
-        }
-        if (first != next) {
-            first.addSuppressed(next);
-        }
-        return first;
     }
 
     @Override

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_redshift_serverless_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "ConvertRecoveryPointToSnapshot": "ConvertRecoveryPointToSnapshotRequest",
@@ -9,6 +9,7 @@
     "CreateEndpointAccess": "CreateEndpointAccessRequest",
     "CreateNamespace": "CreateNamespaceRequest",
     "CreateReservation": "CreateReservationRequest",
+    "CreateRoleAssociation": "CreateRoleAssociationRequest",
     "CreateScheduledAction": "CreateScheduledActionRequest",
     "CreateSnapshot": "CreateSnapshotRequest",
     "CreateSnapshotCopyConfiguration": "CreateSnapshotCopyConfigurationRequest",
@@ -18,6 +19,7 @@
     "DeleteEndpointAccess": "DeleteEndpointAccessRequest",
     "DeleteNamespace": "DeleteNamespaceRequest",
     "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
+    "DeleteRoleAssociation": "DeleteRoleAssociationRequest",
     "DeleteScheduledAction": "DeleteScheduledActionRequest",
     "DeleteSnapshot": "DeleteSnapshotRequest",
     "DeleteSnapshotCopyConfiguration": "DeleteSnapshotCopyConfigurationRequest",
@@ -26,6 +28,7 @@
     "GetCredentials": "GetCredentialsRequest",
     "GetCustomDomainAssociation": "GetCustomDomainAssociationRequest",
     "GetEndpointAccess": "GetEndpointAccessRequest",
+    "GetExpressConfiguration": "GetExpressConfigurationRequest",
     "GetIdentityCenterAuthToken": "GetIdentityCenterAuthTokenRequest",
     "GetNamespace": "GetNamespaceRequest",
     "GetRecoveryPoint": "GetRecoveryPointRequest",
@@ -45,6 +48,7 @@
     "ListRecoveryPoints": "ListRecoveryPointsRequest",
     "ListReservationOfferings": "ListReservationOfferingsRequest",
     "ListReservations": "ListReservationsRequest",
+    "ListRoleAssociations": "ListRoleAssociationsRequest",
     "ListScheduledActions": "ListScheduledActionsRequest",
     "ListSnapshotCopyConfigurations": "ListSnapshotCopyConfigurationsRequest",
     "ListSnapshots": "ListSnapshotsRequest",
@@ -62,6 +66,7 @@
     "UntagResource": "UntagResourceRequest",
     "UpdateCustomDomainAssociation": "UpdateCustomDomainAssociationRequest",
     "UpdateEndpointAccess": "UpdateEndpointAccessRequest",
+    "UpdateExpressConfiguration": "UpdateExpressConfigurationRequest",
     "UpdateLakehouseConfiguration": "UpdateLakehouseConfigurationRequest",
     "UpdateNamespace": "UpdateNamespaceRequest",
     "UpdateScheduledAction": "UpdateScheduledActionRequest",
@@ -177,6 +182,19 @@
       "type": "string",
       "min": 1,
       "max": 64
+    },
+    "CreateRoleAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "targetArn",
+        "roleType",
+        "principal"
+      ],
+      "members": {
+        "targetArn": "AmazonResourceName",
+        "roleType": "RoleTypeName",
+        "principal": "PrincipalInput"
+      }
     },
     "CreateScheduledActionRequest": {
       "type": "structure",
@@ -338,6 +356,19 @@
         "resourceArn": "String"
       }
     },
+    "DeleteRoleAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "targetArn",
+        "roleType",
+        "principal"
+      ],
+      "members": {
+        "targetArn": "AmazonResourceName",
+        "roleType": "RoleTypeName",
+        "principal": "PrincipalInput"
+      }
+    },
     "DeleteScheduledActionRequest": {
       "type": "structure",
       "required": [
@@ -383,6 +414,13 @@
         "workgroupName": "WorkgroupName"
       }
     },
+    "ExpressS3TableGranularity": {
+      "type": "string",
+      "enum": [
+        "workgroup",
+        "account"
+      ]
+    },
     "GetCredentialsRequest": {
       "type": "structure",
       "members": {
@@ -411,6 +449,10 @@
       "members": {
         "endpointName": "String"
       }
+    },
+    "GetExpressConfigurationRequest": {
+      "type": "structure",
+      "members": {}
     },
     "GetIdentityCenterAuthTokenRequest": {
       "type": "structure",
@@ -527,6 +569,15 @@
       ],
       "members": {
         "workgroupName": "WorkgroupName"
+      }
+    },
+    "IamPrincipalInput": {
+      "type": "structure",
+      "required": [
+        "arn"
+      ],
+      "members": {
+        "arn": "IamRoleArn"
       }
     },
     "IamRoleArn": {
@@ -676,6 +727,16 @@
       "min": 1,
       "max": 100
     },
+    "ListRoleAssociationsRequest": {
+      "type": "structure",
+      "required": [
+        "targetArn"
+      ],
+      "members": {
+        "targetArn": "AmazonResourceName",
+        "roleType": "RoleTypeName"
+      }
+    },
     "ListScheduledActionsRequest": {
       "type": "structure",
       "members": {
@@ -802,6 +863,17 @@
       "max": 16,
       "member": "LogExport"
     },
+    "LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "logExports": "LogExportList",
+        "logDestinationType": "LogDestinationType",
+        "s3TableAction": "S3TableAction",
+        "s3TableNames": "S3TableNameList",
+        "s3TableKmsKeyId": "KmsKeyId",
+        "s3TableGranularity": "ExpressS3TableGranularity"
+      }
+    },
     "Long": {
       "type": "long"
     },
@@ -846,6 +918,12 @@
         "ENABLED",
         "DISABLED"
       ]
+    },
+    "PrincipalInput": {
+      "type": "structure",
+      "members": {
+        "iam": "IamPrincipalInput"
+      }
     },
     "PutResourcePolicyRequest": {
       "type": "structure",
@@ -939,6 +1017,11 @@
         "newTableName": "String",
         "activateCaseSensitiveIdentifier": "Boolean"
       }
+    },
+    "RoleTypeName": {
+      "type": "string",
+      "min": 1,
+      "max": 128
     },
     "S3TableAction": {
       "type": "string",
@@ -1114,6 +1197,14 @@
       "members": {
         "endpointName": "String",
         "vpcSecurityGroupIds": "VpcSecurityGroupIdList"
+      }
+    },
+    "UpdateExpressConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "configParameters": "ConfigParameterList",
+        "maxCapacity": "Integer",
+        "loggingConfiguration": "LoggingConfiguration"
       }
     },
     "UpdateLakehouseConfigurationRequest": {

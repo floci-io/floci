@@ -23,6 +23,7 @@ import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
+import io.floci.aws.services.rds.model.DbSubnetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -31,7 +32,9 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -307,12 +310,13 @@ public class DocDbService {
                                                         String engineVersion, String region) {
         boolean create = current == null;
         String subnetGroup = settings.dbSubnetGroupName();
+        DbSubnetGroup namedSubnetGroup = null;
         if (subnetGroup != null && !subnetGroup.isBlank()) {
             if (rdsService == null) {
                 throw new IllegalStateException("DocDbService was built without an RdsService");
             }
             try {
-                rdsService.getDbSubnetGroup(subnetGroup, region);
+                namedSubnetGroup = rdsService.getDbSubnetGroup(subnetGroup, region);
             } catch (AwsException e) {
                 throw new AwsException("DBSubnetGroupNotFoundFault",
                         "DB subnet group '" + subnetGroup + "' does not exist.", 404);
@@ -358,6 +362,8 @@ public class DocDbService {
         } else if (create) {
             securityGroups = List.of(resolveDefaultSecurityGroupId(ec2Service, region, regionResolver.getAccountId()));
         }
+        List<String> zones = create
+                ? resolveAvailabilityZones(settings.availabilityZones(), namedSubnetGroup, region) : null;
         String kmsKeyArn = resolveKmsKeyArn(settings.kmsKeyId(), region);
         String[] windows = BackupWindows.effectiveWindows(create, settings.preferredBackupWindow(),
                 settings.preferredMaintenanceWindow(),
@@ -365,7 +371,78 @@ public class DocDbService {
                 create ? null : current.getPreferredMaintenanceWindow());
         return new DocDbClusterSettings(subnetGroup, parameterGroup, securityGroups,
                 settings.storageEncrypted(), kmsKeyArn, settings.backupRetentionPeriod(),
-                windows[0], windows[1], settings.deletionProtection());
+                windows[0], windows[1], settings.deletionProtection(), zones);
+    }
+
+    /**
+     * A live account reports the region's zones for every cluster, whatever the request names and
+     * whatever its subnet group holds. The zones a request names are only checked: each must be a
+     * zone of the region and of the subnet group, the default group's being the default VPC's subnets,
+     * and the refusal lists the ones that are not.
+     */
+    private List<String> resolveAvailabilityZones(List<String> requested, DbSubnetGroup namedSubnetGroup,
+                                                  String region) {
+        if (requested != null && !requested.isEmpty()) {
+            List<String> allowed = namedSubnetGroup != null ? subnetGroupZones(namedSubnetGroup, region)
+                    : subnetGroupZones("default", region);
+            // A HashSet on purpose: a live account lists the zones in a HashSet's iteration order.
+            Set<String> unavailable = new HashSet<>();
+            for (String zone : requested) {
+                if (!Ec2Service.isModelledAvailabilityZone(region, zone) || !allowed.contains(zone)) {
+                    unavailable.add(zone);
+                }
+            }
+            if (!unavailable.isEmpty()) {
+                String subject = unavailable.size() == 1 ? "Availability zone '" + unavailable + "' is"
+                        : "Availability zones '" + unavailable + "' are";
+                throw new AwsException("InvalidVPCNetworkStateFault",
+                        subject + " unavailable in this region, please choose another zone set.", 400);
+            }
+        }
+        return Ec2Service.modelledAvailabilityZones(region);
+    }
+
+    /** The distinct zones of a subnet group's subnets, in subnet order; the region's for a group with none. */
+    private static List<String> subnetGroupZones(DbSubnetGroup subnetGroup, String region) {
+        if (subnetGroup != null && subnetGroup.getSubnetIds() != null) {
+            Map<String, String> subnetZones = subnetGroup.getSubnetAvailabilityZones();
+            Set<String> zones = new LinkedHashSet<>();
+            for (String subnetId : subnetGroup.getSubnetIds()) {
+                String zone = subnetZones.get(subnetId);
+                if (zone != null && !zone.isBlank()) {
+                    zones.add(zone);
+                }
+            }
+            if (!zones.isEmpty()) {
+                return List.copyOf(zones);
+            }
+        }
+        return Ec2Service.modelledAvailabilityZones(region);
+    }
+
+    /**
+     * The zones of a cluster's subnet group as RDS holds it, the default group included, which RDS
+     * builds from the default VPC's subnets; the region's when the group cannot be read.
+     */
+    private List<String> subnetGroupZones(String subnetGroupName, String region) {
+        if (rdsService == null) {
+            return Ec2Service.modelledAvailabilityZones(region);
+        }
+        String name = subnetGroupName == null || subnetGroupName.isBlank() ? "default" : subnetGroupName;
+        try {
+            return subnetGroupZones(rdsService.getDbSubnetGroup(name, region), region);
+        } catch (AwsException e) {
+            LOG.debugv("Subnet group {0} of a DocDB cluster cannot be read ({1}); its zones are taken as the "
+                    + "region's", name, e.getErrorCode());
+            return Ec2Service.modelledAvailabilityZones(region);
+        }
+    }
+
+    /** A snapshot's zones; one persisted before they were recorded reads as the region's. */
+    public List<String> availabilityZonesOf(DocDbClusterSnapshot snapshot) {
+        return snapshot.getAvailabilityZones().isEmpty()
+                ? Ec2Service.modelledAvailabilityZones(regionResolver.getRegion())
+                : snapshot.getAvailabilityZones();
     }
 
     /** The security group a cluster's VPC security group ids fall back to: the service's
@@ -487,6 +564,10 @@ public class DocDbService {
         if (cluster.getVpcSecurityGroupIds() == null || cluster.getVpcSecurityGroupIds().isEmpty()) {
             cluster.setVpcSecurityGroupIds(List.of(
                     resolveDefaultSecurityGroupId(ec2Service, region, regionResolver.getAccountId())));
+            changed = true;
+        }
+        if (cluster.getAvailabilityZones().isEmpty()) {
+            cluster.setAvailabilityZones(Ec2Service.modelledAvailabilityZones(region));
             changed = true;
         }
         if (cluster.getPreferredBackupWindow() == null) {
@@ -998,6 +1079,7 @@ public class DocDbService {
             snapshot.setMasterUsername(cluster.getMasterUsername());
             snapshot.setMasterPassword(archive.masterPassword());
             snapshot.setPort(cluster.getPort());
+            snapshot.setAvailabilityZones(cluster.getAvailabilityZones());
             snapshot.setStorageEncrypted(cluster.isStorageEncrypted());
             snapshot.setKmsKeyId(cluster.getKmsKeyId());
             snapshot.setSnapshotCreateTime(Instant.now());
@@ -1186,7 +1268,7 @@ public class DocDbService {
         return new DocDbClusterSettings(requested.dbSubnetGroupName(), requested.dbClusterParameterGroupName(),
                 requested.vpcSecurityGroupIds(), encrypted, kmsKeyId, requested.backupRetentionPeriod(),
                 requested.preferredBackupWindow(), requested.preferredMaintenanceWindow(),
-                requested.deletionProtection());
+                requested.deletionProtection(), requested.availabilityZones());
     }
 
     private void loadInto(DocDbCluster cluster, String data) {
@@ -1245,6 +1327,14 @@ public class DocDbService {
                                           String dbInstanceClass, String engineVersion,
                                           boolean iamEnabled, DocDbInstanceSettings settings,
                                           Map<String, String> tags) {
+        return createDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion, iamEnabled, null,
+                settings, tags);
+    }
+
+    public DocDbInstance createDbInstance(String id, String dbClusterIdentifier,
+                                          String dbInstanceClass, String engineVersion,
+                                          boolean iamEnabled, String availabilityZone,
+                                          DocDbInstanceSettings settings, Map<String, String> tags) {
         String region = regionResolver.getRegion();
         settings.validate();
         // Instance monitor before cluster monitor, the one order every path that holds both uses.
@@ -1260,11 +1350,14 @@ public class DocDbService {
                     throw new AwsException("InvalidDBClusterStateFault",
                             "DB cluster is not available for member creation.", 400);
                 }
+                String instanceClass = dbInstanceClass != null ? dbInstanceClass : "db.r5.large";
+                String zone = resolveInstanceAvailabilityZone(availabilityZone, instanceClass, cluster, region);
 
                 DocDbInstance instance = new DocDbInstance();
                 instance.setDbInstanceIdentifier(id);
                 instance.setDbClusterIdentifier(dbClusterIdentifier);
-                instance.setDbInstanceClass(dbInstanceClass != null ? dbInstanceClass : "db.r5.large");
+                instance.setDbInstanceClass(instanceClass);
+                instance.setAvailabilityZone(zone);
                 instance.setEngineVersion(engineVersion != null ? engineVersion : cluster.getEngineVersion());
                 instance.setStatus("available");
                 instance.setEndpoint(cluster.getEndpoint());
@@ -1291,6 +1384,36 @@ public class DocDbService {
         }
     }
 
+    /** The zone must be one of the cluster's and have a subnet in the cluster's subnet group. */
+    private String resolveInstanceAvailabilityZone(String requested, String instanceClass, DocDbCluster cluster,
+                                                   String region) {
+        if (requested == null || requested.isBlank()) {
+            return defaultInstanceAvailabilityZone(cluster, region);
+        }
+        List<String> clusterZones = filled(cluster, region).getAvailabilityZones();
+        if (!clusterZones.contains(requested)) {
+            throw new AwsException("InvalidParameterCombination", "The availability zone requested is not "
+                    + "supported by the DB Cluster.  Available options: " + clusterZones, 400);
+        }
+        List<String> subnetZones = subnetGroupZones(cluster.getDbSubnetGroupName(), region);
+        if (!subnetZones.contains(requested)) {
+            throw new AwsException("InvalidVPCNetworkStateFault", "You can't create a " + instanceClass
+                    + " database instance because there are no subnets with available IP addresses in the "
+                    + "specified Availability Zone " + requested + ". Create a new subnet in " + requested
+                    + " and target that Availability Zone again, or retry the launch with no availability zone, "
+                    + "or choose from these Availability Zones: " + String.join(", ", subnetZones) + ".", 400);
+        }
+        return requested;
+    }
+
+    /**
+     * A live account picks the zone itself; the first of the subnet group's zones keeps the answer the
+     * same every time and is always one an instance can be placed in.
+     */
+    private String defaultInstanceAvailabilityZone(DocDbCluster cluster, String region) {
+        return subnetGroupZones(cluster.getDbSubnetGroupName(), region).getFirst();
+    }
+
     public DocDbInstance getDbInstance(String id) {
         return getDbInstance(id, regionResolver.getRegion());
     }
@@ -1314,6 +1437,12 @@ public class DocDbService {
             instance.setPreferredMaintenanceWindow(findCluster(region, instance.getDbClusterIdentifier())
                     .map(c -> filled(c, region).getPreferredMaintenanceWindow())
                     .orElse(BackupWindows.DEFAULT_MAINTENANCE_WINDOW));
+            changed = true;
+        }
+        if (instance.getAvailabilityZone() == null) {
+            instance.setAvailabilityZone(findCluster(region, instance.getDbClusterIdentifier())
+                    .map(c -> defaultInstanceAvailabilityZone(c, region))
+                    .orElse(Ec2Service.modelledAvailabilityZones(region).getFirst()));
             changed = true;
         }
         if (changed) {

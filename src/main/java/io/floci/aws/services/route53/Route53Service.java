@@ -645,6 +645,17 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName,
                                                            String startType, int maxItems) {
+        return listResourceRecordSets(zoneId, startName, startType, null, maxItems);
+    }
+
+    /**
+     * Record sets in the order the listing returns them: the name lowercased and decoded, then the type, then the
+     * routing set identifier, because one name and type can hold several weighted, latency, failover or geolocation
+     * record sets. A page that ends inside such a group can only name where the next one starts through
+     * {@code NextRecordIdentifier}, so the identifier joins the order and the start filter alike.
+     */
+    public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName, String startType,
+                                                          String startIdentifier, int maxItems) {
         getHostedZone(zoneId);
         List<ResourceRecordSet> records = new ArrayList<>(
                 recordStore.get(zoneId).orElse(List.of()));
@@ -652,20 +663,27 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         records.sort((a, b) -> {
             int cmp = Route53RecordName.sortKey(a.getName()).compareTo(Route53RecordName.sortKey(b.getName()));
             if (cmp != 0) return cmp;
-            return a.getType().compareTo(b.getType());
+            cmp = a.getType().compareTo(b.getType());
+            if (cmp != 0) {
+                return cmp;
+            }
+            return identifierSortKey(a.getSetIdentifier()).compareTo(identifierSortKey(b.getSetIdentifier()));
         });
 
         if (startName != null && !startName.isEmpty()) {
             String startKey = Route53RecordName.sortKey(startName);
+            String startId = blankToNull(startIdentifier);
             final String finalStartType = startType;
             records = records.stream()
                     .filter(r -> {
                         int cmp = Route53RecordName.sortKey(r.getName()).compareTo(startKey);
-                        if (cmp > 0) return true;
                         if (cmp == 0 && finalStartType != null && !finalStartType.isEmpty()) {
-                            return r.getType().compareTo(finalStartType) >= 0;
+                            cmp = r.getType().compareTo(finalStartType);
+                            if (cmp == 0 && startId != null) {
+                                return identifierSortKey(r.getSetIdentifier()).compareTo(startId) >= 0;
+                            }
                         }
-                        return cmp == 0;
+                        return cmp >= 0;
                     })
                     .toList();
             records = new ArrayList<>(records);
@@ -675,6 +693,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             return records.subList(0, maxItems);
         }
         return records;
+    }
+
+    /** The routing set identifier as listed: an absent or blank one holds the first place in its group. */
+    private static String identifierSortKey(String setIdentifier) {
+        return blankToNull(setIdentifier) == null ? "" : setIdentifier;
     }
 
     // ── Changes ───────────────────────────────────────────────────────────────

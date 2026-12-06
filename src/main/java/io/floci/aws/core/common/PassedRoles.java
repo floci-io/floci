@@ -84,6 +84,15 @@ import java.util.regex.Pattern;
  * extensions of an import's OpenAPI definition, JSON or YAML, read as its service reads it
  * ({@link Lookups#openApiDefinitions}).
  *
+ * <p>A CloudWatch telemetry pipeline's roles are read from the configuration its request carries, YAML as the
+ * Observability Admin API reference has it ("The configuration is specified in YAML format"), at the parameters the
+ * table gives of its source and its extension, as the guide's pipeline pages name them ("aws.sts_role_arn: The ARN
+ * of the IAM role to assume"): the CloudWatch user guide has "The IAM principal that calls CreateTelemetryPipeline
+ * needs iam:PassRole permission for any roles referenced in the pipeline configuration". They go to the service the
+ * table gives the pipeline's source type, the one its source role's trust policy names, and also to the one the
+ * guide gives for a lookup processor or a conditional route: "For third-party pipelines that use a lookup processor
+ * or conditional routing, also allow logs.amazonaws.com in iam:PassedToService".
+ *
  * <p>A CloudFormation stack's service role is checked where a request names it, and not on later
  * operations that reuse it: CloudFormation "uses this role even if the users don't have permission
  * to pass it". A self-managed StackSet that names no administration role passes the default one:
@@ -417,7 +426,10 @@ final class PassedRoles {
                                             UnaryOperator<String> named, Function<String, List<String>> profiles) {
         Map<PassedRoleMembers.Member, String> paths = new LinkedHashMap<>();
         for (PassedRoleMembers.Member member : members) {
-            xmlPath(member.steps()).ifPresent(path -> paths.put(member, path));
+            // A pipeline configuration comes in a JSON body, never an XML one.
+            if (member.pipeline() == null) {
+                xmlPath(member.steps()).ifPresent(path -> paths.put(member, path));
+            }
         }
         Map<String, List<String>> read = paths.isEmpty() ? null : XmlParser.valuesAt(xml, paths.values());
         if (read == null) {
@@ -432,14 +444,15 @@ final class PassedRoles {
     }
 
     /**
-     * The elements a member path names in an XML body, joined by dots; empty for one stepping into a map, which
-     * {@code regen_iam_passed_roles.py} gives no REST-XML operation, as it gives none a flattened list.
+     * The elements a member path names in an XML body, joined by dots; empty for one stepping into a map, or into the
+     * elements of a list's elements, which {@code regen_iam_passed_roles.py} gives no REST-XML operation, as it gives
+     * none a flattened list.
      */
     private static Optional<String> xmlPath(List<PassedRoleMembers.Step> steps) {
         List<String> elements = new ArrayList<>();
         for (PassedRoleMembers.Step step : steps) {
-            if (step.into() == PassedRoleMembers.Into.MAP || step.into() == PassedRoleMembers.Into.KEY
-                    || step.into() == PassedRoleMembers.Into.MATCH) {
+            if (step.name() == null || step.into() == PassedRoleMembers.Into.MAP
+                    || step.into() == PassedRoleMembers.Into.KEY || step.into() == PassedRoleMembers.Into.MATCH) {
                 return Optional.empty();
             }
             elements.add(step.name());
@@ -485,6 +498,12 @@ final class PassedRoles {
         List<PassedRole> passed = new ArrayList<>();
         boolean servedRead = false;
         for (PassedRoleMembers.Member member : members) {
+            if (member.pipeline() != null) {
+                List<String> texts = new ArrayList<>();
+                collect(form.isEmpty() ? body : null, member.steps(), 0, texts);
+                passed.addAll(pipelineRoles(member.pipeline(), texts));
+                continue;
+            }
             if (member.openApi() != null) {
                 List<String> texts = new ArrayList<>();
                 if (!served.isEmpty()) {
@@ -498,7 +517,8 @@ final class PassedRoles {
                 } else {
                     collect(form.isEmpty() ? body : null, member.steps(), 0, texts);
                 }
-                passed.addAll(openApiRoles(member, texts.stream().map(PassedRoles::openApiDocument).toList()));
+                passed.addAll(openApiRoles(member, texts.stream()
+                        .map(text -> document(text, "OpenAPI definition")).toList()));
                 continue;
             }
             List<String> roles = new ArrayList<>();
@@ -546,7 +566,7 @@ final class PassedRoles {
             return;
         }
         PassedRoleMembers.Step step = steps.get(index);
-        JsonNode value = node.get(step.name());
+        JsonNode value = step.name() == null ? node : node.get(step.name());
         switch (step.into()) {
             case NONE -> collect(value, steps, index + 1, found);
             case KEY -> collect(value == null ? null : value.get(step.key()), steps, index + 1, found);
@@ -573,10 +593,11 @@ final class PassedRoles {
     }
 
     /**
-     * An OpenAPI definition, JSON or YAML, as API Gateway takes one ("Currently, only OpenAPI definition JSON/YAML
-     * files are supported"); null for one that does not parse, which the import refuses.
+     * A document a request carries as text, JSON or YAML: an OpenAPI definition, as API Gateway takes one ("Currently,
+     * only OpenAPI definition JSON/YAML files are supported"), or a pipeline configuration; null for one that does not
+     * parse, which its operation refuses.
      */
-    private static JsonNode openApiDocument(String text) {
+    private static JsonNode document(String text, String what) {
         if (text == null || text.isBlank()) {
             return null;
         }
@@ -587,7 +608,7 @@ final class PassedRoles {
             try {
                 return YamlHolder.MAPPER.readTree(text);
             } catch (JacksonException e) {
-                LOG.debugv(e, "OpenAPI definition does not parse, so it passes no role");
+                LOG.debugv(e, "{0} does not parse, so it passes no role", what);
                 return null;
             }
         }
@@ -628,6 +649,63 @@ final class PassedRoles {
             }
         }
         return passed(roles, member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /**
+     * The roles each pipeline configuration names, read as CloudWatch pipelines lay one out: its {@code pipeline}
+     * holds its {@code source}, keyed by the source's type ("Each pipeline must have exactly one source"), its
+     * {@code processor} and its {@code sink}, each a list of entries keyed by their type, and its {@code extension}
+     * sits beside it. The roles of a source's parameters and of the extension's go to the service the table gives the
+     * source's type, and also to its {@code alsoPassedTo} when a processor is its {@code alsoProcessor} or a sink sets
+     * its {@code alsoRouteKey}; a source type with no source role passes none. A configuration that does not parse
+     * passes none, as the operation refuses it.
+     */
+    private static List<PassedRole> pipelineRoles(PassedRoleMembers.Pipeline pipeline, List<String> texts) {
+        List<PassedRole> passed = new ArrayList<>();
+        for (String text : texts) {
+            JsonNode configuration = document(text, "Pipeline configuration");
+            if (configuration == null || !configuration.isObject()) {
+                continue;
+            }
+            JsonNode definition = configuration.path("pipeline");
+            List<String> extensionRoles = new ArrayList<>();
+            for (List<PassedRoleMembers.Step> steps : pipeline.extensionRoles()) {
+                collect(configuration.path("extension"), steps, 0, extensionRoles);
+            }
+            boolean also = pipeline.alsoPassedTo() != null && (entries(definition.path("processor")).stream()
+                    .anyMatch(processor -> processor.has(pipeline.alsoProcessor()))
+                    || entries(definition.path("sink")).stream().anyMatch(sink -> sink.valueStream()
+                            .anyMatch(settings -> settings.has(pipeline.alsoRouteKey()))));
+            definition.path("source").properties().forEach(source -> {
+                String service = pipeline.sources().get(source.getKey());
+                if (service == null && !pipeline.withoutRole().contains(source.getKey())) {
+                    service = pipeline.otherSources();
+                }
+                if (service == null) {
+                    return;
+                }
+                List<String> roles = new ArrayList<>(extensionRoles);
+                for (List<PassedRoleMembers.Step> steps : pipeline.sourceRoles()) {
+                    collect(source.getValue(), steps, 0, roles);
+                }
+                passed.addAll(passed(roles, ServicePrincipals.of(service)));
+                if (also && !pipeline.alsoPassedTo().equals(service)) {
+                    passed.addAll(passed(roles, ServicePrincipals.of(pipeline.alsoPassedTo())));
+                }
+            });
+        }
+        return passed;
+    }
+
+    /** The entries of a list of a pipeline configuration, or the one entry a section gives as an object. */
+    private static List<JsonNode> entries(JsonNode section) {
+        List<JsonNode> entries = new ArrayList<>();
+        if (section.isArray()) {
+            section.forEach(entries::add);
+        } else if (section.isObject()) {
+            entries.add(section);
+        }
+        return entries;
     }
 
     /** Roles given by ARN or by name, a name being the role {@code named} gives for it. */

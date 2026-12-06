@@ -75,7 +75,7 @@ class RedshiftMetricsPublisherTest {
         long endedMinute = Instant.parse("2026-10-27T11:59:00Z").getEpochSecond();
         assertEquals(List.of(endedMinute), stamps);
         ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
-        verify(cloudWatch).putMetricDataForAccount(eq("111111111111"), eq(NAMESPACE), written.capture(), eq(REGION));
+        verify(cloudWatch).putVendedMetricData(eq("111111111111"), eq(NAMESPACE), written.capture(), eq(REGION), any());
         assertEquals(1, written.getValue().size());
         assertEquals("HealthStatus", written.getValue().getFirst().getMetricName());
         assertEquals(endedMinute, written.getValue().getFirst().getTimestamp());
@@ -92,8 +92,8 @@ class RedshiftMetricsPublisherTest {
         publisher.publish(Instant.parse("2026-10-27T12:05:01Z"));
 
         ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
-        verify(cloudWatch, times(2)).putMetricDataForAccount(eq("111111111111"), eq(NAMESPACE),
-                written.capture(), eq(REGION));
+        verify(cloudWatch, times(2)).putVendedMetricData(eq("111111111111"), eq(NAMESPACE),
+                written.capture(), eq(REGION), any());
         assertEquals(List.of(Instant.parse("2026-10-27T12:03:00Z").getEpochSecond(),
                         Instant.parse("2026-10-27T12:04:00Z").getEpochSecond()),
                 written.getAllValues().stream().map(datums -> datums.getFirst().getTimestamp()).toList());
@@ -109,20 +109,20 @@ class RedshiftMetricsPublisherTest {
         publisher.publish(Instant.parse("2026-10-27T12:03:01Z"));
         publisher.publish(Instant.parse("2026-10-27T12:04:01Z"));
 
-        verify(cloudWatch).putMetricDataForAccount(eq("111111111111"), eq(NAMESPACE), anyList(), eq(REGION));
+        verify(cloudWatch).putVendedMetricData(eq("111111111111"), eq(NAMESPACE), anyList(), eq(REGION), any());
     }
 
     @Test
     void aFailedWriteIsNotRetriedWithinTheMinute() {
         when(redshift.availableMetricTargets()).thenReturn(List.of(target("111111111111", "warehouse")));
         doThrow(new IllegalStateException("write may have stored some samples")).when(cloudWatch)
-                .putMetricDataForAccount(anyString(), anyString(), anyList(), anyString());
+                .putVendedMetricData(anyString(), anyString(), anyList(), anyString(), any());
         RedshiftMetricsPublisher publisher = publisher((target, timestamp) -> List.of(sample("warehouse", timestamp)));
 
         publisher.publish(Instant.parse("2026-10-27T12:04:01Z"));
         publisher.publish(Instant.parse("2026-10-27T12:04:02Z"));
 
-        verify(cloudWatch).putMetricDataForAccount(eq("111111111111"), eq(NAMESPACE), anyList(), eq(REGION));
+        verify(cloudWatch).putVendedMetricData(eq("111111111111"), eq(NAMESPACE), anyList(), eq(REGION), any());
     }
 
     @Test
@@ -139,7 +139,7 @@ class RedshiftMetricsPublisherTest {
         assertDoesNotThrow(() -> publisher(collector).publish(Instant.parse("2026-10-27T12:00:20Z")));
 
         ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
-        verify(cloudWatch).putMetricDataForAccount(eq("111111111111"), eq(NAMESPACE), written.capture(), eq(REGION));
+        verify(cloudWatch).putVendedMetricData(eq("111111111111"), eq(NAMESPACE), written.capture(), eq(REGION), any());
         assertEquals("healthy", written.getValue().getFirst().getDimensions().getFirst().value());
     }
 
@@ -148,12 +148,12 @@ class RedshiftMetricsPublisherTest {
         when(redshift.availableMetricTargets()).thenReturn(List.of(
                 target("111111111111", "first"), target("222222222222", "second")));
         doThrow(new IllegalStateException("store failed")).when(cloudWatch)
-                .putMetricDataForAccount(eq("111111111111"), anyString(), anyList(), anyString());
+                .putVendedMetricData(eq("111111111111"), anyString(), anyList(), anyString(), any());
 
         assertDoesNotThrow(() -> publisher((target, timestamp) -> List.of(sample("x", timestamp)))
                 .publish(Instant.parse("2026-10-27T12:00:20Z")));
 
-        verify(cloudWatch).putMetricDataForAccount(eq("222222222222"), eq(NAMESPACE), anyList(), eq(REGION));
+        verify(cloudWatch).putVendedMetricData(eq("222222222222"), eq(NAMESPACE), anyList(), eq(REGION), any());
     }
 
     @Test
@@ -164,8 +164,8 @@ class RedshiftMetricsPublisherTest {
         publisher((target, timestamp) -> List.of(sample("warehouse", timestamp)))
                 .publish(Instant.parse("2026-10-27T12:00:20Z"));
 
-        verify(cloudWatch).putMetricDataForAccount(eq("111111111111"), eq(NAMESPACE), anyList(), eq(REGION));
-        verify(cloudWatch).putMetricDataForAccount(eq("222222222222"), eq(NAMESPACE), anyList(), eq(REGION));
+        verify(cloudWatch).putVendedMetricData(eq("111111111111"), eq(NAMESPACE), anyList(), eq(REGION), any());
+        verify(cloudWatch).putVendedMetricData(eq("222222222222"), eq(NAMESPACE), anyList(), eq(REGION), any());
     }
 
     @Test
@@ -174,7 +174,7 @@ class RedshiftMetricsPublisherTest {
 
         publisher((target, timestamp) -> List.of()).publish(Instant.parse("2026-10-27T12:00:20Z"));
 
-        verify(cloudWatch, never()).putMetricDataForAccount(anyString(), anyString(), anyList(), anyString());
+        verify(cloudWatch, never()).putVendedMetricData(anyString(), anyString(), anyList(), anyString(), any());
     }
 
     @Test
@@ -184,7 +184,7 @@ class RedshiftMetricsPublisherTest {
         assertDoesNotThrow(() -> publisher((target, timestamp) -> List.of(sample("x", timestamp)))
                 .publish(Instant.parse("2026-10-27T12:00:20Z")));
 
-        verify(cloudWatch, never()).putMetricDataForAccount(anyString(), anyString(), anyList(), anyString());
+        verify(cloudWatch, never()).putVendedMetricData(anyString(), anyString(), anyList(), anyString(), any());
     }
 
     @Test

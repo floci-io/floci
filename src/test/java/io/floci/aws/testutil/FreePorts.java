@@ -1,12 +1,19 @@
 package io.floci.aws.testutil;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Helpers for choosing ports in tests that bind their own servers. */
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/** Helpers for choosing ports and checking listener addresses in tests that bind their own servers. */
 public final class FreePorts {
 
     private FreePorts() {
@@ -53,6 +60,36 @@ public final class FreePorts {
         try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             return socket.getLocalPort();
         }
+    }
+
+    /** Waits up to 500 ms for a wildcard listener port to become available. */
+    public static void assertPortAvailable(int port) {
+        assertAddressAvailable(new InetSocketAddress(port));
+    }
+
+    /** Retries bind conflicts while the listener releases this address. */
+    public static void assertAddressAvailable(SocketAddress address) {
+        await("release of listener " + address)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofMillis(500))
+                .ignoreException(BindException.class)
+                .untilAsserted(() -> probeAddress(address));
+    }
+
+    /** Requires a bind conflict when probing this port on the wildcard address. */
+    public static void assertPortUnavailable(int port) {
+        assertThrows(BindException.class, () -> probeAddress(new InetSocketAddress(port)));
+    }
+
+    private static void probeAddress(SocketAddress address) throws IOException {
+        try (ServerSocket probe = new ServerSocket()) {
+            bindReusable(probe, address);
+        }
+    }
+
+    /** Binds a caller-owned socket with address reuse enabled. */
+    public static void bindReusable(ServerSocket socket, SocketAddress address) throws IOException {
+        socket.setReuseAddress(true);
+        socket.bind(address);
     }
 
     private static void closeAll(List<ServerSocket> sockets) throws IOException {

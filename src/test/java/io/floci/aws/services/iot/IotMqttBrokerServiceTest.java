@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -24,6 +25,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.IotWebSocketSigV4;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.FreePorts;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -198,9 +200,9 @@ class IotMqttBrokerServiceTest {
     static void keyMaterial(@TempDir Path dir) {
         vertx = Vertx.vertx();
         ca = FlociCertificateAuthority.loadOrCreate(dir);
-        bootLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), KeyAlgorithm.RSA_2048, null);
+        bootLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), TlsKeyAlgorithm.RSA_2048, null);
         reissuedLeaf = ca.issueServerCertificate("localhost",
-                List.of("localhost", "127.0.0.1", "iot.dev.localhost.floci.io"), KeyAlgorithm.RSA_2048, null);
+                List.of("localhost", "127.0.0.1", "iot.dev.localhost.floci.io"), TlsKeyAlgorithm.RSA_2048, null);
     }
 
     @AfterAll
@@ -2514,12 +2516,7 @@ class IotMqttBrokerServiceTest {
     }
 
     private static boolean accepts(int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
-            return true;
-        } catch (IOException refused) {
-            return false;
-        }
+        return TcpListenerProbe.accepts(new InetSocketAddress("127.0.0.1", port), 500);
     }
 
     /** Vert.x resolves close() a moment before the OS releases the port; poll like the lazy-start test. */

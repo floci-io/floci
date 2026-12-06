@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -10,6 +11,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -31,6 +33,8 @@ class MinuteMetricsPublisherTest {
     private final CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
     private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-10-27T12:34:20Z"), ZoneOffset.UTC);
+    private static final VendedResource RESOURCE = new VendedResource("AWS::Test::Target",
+            "arn:aws:test:us-east-1:111111111111:target", Map.of());
 
     @Test
     void startupAlignsTicksToTheMinuteAndStampsTheEndedMinute() {
@@ -43,7 +47,8 @@ class MinuteMetricsPublisherTest {
         tick.getValue().run();
 
         ArgumentCaptor<List<MetricDatum>> datums = ArgumentCaptor.forClass(List.class);
-        verify(metrics).putMetricDataForAccount(eq("111111111111"), eq("AWS/Test"), datums.capture(), eq("us-east-1"));
+        verify(metrics).putVendedMetricData(eq("111111111111"), eq("AWS/Test"), datums.capture(), eq("us-east-1"),
+                eq(RESOURCE));
         assertEquals(Instant.parse("2026-10-27T12:33:00Z").getEpochSecond(),
                 datums.getValue().getFirst().getTimestamp());
     }
@@ -157,6 +162,11 @@ class MinuteMetricsPublisherTest {
             @Override
             protected String targetName(String target) {
                 return target;
+            }
+
+            @Override
+            protected VendedResource resource(String target) {
+                return RESOURCE;
             }
         };
     }

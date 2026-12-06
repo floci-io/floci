@@ -267,6 +267,10 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>neptune</artifactId>
         </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>docdb</artifactId>
+        </dependency>
         <!-- DMS management client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -415,6 +419,11 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesisvideo</artifactId>
+        </dependency>
+        <!-- CloudWatch Observability Admin client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>observabilityadmin</artifactId>
         </dependency>
         <!-- Netty async HTTP client — required for KinesisAsyncClient (SubscribeToShard) -->
         <dependency>

@@ -50,7 +50,7 @@ class RedshiftDataIdempotencyStoreTest {
         assertTrue(backend.scanAllAccountEntries(key -> true).isEmpty());
         verify(delegate, never()).delete(any());
         verify(delegate, never()).flush();
-        verify(delegate, times(1)).deleteAllAtomically(any());
+        verify(delegate, times(1)).apply(any());
     }
 
     @Test

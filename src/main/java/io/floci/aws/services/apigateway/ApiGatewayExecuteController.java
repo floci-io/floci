@@ -19,10 +19,10 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -52,7 +52,6 @@ import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -157,7 +156,7 @@ public class ApiGatewayExecuteController {
     private final CloudMapInstanceResolver cloudMapInstanceResolver;
     private final AwsServiceIntegrationMapper awsServiceIntegrationMapper;
     private final HttpProxyInvoker httpProxyInvoker;
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
 
@@ -198,7 +197,7 @@ public class ApiGatewayExecuteController {
                                        AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
                                        CloudMapInstanceResolver cloudMapInstanceResolver,
                                        HttpProxyInvoker httpProxyInvoker,
-                                       ServiceCallAuthorizer serviceCallAuthorizer) {
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
@@ -223,7 +222,7 @@ public class ApiGatewayExecuteController {
         this.authorizerPolicyEvaluator = authorizerPolicyEvaluator;
         this.cloudMapInstanceResolver = cloudMapInstanceResolver;
         this.httpProxyInvoker = httpProxyInvoker;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.integrationAuthorizer = integrationAuthorizer;
     }
 
     /** Matches an ELBv2 listener ARN (ALB {@code app/} or NLB {@code net/}); group 1 = region. */
@@ -642,7 +641,7 @@ public class ApiGatewayExecuteController {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
-        if (!apiGatewayMayInvoke(integration, functionName, region, apiId, stageName, httpMethod, path)) {
+        if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path)) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -1518,26 +1517,27 @@ public class ApiGatewayExecuteController {
     }
 
     /**
-     * Whether the function policy lets API Gateway invoke {@code functionName} for this request. The
+     * Whether API Gateway may invoke {@code functionName} for this request. The
      * source ARN names the API's account, the stage, the request verb and the concrete request path,
      * in the function's Region rather than the API's, as Lambda checks it for a cross-Region API; a
      * function reference without a Region is taken to be in the API's. An integration with
-     * {@code credentials} invokes as that role instead, so the function policy is not consulted for it.
+     * {@code credentials} invokes as that role, its {@code ${stageVariables.<name>}} references resolved
+     * from the stage; one without is decided by the function policy alone.
      */
-    private boolean apiGatewayMayInvoke(Integration integration, String functionName, String apiRegion,
+    private boolean apiGatewayMayInvoke(Integration integration, Stage stage, String functionName, String apiRegion,
                                         String apiId, String stageName, String httpMethod, String requestPath) {
-        if (serviceCallAuthorizer == null
-                || (integration.getCredentials() != null && !integration.getCredentials().isBlank())) {
+        if (integrationAuthorizer == null) {
             return true;
         }
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String sourceArn = buildMethodArn(functionRegion != null ? functionRegion : apiRegion, apiId, stageName,
+        String sourceArn = buildMethodArn(LambdaArnUtils.invokeRegion(functionName, apiRegion), apiId, stageName,
                 httpMethod, requestPath);
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        return serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn, sourceArn,
-                source.accountId()) == Decision.ALLOW;
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                stage == null ? null : stage.getVariables());
+        return integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
+                sourceArn, source.accountId());
     }
 
     /**
@@ -2029,6 +2029,7 @@ public class ApiGatewayExecuteController {
         String backendStatusMatchString = null;
         String errorType = null;
         String errorMessage = null;
+        String functionErrorMessage = null;
         try {
             if ("lambda".equals(target.service())) {
                 String functionName = functionNameFromUri(integration.getUri());
@@ -2036,8 +2037,8 @@ public class ApiGatewayExecuteController {
                     throw new AwsException("InvalidParameterValueException",
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
-                if (!apiGatewayMayInvoke(integration, functionName, region, scope.apiId(), stageName, httpMethod,
-                        path)) {
+                if (!apiGatewayMayInvoke(integration, scope.stage(), functionName, region, scope.apiId(), stageName,
+                        httpMethod, path)) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
                 }
@@ -2049,6 +2050,7 @@ public class ApiGatewayExecuteController {
                 if (invokeResult.getFunctionError() != null) {
                     errorType = invokeResult.getFunctionError();
                     errorMessage = lambdaResponseBody;
+                    functionErrorMessage = LambdaFunctionErrors.errorMessage(objectMapper.reader(), lambdaResponseBody);
                 }
                 serviceResponse = Response.status(lambdaStatus)
                         .entity(lambdaResponseBody)
@@ -2122,8 +2124,11 @@ public class ApiGatewayExecuteController {
         String errorMatchString = errorType != null
                 ? errorType + (errorMessage != null ? ": " + errorMessage : "")
                 : errorMessage;
+        // API Gateway tests a Lambda error against selectionPattern by the payload's errorMessage alone.
+        // A payload without a textual errorMessage keeps the error type and whole payload as the subject.
         String selectionMatchString = "lambda".equals(target.service())
-                ? errorMatchString : backendStatusMatchString;
+                ? (functionErrorMessage != null ? functionErrorMessage : errorMatchString)
+                : backendStatusMatchString;
 
         // Case-insensitive: an integration.response.header.X-Foo mapping must resolve regardless of
         // the casing the backend or client library used for the header name.

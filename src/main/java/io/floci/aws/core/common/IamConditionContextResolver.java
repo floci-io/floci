@@ -555,12 +555,12 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The tagging action the generated tag-on-create table gives {@code operation} for the tags its request passes
-     * ({@code sts:TagSession} for an AssumeRole), or null for an operation it gives none.
+     * The tagging actions the generated tag-on-create table gives {@code operation} for the tags its request passes,
+     * every one of which it needs ({@code sts:TagSession} for an AssumeRole), or none for an operation it gives none.
      */
-    public static String taggingAction(String operation) {
+    public static List<String> taggingActions(String operation) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? null : entry.tagging();
+        return entry == null ? List.of() : entry.tagging();
     }
 
     /**
@@ -623,9 +623,11 @@ public class IamConditionContextResolver {
     /**
      * The keys a request for {@code action} carries in its own members, such as a Redshift DbUser, the record names
      * of a Route 53 change batch or an EKS cluster's endpoint access, read as its namespace's protocol carries them
-     * (a Query form, an XML or JSON body), from the table in {@code request-condition-keys.json}; null when it
-     * carries none, or is sent in a protocol no reader here reads yet. A member left out, or given a JSON null, names
-     * nothing, so an update takes no value from what the resource already has.
+     * (a Query form, an XML, JSON or CBOR body), from the table in {@code request-condition-keys.json}; null when it
+     * carries none, or is sent in a protocol no reader here reads yet. A namespace botocore models in
+     * smithy-rpc-v2-cbor can take awsJson and Query beside it, as CloudWatch does, so its request is read in the one
+     * it arrives in. A member left out, or given a JSON null, names nothing, so an update takes no value from what the
+     * resource already has.
      */
     private Map<String, List<String>> requestMemberConditions(String action, ContainerRequestContext ctx) {
         List<String> keys = RequestConditionKeys.requestKeys(action);
@@ -637,7 +639,8 @@ public class IamConditionContextResolver {
         List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
                 .flatMap(member -> placedMembers(member).stream()).filter(member -> !member.startsWith("?")).toList();
         Function<String, List<String>> body;
-        if ("query".equals(protocol) || "ec2".equals(protocol)) {
+        boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
+        if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
             body = member -> form.containsKey(member) ? List.of(form.get(member)) : List.of();
         } else if ("rest-xml".equals(protocol)) {
@@ -648,7 +651,7 @@ public class IamConditionContextResolver {
                 return null;
             }
             body = member -> read.getOrDefault(member, List.of());
-        } else if ("json".equals(protocol) || "rest-json".equals(protocol)) {
+        } else if ("json".equals(protocol) || "rest-json".equals(protocol) || cbor) {
             JsonNode json = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
             if (json == null && !bodyMembers.isEmpty()) {
                 return null;
@@ -1298,10 +1301,12 @@ public class IamConditionContextResolver {
 
     /**
      * The generated record keys of one EC2 ARN (see {@link #putResourceKeys}), retaining their caller-scoped
-     * lookup. Clear earlier generated tag keys before the shared {@link #resourceTags} path reads this ARN.
+     * lookup. Clear earlier generated tag keys before the shared {@link #resourceTags} path reads this ARN. The ARN of
+     * the resource a create makes, which EC2 holds nothing under yet, takes the keys its request gives
+     * ({@link #withMadeResourceKeys}) from the request's {@code form}.
      */
     public Map<String, List<String>> withEc2ResourceContext(String scope, String action, String resource,
-                                                           String region, String accountId,
+                                                           String region, String accountId, Map<String, String> form,
                                                            Map<String, List<String>> context) {
         if (!"ec2".equals(scope) || RequestResources.hasIndividualTargets(action)
                 || !AwsArnUtils.isArn(resource) || !ec2Service.isResolvable()) {
@@ -1314,12 +1319,17 @@ public class IamConditionContextResolver {
         String resourceRegion = arn.region().isEmpty() ? region : arn.region();
         String resourceAccount = arn.accountId().isEmpty() ? accountId : arn.accountId();
         String[] parts = arn.resource().split("/", 2);
-        if (parts.length != 2 || parts[1].contains("*") || parts[1].contains("?")) {
+        if (parts.length != 2) {
             return context;
+        }
+        boolean callerResource = region.equals(resourceRegion) && accountId.equals(resourceAccount);
+        if (parts[1].contains("*") || parts[1].contains("?")) {
+            Map<String, RequestResourceMembers.MadeResourceKey> made = callerResource && "*".equals(parts[1])
+                    ? madeResourceKeys(action, parts[0]) : Map.of();
+            return made.isEmpty() ? context : withMadeResourceKeys(context, made, form, region, accountId);
         }
         List<String> prefixes = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault("ec2", Map.of()).getOrDefault(parts[0], List.of());
-        boolean callerResource = region.equals(resourceRegion) && accountId.equals(resourceAccount);
         Map<String, RequestResourceMembers.ResourceKey> keys = callerResource ? ec2ResourceKeys(parts[0]) : Map.of();
         if (prefixes.isEmpty() && keys.isEmpty()) {
             return context;
@@ -1331,6 +1341,81 @@ public class IamConditionContextResolver {
                     ec2Service.get().heldResources(region, parts[0], List.of(parts[1])).get(parts[1]));
         }
         return result;
+    }
+
+    /**
+     * The structure keys a create's request gives the resource of its type it makes ({@code made}): each the ARN of
+     * its type, every variable filled by the EC2 Query parameter the table gives it, a Region or account the request
+     * leaves out being the request's own, in that Region's partition ({@code CreateVpcPeeringConnection}'s
+     * {@code ec2:AccepterVpc}, a VPC of the request's Region and the caller's account without {@code PeerRegion} and
+     * {@code PeerOwnerId}, as botocore documents their defaults). A resource EC2 holds under the ARN's id is in the
+     * account holding it, whatever account the request claims, as its handler records it
+     * ({@link Ec2Service#heldAccount}). A key whose ARN's own variable the request leaves out stays absent.
+     */
+    private Map<String, List<String>> withMadeResourceKeys(Map<String, List<String>> context,
+                                                           Map<String, RequestResourceMembers.MadeResourceKey> made,
+                                                           Map<String, String> form, String region, String accountId) {
+        Map<String, List<String>> result = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
+        result.keySet().removeAll(made.keySet());
+        made.forEach((key, spec) -> {
+            Map<String, String> filling = new HashMap<>();
+            spec.query().forEach((variable, parameter) -> {
+                String value = form.get(parameter);
+                if (value != null && !value.isBlank()) {
+                    filling.put(variable, value);
+                }
+            });
+            Set<String> variables = ec2ResourceKeys(spec.type()).get(key).fill().keySet();
+            ownId(variables, filling).flatMap(id -> ec2Service.get()
+                            .heldAccount(filling.getOrDefault("Region", region), spec.arn(), id))
+                    .ifPresent(holder -> filling.put("Account", holder));
+            String arn = filledArn(spec.arn(), variables, filling, region, accountId);
+            if (arn != null) {
+                result.put(key, List.of(arn));
+            }
+        });
+        return result;
+    }
+
+    /** The id an ARN of {@code variables} names its resource by: its one variable past the Region and account. */
+    private static Optional<String> ownId(Set<String> variables, Map<String, String> filling) {
+        List<String> own = variables.stream()
+                .filter(variable -> !"Region".equals(variable) && !"Account".equals(variable)).toList();
+        return own.size() == 1 ? Optional.ofNullable(filling.get(own.getFirst())) : Optional.empty();
+    }
+
+    /** The structure keys the request-resources table gives a create's resource of {@code type} it makes. */
+    private static Map<String, RequestResourceMembers.MadeResourceKey> madeResourceKeys(String action, String type) {
+        Map<String, RequestResourceMembers.MadeResourceKey> keys = new LinkedHashMap<>();
+        RequestResourceMembers.table().madeResourceKeys().getOrDefault(action, Map.of()).forEach((key, spec) -> {
+            if (spec.type().equals(type)) {
+                keys.put(key, spec);
+            }
+        });
+        return keys;
+    }
+
+    /**
+     * The ARN of EC2's type {@code type}, each of its {@code variables} taking its value in {@code filling}, the
+     * Region and account those of {@code region} and {@code accountId} it leaves out, in the partition of the Region
+     * it takes; null when it leaves out another variable, or when a Region or account it is given would move the
+     * ARN's other parts (a {@code PeerRegion} of {@code eu-west-1:111111111111:vpc/x} is no Region).
+     */
+    private String filledArn(String type, Set<String> variables, Map<String, String> filling, String region,
+                             String accountId) {
+        Map<String, String> others = new HashMap<>(filling);
+        String arnRegion = others.remove("Region");
+        String arnAccount = others.remove("Account");
+        if (!others.keySet().containsAll(variables.stream()
+                .filter(variable -> !"Region".equals(variable) && !"Account".equals(variable)).toList())) {
+            return null;
+        }
+        arnRegion = arnRegion == null ? region : arnRegion;
+        arnAccount = arnAccount == null ? accountId : arnAccount;
+        String arn = RequestResources.filledArn("ec2", type, others, regionResolver.partitionForRegion(arnRegion),
+                arnRegion, arnAccount);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return parsed.region().equals(arnRegion) && parsed.accountId().equals(arnAccount) ? arn : null;
     }
 
     private void addResourceTags(Map<String, List<String>> conditions, String resourceId,
@@ -1383,8 +1468,9 @@ public class IamConditionContextResolver {
     /**
      * Each condition key the request-resources table gives EC2's resource {@code type} as a member of its botocore
      * shape, valued from that member of {@code held}, the resource EC2 holds under the target's id, as the ARN of the
-     * key's type where the Service Reference types the key as one. A member with no value, or no resource held,
-     * leaves the key absent.
+     * key's type where the Service Reference types the key as one. A structure key's fields fill its ARN, the Region
+     * and account the structure gives included (a peering connection's {@code AccepterVpcInfo}, the accepter VPC in
+     * its own Region and account). A member with no value, or no resource held, leaves the key absent.
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String region, String type, Object held) {
         Map<String, RequestResourceMembers.ResourceKey> keys = ec2ResourceKeys(type);
@@ -1395,20 +1481,46 @@ public class IamConditionContextResolver {
         String account = requestContext.getAccountId();
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
-            String value = memberValue(resource, spec.member());
+            String value = spec.fill().isEmpty() ? memberValue(resource, spec.member())
+                    : structureArn(memberNode(resource, spec.member()), spec, region, account);
             if (value != null && !value.isBlank()) {
-                conditions.put(key, List.of(spec.arn() == null ? value
+                conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
                         : RequestResources.idArn("ec2", spec.arn(), value, partition, region, account)));
             }
         });
     }
 
+    /**
+     * The ARN a structure key's {@code structure} gives, each variable of its type filled by the field the key's
+     * {@code fill} names; null when the structure is absent or leaves a field out.
+     */
+    private String structureArn(JsonNode structure, RequestResourceMembers.ResourceKey spec, String region,
+                                String accountId) {
+        if (structure == null || !structure.isObject()) {
+            return null;
+        }
+        Map<String, String> filling = new HashMap<>();
+        spec.fill().forEach((variable, field) -> {
+            String value = memberValue(structure, field);
+            if (value != null && !value.isBlank()) {
+                filling.put(variable, value);
+            }
+        });
+        return filling.size() == spec.fill().size()
+                ? filledArn(spec.arn(), spec.fill().keySet(), filling, region, accountId) : null;
+    }
+
     /** The scalar the resource holds in the botocore member {@code member}, its field of that name, case aside. */
     private static String memberValue(JsonNode resource, String member) {
+        JsonNode value = memberNode(resource, member);
+        return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
+    }
+
+    /** What the resource holds in the botocore member {@code member}, its field of that name, case aside. */
+    private static JsonNode memberNode(JsonNode resource, String member) {
         for (Map.Entry<String, JsonNode> field : resource.properties()) {
-            if (field.getKey().equalsIgnoreCase(member) && field.getValue().isValueNode()
-                    && !field.getValue().isNull()) {
-                return JsonNodes.asText(field.getValue());
+            if (field.getKey().equalsIgnoreCase(member)) {
+                return field.getValue();
             }
         }
         return null;

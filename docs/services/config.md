@@ -246,7 +246,8 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
     - `PutConfigRule` applies its `Tags` only when it creates the rule; a later
       `PutConfigRule` for the same rule leaves its tags unchanged, as AWS documents. Use
       `TagResource` and `UntagResource` to change them. `DeleteConfigRule` drops the rule's tags.
-      `PutConfigurationRecorder` and `DeleteConfigurationRecorder` do the same for the recorder.
+      `PutConfigurationRecorder` and `DeleteConfigurationRecorder` do the same for the recorder,
+      and `PutConformancePack` and `DeleteConformancePack` for the pack.
     - Every request is checked by `RequestConstraintCheck` against the types, required
       members, bounds, patterns and enums generated from botocore's AWS Config service model.
       `tools/aws/regen_config_shapes.py` vendors every operation's input constraints;
@@ -255,8 +256,8 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
       range where the operation models that error, in Floci's own wording. CloudFormation
       checks an `AWS::Config::ConfigRule` against `PutConfigRule`'s constraints the same way,
       so a property outside them fails the resource with that message.
-    - `PutConfigRule`, `PutAggregationAuthorization` and `PutConfigurationRecorder` reject more
-      than 50 `Tags`, a `Key` outside 1-128 characters or a `Value` over 256 characters with
-      `ValidationException`, and a tag without a `Key` with the operation's modelled error
-      (`InvalidParameterValueException` for the first two). They store nothing. A tag with no
-      `Value` is stored with an empty value.
+    - `PutConfigRule`, `PutAggregationAuthorization`, `PutConformancePack` and
+      `PutConfigurationRecorder` reject more than 50 `Tags`, a `Key` outside 1-128 characters or a
+      `Value` over 256 characters with `ValidationException`, and a tag without a `Key` with the
+      operation's modelled error (`InvalidParameterValueException` for the first three). They
+      store nothing. A tag with no `Value` is stored with an empty value.

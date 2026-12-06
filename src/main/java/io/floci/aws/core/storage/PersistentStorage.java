@@ -54,14 +54,22 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     }
 
     @Override
-    public synchronized void putAllAtomically(Map<K, V> entries) {
-        Map<K, V> replacements = Map.copyOf(entries);
-        if (replacements.isEmpty()) {
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
             return;
         }
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.putAll(replacements);
-        commit(candidate);
+        // Applied in Map.copyOf / Set.copyOf order, so the file written from the map is laid out as before.
+        candidate.keySet().removeAll(Set.copyOf(batch.deletes()));
+        candidate.putAll(Map.copyOf(batch.puts()));
+        try {
+            StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
+        } catch (JacksonException | IOException exception) {
+            String what = batch.puts().isEmpty() ? "atomic deletions" : "atomic batch";
+            throw new UncheckedIOException("Failed to commit " + what + " to " + filePath,
+                    JacksonExceptions.asIOException(exception));
+        }
+        store = candidate;
     }
 
     @Override
@@ -94,18 +102,6 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
             LOG.warnv(exception,
                     "Revoked credential in memory but failed to persist deletion to {0}", filePath);
         }
-    }
-
-    @Override
-    public synchronized void deleteAllAtomically(Set<K> keys) {
-        if (keys.isEmpty()) {
-            return;
-        }
-        ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        if (!candidate.keySet().removeAll(Set.copyOf(keys))) {
-            return;
-        }
-        commit(candidate);
     }
 
     @Override

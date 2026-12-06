@@ -1,5 +1,7 @@
 package io.floci.aws.services.neptune.proxy;
 
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
@@ -10,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Registry of all active Neptune Gremlin proxies. One proxy per DB cluster.
  */
 @ApplicationScoped
-public class NeptuneProxyManager {
+public class NeptuneProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(NeptuneProxyManager.class);
 
@@ -33,6 +35,21 @@ public class NeptuneProxyManager {
             proxy.stop();
             LOG.infov("Stopped Gremlin proxy for cluster {0}", clusterId);
         }
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "Neptune proxy";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_PROXIES + 40;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

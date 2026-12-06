@@ -220,7 +220,7 @@ class EventBridgeV2WebhooksTest {
     void eachEventTakesTheBusNextSequenceNumberInOrderWithPutEvents() {
         Target target = source("hook", TOKEN_AUTH, "");
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
-                + "\"DetailType\":\"t\"}]}"), REGION);
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         deliveredBodies.clear();
         delivered.clear();
 

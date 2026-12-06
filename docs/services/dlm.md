@@ -28,7 +28,9 @@ members supplied by the caller and preserves the rest of the policy.
 
 Policy timestamps use ISO 8601, as required by the DLM SDK model. Tags supplied on
 create are returned by `GetLifecyclePolicy` and can also be managed with the resource
-tagging actions.
+tagging actions, which take a policy's ARN at the path the model's `/tags/{resourceArn}`
+gives it, URL-encoded as the SDKs send it; an ARN whose `/` is not encoded is refused
+with `BadRequestException` ("Invalid resource ARN").
 
 ## Not emulated
 

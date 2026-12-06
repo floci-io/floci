@@ -243,15 +243,17 @@ class EventBridgeV2SubscriberIntegrationTest {
                     .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))
                     .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
 
-            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")));
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}")));
             JsonNode none = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body()).path("SystemMetadata");
             String generated = none.path("DeduplicationId").asString();
             assertEquals(generated, UUID.fromString(generated).toString());
             assertEquals(generated, none.path("EventGroupId").asString());
             assertNotEquals(none.path("aws:EventId").asString(), generated);
 
-            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")
-                    .systemMetadata(system -> system.eventGroupId("g1"))));
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}")
+                            .systemMetadata(system -> system.eventGroupId("g1"))));
             JsonNode groupOnly = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body()).path("SystemMetadata");
             String deduplicationId = groupOnly.path("DeduplicationId").asString();
             assertEquals("g1", groupOnly.path("EventGroupId").asString());
@@ -274,7 +276,8 @@ class EventBridgeV2SubscriberIntegrationTest {
                     .state(SubscriberState.STOPPED)
                     .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))).subscriberArn();
 
-            events.putEvents(request -> request.eventBusArn(bus).entries(entry -> entry.source("a").detailType("t")));
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}")));
             assertEquals(List.of(), receive(sqs, queueUrl));
 
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
@@ -334,7 +337,7 @@ class EventBridgeV2SubscriberIntegrationTest {
             events.updateSubscriber(request -> request.subscriberArn(subscriber).state(SubscriberState.STOPPED));
             sqs.deleteMessage(request -> request.queueUrl(queueUrl).receiptHandle(messages.getFirst().receiptHandle()));
             events.putEvents(request -> request.eventBusArn(bus).entries(
-                    entry -> entry.source("com.other").detailType("t")));
+                    entry -> entry.source("com.other").detailType("t").detail("{}")));
             assertEquals(List.of(), receive(sqs, queueUrl));
 
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));

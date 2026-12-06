@@ -563,12 +563,12 @@ public class SqsService implements Resettable, ResourceProvider {
         }
         if (messageStore instanceof AccountAwareStorageBackend<List<Message>> aware) {
             aware.scanAllAccountsAsMap().forEach((key, msgs) ->
-                    messagesByQueue.put(key, new GuardedMessageQueue(msgs, messageStore, key, receiptHandleSecret)));
+                    messagesByQueue.put(key, new GuardedMessageQueue(msgs, messageStore, key, receiptHandleSecret, clock)));
         } else {
             for (String key : messageStore.keys()) {
                 messageStore.get(key).ifPresent(msgs ->
                         messagesByQueue.put(key,
-                                new GuardedMessageQueue(msgs, messageStore, key, receiptHandleSecret)));
+                                new GuardedMessageQueue(msgs, messageStore, key, receiptHandleSecret, clock)));
             }
         }
     }
@@ -640,7 +640,7 @@ public class SqsService implements Resettable, ResourceProvider {
 
     private GuardedMessageQueue getOrCreateQueue(String storageKey) {
         return messagesByQueue.computeIfAbsent(storageKey,
-                k -> new GuardedMessageQueue(new ArrayList<>(), messageStore, k, receiptHandleSecret));
+                k -> new GuardedMessageQueue(new ArrayList<>(), messageStore, k, receiptHandleSecret, clock));
     }
 
     private void persistDedup(String storageKey) {
@@ -817,7 +817,7 @@ public class SqsService implements Resettable, ResourceProvider {
 
         queueStore.put(storageKey, queue);
         GuardedMessageQueue messages = new GuardedMessageQueue(new ArrayList<>(), messageStore, storageKey,
-                receiptHandleSecret);
+                receiptHandleSecret, clock);
         messages.activity().accessed();
         messagesByQueue.put(storageKey, messages);
         LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
@@ -1129,7 +1129,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     // The original message may have been received and deleted, but SQS
                     // continues tracking the deduplication ID for the full interval.
                     // Return the original identity without re-enqueueing a message.
-                    Message response = new Message(body);
+                    Message response = new Message(body, now);
                     response.setSenderId(effectiveSenderId);
                     if (identity != null) {
                         response.setMessageId(identity.messageId());
@@ -1151,14 +1151,14 @@ public class SqsService implements Resettable, ResourceProvider {
                 GuardedMessageQueue messages;
                 try {
                     persistDedup(storageKey);
-                    message = new Message(body);
+                    message = new Message(body, now);
                     message.setSenderId(effectiveSenderId);
                     message.setMessageGroupId(messageGroupId);
                     message.setMessageDeduplicationId(dedupId);
                     message.setSequenceNumber(sequenceCounter.incrementAndGet());
                     message.setAwsTraceHeader(awsTraceHeader);
                     if (effectiveDelaySeconds > 0) {
-                        message.setVisibleAt(Instant.now().plusSeconds(effectiveDelaySeconds));
+                        message.setVisibleAt(now.plusSeconds(effectiveDelaySeconds));
                     }
                     if (messageAttributes != null && !messageAttributes.isEmpty()) {
                         message.getMessageAttributes().putAll(messageAttributes);
@@ -1193,12 +1193,13 @@ public class SqsService implements Resettable, ResourceProvider {
 
         // Standard queue. MessageGroupId is retained for ReceiveMessage to
         // return (fair queues); it has no effect on standard-queue delivery.
-        Message message = new Message(body);
+        Instant now = clock.instant();
+        Message message = new Message(body, now);
         message.setSenderId(effectiveSenderId);
         message.setMessageGroupId(messageGroupId);
         message.setAwsTraceHeader(awsTraceHeader);
         if (effectiveDelaySeconds > 0) {
-            message.setVisibleAt(Instant.now().plusSeconds(effectiveDelaySeconds));
+            message.setVisibleAt(now.plusSeconds(effectiveDelaySeconds));
         }
         if (messageAttributes != null && !messageAttributes.isEmpty()) {
             message.getMessageAttributes().putAll(messageAttributes);
@@ -1686,7 +1687,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 // with no DestinationArn can put it back.
                 msg.setOriginalSourceQueueUrl(queue.getQueueUrl());
                 if (queue.isFifo()) {
-                    msg.setRetentionStartTimestamp(Instant.now());
+                    msg.setRetentionStartTimestamp(clock.instant());
                 }
             }
             String dlqStorageKey = regionKey(region, dlqUrl);
@@ -1984,7 +1985,7 @@ public class SqsService implements Resettable, ResourceProvider {
      *  fails, the caller can restore it to the source exactly as it was.
      *  Returns true when the message was placed. */
     private boolean deliverMovedMessage(Message msg, String destUrl, String region) {
-        Message moved = msg.copyForRedrive();
+        Message moved = msg.copyForRedrive(clock.instant());
         if (destUrl != null) {
             String destKey = regionKey(region, destUrl);
             getOrCreateQueue(destKey).addAll(List.of(moved));
@@ -2468,7 +2469,7 @@ public class SqsService implements Resettable, ResourceProvider {
         return messages;
     }
 
-    private static Instant retentionCutoff(Queue queue) {
+    private Instant retentionCutoff(Queue queue) {
         int retentionSeconds = DEFAULT_MESSAGE_RETENTION_PERIOD_SECONDS;
         String value = queue.getAttributes().get("MessageRetentionPeriod");
         if (value != null) {
@@ -2478,7 +2479,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 LOG.debugv("Ignoring invalid MessageRetentionPeriod {0} on queue {1}", value, queue.getQueueUrl());
             }
         }
-        return Instant.now().minusSeconds(retentionSeconds);
+        return clock.instant().minusSeconds(retentionSeconds);
     }
 
     /** Frees the memory and storage held by expired messages. Reads already skip them. */
@@ -2488,9 +2489,18 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    /** One active queue's AWS/SQS metrics for one publication. */
+    /**
+     * One active queue's AWS/SQS metrics for one publication, with the queue's tags, a map TagQueue and UntagQueue
+     * replace rather than change.
+     */
     record QueueMetrics(String accountId, String region, String queueName, boolean fifo,
-                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity) {
+                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity,
+                        Map<String, String> tags) {
+
+        /** The queue's ARN. */
+        String queueArn() {
+            return AwsArnUtils.Arn.of("sqs", region, accountId, queueName).toString();
+        }
     }
 
     /**
@@ -2517,7 +2527,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 return;
             }
             metrics.add(new QueueMetrics(accountFromQueueUrl(queueUrl), storageKey.substring(0, separator),
-                    queue.getQueueName(), queue.isFifo(), gauges, activity));
+                    queue.getQueueName(), queue.isFifo(), gauges, activity, queue.getTags()));
         });
         return metrics;
     }
@@ -2562,6 +2572,14 @@ public class SqsService implements Resettable, ResourceProvider {
             }
         }
         return queueStore.get(storageKey);
+    }
+
+    /**
+     * The account a queue URL names, read the way this service keys a queue: the first of the last two
+     * path segments, when it is a twelve-digit account id. Null when the URL names none.
+     */
+    public static String queueAccount(String queueUrl) {
+        return accountFromQueueUrl(queueUrl);
     }
 
     private static String accountFromQueueUrl(String queueUrl) {

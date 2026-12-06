@@ -1,5 +1,7 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.core.common.CleanupFailures;
+
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -87,7 +89,7 @@ public class PerKeyContainerPool {
                 retired.remove(container);
             } catch (RuntimeException e) {
                 if (strict) {
-                    failure = accumulateFailure(failure, e);
+                    failure = CleanupFailures.append(failure, e);
                 } else {
                     LOG.warnv(e, "Could not remove retired sidecar container {0} for key {1}; cleanup can retry",
                             container.containerId(), key);
@@ -100,16 +102,6 @@ public class PerKeyContainerPool {
         if (failure != null) {
             throw failure;
         }
-    }
-
-    private static RuntimeException accumulateFailure(RuntimeException failure, RuntimeException next) {
-        if (failure == null) {
-            return next;
-        }
-        if (failure != next) {
-            failure.addSuppressed(next);
-        }
-        return failure;
     }
 
     /**
@@ -248,7 +240,7 @@ public class PerKeyContainerPool {
                     }
                     containers.remove(key, container);
                 } catch (RuntimeException e) {
-                    failure = accumulateFailure(failure, e);
+                    failure = CleanupFailures.append(failure, e);
                 }
             }
             if (failure != null) {

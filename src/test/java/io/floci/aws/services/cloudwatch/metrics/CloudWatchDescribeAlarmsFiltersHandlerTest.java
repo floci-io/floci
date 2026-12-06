@@ -32,7 +32,7 @@ class CloudWatchDescribeAlarmsFiltersHandlerTest {
             regionResolver);
     private final CloudWatchMetricsJsonHandler handler = new CloudWatchMetricsJsonHandler(service,
             new CloudWatchDashboardsService(new InMemoryStorage<>(), regionResolver),
-            new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regionResolver), MAPPER);
+            new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regionResolver), MAPPER, null, null);
 
     @Test
     void anAlarmIsNeverListedAsItsOwnChildOrParent() {

@@ -5341,6 +5341,36 @@ class DynamoDbServiceTest {
     }
 
     /** A bucket that takes every upload, each completing with a one-part ETag. */
+    /** A retry repeats the period and view type, where an omitted ExportToTime means "now" and ExportTime is ignored. */
+    @Test
+    void findExportByClientToken_incrementalExport_comparesPeriodAndViewType() {
+        DynamoDbService svc = incrementalExportService(exportBucket());
+        clock.advance(Duration.ofSeconds(1));
+        Instant from = clock.instant();
+        clock.advance(Duration.ofMinutes(20));
+        Instant to = clock.instant();
+        Map<String, Object> request = Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket",
+                "ExportType", "INCREMENTAL_EXPORT", "ClientToken", "incremental-token");
+        String exportArn = svc.exportTable(request, null,
+                new DynamoDbService.IncrementalExportRequest(from, to, null), "us-east-1").getExportArn();
+
+        assertEquals(exportArn, svc.findExportByClientToken(request, null,
+                new DynamoDbService.IncrementalExportRequest(from, to, "NEW_AND_OLD_IMAGES")).getExportArn());
+        assertEquals(exportArn, svc.findExportByClientToken(request, null,
+                new DynamoDbService.IncrementalExportRequest(from, null, null)).getExportArn());
+        assertEquals(exportArn, svc.findExportByClientToken(request, from,
+                new DynamoDbService.IncrementalExportRequest(from, to, null)).getExportArn(),
+                "an incremental export ignores ExportTime, so its retry does too");
+        for (DynamoDbService.IncrementalExportRequest changed : List.of(
+                new DynamoDbService.IncrementalExportRequest(from.plusSeconds(1), to, null),
+                new DynamoDbService.IncrementalExportRequest(from, to.minusSeconds(1), null),
+                new DynamoDbService.IncrementalExportRequest(from, to, "NEW_IMAGE"))) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> svc.findExportByClientToken(request, null, changed), changed.toString());
+            assertEquals("ExportConflictException", e.getErrorCode(), changed.toString());
+        }
+    }
+
     private static S3Service exportBucket() {
         S3Service s3 = mock(S3Service.class);
         when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream")))

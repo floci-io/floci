@@ -206,7 +206,7 @@ public class ElastiCacheMemcachedService {
 
     /**
      * Restarts the container behind every cache cluster restored from disk. Invoked from
-     * {@code EmulatorLifecycle} after {@code storageFactory.loadAll()}, for the same reason
+     * {@link ElastiCacheMemcachedStartupHook} after {@code storageFactory.loadAll()}, for the same reason
      * {@code ElastiCacheService.restorePersistedRuntime} exists: only the record is persisted,
      * the container is process-local, and a cluster left unreconciled reports {@code available}
      * with nothing behind its endpoint. A cluster whose container cannot be brought back reports

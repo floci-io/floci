@@ -1,5 +1,7 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnUtils;
 import jakarta.enterprise.inject.Instance;
 
 import java.util.ArrayList;
@@ -35,6 +37,24 @@ public final class ResourcePolicyProviders {
             resolved = provider.resolveResourceArn(credentialScope, resolved);
         }
         return resolved;
+    }
+
+    /**
+     * The account that owns {@code resourceArn}: the one the first policy supplied for it names, or else the account
+     * its ARN names, so a request on another account's resource that supplies no policy is judged as cross-account,
+     * where the owner's resource-based policy must allow it too ("AWS allows the request only if both account policy
+     * evaluations allow the request", IAM's cross-account policy evaluation logic). Null for an ARN that names no
+     * account (an S3 bucket's, an AWS managed policy's), or no ARN.
+     */
+    public static String ownerAccount(List<ResourcePolicyProvider.ResourcePolicy> policies, String resourceArn) {
+        if (policies != null && !policies.isEmpty()) {
+            return policies.getFirst().ownerAccountId();
+        }
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            return null;
+        }
+        String account = AwsArnUtils.parse(resourceArn).accountId();
+        return AccountResolver.isAccountId(account) ? account : null;
     }
 
     /** The policies applying to an action, as determined by each resource-owning service. */

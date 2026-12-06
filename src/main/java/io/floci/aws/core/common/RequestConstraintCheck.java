@@ -113,6 +113,8 @@ public final class RequestConstraintCheck {
     private final Messages messages;
     private final ViolationOrder order;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
+    /** {@link #canWord}'s answer for each operation, which the model never changes. */
+    private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
     private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order) {
         this.model = model;
@@ -295,7 +297,10 @@ public final class RequestConstraintCheck {
      * pattern and length, and the text a map is quoted as, follow the {@link ViolationOrder}. To be thrown with
      * {@link SmithyValidationErrors#exception(String, List)}. Paths join the member names with a dot,
      * each with its first letter lower-cased. A shape marked {@code sensitive} leaves its value out
-     * of the wording. A value of the wrong JSON type is thrown at once through {@link Messages#type}.
+     * of the wording. A value of the wrong JSON type is thrown at once through {@link Messages#type}. A list of
+     * structures words each element's members at {@code list.N.member.field}, counting from 1, as AWS's JSON services
+     * word a member of a filter list, and its own size without quoting it, as {@link
+     * SmithyValidationErrors#sizeOutOfRange} does.
      *
      * @throws IllegalArgumentException when the model holds no input for {@code operation}
      * @throws IllegalStateException when the operation's input holds a shape this walk cannot word yet
@@ -308,6 +313,43 @@ public final class RequestConstraintCheck {
         JsonNode body = request == null || request.isNull() ? MAPPER.createObjectNode() : request;
         List<String> found = new ArrayList<>();
         collectStructure(JsonNodes.asText(model.path("operations").get(operation)), body, "", operation, found);
+        return found;
+    }
+
+    /** Whether {@link #violations(String, JsonNode)} can word every shape {@code operation}'s input holds. */
+    public boolean canWord(String operation) {
+        return hasOperation(operation) && canWord.computeIfAbsent(operation, this::wordable);
+    }
+
+    private boolean wordable(String operation) {
+        try {
+            requireWordable(operation);
+            return true;
+        } catch (IllegalStateException unwordable) {
+            // The walk names the shape it cannot word; a caller asking first only needs to know it cannot.
+            return false;
+        }
+    }
+
+    /**
+     * The constraints {@code value} breaks as {@code operation}'s top-level {@code member}, worded as
+     * {@link #violations(String, JsonNode)} words them. It works on an operation whose input holds a shape that walk
+     * cannot word yet, such as a timestamp, as long as the member itself can be worded. A missing value breaks
+     * nothing here, since whether it is required is the input's constraint, not the member's.
+     *
+     * @throws IllegalArgumentException when the model holds no input for {@code operation} or no such member
+     */
+    public List<String> violations(String operation, String member, JsonNode value) {
+        String input = JsonNodes.asText(model.path("operations").path(operation), "");
+        JsonNode shape = model.path("shapes").path(input).path("members").get(member);
+        if (shape == null) {
+            throw new IllegalArgumentException("No member " + member + " in the input of " + operation);
+        }
+        List<String> found = new ArrayList<>();
+        if (value != null && !value.isNull()) {
+            collectValue(JsonNodes.asText(shape), value, VendoredShapes.memberName(member), operation + "." + member,
+                    found);
+        }
         return found;
     }
 
@@ -339,8 +381,13 @@ public final class RequestConstraintCheck {
                 }
             }
             case "list" -> {
-                JsonNode element = model.path("shapes").path(JsonNodes.asText(shape.path("member")));
+                String elementName = JsonNodes.asText(shape.path("member"));
+                JsonNode element = model.path("shapes").path(elementName);
                 String elementType = JsonNodes.asText(element.path("type"));
+                if ("structure".equals(elementType)) {
+                    requireWordableMember(operation, member + "[]", elementName, seen);
+                    return;
+                }
                 boolean bounded = element.has("min") || element.has("max");
                 if (!SCALAR_TYPES.contains(elementType) || bounded && !"string".equals(elementType)) {
                     throw unwordable(operation, member + "[]", elementType);
@@ -447,18 +494,40 @@ public final class RequestConstraintCheck {
         if (!value.isArray()) {
             throw messages.type(errorPath, "list");
         }
+        String memberName = JsonNodes.asText(shape.path("member"));
+        if ("structure".equals(JsonNodes.asText(model.path("shapes").path(memberName).path("type")))) {
+            collectStructures(shape, memberName, value, path, errorPath, found);
+            return;
+        }
         String listText = elementsText(value);
         String size = sizeViolation(shape, value.size());
         if (size != null) {
             found.add(form.constraint(path, listText, size));
         }
-        String memberName = JsonNodes.asText(shape.path("member"));
         boolean broken = false;
         for (JsonNode item : value) {
             broken |= item.isNull() || scalarBroken(memberName, item, errorPath + "[]");
         }
         if (broken) {
             found.add(form.constraint(path, listText, "Member must satisfy constraint: " + nullableRules(memberName)));
+        }
+    }
+
+    /** A list of structures: its size, unquoted, then each element's members at {@code path.N.member}. */
+    private void collectStructures(JsonNode shape, String memberName, JsonNode value, String path, String errorPath,
+                                   List<String> found) {
+        String size = SmithyValidationErrors.sizeOutOfRange(path, value.size(),
+                JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE));
+        if (size != null) {
+            found.add(size);
+        }
+        for (int i = 0; i < value.size(); i++) {
+            String itemPath = path + "." + (i + 1) + ".member";
+            if (value.get(i).isNull()) {
+                found.add(SmithyValidationErrors.notNull(itemPath));
+            } else {
+                collectStructure(memberName, value.get(i), itemPath, errorPath + "[]", found);
+            }
         }
     }
 

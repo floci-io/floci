@@ -8,7 +8,6 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RequestScopes;
@@ -22,11 +21,12 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -111,9 +111,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The folder of a step's image holding the Hadoop its cluster's nodes run from, which its hadoop command runs from
     // on YARN, as the MapReduce home the local job runner uses has no YARN client to speak of.
     private static final String HADOOP_ROOT_VARIABLE = "FLOCI_HADOOP_ROOT";
-    // S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
-    // not.
-    private static final List<String> AWS_SDK_JARS = List.of("/usr/share/aws/aws-java-sdk-v2/*",
+    /**
+     * S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
+     * not.
+     */
+    public static final List<String> AWS_SDK_JARS = List.of("/usr/share/aws/aws-java-sdk-v2/*",
             "/usr/share/aws/emr/serverless-goodies/lib/emr-serverless-spark-goodies.jar");
     // The java.base packages Hadoop 3.4's JVMs reach into, which Java 17 opens only when told, through
     // JDK_JAVA_OPTIONS, which Java 9 on reads and Java 8, on which a release may run and which refuses the options
@@ -1073,7 +1075,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private String executorImage(Job job, Progress progress) {
         if (job.executors().image() == null) {
             return lifecycleManager.resolveImageForLaunch(image(job.imageTemplate(), job.releaseLabel(), Engine.SPARK),
-                    ImagePullBehavior.PREFER_CACHED, job.platform()).imageId();
+                    ImagePullPolicy.PREFER_CACHED, job.platform()).imageId();
         }
         return customImageForLaunch(job, WorkerType.EXECUTOR, job.executors().image(), progress);
     }
@@ -1159,7 +1161,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     private String customImageForLaunch(Job job, WorkerType workerType, String customImage, Progress progress) {
         String image = containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(customImage));
-        LaunchImage launched = lifecycleManager.resolveImageForLaunch(image, ImagePullBehavior.DEFAULT, job.platform());
+        LaunchImage launched = lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, job.platform());
         if (launched.manifestDigest() != null) {
             progress.imageResolved(workerType, launched.manifestDigest());
         }
@@ -1583,7 +1585,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return String.join("\n", lines);
     }
 
-    private static String siteProperty(String name, String value) {
+    /** A property of a Hadoop {@code *-site.xml}, its name and value escaped for XML. */
+    public static String siteProperty(String name, String value) {
         return "<property><name>" + XmlBuilder.escape(name) + "</name><value>" + XmlBuilder.escape(value)
                 + "</value></property>";
     }
@@ -1639,16 +1642,27 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint) {
-        return List.of(
-                new SparkSetting("fs.s3a.endpoint", flociEndpoint),
-                new SparkSetting("fs.s3a.endpoint.region", region),
-                new SparkSetting("fs.s3a.path.style.access", "true"),
-                new SparkSetting("fs.s3a.committer.magic.track.commits.in.memory.enabled", "true"),
-                new SparkSetting("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem"),
-                new SparkSetting("fs.AbstractFileSystem.s3.impl", "org.apache.hadoop.fs.s3a.S3A"),
-                new SparkSetting("aws.glue.endpoint", flociEndpoint),
-                new SparkSetting("hive.metastore.glue.catalogid", accountId),
-                new SparkSetting("aws.region", region));
+        List<SparkSetting> settings = new ArrayList<>();
+        s3Settings(region, flociEndpoint).forEach((key, value) -> settings.add(new SparkSetting(key, value)));
+        settings.add(new SparkSetting("aws.glue.endpoint", flociEndpoint));
+        settings.add(new SparkSetting("hive.metastore.glue.catalogid", accountId));
+        settings.add(new SparkSetting("aws.region", region));
+        return settings;
+    }
+
+    /**
+     * The Hadoop settings of a client in a cluster that reaches Floci's S3 at {@code flociEndpoint} in {@code region}:
+     * S3A, for {@code s3://} paths too, as the steps reach it.
+     */
+    public static Map<String, String> s3Settings(String region, String flociEndpoint) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("fs.s3a.endpoint", flociEndpoint);
+        settings.put("fs.s3a.endpoint.region", region);
+        settings.put("fs.s3a.path.style.access", "true");
+        settings.put("fs.s3a.committer.magic.track.commits.in.memory.enabled", "true");
+        settings.put("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem");
+        settings.put("fs.AbstractFileSystem.s3.impl", "org.apache.hadoop.fs.s3a.S3A");
+        return settings;
     }
 
     // A cluster's HDFS, as Hadoop settings: its NameNode, on the cluster's primary node, which hdfs:// paths without a

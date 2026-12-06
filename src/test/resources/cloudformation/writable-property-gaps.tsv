@@ -41,9 +41,6 @@ AWS::ApiGatewayV2::Api	Target	accepted and ignored
 AWS::ApiGatewayV2::Api	Version	accepted and ignored
 AWS::ApiGatewayV2::Authorizer	IdentityValidationExpression	accepted and ignored
 AWS::ApiGatewayV2::Deployment	StageName	accepted and ignored
-AWS::ApiGatewayV2::Integration	ContentHandlingStrategy	accepted and ignored
-AWS::ApiGatewayV2::Integration	Description	accepted and ignored
-AWS::ApiGatewayV2::Integration	PassthroughBehavior	accepted and ignored
 AWS::ApiGatewayV2::Integration	TlsConfig	accepted and ignored
 AWS::ApiGatewayV2::Route	ApiKeyRequired	accepted and ignored
 AWS::ApiGatewayV2::Route	ModelSelectionExpression	accepted and ignored
@@ -142,9 +139,9 @@ AWS::CloudTrail::Trail	RecursiveLogging	accepted and ignored
 AWS::CloudTrail::Trail	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::Alarm	EvaluateLowSampleCountPercentile	accepted and ignored
-AWS::CloudWatch::Alarm	EvaluationCriteria	accepted and ignored
 AWS::CloudWatch::Alarm	EvaluationWindow	accepted and ignored
 AWS::CloudWatch::Alarm	ExtendedStatistic	accepted and ignored
+AWS::CloudWatch::Alarm	Metrics	accepted and ignored
 AWS::CloudWatch::Alarm	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ThresholdMetricId	accepted and ignored
 AWS::CloudWatch::Alarm	WarmUpConfiguration	accepted and ignored
@@ -179,17 +176,15 @@ AWS::EC2::EIP	NetworkBorderGroup	accepted and ignored
 AWS::EC2::EIP	PublicIpv4Pool	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
 AWS::EC2::FlowLog	DeliverCrossAccountRole	accepted and ignored
-AWS::EC2::FlowLog	DestinationOptions	accepted and ignored
 AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
+AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
 AWS::EC2::Instance	BlockDeviceMappings	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored
 AWS::EC2::Instance	CreditSpecification	accepted and ignored
 AWS::EC2::Instance	DisableApiTermination	accepted and ignored
 AWS::EC2::Instance	EbsOptimized	accepted and ignored
-AWS::EC2::Instance	ElasticGpuSpecifications	accepted and ignored
-AWS::EC2::Instance	ElasticInferenceAccelerators	accepted and ignored
 AWS::EC2::Instance	EnclaveOptions	accepted and ignored
 AWS::EC2::Instance	HibernationOptions	accepted and ignored
 AWS::EC2::Instance	HostId	accepted and ignored
@@ -419,7 +414,6 @@ AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
 AWS::Logs::LogGroup	DeletionProtectionEnabled	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
 AWS::Logs::LogGroup	KmsKeyId	accepted and ignored
-AWS::Logs::LogGroup	LogGroupClass	accepted and ignored
 AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
 AWS::Organizations::Account	RoleName	accepted and ignored
 AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored

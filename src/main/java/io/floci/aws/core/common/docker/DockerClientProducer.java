@@ -64,6 +64,7 @@ public class DockerClientProducer {
 
     /** Bounds the connect and the answer of the Docker circuit breaker's confirming ping. */
     static final Duration PING_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration MIN_CONNECT_TIMEOUT = Duration.ofMillis(1);
 
     /** The stat probe pool's connections: one HEAD per working directory parent, so a handful. */
     private static final int STAT_POOL_MAX_CONNECTIONS = 4;
@@ -152,7 +153,7 @@ public class DockerClientProducer {
      * Resolves the Docker endpoint this process connects to, from {@code floci.docker.*} and the
      * process environment ({@code DOCKER_HOST}, {@code DOCKER_CONFIG}, {@code DOCKER_CONTEXT}).
      * This is the single resolution behind the {@link DockerClient} bean; anything that needs to
-     * know where the daemon lives, such as the ECS host-volume policy protecting the daemon
+     * know where the daemon lives, such as a host-volume policy protecting the daemon
      * socket, must derive it from here rather than re-implement part of the precedence.
      *
      * @param environment lookup for the standard Docker variables; {@code System::getenv} in
@@ -468,6 +469,19 @@ public class DockerClientProducer {
                 "FLOCI_DOCKER_CONNECTION_REQUEST_TIMEOUT_SECONDS");
     }
 
+    /**
+     * Rejects a connect timeout below 1 millisecond: httpclient5 hands the socket its timeout in whole
+     * milliseconds and reads 0 as no limit, so zero, a negative value or a sub-millisecond one would
+     * let an unreachable daemon hang a call. Positive sub-second values such as {@code 500ms} work.
+     */
+    static Duration validateConnectTimeout(Duration timeout) {
+        if (timeout == null || timeout.compareTo(MIN_CONNECT_TIMEOUT) < 0) {
+            throw new IllegalArgumentException("floci.docker.connect-timeout (FLOCI_DOCKER_CONNECT_TIMEOUT)"
+                    + " must be at least 1ms, got: " + timeout);
+        }
+        return timeout;
+    }
+
     static int validateApiTimeoutSeconds(int seconds) {
         return requireAtLeastOne(seconds, "floci.docker.api-timeout-seconds", "FLOCI_DOCKER_API_TIMEOUT_SECONDS");
     }
@@ -542,8 +556,8 @@ public class DockerClientProducer {
     public DockerHttpClient controlPlaneHttpClient() {
         DefaultDockerClientConfig clientConfig = buildClientConfig();
         Duration apiTimeout = Duration.ofSeconds(validateApiTimeoutSeconds(config.docker().apiTimeoutSeconds()));
-        FlociDockerHttpClient transport = newHttpClient(clientConfig, STAT_POOL_MAX_CONNECTIONS, apiTimeout,
-                Duration.ofSeconds(validateConnectionRequestTimeoutSeconds(
+        FlociDockerHttpClient transport = newHttpClient(clientConfig, STAT_POOL_MAX_CONNECTIONS, connectTimeout(),
+                apiTimeout, Duration.ofSeconds(validateConnectionRequestTimeoutSeconds(
                         config.docker().connectionRequestTimeoutSeconds())));
         return wrapForRole(transport, "control-plane", apiTimeout, breaker, 0,
                 Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds()));
@@ -554,13 +568,13 @@ public class DockerClientProducer {
     }
 
     /**
-     * Streaming DockerClient: container log-follow ({@link ContainerLogStreamer}), Lambda
-     * extension execs and Lambda exit watchers, Lambda Web attach streams, and the output of
-     * long-running execs (CodeBuild phases, SSM run commands, ECS Exec sessions, EKS audit log followers, ECR garbage collection, EC2 and EKS user data and EMR bootstrap actions). Each
-     * stream occupies a connection pool slot for its entire lifetime, so sharing the
-     * control-plane pool meant a fan-out of many concurrent streams exhausted it and blocked
-     * control-plane calls. Sized separately because {@code WarmPool}'s cap is per-function,
-     * so total live streams across distinct functions is unbounded.
+     * Streaming DockerClient, for calls that hold a connection for as long as a container or a
+     * command runs: followed container logs ({@link ContainerLogStreamer}), container waits, attach
+     * streams and the output of long-running execs. Each such stream occupies a pool slot for its
+     * entire lifetime, so sharing the control-plane pool would let a fan-out of concurrent streams
+     * exhaust it and block short control-plane calls. Its pool is sized by
+     * {@code floci.docker.streaming-max-connections}, apart from the control-plane one, because the
+     * number of live streams grows with the number of running containers, which nothing here bounds.
      */
     @Produces
     @StreamingDocker
@@ -656,7 +670,7 @@ public class DockerClientProducer {
                 role, maxConnections, clientConfig.getDockerHost());
 
         Duration apiTimeout = Duration.ofSeconds(validateApiTimeoutSeconds(config.docker().apiTimeoutSeconds()));
-        FlociDockerHttpClient transport = newHttpClient(clientConfig, maxConnections, apiTimeout,
+        FlociDockerHttpClient transport = newHttpClient(clientConfig, maxConnections, connectTimeout(), apiTimeout,
                 Duration.ofSeconds(validateConnectionRequestTimeoutSeconds(
                         config.docker().connectionRequestTimeoutSeconds())));
         gaugeLogger.register(role, transport::gauges);
@@ -685,13 +699,18 @@ public class DockerClientProducer {
                 .withDockerCmdExecFactory(new FlociDockerCmdExecFactory(httpClient, clientConfig.getObjectMapper()));
     }
 
+    private Duration connectTimeout() {
+        return validateConnectTimeout(config.docker().connectTimeout());
+    }
+
     static FlociDockerHttpClient newHttpClient(DefaultDockerClientConfig clientConfig, int maxConnections,
-                                               Duration apiTimeout, Duration connectionRequestTimeout) {
+                                               Duration connectTimeout, Duration apiTimeout,
+                                               Duration connectionRequestTimeout) {
         return new FlociDockerHttpClient.Builder()
                 .dockerHost(clientConfig.getDockerHost())
                 .sslConfig(clientConfig.getSSLConfig())
                 .maxConnections(maxConnections)
-                .connectionTimeout(Duration.ofSeconds(30))
+                .connectionTimeout(connectTimeout)
                 .responseTimeout(apiTimeout)
                 .connectionRequestTimeout(connectionRequestTimeout)
                 .build();

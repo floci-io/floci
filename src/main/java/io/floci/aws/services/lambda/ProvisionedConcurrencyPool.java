@@ -42,6 +42,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 
 /**
@@ -383,7 +384,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 Configuration value = entry.configuration;
                 if (value.functionArn().equals(functionArn)
                         && (qualifier == null || qualifier.equals(value.qualifier()))) {
-                    erase(value);
+                    deleteInAccount(storage, value.account(), value.key());
                     allocations.remove(value.key());
                     retired.addAll(retire(entry));
                 }
@@ -823,14 +824,6 @@ public class ProvisionedConcurrencyPool implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
         return new AwsArnUtils.Arn(arn.partition(), "lambda", arn.region(), arn.accountId(),
                 "function:" + fn.getFunctionName()).toString();
-    }
-
-    private void erase(Configuration value) {
-        if (storage instanceof AccountAwareStorageBackend<Configuration> aware) {
-            aware.deleteForAccount(value.account(), value.key());
-        } else {
-            storage.delete(value.key());
-        }
     }
 
     @Override

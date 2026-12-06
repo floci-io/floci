@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -331,7 +334,7 @@ class ConnectIntegrationTest {
     void tagRoundTripOnTheSharedTagsPath() {
         given()
         .when()
-            .get("/tags/" + instanceArn)
+            .get("/tags/{arn}", instanceArn)
         .then()
             .statusCode(200)
             .body("tags.team", equalTo("cx"));
@@ -340,13 +343,13 @@ class ConnectIntegrationTest {
             .contentType("application/json")
             .body("{\"tags\": {\"env\": \"test\"}}")
         .when()
-            .post("/tags/" + instanceArn)
+            .post("/tags/{arn}", instanceArn)
         .then()
             .statusCode(204);
 
         given()
         .when()
-            .get("/tags/" + instanceArn)
+            .get("/tags/{arn}", instanceArn)
         .then()
             .statusCode(200)
             .body("tags.env", equalTo("test"))
@@ -355,13 +358,13 @@ class ConnectIntegrationTest {
         given()
             .queryParam("tagKeys", "env")
         .when()
-            .delete("/tags/" + instanceArn)
+            .delete("/tags/{arn}", instanceArn)
         .then()
             .statusCode(204);
 
         given()
         .when()
-            .get("/tags/" + instanceArn)
+            .get("/tags/{arn}", instanceArn)
         .then()
             .statusCode(200)
             .body("tags.env", nullValue())
@@ -413,5 +416,50 @@ class ConnectIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    @Order(18)
+    void anInstanceIsNamedByItsIdOrItsOwnArnAlone() {
+        ExtractableResponse<Response> created = given()
+            .contentType("application/json")
+            .body("{\"IdentityManagementType\": \"CONNECT_MANAGED\", \"InstanceAlias\": \"floci-arn-forms\","
+                    + " \"InboundCallsEnabled\": true, \"OutboundCallsEnabled\": false}")
+        .when()
+            .put("/instance")
+        .then()
+            .statusCode(200)
+            .extract();
+        String id = created.path("Id");
+        String arn = created.path("Arn");
+
+        given().urlEncodingEnabled(false)
+        .when()
+            .get("/instance/" + URLEncoder.encode(arn, StandardCharsets.UTF_8))
+        .then()
+            .statusCode(200)
+            .body("Instance.Id", equalTo(id));
+
+        // An ARN of another shape is refused rather than read for the id after its first slash.
+        given().urlEncodingEnabled(false)
+        .when()
+            .get("/instance/" + URLEncoder.encode("arn:aws:connect:us-east-1::other/" + id, StandardCharsets.UTF_8))
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+
+        // The instance's ARN in another Region names no instance in this one.
+        given().urlEncodingEnabled(false)
+        .when()
+            .get("/instance/" + URLEncoder.encode(arn.replace(":us-east-1:", ":us-west-2:"), StandardCharsets.UTF_8))
+        .then()
+            .statusCode(404)
+            .body("__type", equalTo("ResourceNotFoundException"));
+
+        given()
+        .when()
+            .delete("/instance/" + id)
+        .then()
+            .statusCode(200);
     }
 }
