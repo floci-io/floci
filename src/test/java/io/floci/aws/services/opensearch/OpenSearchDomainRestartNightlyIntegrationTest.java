@@ -23,7 +23,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +42,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * there. Removing the container stands in for the shutdown, reloading the domain records from disk for what a
  * restart reads back, and the restore is what startup calls.
  *
+ * <p>With fine-grained access control opted in, a domain that enables it runs the OpenSearch Security plugin: its
+ * master user is enforced, and the roles and role mappings made through the plugin's API outlive the restart too.
+ *
  * <p>A nightly check: it runs a real OpenSearch node, which the shared test configuration mocks, with the domain
  * records on disk, which it keeps in memory.
  */
@@ -50,7 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class OpenSearchDomainRestartNightlyIntegrationTest {
 
-    /** Real OpenSearch nodes, their domain records on disk. */
+    /** Real OpenSearch nodes, their domain records on disk, fine-grained access control opted in. */
     public static final class Profile implements QuarkusTestProfile {
         // Its own directory, so the restore finds no domain records but this test's.
         private static final String DATA = "./target/test-data/opensearch-restart-" + UUID.randomUUID();
@@ -58,6 +63,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.opensearch.mock", "false",
+                    "floci.services.opensearch.fine-grained-access-control.enabled", "true",
                     "floci.storage.services.opensearch.mode", "persistent",
                     "floci.storage.persistent-path", DATA);
         }
@@ -67,6 +73,10 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String DOCUMENT = "/restart-check/_doc/1";
     private static final Duration DOMAIN_TIMEOUT = Duration.ofMinutes(4);
+    private static final String MASTER = "master";
+    private static final String MASTER_PASSWORD = "Master-Pass1!";
+    private static final String ROLE = "/_plugins/_security/api/roles/example_read_only";
+    private static final String ROLE_MAPPING = "/_plugins/_security/api/rolesmapping/example_read_only";
 
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -117,6 +127,53 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
         }
     }
 
+    @Test
+    void anOptedInFineGrainedDomainEnforcesItsMasterUserAndKeepsItsRolesAcrossARestart() throws Exception {
+        String name = "fgac-" + UUID.randomUUID().toString().substring(0, 8);
+        String master = basic(MASTER, MASTER_PASSWORD);
+        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
+            client.createDomain(request -> request.domainName(name).engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+                    .advancedSecurityOptions(options -> options.enabled(true).internalUserDatabaseEnabled(true)
+                            .masterUserOptions(user -> user.masterUserName(MASTER)
+                                    .masterUserPassword(MASTER_PASSWORD))));
+            try {
+                String endpoint = awaitReady(client, name);
+                assertEquals(401, send(endpoint, "GET", "/", null, null).statusCode());
+                assertEquals(401, send(endpoint, "GET", "/", null, basic(MASTER, "not-the-password")).statusCode());
+                assertEquals(401, send(endpoint, "GET", "/", null, basic("admin", "FlociAdmin1!")).statusCode(),
+                        "the image's demo admin user isn't there");
+                assertEquals(200, send(endpoint, "GET", "/", null, master).statusCode());
+                assertEquals(201, send(endpoint, "PUT", ROLE,
+                        "{\"cluster_permissions\":[\"cluster_composite_ops_ro\"],\"index_permissions\":[]}", master)
+                        .statusCode());
+                assertEquals(201, send(endpoint, "PUT", ROLE_MAPPING, "{\"users\":[\"reader\"]}", master).statusCode());
+
+                dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
+                        .withForce(true).exec();
+                storageFactory.create("opensearch", "opensearch-domains.json",
+                        new TypeReference<Map<String, Domain>>() {}).load();
+                openSearchService.restorePersistedRuntime().join();
+
+                String restored = awaitReady(client, name);
+                assertEquals(401, send(restored, "GET", ROLE, null, null).statusCode());
+                HttpResponse<String> role = send(restored, "GET", ROLE, null, master);
+                assertEquals(200, role.statusCode());
+                assertTrue(role.body().contains("cluster_composite_ops_ro"), role.body());
+                HttpResponse<String> mapping = send(restored, "GET", ROLE_MAPPING, null, master);
+                assertEquals(200, mapping.statusCode());
+                assertTrue(mapping.body().contains("\"reader\""), mapping.body());
+                assertEquals(200, send(restored, "DELETE", ROLE, null, master).statusCode());
+                assertEquals(404, send(restored, "GET", ROLE, null, master).statusCode());
+            } finally {
+                client.deleteDomain(request -> request.domainName(name));
+            }
+        }
+    }
+
+    private static String basic(String user, String password) {
+        return "Basic " + Base64.getEncoder().encodeToString((user + ":" + password).getBytes(StandardCharsets.UTF_8));
+    }
+
     /** Waits for the domain to stop processing and returns its endpoint as DescribeDomain reports it. */
     private static String awaitReady(OpenSearchClient client, String name) {
         await("domain " + name + " ready").atMost(DOMAIN_TIMEOUT).pollInterval(Duration.ofSeconds(2))
@@ -129,12 +186,19 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
     }
 
     private HttpResponse<String> send(String endpoint, String method, String path, String body) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint + path))
+        return send(endpoint, method, path, body, null);
+    }
+
+    private HttpResponse<String> send(String endpoint, String method, String path, String body, String authorization)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint + path))
                 .header("Content-Type", "application/json")
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofString(body))
-                .timeout(Duration.ofSeconds(30))
-                .build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+                .timeout(Duration.ofSeconds(30));
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 }

@@ -400,6 +400,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             domain.setTags(tags);
         }
         applyDomainOptions(domain, options);
+        keepSecurityPluginSecrets(domain);
         applyCreateDefaults(domain);
 
         String creatingKey = accountId + "/" + storageKey(region, domainName);
@@ -506,6 +507,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         applyClusterConfig(domain.getClusterConfig(), clusterConfig);
         applyEbsOptions(domain.getEbsOptions(), ebsOptions);
         applyDomainOptions(domain, options);
+        // The Security plugin's user database was written at the domain's first start; an update's password is
+        // dropped unused, like every password.
+        takeMasterUserPassword(domain);
 
         putDomain(domain);
         return domain;
@@ -812,6 +816,37 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("ValidationException",
                     "DomainEndpointOptions.CustomEndpoint is required when CustomEndpointEnabled=true.", 400);
         }
+    }
+
+    /**
+     * Keeps what the domain's Security plugin first starts from when fine-grained access control applies to it: the
+     * master user and its password's bcrypt hash. The password itself is never kept.
+     */
+    private void keepSecurityPluginSecrets(Domain domain) {
+        String password = takeMasterUserPassword(domain);
+        if (!OpenSearchSecurityPlugin.requested(domain, config)) {
+            return;
+        }
+        if (password == null || password.isEmpty()) {
+            // AWS models the password as optional, so the request stands; there is no user database to start from.
+            LOG.warnv("OpenSearch domain {0} enables fine-grained access control with an internal master user but"
+                    + " no master password, so it runs without the Security plugin", domain.getDomainName());
+            return;
+        }
+        domain.setSecurityPluginMasterUser(
+                domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserName());
+        domain.setMasterUserPasswordHash(OpenSearchSecurityPlugin.hashPassword(password));
+    }
+
+    /** The master password a request gave, cleared from the domain's options, which are stored; null when none. */
+    private static String takeMasterUserPassword(Domain domain) {
+        AdvancedSecurityOptions options = domain.getAdvancedSecurityOptions();
+        if (options == null || options.getMasterUserOptions() == null) {
+            return null;
+        }
+        String password = options.getMasterUserOptions().getMasterUserPassword();
+        options.getMasterUserOptions().setMasterUserPassword(null);
+        return password;
     }
 
     /** Copy non-null fields from {@code options} onto {@code domain}. Null leaves the field untouched. */

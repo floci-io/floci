@@ -118,6 +118,27 @@ public class Domain {
     @JsonProperty("DataDirectory")
     private String dataDirectory;
 
+    /**
+     * Whether the domain's current container runs the OpenSearch Security plugin, decided when the container
+     * started; null on records written before this field existed, whose containers never ran it.
+     */
+    @JsonProperty("SecurityPluginEnabled")
+    private Boolean securityPluginEnabled;
+
+    /**
+     * The master user the Security plugin's internal user database is first written with, kept at creation, since a
+     * later update can leave {@code MasterUserOptions} out.
+     */
+    @JsonProperty("SecurityPluginMasterUser")
+    private String securityPluginMasterUser;
+
+    /**
+     * The bcrypt hash of the master user's password, from which the Security plugin's internal user database is
+     * first written; never the password itself, and never answered.
+     */
+    @JsonProperty("MasterUserPasswordHash")
+    private String masterUserPasswordHash;
+
     @JsonProperty("CreatedAt")
     @JsonFormat(shape = JsonFormat.Shape.NUMBER)
     private Instant createdAt;
@@ -338,6 +359,30 @@ public class Domain {
 
     public void setDataDirectory(String dataDirectory) {
         this.dataDirectory = dataDirectory;
+    }
+
+    public Boolean getSecurityPluginEnabled() {
+        return securityPluginEnabled;
+    }
+
+    public void setSecurityPluginEnabled(Boolean securityPluginEnabled) {
+        this.securityPluginEnabled = securityPluginEnabled;
+    }
+
+    public String getSecurityPluginMasterUser() {
+        return securityPluginMasterUser;
+    }
+
+    public void setSecurityPluginMasterUser(String securityPluginMasterUser) {
+        this.securityPluginMasterUser = securityPluginMasterUser;
+    }
+
+    public String getMasterUserPasswordHash() {
+        return masterUserPasswordHash;
+    }
+
+    public void setMasterUserPasswordHash(String masterUserPasswordHash) {
+        this.masterUserPasswordHash = masterUserPasswordHash;
     }
 
     public Instant getCreatedAt() {

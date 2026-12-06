@@ -914,6 +914,10 @@ floci:
       proxy-base-port: 9400
       proxy-max-port: 9499
       keep-running-on-shutdown: false
+      # Opt-in: run the OpenSearch Security plugin in domains created with fine-grained
+      # access control and an internal master user. FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
+      fine-grained-access-control:
+        enabled: false
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false

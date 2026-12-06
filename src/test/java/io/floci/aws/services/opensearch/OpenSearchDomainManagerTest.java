@@ -1,5 +1,9 @@
 package io.floci.aws.services.opensearch;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -8,26 +12,40 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.ParallelLocks;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +56,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -49,12 +68,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
+// The readiness test binds an ephemeral port for its HTTP server and dials it while it is bound.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class OpenSearchDomainManagerTest {
 
     private EmulatorConfig config;
     private EmulatorConfig.DockerConfig docker;
     private EmulatorConfig.StorageConfig storage;
     private EmulatorConfig.OpenSearchServiceConfig opensearch;
+    private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
     private ContainerLifecycleManager lifecycleManager;
     private ContainerBuilder.Builder builder;
     private ContainerDetector containerDetector;
@@ -81,6 +103,8 @@ class OpenSearchDomainManagerTest {
         when(opensearch.proxyMaxPort()).thenReturn(9499);
         when(opensearch.defaultImage()).thenReturn(Optional.of("opensearchproject/opensearch:2.11.0"));
         when(opensearch.dataVolume()).thenReturn(Optional.empty());
+        fineGrainedAccessControl = mock(EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig.class);
+        when(opensearch.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
         portAllocator = mock(PortAllocator.class);
         when(portAllocator.allocate(9400, 9499)).thenReturn(9400);
@@ -104,6 +128,79 @@ class OpenSearchDomainManagerTest {
         manager.startDomain(domain);
 
         verify(builder).withInit();
+    }
+
+    @Test
+    void aFineGrainedDomainCreatedWithoutTheOptInRunsWithTheSecurityPluginDisabled() {
+        // Created while the opt-in was off, so it kept nothing for the plugin; turning the opt-in on doesn't change it.
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+        Domain domain = fineGrainedDomain();
+        domain.setSecurityPluginMasterUser(null);
+        domain.setMasterUserPasswordHash(null);
+
+        manager.startDomain(domain);
+
+        verify(builder).withEnv("DISABLE_SECURITY_PLUGIN", "true");
+        verify(builder, never()).withEnv(eq("plugins.security.ssl.http.enabled"), anyString());
+        verify(lifecycleManager).createAndStart(any(ContainerSpec.class));
+        assertFalse(domain.getSecurityPluginEnabled());
+    }
+
+    @Test
+    void anOptedInDomainRunsTheSecurityPluginFromTheConfigurationPlacedBeforeItStarts() throws IOException {
+        // The opt-in is off now: a domain created under it keeps the plugin, as AWS doesn't let it be disabled.
+        when(fineGrainedAccessControl.enabled()).thenReturn(false);
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
+                .thenAnswer(invocation -> {
+                    invocation.<Consumer<String>>getArgument(1).accept("container-id");
+                    return new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
+                            9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200)));
+                });
+        Domain domain = fineGrainedDomain();
+
+        manager.startDomain(domain);
+
+        verify(builder, never()).withEnv(eq("DISABLE_SECURITY_PLUGIN"), anyString());
+        verify(builder).withEnv("plugins.security.ssl.http.enabled", "false");
+        assertTrue(domain.getSecurityPluginEnabled());
+        CopyArchiveToContainerCmd copy = dockerClient.copyArchiveToContainerCmd("container-id");
+        verify(copy, times(3)).withRemotePath(OpenSearchSecurityPlugin.CONFIG_DIRECTORY);
+        ArgumentCaptor<InputStream> archives = ArgumentCaptor.forClass(InputStream.class);
+        verify(copy.withRemotePath(OpenSearchSecurityPlugin.CONFIG_DIRECTORY), times(3))
+                .withTarInputStream(archives.capture());
+        List<String> placed = new ArrayList<>();
+        for (InputStream archive : archives.getAllValues()) {
+            try (TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
+                TarArchiveEntry entry = entries.getNextEntry();
+                placed.add(entry.getName() + " " + Integer.toOctalString(entry.getMode() & 0777));
+            }
+        }
+        assertEquals(List.of("config.yml 644", "internal_users.yml 644", "roles_mapping.yml 644"), placed);
+    }
+
+    @Test
+    void aDomainRunningTheSecurityPluginIsReadyByThePluginsOwnHealthCheck() throws IOException {
+        AtomicReference<String> pluginHealth = new AtomicReference<>("503 {\"status\":\"DOWN\"}");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(OpenSearchSecurityPlugin.HEALTH_PATH, exchange -> respond(exchange, pluginHealth.get()));
+        // Without credentials, as the plugin answers the cluster health it guards.
+        server.createContext("/_cluster/health", exchange -> respond(exchange, "401 Unauthorized"));
+        server.start();
+        try {
+            Domain domain = fineGrainedDomain();
+            domain.setEndpoint("http://127.0.0.1:" + server.getAddress().getPort());
+            domain.setSecurityPluginEnabled(true);
+
+            assertFalse(manager.isReady(domain), "the plugin has not read its security index yet");
+            pluginHealth.set("200 {\"message\":null,\"mode\":\"strict\",\"status\":\"UP\"}");
+            assertTrue(manager.isReady(domain));
+            domain.setSecurityPluginEnabled(false);
+            assertFalse(manager.isReady(domain), "a domain without the plugin is ready by its cluster health");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -851,6 +948,31 @@ class OpenSearchDomainManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.removeDomainContainers(domain));
 
         assertEquals("kept-id", domain.getContainerId());
+    }
+
+    // Answers with the status and body "<status> <body>" gives.
+    private static void respond(HttpExchange exchange, String statusAndBody) throws IOException {
+        byte[] body = statusAndBody.substring(4).getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(Integer.parseInt(statusAndBody.substring(0, 3)), body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    // An OpenSearch domain with fine-grained access control and an internal master user, created while it was opted in.
+    private Domain fineGrainedDomain() {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion("OpenSearch_2.19");
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserName("master");
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(true);
+        options.setMasterUserOptions(master);
+        domain.setAdvancedSecurityOptions(options);
+        domain.setSecurityPluginMasterUser("master");
+        domain.setMasterUserPasswordHash("$2y$12$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234");
+        return domain;
     }
 
     private Domain domain(String accountId, String region) {
