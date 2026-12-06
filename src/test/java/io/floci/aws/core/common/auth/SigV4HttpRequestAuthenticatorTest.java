@@ -6,7 +6,9 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,5 +27,15 @@ class SigV4HttpRequestAuthenticatorTest {
         String manyStars = "*".repeat(5000) + "Z";
         assertFalse(assertTimeoutPreemptively(Duration.ofSeconds(1),
                 () -> SigV4HttpRequestAuthenticator.regionSetCovers(manyStars, "us-west-2")));
+    }
+
+    @Test
+    void aPresignedSignaturesParametersLeaveTheQueryAndTheRestStaysAsSent() {
+        assertEquals("pretty=true&q=a%20b", SigV4HttpRequestAuthenticator.withoutPresignedSignature(
+                "X-Amz-Algorithm=AWS4-HMAC-SHA256&pretty=true&x-amz-signature=ab&X-Amz-Region-Set=us-*&q=a%20b"
+                        + "&X%2DAmz%2DDate=20261206T000000Z"));
+        assertNull(SigV4HttpRequestAuthenticator.withoutPresignedSignature(
+                "X-Amz-Signature=ab&X-Amz-Security-Token=t"));
+        assertNull(SigV4HttpRequestAuthenticator.withoutPresignedSignature(null));
     }
 }

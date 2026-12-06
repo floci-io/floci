@@ -4,6 +4,7 @@ import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.auth.SigV4SignedRequest.Freshness;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.OwnedSecretKey;
+import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
 import org.jboss.logging.Logger;
 
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
@@ -47,6 +49,37 @@ public final class SigV4HttpRequestAuthenticator {
 
     /** A signature and the session token and, for SigV4a, the region set that came with it. */
     private record Signed(SigV4SignedRequest request, String sessionToken, boolean asymmetric, String regionSet) {
+    }
+
+    /**
+     * {@code rawQuery} as sent, without the parameters a presigned signature travels in, SigV4a's region set among
+     * them; null when no other parameter is left. For a front that relays a request whose signature it checked to a
+     * backend that refuses parameters it doesn't know.
+     */
+    public static String withoutPresignedSignature(String rawQuery) {
+        if (isBlank(rawQuery)) {
+            return null;
+        }
+        String kept = Arrays.stream(rawQuery.split("&"))
+                .filter(pair -> !isPresignParameter(parameterName(pair)))
+                .collect(Collectors.joining("&"));
+        return kept.isEmpty() ? null : kept;
+    }
+
+    private static String parameterName(String pair) {
+        String name = pair.split("=", 2)[0];
+        try {
+            return QueryStringDecoder.decodeComponent(name);
+        } catch (IllegalArgumentException e) {
+            // Not a parameter a signature could have been read from.
+            return name;
+        }
+    }
+
+    // As the check reads them, whatever their case.
+    private static boolean isPresignParameter(String name) {
+        return REGION_SET.equalsIgnoreCase(name)
+                || SigV4SignedRequest.PRESIGN_PARAMETERS.stream().anyMatch(name::equalsIgnoreCase);
     }
 
     /**

@@ -44,10 +44,16 @@ public final class HttpRelay {
      */
     public static void forward(HttpClient client, HttpServerRequest request, Buffer body, String host, int port,
                                MultiMap headers) {
+        forward(client, request, request.uri(), body, host, port, headers);
+    }
+
+    /** As {@link #forward(HttpClient, HttpServerRequest, Buffer, String, int, MultiMap)}, to {@code uri}. */
+    public static void forward(HttpClient client, HttpServerRequest request, String uri, Buffer body, String host,
+                               int port, MultiMap headers) {
         RequestOptions options = new RequestOptions()
                 .setHost(host)
                 .setPort(port)
-                .setURI(request.uri())
+                .setURI(uri)
                 .setMethod(request.method());
         client.request(options)
                 .onSuccess(backendRequest -> {

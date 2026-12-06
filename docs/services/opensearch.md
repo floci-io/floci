@@ -39,15 +39,18 @@ services:
 
 Set `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED=true` to run the OpenSearch Security plugin in the domains that enable fine-grained access control. It is off by default, and then a domain runs with the plugin disabled, as above, whatever its `AdvancedSecurityOptions` say.
 
-With it on, a domain created with `AdvancedSecurityOptions` `Enabled`, `InternalUserDatabaseEnabled` and a `MasterUserOptions` user name and password runs the plugin:
+With it on, a domain created with `AdvancedSecurityOptions` `Enabled` runs the plugin when it names a master: a `MasterUserOptions` user name and password with `InternalUserDatabaseEnabled`, or a `MasterUserARN` without it.
 
-- Requests authenticate with HTTP basic against the plugin's internal user database. A request without valid credentials gets `401 Unauthorized`.
-- The master user is the only user the domain starts with, mapped to the `all_access` and `security_manager` roles, as AWS maps a master user. The image's demo `admin` user isn't created.
-- The plugin's own REST APIs manage internal users, roles and role mappings (for example `PUT /_plugins/_security/api/roles/{role}` and `/_plugins/_security/api/rolesmapping/{role}`), and the plugin enforces them. The plugin checks the passwords of the users it creates against its own password rules.
-- The domain keeps its users, roles and role mappings across restarts, on its data volume.
+- The domain's `Endpoint` names a front Floci serves for it, on a port from `9500–9599`. A request signed with SigV4 for the `es` service in the domain's Region, by a key Floci issued, reaches the plugin as the IAM identity that signed it, as AWS maps one: an IAM user by its user ARN, and a role's session by the role's ARN, as user and as backend role. An identity the domain hasn't mapped to a role gets the plugin's `403`.
+- A domain with an internal master user also takes HTTP basic against the plugin's internal user database. A request with neither a valid signature nor valid credentials gets `401 Unauthorized`.
+- The master is the only identity the domain starts with, mapped to the `all_access` and `security_manager` roles, as AWS maps a master: an internal user or an IAM user ARN as a user, an IAM role ARN as a backend role. The image's demo `admin` user isn't created.
+- The plugin's own REST APIs manage internal users, roles and role mappings (for example `PUT /_plugins/_security/api/roles/{role}` and `/_plugins/_security/api/rolesmapping/{role}`), and the plugin enforces them. Map an IAM role by its ARN under `backend_roles`, and an IAM user by its ARN under `users`. The plugin checks the passwords of the users it creates against its own password rules.
+- The domain keeps its users, roles and role mappings across restarts, on its data volume, and its front keeps its port, so the `Endpoint` stays the same.
 - The endpoint stays plain HTTP.
 
-The plugin starts from the domain's settings at creation. A domain created while the setting was off keeps running without the plugin. A later `UpdateDomainConfig` doesn't change the master user: the plugin keeps the user name and password the domain was created with, even when `DescribeDomain` reports a user name an update gave. A domain that runs the plugin keeps it whatever an update says of its `AdvancedSecurityOptions`, and when the setting is turned off later, as AWS doesn't let fine-grained access control be disabled once enabled. A domain created with fine-grained access control and an internal master user but no master password runs without the plugin, and Floci logs a warning. Elasticsearch domains never run it, since their OSS images carry no Security plugin. Floci keeps only a bcrypt hash of the master password, and never answers it.
+The front listens in Floci itself. When Floci runs in a container, publish the range for clients outside it, for example `"9500-9599:9500-9599"` under `ports:`.
+
+The plugin starts from the domain's settings at creation. A domain created while the setting was off keeps running without the plugin. A later `UpdateDomainConfig` doesn't change the master: the plugin keeps the user name and password, or the ARN, the domain was created with, even when `DescribeDomain` reports a master an update gave. A domain that runs the plugin keeps it whatever an update says of its `AdvancedSecurityOptions`, and when the setting is turned off later, as AWS doesn't let fine-grained access control be disabled once enabled. A domain created with fine-grained access control and an internal master user but no master password runs without the plugin, and Floci logs a warning. A domain created by a Floci that didn't serve the front yet keeps HTTP basic only, at its container's address. Elasticsearch domains never run the plugin, since their OSS images carry no Security plugin. Floci keeps only a bcrypt hash of the master password, and never answers it. It also keeps the key the front signs its tokens to the plugin with, which it never answers either.
 
 ## Supported Operations
 
@@ -136,7 +139,9 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `FLOCI_SERVICES_OPENSEARCH_PROXY_BASE_PORT` | `9400` | Port range start for real mode |
 | `FLOCI_SERVICES_OPENSEARCH_PROXY_MAX_PORT` | `9499` | Port range end for real mode |
 | `FLOCI_SERVICES_OPENSEARCH_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave containers running after Floci stops |
-| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED` | `false` | Run the OpenSearch Security plugin in domains created with fine-grained access control and an internal master user (see [Fine-grained access control](#fine-grained-access-control-opt-in)) |
+| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED` | `false` | Run the OpenSearch Security plugin in domains created with fine-grained access control, with an internal master user or an IAM master ARN (see [Fine-grained access control](#fine-grained-access-control-opt-in)) |
+| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT` | `9500` | Port range start for the SigV4 fronts of fine-grained domains, which Floci serves itself |
+| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT` | `9599` | Port range end for the SigV4 fronts of fine-grained domains |
 | `FLOCI_SERVICES_DOCKER_NETWORK` | *(unset)* | Shared Docker network for all container-based services including OpenSearch |
 | `FLOCI_STORAGE_SERVICES_OPENSEARCH_FLUSH_INTERVAL_MS` | `5000` | Flush interval (ms) |
 
