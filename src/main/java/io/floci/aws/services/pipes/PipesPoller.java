@@ -10,6 +10,7 @@ import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.common.kafka.KafkaTopicPartition;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -410,7 +411,9 @@ public class PipesPoller implements Resettable {
      * it rather than join it, and not before its backoff ends. Records past {@code MaximumRecordAgeInSeconds}
      * at the head of the batch are sent to the DLQ, or discarded, undelivered, and the rest of the batch
      * follows on the next poll. As on AWS, a record's age is checked when the batch is read and when its
-     * retry is due, not while it waits.
+     * retry is due, not while it waits. Records past the stream's 24 hours at the head of the batch are skipped
+     * as a trimmed head is, on the first read or a retry, whether or not the stream's retention is on, as AWS no
+     * longer has them.
      */
     private void pollDynamoDbShard(Pipe pipe, String region, DynamoDbStreamReader.Stream stream, String shardId,
                                    DynamoDbProgress progress) {
@@ -454,6 +457,17 @@ public class PipesPoller implements Resettable {
             LOG.warnv("Pipe {0}: the failing DynamoDB Stream batch from {1} on {2} left the stream before it was "
                     + "delivered; its records were dropped from the stream", pipe.getName(), retry.first(), shardId);
             progress.retries().remove(retryKey);
+            return;
+        }
+        int gone = pastStreamRetention(records, clockMs.getAsLong());
+        if (gone > 0) {
+            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its retention
+            // is off, so the pipe skips it as a trimmed head, and the next poll reads a new batch with fresh retries.
+            LOG.warnv("Pipe {0}: {1} DynamoDB Stream record(s) from {2} on {3} are older than the 24 hours a stream "
+                    + "keeps a record; they were skipped undelivered", pipe.getName(), gone,
+                    records.getFirst().sequenceNumber(), shardId);
+            progress.retries().remove(retryKey);
+            committed.put(shardId, records.get(gone - 1).sequenceNumber());
             return;
         }
         if (retry != null) {
@@ -590,6 +604,24 @@ public class PipesPoller implements Resettable {
             expired++;
         }
         return expired;
+    }
+
+    /**
+     * How many records at the head of the page were written more than {@link DynamoDbStreamService#RETENTION} ago,
+     * the 24 hours after which a DynamoDB stream trims a record on AWS. The cut is the one the stream's own retention
+     * makes, to the second.
+     */
+    private static int pastStreamRetention(List<DynamoDbStreamReader.Record> records, long nowMillis) {
+        long oldestKept = Instant.ofEpochMilli(nowMillis).minus(DynamoDbStreamService.RETENTION).getEpochSecond();
+        int gone = 0;
+        for (DynamoDbStreamReader.Record record : records) {
+            long created = JsonNodes.asLong(record.awsRecord().path("dynamodb").path("ApproximateCreationDateTime"), 0L);
+            if (created <= 0 || created >= oldestKept) {
+                break;
+            }
+            gone++;
+        }
+        return gone;
     }
 
     /**

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
@@ -699,6 +700,43 @@ class PipesPollerTest {
         verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "002 gets its own first delivery and retry, not the trimmed batch's last one");
+    }
+
+    @Test
+    void withStreamRetentionOffAFailingBatchLosesItsHeadAt24HoursAndTheRestFollowsAsANewBatch() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":2,\"MaximumRetryAttempts\":-1,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        long written = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", written));
+        streams.shard.add(ddbRecordCreatedAt("002", written + 60));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.set((written + DynamoDbStreamService.RETENTION.toSeconds()) * 1_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(1_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001", "002"), List.of("001", "002"), List.of("002")), deliveredSequences(pipe),
+                "001 is retried until it is 24 hours old, then skipped, and 002 follows as a new batch at once");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aRecordAlreadyPastTheStreams24HoursOnTheFirstReadIsNeverDelivered() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - DynamoDbStreamService.RETENTION.toSeconds() - 1));
+        streams.shard.add(ddbRecordCreatedAt("002", nowSeconds));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
     }
 
     @Test

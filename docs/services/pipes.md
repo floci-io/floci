@@ -199,12 +199,17 @@ the field on a source its parameter block does not describe, for example
   way.
 - Values outside those ranges, or that are not integers, are refused by `CreatePipe` and
   `UpdatePipe` with the AWS `ValidationException` messages.
-- With neither limit set, a batch that keeps failing blocks its shard until it is delivered or the
-  stream drops its records. On AWS the stream drops them after 24 hours; Floci drops them after 24
-  hours only with stream retention turned on (`FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED`,
-  off by default), and, with the native engine, also once the stream holds more than
-  `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS` records (1000 by default). Dropped records are gone
-  without a dead-letter message, and the pipe goes on with the records after them.
+- A pipe never delivers a stream record more than 24 hours old, as on AWS, where the stream has
+  dropped it by then: on the first read or on a retry, whatever
+  `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says. With retention off, the default, the
+  stream itself still holds the record, and `GetRecords` and Lambda event source mappings still read
+  it. Such records at the head of a batch are skipped without a dead-letter message, and the records
+  after them follow as a new batch, with fresh retries.
+- With neither limit set, a batch that keeps failing blocks its shard until it is delivered or its
+  first record is 24 hours old and the pipe skips it, as above. With the native engine, the stream
+  also drops its oldest records once it holds more than `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS`
+  records (1000 by default). Dropped records are gone without a dead-letter message, and the pipe
+  goes on with the records after them.
 - A failed batch waits before its next attempt: 300 ms before the first retry, twice as long before
   each next one, up to a minute, the schedule observed on AWS without its jitter. Floci polls once a
   second, so a short wait ends at the next poll.

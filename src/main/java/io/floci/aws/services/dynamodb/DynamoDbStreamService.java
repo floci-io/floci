@@ -45,7 +45,7 @@ public class DynamoDbStreamService {
     /** How long a shard iterator can be used when iterator expiry is on, as on AWS. */
     static final Duration ITERATOR_LIFETIME = Duration.ofMinutes(15);
     /** How long records, and shards once closed, are kept when retention is on, as on AWS. */
-    static final Duration RETENTION = Duration.ofHours(24);
+    public static final Duration RETENTION = Duration.ofHours(24);
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
