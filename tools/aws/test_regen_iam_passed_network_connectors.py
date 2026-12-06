@@ -135,7 +135,8 @@ def test_an_operation_naming_no_connector_is_not_read_for_the_reason_botocore_gi
     empty = {"appsync": model({"CreateDataSource": "In"}, {"In": structure(name="String")})}
     assert r.entry_for("appsync:CreateDataSource", empty) == {"notRead": r.NO_CONNECTOR}
     assert r.entry_for("appsync:UpdateDataSource", empty) == {"notRead": r.NOT_IN_BOTOCORE}
-    unreadable = {"appsync": model({"CreateDataSource": "In"}, {"In": structure(name="String")}, protocol="ec2")}
+    unreadable = {"appsync": model({"CreateDataSource": "In"}, {"In": structure(name="String")},
+                                   protocol="smithy-rpc-v3")}
     assert r.entry_for("appsync:CreateDataSource", unreadable) == {"notRead": r.UNREADABLE_PROTOCOL}
 
 

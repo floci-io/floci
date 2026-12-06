@@ -126,7 +126,7 @@ import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
-                                    namespace_of, namespace_problems, verify_vendored_sources)
+                                    namespace_of, namespace_problems, serialized_name, verify_vendored_sources)
 from regen_partitions import resolve_botocore_data
 from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_rest_routes import MODELS as REST_CLIENTS
@@ -406,17 +406,6 @@ def readable(model: dict) -> bool:
     return bool(READ_PROTOCOLS & _protocols(model))
 
 
-def _serialized(name: str, member: dict, model: dict) -> str:
-    """The name the member goes by on the wire: EC2's Query names are capitalized, and give way to a
-    `queryName`; everything else goes by its `locationName`."""
-    if "ec2" in _protocols(model):
-        if "queryName" in member:
-            return member["queryName"]
-        location = member.get("locationName", name)
-        return location[:1].upper() + location[1:]
-    return member.get("locationName", name)
-
-
 def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
     """The wire names of a tag structure's key and value members; None for any other structure."""
     if shape["type"] != "structure":
@@ -426,7 +415,7 @@ def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
     value = [name for name in members if name.lower() in VALUE_NAMES]
     if len(key) != 1 or len(value) != 1:
         return None
-    return _serialized(key[0], members[key[0]], model), _serialized(value[0], members[value[0]], model)
+    return serialized_name(key[0], members[key[0]], model), serialized_name(value[0], members[value[0]], model)
 
 
 def _collection(model: dict, shape_name: str) -> dict | None:
@@ -462,7 +451,7 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
     for name, member in root.get("members", {}).items():
         if member.get("location") not in BODY_LOCATIONS or not TAG_MEMBER_RE.match(name):
             continue
-        serialized = _serialized(name, member, model)
+        serialized = serialized_name(name, member, model)
         collection = _collection(model, member["shape"])
         if collection is not None:
             found.append({"member": serialized + collection.pop("step"), **collection})
@@ -475,10 +464,10 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
             inner_collection = _collection(model, inner["shape"]) if TAG_MEMBER_RE.match(inner_name) else None
             if inner_collection is not None:
                 path = (serialized + "[" + shape["member"].get("locationName", "") + "]."
-                        + _serialized(inner_name, inner, model) + inner_collection.pop("step"))
+                        + serialized_name(inner_name, inner, model) + inner_collection.pop("step"))
                 kinds = [name for name in element["members"] if name.lower() == RESOURCE_TYPE]
                 if len(kinds) == 1:
-                    inner_collection["resourceType"] = _serialized(kinds[0], element["members"][kinds[0]], model)
+                    inner_collection["resourceType"] = serialized_name(kinds[0], element["members"][kinds[0]], model)
                 found.append({"member": path, **inner_collection})
     if found:
         return found, None

@@ -21,6 +21,9 @@ reference cannot:
   your AWS account that Amazon Cognito will use to send SMS messages"), the description of a key of the map it is
   ("The LAUNCH_ROLE key accepts role ARNs"), or a guide's page ("The IAM role that defines the view must have ... The
   iam:PassRole permission for AWS Glue and Lake Formation").
+- A member the rule does not read names an instance profile, whose role is the one passed (`namesInstanceProfile`), by
+  its description ("The Amazon Resource Name (ARN) of the instance profile") and the IAM user guide's "Use an instance
+  profile to pass an IAM role to an EC2 instance".
 - The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
   (CLI)", `"Service": "codepipeline.amazonaws.com"`).
@@ -60,6 +63,7 @@ CODEPIPELINE = "https://docs.aws.amazon.com/codepipeline/latest/APIReference/"
 CODEPIPELINE_GUIDE = "https://docs.aws.amazon.com/codepipeline/latest/userguide/"
 COGNITO = "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/"
 DMS = "https://docs.aws.amazon.com/dms/latest/APIReference/"
+EC2 = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/"
 ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
 ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
 FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
@@ -81,9 +85,10 @@ SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
 SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/dg/"
 SSM = "https://docs.aws.amazon.com/systems-manager/latest/APIReference/"
 SSM_GUIDE = "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+VPC_GUIDE = "https://docs.aws.amazon.com/vpc/latest/userguide/"
 
 # What each kind of declaration says of its member.
-READS = ("passesNone", "namesRole", "trustedBy")
+READS = ("passesNone", "namesRole", "namesInstanceProfile", "trustedBy")
 
 # Each namespace's members, each by the request's own member of an operation (`operation`) or a member of a type a
 # request holds (`type`), and for a map, the key whose value names the role (`key`): the page and entry describing it
@@ -136,6 +141,24 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "entry": "DMS-Type-KerberosAuthenticationSettings-KeyCacheSecretIamArn",
          "says": r"Specifies the Amazon Resource Name \(ARN\) of the IAM role that grants AWS DMS access to the secret "
                  r"containing key cache file for the kerberos authentication\."},
+    ),
+    "ec2": (
+        *({"type": shape, "member": member, "reads": "namesInstanceProfile",
+           "page": EC2 + f"API_{shape}.html", "term": member, "says": says,
+           "guide": {"page": IAM_GUIDE + "id_roles_use_switch-role-ec2_instance-profiles.html",
+                     "says": r"Use an instance profile to pass an IAM role to an EC2 instance\."}}
+          for shape in ("IamInstanceProfileSpecification", "LaunchTemplateIamInstanceProfileSpecificationRequest")
+          for member, says in (("Arn", r"The Amazon Resource Name \(ARN\) of the instance profile\."),
+                               ("Name", r"The name of the instance profile\."))),
+        {"operation": "CreateFlowLogs", "member": "DeliverCrossAccountRole", "reads": "passesNone",
+         "page": EC2 + "API_CreateFlowLogs.html", "term": "DeliverCrossAccountRole",
+         "says": r"The ARN of the IAM role that allows Amazon EC2 to publish flow logs across accounts\.",
+         "guide": {"page": VPC_GUIDE + "firehose-cross-account-delivery.html",
+                   "says": r"Ensure that this role has the following trust policy, which allows the role that you "
+                           r"created in the source account to assume this role\."}},
+        {"operation": "CreateFlowLogs", "member": "DeliverLogsPermissionArn", "reads": "namesRole",
+         "page": EC2 + "API_CreateFlowLogs.html", "term": "DeliverLogsPermissionArn",
+         "says": r"The ARN of the IAM role that allows Amazon EC2 to publish flow logs to the log destination\."},
     ),
     "ecs": (
         {"operation": "CreateExpressGatewayService", "member": "executionRoleArn", "reads": "trustedBy",
@@ -325,7 +348,9 @@ def entry_markup(page: str, url: str, entry: str | None = None, term: str | None
     """The markup of an entry on the page, found by its id (`entry`) or, on a page whose entries carry none, by the term
     it is listed under (`term`): its `<dd>`, with any list nested in it whole."""
     start = (r'<dt id="' + re.escape(entry) + r'"[^>]*>' if term is None else
-             r'<dt>\s*<span class="term">\s*<b>\s*' + re.escape(term) + r'\s*</b>\s*</span>')
+             r'<dt>\s*<span class="term">\s*<b>\s*' + re.escape(term) + r'\s*</b>'
+             # The EC2 API reference follows the request's name with the response's: "Arn (request), arn (response)".
+             r'[^<]*(?:<b>[^<]*</b>[^<]*)*</span>')
     match = re.search(start + r'.*?</dt>\s*<dd[^>]*>', page, re.S)
     entry = entry if term is None else term
     if match is None:
@@ -447,6 +472,9 @@ def build(namespace: str, fetch) -> dict:
         },
         "members": members,
     }
+    if any(member.get("namesInstanceProfile") for member in members):
+        built["_source"]["note"] += (" A member naming an instance profile the rule does not read, whose role is the one "
+                                     "passed (namesInstanceProfile).")
     if previews:
         built["_source"]["note"] += (" The endpoint a page says the namespace's preview environment is served at, "
                                      "with its service (previews).")

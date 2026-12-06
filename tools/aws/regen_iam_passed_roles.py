@@ -148,8 +148,8 @@ BY_NAME_DOC_RE = re.compile(r"\bname or (the |its )?(full )?(ARN|Amazon Resource
                             r"|\brole or (the )?(ARN|Amazon Resource Name)\b"
                             r"|(?<!Resource )\bname of (the |a |an )?(\S+ ){0,5}role\b",
                             re.IGNORECASE)
-# The protocols whose requests PassedRoles reads: form parameters, or a JSON, CBOR or XML body.
-READ_PROTOCOLS = {"json", "query", "rest-json", "rest-xml", "smithy-rpc-v2-cbor"}
+# The protocols whose requests PassedRoles reads: form parameters, EC2's among them, or a JSON, CBOR or XML body.
+READ_PROTOCOLS = {"ec2", "json", "query", "rest-json", "rest-xml", "smithy-rpc-v2-cbor"}
 # How a vendored member path is written: dotted segments, a list step as `[]` or `[Name]` when its
 # shape names its members, a map step as `{}` for every value or `{KEY}` for one key's, one step after another
 # where a list or map holds lists or maps (`Actions{}[]`, each element of each value).
@@ -173,13 +173,6 @@ BY_HAND = {
                                           "service-linked and lifecycle hook roles",
     "cloudformation:CreateStackSet": "the administration role, named or the default one",
     "cloudformation:UpdateStackSet": "the administration role, by the StackSet's permission model",
-    "ec2:AssociateIamInstanceProfile": "the roles of the instance profile it names",
-    "ec2:CreateFlowLogs": "the delivery role",
-    "ec2:CreateLaunchTemplate": "the roles of the instance profile the template names",
-    "ec2:CreateLaunchTemplateVersion": "the roles of the instance profile the template names",
-    "ec2:ReplaceIamInstanceProfileAssociation": "the roles of the instance profile it names",
-    "ec2:RequestSpotInstances": "the roles of the instance profile it names",
-    "ec2:RunInstances": "the roles of the instance profile it names",
     "ecs:CreateCapacityProvider": "the infrastructure role, by name or ARN",
     "ecs:CreateService": "the task definition's roles and the service's infrastructure roles",
     "ecs:CreateTaskSet": "the task definition's roles",
@@ -230,7 +223,6 @@ NOT_READ = {
     "dms:CreateReplicationTask": NO_ROLE_MEMBER,
     "dms:ModifyInstanceProfile": NO_ROLE_MEMBER,
     "dms:ModifyReplicationTask": NO_ROLE_MEMBER,
-    "ec2:RequestSpotFleet": "the request names its roles in EC2's own protocol, one of them as an instance profile",
     "ecs:CreateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
     "ecs:UpdateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
     "elasticmapreduce:UpdateStudio": NO_ROLE_MEMBER,
@@ -302,20 +294,22 @@ NOT_READ = {
 # to associate with launched instances", whose role's trust policy the IAM user guide's page on roles for EC2 instances
 # gives as naming "ec2.amazonaws.com"; tools/aws/fetch_bedrock_agentcore_roles.py vendors those pages and
 # `vendored_role_names` and `vendored_service` read them. And granted for Budgets, CodePipeline, Cognito user pools,
-# DMS, ECS, OpenSearch, Firehose, Glue, EventBridge Pipes, RDS, Redshift, Redshift Serverless, SageMaker, Service
+# DMS, EC2, ECS, OpenSearch, Firehose, Glue, EventBridge Pipes, RDS, Redshift, Redshift Serverless, SageMaker, Service
 # Catalog and Systems Manager: each one's API reference or guide says a member the rule reads names no role the request
 # passes (`passesNone`: "A list of roles to be attached", "This is assumed through the roleArn for the pipeline", "The
 # Snowflake role you wish to configure", "You must create this role in every account that you want to target", "Zero or
 # more IAM roles in ARN format to disassociate from the cluster"), or that a member the rule does not read names one
 # (`namesRole`: "This is the ARN of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages",
-# "The LAUNCH_ROLE key accepts role ARNs"), or describes the role a member names, linking by its words the guide's page
-# of that role, whose trust policy names the service it is for ("you must create a CodePipeline service role for your
-# pipeline", "Amazon ECS task execution IAM role"), or gives a service the reference passes roles to as that of a
-# preview environment its own endpoint serves (`previews`: "To create an instance in the Database Preview Environment
-# using the RDS API or the AWS CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"), which a request
-# Floci serves passes none to; tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`,
-# `vendored_role`, `vendored_service` and `preview_services` read them. Each file is written by its own script from the
-# pages, unchanged, and nothing about an operation is stated here.
+# "The LAUNCH_ROLE key accepts role ARNs") or an instance profile whose role is the one passed (`namesInstanceProfile`:
+# "The Amazon Resource Name (ARN) of the instance profile", "Use an instance profile to pass an IAM role to an EC2
+# instance"), or describes the role a member names, linking by its words the guide's page of that role, whose trust
+# policy names the service it is for ("you must create a CodePipeline service role for your pipeline", "Amazon ECS task
+# execution IAM role"), or gives a service the reference passes roles to as that of a preview environment its own
+# endpoint serves (`previews`: "To create an instance in the Database Preview Environment using the RDS API or the AWS
+# CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"), which a request Floci serves passes none to;
+# tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`, `vendored_role`, `vendored_service`
+# and `preview_services` read them. Each file is written by its own script from the pages, unchanged, and nothing about
+# an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
@@ -430,10 +424,26 @@ def _takes_name(name: str, member: dict, model: dict) -> bool:
     return bool(ROLE_NAME_MEMBER_RE.search(name) or BY_NAME_DOC_RE.search(_documentation(member, shape)))
 
 
+def protocols(model: dict) -> set[str]:
+    """The protocols the model's requests come in."""
+    metadata = model["metadata"]
+    return set(metadata.get("protocols") or [metadata.get("protocol")])
+
+
 def readable(model: dict) -> bool:
     """Whether the model's requests come as form parameters or a JSON, CBOR or XML body."""
-    metadata = model["metadata"]
-    return bool(READ_PROTOCOLS & set(metadata.get("protocols") or [metadata.get("protocol")]))
+    return bool(READ_PROTOCOLS & protocols(model))
+
+
+def serialized_name(name: str, member: dict, model: dict) -> str:
+    """The name the member goes by on the wire: EC2's Query names are capitalized, and give way to a
+    `queryName`; everything else goes by its `locationName`."""
+    if "ec2" in protocols(model):
+        if "queryName" in member:
+            return member["queryName"]
+        location = member.get("locationName", name)
+        return location[:1].upper() + location[1:]
+    return member.get("locationName", name)
 
 
 def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(),
@@ -450,12 +460,12 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
         return {}
     root = model["shapes"][spec["input"]["shape"]]
     payload = root.get("payload")
-    protocols = model["metadata"].get("protocols") or [model["metadata"].get("protocol")]
-    xml = "rest-xml" in protocols
+    spoken = protocols(model)
+    xml = "rest-xml" in spoken
     # A REST JSON model's body member is also read by its botocore name where its wire name differs: Floci serves API
     # Gateway v2 over JSON 1.1 too ("AmazonApiGatewayV2."), whose bodies name members as botocore does
     # (CredentialsArn for credentialsArn), and its handler takes either spelling as the same member.
-    by_member_name = "rest-json" in protocols
+    by_member_name = "rest-json" in spoken
     found: dict[str, bool] = {}
 
     def unnested(shape: dict) -> bool:
@@ -474,7 +484,7 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
             for name, member in shape.get("members", {}).items():
                 if top and member.get("location") not in BODY_LOCATIONS:
                     continue
-                serialized = member.get("locationName", name)
+                serialized = serialized_name(name, member, model)
                 spellings = (serialized, name) if by_member_name and name != serialized else (serialized,)
                 paths = tuple(dict.fromkeys(f"{prefix}.{spelling}" if prefix else spelling
                                             for prefix in prefixes for spelling in spellings))
@@ -523,7 +533,7 @@ def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | Non
         if match is None or shape["type"] != "structure":
             return None
         found = [(name, member) for name, member in shape.get("members", {}).items()
-                 if member.get("locationName", name) == match["name"]]
+                 if serialized_name(name, member, model) == match["name"]]
         if not found:
             return None
         name, member = found[0]
@@ -576,15 +586,16 @@ def vendored_role_names(namespace: str, client: str) -> frozenset[str]:
 
 
 def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tuple[str, str], str]:
-    """The members the namespace's vendored role source says name a role the rule does not read (`namesRole`), by the
-    structure holding each in the operation's request, the request's own by its input shape, each with the key of the
+    """The members the namespace's vendored role source says name a role the rule does not read (`namesRole`), or an
+    instance profile whose role is the one passed (`namesInstanceProfile`), by the structure holding each in the
+    operation's request, the request's own by its input shape, each with the key of the
     map whose value names the role, "" for a member naming one itself: a Cognito user pool's `SnsCallerArn`, "the ARN
     of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages", or a provisioned product's
     `ProvisionedProductProperties` for "The LAUNCH_ROLE key accepts role ARNs"."""
     spec = model["operations"].get(operation) or {}
     found = {}
     for entry in _role_source(namespace):
-        if not entry.get("namesRole"):
+        if not (entry.get("namesRole") or entry.get("namesInstanceProfile")):
             continue
         if "operation" in entry:
             if entry["operation"] != operation or "input" not in spec:
@@ -951,7 +962,7 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         vendored = vendored_role(operation, path, models) or {}
         if members[path] or vendored.get("byName"):
             role["byName"] = True
-        if vendored.get("instanceProfile"):
+        if vendored.get("instanceProfile") or vendored.get("namesInstanceProfile"):
             role["instanceProfile"] = True
         role.update(fields.get(path, {}))
         roles.append(role)

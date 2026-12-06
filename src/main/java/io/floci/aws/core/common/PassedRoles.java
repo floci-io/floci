@@ -34,7 +34,11 @@ import java.util.regex.Pattern;
  * such a member.
  *
  * <p>An EC2 request names an instance profile rather than a role, and passes the roles the profile
- * holds. Launching from a launch template passes nothing here: the EC2 user guide warns that a user
+ * holds: the table reads the profile's ARN and name, as the vendored EC2 role source gives them ("Use an instance
+ * profile to pass an IAM role to an EC2 instance"), each looked up on its own, and so does a Spot Fleet request's
+ * launch specifications beside its fleet role. A flow log passes its delivery role to
+ * {@code vpc-flow-logs.amazonaws.com}, but not its cross-account role, which the source account's role assumes.
+ * Launching from a launch template passes nothing here: the EC2 user guide warns that a user
  * who can create launch template versions "can potentially update a launch template to pass an IAM
  * role to an instance even if they don't have the iam:PassRole permission", so the role is checked
  * where the template is created.
@@ -143,7 +147,6 @@ final class PassedRoles {
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
 
     private static final String EC2 = ServicePrincipals.of("ec2");
-    private static final String VPC_FLOW_LOGS = ServicePrincipals.of("vpc-flow-logs");
     private static final String ECS = ServicePrincipals.of("ecs");
     private static final String ECS_TASKS = ServicePrincipals.of("ecs-tasks");
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
@@ -257,13 +260,6 @@ final class PassedRoles {
      */
     static List<PassedRole> byHand(String action, ContainerRequestContext ctx, Lookups lookups) {
         return switch (action) {
-            case "ec2:RunInstances", "ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation" ->
-                    fromInstanceProfile(ctx, lookups, "IamInstanceProfile");
-            case "ec2:RequestSpotInstances" ->
-                    fromInstanceProfile(ctx, lookups, "LaunchSpecification.IamInstanceProfile");
-            case "ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion" ->
-                    fromInstanceProfile(ctx, lookups, "LaunchTemplateData.IamInstanceProfile");
-            case "ec2:CreateFlowLogs" -> fromForm(ctx, VPC_FLOW_LOGS, "DeliverLogsPermissionArn");
             case "ecs:RegisterTaskDefinition", "ecs:RunTask", "ecs:StartTask", "ecs:CreateService", "ecs:UpdateService",
                  "ecs:CreateTaskSet", "ecs:CreateCapacityProvider", "ecs:UpdateCapacityProvider" ->
                     byHandOfBody(action, jsonBody(ctx), lookups);
@@ -1002,22 +998,6 @@ final class PassedRoles {
             return;
         }
         collect(node.get(path[step]), path, step + 1, found);
-    }
-
-    private static List<PassedRole> fromForm(ContainerRequestContext ctx, String service, String parameter) {
-        String roleArn = IamConditionContextResolver.formParameters(ctx).get(parameter);
-        return roleArn == null ? List.of() : passed(List.of(roleArn), service);
-    }
-
-    /** The roles of the instance profile named by {@code prefix}.Name or {@code prefix}.Arn. */
-    private static List<PassedRole> fromInstanceProfile(ContainerRequestContext ctx, Lookups lookups, String prefix) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String name = blankToNull(form.get(prefix + ".Name"));
-        String arn = blankToNull(form.get(prefix + ".Arn"));
-        if (name == null && arn == null) {
-            return List.of();
-        }
-        return passed(lookups.instanceProfileRoleArns(name, arn), EC2);
     }
 
     /** The roles of the instance profile {@code profile}, given by its name or its ARN. */
