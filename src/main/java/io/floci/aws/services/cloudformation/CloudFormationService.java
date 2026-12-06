@@ -569,29 +569,32 @@ public class CloudFormationService implements ResourceProvider {
      */
     public ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
                                                          Map<String, String> parameters,
-                                                         List<String> capabilities,
+                                                         List<String> capabilities, List<String> resourceTypes,
                                                          Map<String, String> tags, String region,
                                                          String stackPolicy) {
         return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities,
-                tags, region, false, stackPolicy);
+                resourceTypes, tags, region, false, stackPolicy);
     }
 
     ChangeSet createChangeSetForRequestUsingPreviousTemplate(String stackName, String changeSetName,
                                                             Map<String, String> parameters, List<String> capabilities,
+                                                            List<String> resourceTypes,
                                                             Map<String, String> tags, String region) {
         return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities,
-                tags, region, true, null);
+                resourceTypes, tags, region, true, null);
     }
 
     private ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
                                                           Map<String, String> parameters, List<String> capabilities,
+                                                          List<String> resourceTypes,
                                                           Map<String, String> tags, String region,
                                                           boolean explicitChangeSet, String stackPolicy) {
         String accountId = currentAccount();
         return createChangeSetAgainstCurrentStack(stackName, () -> {
             String previousTemplate = previousTemplateOf(getStackOrThrow(stackName, region, accountId));
             return createChangeSet(stackName, changeSetName, "UPDATE", previousTemplate, null,
-                    parameters, capabilities, tags, region, accountId, explicitChangeSet, true, false, stackPolicy);
+                    parameters, capabilities, resourceTypes, tags, region, accountId, explicitChangeSet, true, false,
+                    stackPolicy);
         });
     }
 
@@ -608,26 +611,29 @@ public class CloudFormationService implements ResourceProvider {
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region) {
         return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, regionResolver.getAccountId(), false, false, false, null);
+                parameters, capabilities, List.of(), tags, region, regionResolver.getAccountId(), false, false, false,
+                null);
     }
 
     public ChangeSet createChangeSetForCreateStack(String stackName, String changeSetName,
                                                    String templateBody, String templateUrl,
                                                    Map<String, String> parameters, List<String> capabilities,
+                                                   List<String> resourceTypes,
                                                    Map<String, String> tags, String region,
                                                    boolean enableTerminationProtection, String stackPolicy) {
         return createChangeSet(stackName, changeSetName, "CREATE", templateBody, templateUrl,
-                parameters, capabilities, tags, region, regionResolver.getAccountId(), false, false,
+                parameters, capabilities, resourceTypes, tags, region, regionResolver.getAccountId(), false, false,
                 enableTerminationProtection, stackPolicy);
     }
 
     public ChangeSet createChangeSetForUpdateStack(String stackName, String changeSetName,
                                                    String templateBody, String templateUrl,
                                                    Map<String, String> parameters, List<String> capabilities,
+                                                   List<String> resourceTypes,
                                                    Map<String, String> tags, String region, String stackPolicy) {
         return createChangeSet(stackName, changeSetName, "UPDATE", templateBody, templateUrl,
-                parameters, capabilities, tags, region, regionResolver.getAccountId(), false, false, false,
-                stackPolicy);
+                parameters, capabilities, resourceTypes, tags, region, regionResolver.getAccountId(), false, false,
+                false, stackPolicy);
     }
 
     /**
@@ -649,11 +655,12 @@ public class CloudFormationService implements ResourceProvider {
     public ChangeSet createChangeSetForRequest(String stackName, String changeSetName, String changeSetType,
                                                String templateBody, String templateUrl,
                                                Map<String, String> parameters, List<String> capabilities,
+                                               List<String> resourceTypes,
                                                Map<String, String> tags, String region) {
         String accountId = regionResolver.getAccountId();
         return createChangeSetAgainstCurrentStack(stackName, () ->
                 createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                        parameters, capabilities, tags, region, accountId, true, false, false, null));
+                        parameters, capabilities, resourceTypes, tags, region, accountId, true, false, false, null));
     }
 
     /** A null result means the stack changed before its change set could be recorded. */
@@ -683,12 +690,13 @@ public class CloudFormationService implements ResourceProvider {
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region, String accountId) {
         return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, accountId, false, false, false, null);
+                parameters, capabilities, List.of(), tags, region, accountId, false, false, false, null);
     }
 
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
                                       String templateBody, String templateUrl,
                                       Map<String, String> parameters, List<String> capabilities,
+                                      List<String> resourceTypes,
                                       Map<String, String> tags, String region, String accountId,
                                       boolean explicitChangeSet, boolean fromPreviousTemplate,
                                       boolean enableTerminationProtection, String stackPolicy) {
@@ -838,6 +846,7 @@ public class CloudFormationService implements ResourceProvider {
             cs.setIncludedTemplateBody(includes.body());
             cs.setParameters(parameters);
             cs.setCapabilities(capabilities);
+            cs.setResourceTypes(resourceTypes);
             cs.setTags(tags);
             cs.setStackPolicyBody(stackPolicy);
             // A new stack policy alone is still an update.
@@ -2224,7 +2233,7 @@ public class CloudFormationService implements ResourceProvider {
             publishStackStatus(stack, claimed.isCreate() ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
             try {
                 executeTemplate(stack, cs.getTemplateBody(), cs.templateForExecution(), params, cs.getTags(),
-                        claimed.isCreate(), region, accountId, cs.getStackPolicyBody());
+                        claimed.isCreate(), region, accountId, cs.getStackPolicyBody(), cs.getResourceTypes());
                 String status = stack.getStatus();
                 cs.setExecutionStatus(status != null && (status.contains("ROLLBACK") || status.endsWith("_FAILED"))
                     ? "EXECUTE_FAILED" : "EXECUTE_COMPLETE");
@@ -3100,7 +3109,8 @@ public class CloudFormationService implements ResourceProvider {
 
     private void executeTemplate(Stack stack, String submittedBody, String templateBody,
                                  Map<String, String> params, Map<String, String> tags,
-                                 boolean isCreate, String region, String accountId, String stackPolicy) {
+                                 boolean isCreate, String region, String accountId, String stackPolicy,
+                                 List<String> resourceTypes) {
         Map<String, String> previousTags = stack.tagsSnapshot();
         Map<String, String> operationTags = tags == null ? previousTags : new LinkedHashMap<>(tags);
         boolean stackTagsChanged = !operationTags.equals(previousTags);
@@ -3167,6 +3177,14 @@ public class CloudFormationService implements ResourceProvider {
 
             // Resolve conditions first
             Map<String, Boolean> conditions = resolveConditions(template, resolvedParams, stack, region, accountId);
+
+            // A resource of a type the request's ResourceTypes leaves out fails the stack before anything is
+            // provisioned, as a failure that is no one resource's.
+            String undeclaredType = undeclaredResourceType(template.path("Resources"), conditions, resourceTypes);
+            if (undeclaredType != null) {
+                rollbackFailedExecution(stack, region, isCreate, undeclaredType, previousState, attemptedResourceIds);
+                return;
+            }
 
             // Mappings
             Map<String, JsonNode> mappings = templateMappings(template);
@@ -3563,6 +3581,39 @@ public class CloudFormationService implements ResourceProvider {
                         stack, region, previousState, attemptedResourceIds, e.getMessage());
             }
         }
+    }
+
+    /**
+     * Why the stack fails for a resource of a type {@code declared}, the request's {@code ResourceTypes}, leaves out,
+     * or null when the request names none or names every type the template creates. The API reference: "If the list
+     * of resource types doesn't include a resource that you're creating, the stack creation fails", and for an update
+     * "the stack update fails"; the User Guide: "users must specify all the resource types that are in their
+     * template". A resource whose condition is false is not created, so its type needs no naming.
+     */
+    static String undeclaredResourceType(JsonNode resources, Map<String, Boolean> conditions, List<String> declared) {
+        if (declared == null || declared.isEmpty() || !resources.isObject()) {
+            return null;
+        }
+        for (Map.Entry<String, JsonNode> resource : resources.properties()) {
+            String condition = JsonNodes.asText(resource.getValue().path("Condition"), null);
+            String type = JsonNodes.asText(resource.getValue().path("Type"), null);
+            if (type != null && (condition == null || conditions.getOrDefault(condition, false))
+                    && !declaresResourceType(declared, type)) {
+                return "Resource type " + type + " of resource " + resource.getKey()
+                        + " is not among the ResourceTypes the request specified.";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether {@code declared}, a request's {@code ResourceTypes}, names {@code type}: the type itself, or a name
+     * ending in {@code ::*} for every type under it, as {@code AWS::*}, {@code AWS::EC2::*} and {@code Custom::*} do
+     * in the User Guide's three-part naming.
+     */
+    static boolean declaresResourceType(List<String> declared, String type) {
+        return declared.stream().anyMatch(name -> name.equals(type)
+                || name.endsWith("::*") && type.startsWith(name.substring(0, name.length() - 1)));
     }
 
     /**
@@ -5630,7 +5681,7 @@ public class CloudFormationService implements ResourceProvider {
         waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
         try {
             executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
-                    childCreate, region, accountId, null);
+                    childCreate, region, accountId, null, List.of());
         } finally {
             waitConditionSignals.nestedStackEnded(childStack.getStackId());
         }

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeySpec;
@@ -37,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A condition on a service key a request names as one of its members, by the key's own name, reads that member: a
  * caller allowed everything but denied an operation when the key holds a value is refused a request carrying that
- * value, and served one carrying another, in a JSON body, a Query form, an XML body S3 names as its whole payload,
- * and beside the keys a namespace's own reader gives (S3's, Lambda's).
+ * value, and served one carrying another, in a JSON body, a Query form (a list there too), an XML body S3 names as
+ * its whole payload, and beside the keys a namespace's own reader gives (S3's, Lambda's).
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -94,6 +95,29 @@ class NamedRequestConditionKeysIntegrationTest {
             caller.createCacheParameterGroup(r -> r.cacheParameterGroupName("allowed-" + suffix)
                     .cacheParameterGroupFamily("redis7").description("d"));
             admin.deleteCacheParameterGroup(r -> r.cacheParameterGroupName("allowed-" + suffix));
+        }
+    }
+
+    /**
+     * A list in a Query form is read value by value, each of the parameters the SDK numbers it as: CreateStack's
+     * ResourceTypes, as {@code cloudformation:ResourceTypes}.
+     */
+    @Test
+    void aCloudFormationResourceTypesListIsReadFromItsQueryForm() {
+        String suffix = suffix();
+        UserCredentials user = deniedWhen("cloudformation:CreateStack",
+                "{\"ForAnyValue:StringLike\":{\"cloudformation:ResourceTypes\":\"AWS::IAM::*\"}}");
+        String template = """
+                {"Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}""";
+        try (CloudFormationClient admin = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.US_EAST_1, endpoint);
+             CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.createStack(r -> r.stackName("denied-" + suffix).templateBody(template)
+                    .resourceTypes("AWS::CloudFormation::WaitConditionHandle", "AWS::IAM::Role")));
+            caller.createStack(r -> r.stackName("allowed-" + suffix).templateBody(template)
+                    .resourceTypes("AWS::CloudFormation::WaitConditionHandle"));
+            admin.deleteStack(r -> r.stackName("allowed-" + suffix));
         }
     }
 

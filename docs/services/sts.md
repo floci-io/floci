@@ -414,11 +414,12 @@ and an explicit `Deny` always wins. Both `Action` and `NotAction` elements are h
 Unless the trust policy grants the call on its own within the role's account (below), the caller's own identity
 policy must allow `sts:AssumeRole` too, evaluated against the role's ARN, so a policy can
 allow assuming one role and not another. Other STS actions are evaluated against `*`, whatever `RoleArn` they carry.
-That evaluation sees the request's `sts:RoleSessionName`, and `sts:ExternalId` when the caller passes `ExternalId`,
-as the trust policy does: the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html)
-lists both among the condition keys of `AssumeRole`, so an identity policy can require a session name, such as
-`"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on either applies only when
-it matches.
+That evaluation sees the request's `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`, and
+`sts:TransitiveTagKeys` when it names transitive tag keys, each of `TransitiveTagKeys`' members, as the trust policy
+does: the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html)
+lists them among the condition keys of `AssumeRole`, so an identity policy can require a session name, such as
+`"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on any of them applies only
+when it matches.
 
 The trust policy is the role's resource-based policy, and IAM enforcement evaluates it as it does a bucket or a
 queue policy, with the role as its resource, since a trust policy names no `Resource`. Within the role's account, an
@@ -447,7 +448,8 @@ names its session ARN or its role's ARN, path included.
 
 `Condition` blocks are evaluated with the same operators as identity and resource policies. The
 request context holds `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`,
-`aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
+`sts:TransitiveTagKeys` when it names transitive tag keys (none for a request naming none, which a `Null` condition
+tells apart), `aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
 `aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion` and
 `aws:PrincipalIsAWSService`. A trust policy that requires `sts:ExternalId`, the confused-deputy
 guard, refuses a call that omits it or passes another value, and a conditional `Deny` applies only

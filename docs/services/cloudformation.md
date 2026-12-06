@@ -86,6 +86,15 @@ request naming its stack by no `StackName` (a change set by its ARN alone, `Desc
 `stackset-target` and `type` resources the reference also lists for the stack instance and stack set update calls are
 not checked: no member of those requests gives them.
 
+A request is also checked with the condition keys it names by their own names, from the generated request condition
+keys: `cloudformation:ResourceTypes` holds each resource type `CreateStack`, `UpdateStack` and `CreateChangeSet` list
+in `ResourceTypes`, so a policy can allow only some types (`ForAllValues:StringLike`) or deny any of them
+(`ForAnyValue:StringLike`); a request listing none carries no value for it. The stack is held to the same list: a
+template resource of a type `ResourceTypes` leaves out fails the stack when its change set executes, before anything
+is provisioned (`ROLLBACK_COMPLETE` for a create, `UPDATE_ROLLBACK_COMPLETE` for an update), as AWS fails a stack
+whose list does not include a resource it creates or updates. A name ending in `::*` covers every type under it
+(`AWS::*`, `AWS::EC2::*`, `Custom::*`); a resource whose condition is false needs no naming.
+
 ## StackSets compatibility
 
 StackSets support both `SELF_MANAGED` and the Cloud Launchpad `SERVICE_MANAGED` workflow. `ActivateOrganizationsAccess` requires an Organizations management account with all features enabled and enables trusted access for `stacksets.cloudformation.amazonaws.com`. Service-managed organizational-unit deployment targets are resolved from the caller's actual Organizations state rather than converted into synthetic account IDs. Targeting an OU includes eligible accounts directly in that OU and in all descendant OUs, while excluding the organization management account, matching AWS StackSets targeting semantics. `DescribeStackSet` returns the stack set's ARN as `StackSetARN`, its `Tags` and, for a service-managed stack set, the root and OU ids its instances were created for as `OrganizationalUnitIds`.

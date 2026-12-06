@@ -129,8 +129,6 @@ def test_a_shape_two_members_share_names_the_key_under_each_so_it_is_not_read():
     ({"shape": "String", "locationName": "mode"}, "json", None),
     # EC2's form sends a member under its queryName.
     ({"shape": "String", "queryName": "ModeName"}, "ec2", None),
-    # A flat form sends a list's values as numbered parameters.
-    ({"shape": "Names"}, "query", None),
 ])
 def test_a_member_the_reader_does_not_read_as_named_is_not_read(member, protocol, payload):
     model = json_model({"Mode": member}, protocol, payload)
@@ -159,6 +157,29 @@ def test_a_list_is_read_value_by_value_as_each_protocol_carries_it():
     assert named_carried(json_model({"Names": {"shape": "Names"}}), "Input", "Names") == ("Names.*", "String")
 
 
+@pytest.mark.parametrize("protocol, names, carried", [
+    # A Query form numbers a list's values under its member's name, `member` unless botocore names one.
+    ("query", {"type": "list", "member": {"shape": "String"}}, "Names.member.*"),
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.Name.*"),
+    # A flattened list numbers them under its member's name alone, or the list's.
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}, "flattened": True}, "Name.*"),
+    ("query", {"type": "list", "member": {"shape": "String"}, "flattened": True}, "Names.*"),
+    # EC2's form numbers them under the list's own name.
+    ("ec2", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.*"),
+])
+def test_a_top_level_list_of_a_flat_form_is_read_as_its_numbered_values(protocol, names, carried):
+    model = json_model({"Names": {"shape": "Names"}}, protocol)
+    model["shapes"]["Names"] = names
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) == ("svc", "Names")
+    assert named_carried(model, "Input", "Names") == (carried, "String")
+
+
+def test_a_list_of_structures_in_a_flat_form_is_not_read():
+    model = json_model({"Names": {"shape": "Names"}}, "query")
+    model["shapes"]["Names"] = {"type": "list", "member": {"shape": "Settings"}}
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) is None
+
+
 def test_a_nested_member_of_a_flat_form_is_not_read():
     model = json_model({"Settings": {"shape": "Settings"}}, "query")
     assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
@@ -176,6 +197,10 @@ def test_the_keys_a_request_may_name_by_their_own_names():
         "lambda:Request/WebFunctionAuthType", "lambda:FunctionArn", "lambda:RequestTag/${TagKey}", "aws:TagKeys",
         "iam:PassedToService"]}
     assert named_candidates("lambda", action) == ["lambda:FunctionArn"]
+    # A tag key is one by its own name: a key that only holds tag keys in its name is read by name.
+    assert named_candidates("sts", {"Name": "AssumeRole", "ActionConditionKeys": [
+        "sts:TransitiveTagKeys", "sts:TagKeys", "sts:RequestTag/${TagKey}", "sts:ResourceTag/${TagKey}"]}) == [
+        "sts:TransitiveTagKeys"]
     # A key another condition key table gives for the action is left to it.
     assert named_candidates("iam", {"Name": "AttachRolePolicy", "ActionConditionKeys": ["iam:PolicyARN"]}) == []
     assert named_candidates("dynamodb", {"Name": "Query", "ActionConditionKeys": ["dynamodb:Select"]}) == []
@@ -357,11 +382,15 @@ def test_eks_cluster_request_members_and_create_only_bootstrap_key():
     assert "eks:DescribeCluster" not in document["actions"]
 
 
-def test_assume_role_reads_its_session_name_external_id_and_source_identity():
+def test_assume_role_reads_its_session_name_external_id_source_identity_and_transitive_tag_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["sts:AssumeRole"] == {
         "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"],
-        "sts:SourceIdentity": ["SourceIdentity"]}
+        "sts:SourceIdentity": ["SourceIdentity"], "sts:TransitiveTagKeys": ["TransitiveTagKeys.member.*"]}
+    assert document["memberTypes"]["sts:AssumeRole"]["TransitiveTagKeys.member.*"] == "string"
+    # CloudFormation's ResourceTypes, a list in a Query form as well.
+    for action in ("cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:CreateChangeSet"):
+        assert document["members"][action]["cloudformation:ResourceTypes"] == ["ResourceTypes.member.*"], action
     # The federated operations take the reference's keys, but botocore marks both served without credentials, so no
     # identity-based policy is checked with their requests' members, and neither is read by name: only the source
     # identity page's key stays listed for them.

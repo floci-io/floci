@@ -98,6 +98,27 @@ class IamConditionContextResolverTest {
     private IamConditionContextResolver resolver;
     private ResolvedServiceCatalog serviceCatalog;
 
+    /**
+     * A flat form's list, which the request condition key table spells with {@code *} for each value's number, is
+     * read as a Query handler reads it: under the generic {@code member}, a name the table gives, or a bare number,
+     * in the order of the numbers, past a gap too; a plain member is its one parameter.
+     */
+    @Test
+    void aFormListIsReadAsAQueryHandlerReadsIt() {
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("TransitiveTagKeys.member.3", "Cost");
+        form.put("TransitiveTagKeys.member.1", "Project");
+        form.put("TransitiveTagKeys.10", "Team");
+        form.put("TransitiveTagKeysOther.member.2", "no");
+        form.put("SubnetIds.SubnetIdentifier.1", "subnet-a");
+        form.put("RoleSessionName", "s");
+        assertEquals(List.of("Project", "Cost", "Team"),
+                IamConditionContextResolver.formValues(form, "TransitiveTagKeys.member.*"));
+        assertEquals(List.of("subnet-a"), IamConditionContextResolver.formValues(form, "SubnetIds.SubnetIdentifier.*"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "SubnetIds.member.*"));
+        assertEquals(List.of("s"), IamConditionContextResolver.formValues(form, "RoleSessionName"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
+    }
     @Test
     void eksRequestConditionsUseModeledPathsAndLeaveOmissionsAbsent() {
         ContainerRequestContext request = mock(ContainerRequestContext.class);

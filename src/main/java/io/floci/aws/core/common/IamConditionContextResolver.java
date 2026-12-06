@@ -43,6 +43,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -540,14 +541,16 @@ public class IamConditionContextResolver {
      * table reads from the request's members ({@code sts:RoleSessionName}, {@code sts:ExternalId}), once for each set
      * of tags the tag-on-create table reads from it, with that set's tags as {@code aws:RequestTag/<key>} and
      * {@code aws:TagKeys}, as the enforcement filter checks the caller's own policies; once with the member keys alone
-     * when it carries none. A repeated parameter keeps its first value, as a Query handler reads it.
+     * when it carries none. A repeated parameter keeps its first value, as a Query handler reads it, and a list gives
+     * each of its members ({@link #formValues}), as {@code sts:TransitiveTagKeys} does.
      */
     public static List<Map<String, List<String>>> requestContextsOfForm(String action,
                                                                         MultivaluedMap<String, String> params,
                                                                         Map<String, List<String>> context) {
         Map<String, String> form = firstValues(params);
         Map<String, List<String>> withMembers = new HashMap<>(context);
-        Map<String, List<String>> members = requestConditions(action, form::get);
+        Map<String, List<String>> members = requestConditions(action,
+                member -> formValues(form, member.startsWith("?") ? member.substring(1) : member), null);
         if (members != null) {
             withMembers.putAll(members);
         }
@@ -654,7 +657,7 @@ public class IamConditionContextResolver {
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
-            body = member -> form.containsKey(member) ? List.of(form.get(member)) : List.of();
+            body = member -> formValues(form, member);
         } else if ("rest-xml".equals(protocol)) {
             Map<String, List<String>> read = bodyMembers.isEmpty() ? Map.of()
                     : XmlParser.valuesAt(bodyText(ctx), bodyMembers);
@@ -679,6 +682,29 @@ public class IamConditionContextResolver {
                 : body.apply(member);
         return requestConditions(action, member -> formattedValues(member, values),
                 requestConditionSpelling(namespace));
+    }
+
+    /**
+     * The values a flat form gives a member of the table: its parameter's, or, for a list, which the table spells with
+     * {@code *} for the number of each of its values ({@code TransitiveTagKeys.member.*}), the value of each of its
+     * members as a Query handler reads the list ({@link AwsQueryLists}), in order: under the generic
+     * {@code member}, the name the table gives, or a bare number.
+     */
+    static List<String> formValues(Map<String, String> form, String member) {
+        if (!member.endsWith(".*")) {
+            String value = form.get(member);
+            return value == null ? List.of() : List.of(value);
+        }
+        String numbered = member.substring(0, member.length() - ".*".length());
+        int dot = numbered.lastIndexOf('.');
+        String list = dot < 0 ? numbered : numbered.substring(0, dot);
+        String name = dot < 0 || "member".equals(numbered.substring(dot + 1)) ? null : numbered.substring(dot + 1);
+        Pattern keys = AwsQueryLists.memberKeys(list, name);
+        return form.keySet().stream()
+                .filter(key -> keys.matcher(key).matches())
+                .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
+                .map(form::get)
+                .toList();
     }
 
     /**

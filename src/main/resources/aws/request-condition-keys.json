@@ -102,11 +102,13 @@
     "cloudformation:CreateChangeSet": [
       "cloudformation:ChangeSetName",
       "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:TemplateUrl"
     ],
     "cloudformation:CreateStack": [
       "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
@@ -143,6 +145,7 @@
     ],
     "cloudformation:UpdateStack": [
       "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
@@ -1184,7 +1187,8 @@
     "sts:AssumeRole": [
       "sts:ExternalId",
       "sts:RoleSessionName",
-      "sts:SourceIdentity"
+      "sts:SourceIdentity",
+      "sts:TransitiveTagKeys"
     ],
     "sts:AssumeRoleWithSAML": [
       "sts:SourceIdentity"
@@ -1301,6 +1305,9 @@
     ],
     "cloudformation:DisableValidation": [
       "Bool"
+    ],
+    "cloudformation:ResourceTypes": [
+      "ArrayOfString"
     ],
     "cloudformation:RoleArn": [
       "ARN"
@@ -1902,6 +1909,9 @@
     "sts:TokenType": [
       "String"
     ],
+    "sts:TransitiveTagKeys": [
+      "ArrayOfString"
+    ],
     "timestream-influxdb:RestoreMode": [
       "String"
     ],
@@ -2100,6 +2110,9 @@
       "cloudformation:DisableValidation": [
         "DisableValidation"
       ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes.member.*"
+      ],
       "cloudformation:RoleArn": [
         "RoleARN"
       ],
@@ -2110,6 +2123,9 @@
     "cloudformation:CreateStack": {
       "cloudformation:DisableValidation": [
         "DisableValidation"
+      ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes.member.*"
       ],
       "cloudformation:RoleArn": [
         "RoleARN"
@@ -2174,6 +2190,9 @@
     "cloudformation:UpdateStack": {
       "cloudformation:DisableValidation": [
         "DisableValidation"
+      ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes.member.*"
       ],
       "cloudformation:RoleArn": [
         "RoleARN"
@@ -4054,6 +4073,9 @@
       ],
       "sts:SourceIdentity": [
         "SourceIdentity"
+      ],
+      "sts:TransitiveTagKeys": [
+        "TransitiveTagKeys.member.*"
       ]
     },
     "sts:GetScopedCredentials": {
@@ -4236,11 +4258,13 @@
     "cloudformation:CreateChangeSet": {
       "ChangeSetName": "ChangeSetName",
       "DisableValidation": "DisableValidation",
+      "ResourceTypes.member.*": "ResourceType",
       "RoleARN": "RoleARN",
       "TemplateURL": "TemplateURL"
     },
     "cloudformation:CreateStack": {
       "DisableValidation": "DisableValidation",
+      "ResourceTypes.member.*": "ResourceType",
       "RoleARN": "RoleARN",
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
@@ -4277,6 +4301,7 @@
     },
     "cloudformation:UpdateStack": {
       "DisableValidation": "DisableValidation",
+      "ResourceTypes.member.*": "ResourceType",
       "RoleARN": "RoleARN",
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
@@ -5269,7 +5294,8 @@
     "sts:AssumeRole": {
       "ExternalId": "externalIdType",
       "RoleSessionName": "roleSessionNameType",
-      "SourceIdentity": "sourceIdentityType"
+      "SourceIdentity": "sourceIdentityType",
+      "TransitiveTagKeys.member.*": "tagKeyType"
     },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "scopedCredentialDurationSecondsType"
@@ -5411,11 +5437,13 @@
     "cloudformation:CreateChangeSet": {
       "ChangeSetName": "string",
       "DisableValidation": "boolean",
+      "ResourceTypes.member.*": "string",
       "RoleARN": "string",
       "TemplateURL": "string"
     },
     "cloudformation:CreateStack": {
       "DisableValidation": "boolean",
+      "ResourceTypes.member.*": "string",
       "RoleARN": "string",
       "StackPolicyURL": "string",
       "TemplateURL": "string"
@@ -5452,6 +5480,7 @@
     },
     "cloudformation:UpdateStack": {
       "DisableValidation": "boolean",
+      "ResourceTypes.member.*": "string",
       "RoleARN": "string",
       "StackPolicyURL": "string",
       "TemplateURL": "string"
@@ -6444,7 +6473,8 @@
     "sts:AssumeRole": {
       "ExternalId": "string",
       "RoleSessionName": "string",
-      "SourceIdentity": "string"
+      "SourceIdentity": "string",
+      "TransitiveTagKeys.member.*": "string"
     },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "integer"
