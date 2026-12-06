@@ -22,6 +22,9 @@ public class ChangeSet {
     private String includedTemplateBody;
     private Map<String, String> parameters;
     private List<String> capabilities;
+    // The resource types the request said it works with (ResourceTypes): a template resource of any other type fails
+    // the stack when the change set executes. Empty for every type, as when the request names none.
+    private List<String> resourceTypes;
     private Map<String, String> tags;
     private String changeSetType; // CREATE or UPDATE
     private Instant creationTime = Instant.now();
@@ -56,6 +59,10 @@ public class ChangeSet {
     public void setParameters(Map<String, String> parameters) { this.parameters = parameters; }
     public List<String> getCapabilities() { return capabilities; }
     public void setCapabilities(List<String> capabilities) { this.capabilities = capabilities; }
+    public List<String> getResourceTypes() { return resourceTypes == null ? List.of() : resourceTypes; }
+    public void setResourceTypes(List<String> resourceTypes) {
+        this.resourceTypes = resourceTypes == null ? null : List.copyOf(resourceTypes);
+    }
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? null : new LinkedHashMap<>(tags); }
     public String getChangeSetType() { return changeSetType; }

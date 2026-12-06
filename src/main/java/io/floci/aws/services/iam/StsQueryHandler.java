@@ -685,20 +685,14 @@ public class StsQueryHandler {
 
         Map<String, List<String>> trustContext = IamConditionContextResolver.withGlobalContext(
                 null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId);
-        // "Compares the transitive session tag keys in the request with those specified in the
-        // policy", so it is the keys this request names rather than the ones it inherits, and a
-        // request naming none leaves the key absent, which is what the guide's own policy example
-        // tests with a Null condition on it.
-        List<String> requestedTransitiveKeys = transitiveTagKeys(params);
-        if (!requestedTransitiveKeys.isEmpty()) {
-            trustContext.put("sts:TransitiveTagKeys", requestedTransitiveKeys);
-        }
         // A trust policy reads the tags of its own role as aws:ResourceTag: "you can allow the principal
         // to pass session tags only if the role they assume includes the specified tags".
         trustContext = IamConditionContextResolver.withResourceTags(trustContext,
                 IamConditionContextResolver.resourceTagKeys(roleArn, role.getTags()));
         // The keys the request carries, as the generated tables read them: the members the request condition key
-        // table gives sts:AssumeRole, its session name and external ID, and the tags it passes, which the
+        // table gives sts:AssumeRole, its session name, external ID and transitive tag keys (the keys this request
+        // names, not the ones it inherits, and none for a request naming none, which the session tags page's own
+        // policy example tests with a Null condition on sts:TransitiveTagKeys), and the tags it passes, which the
         // tag-on-create table reads as aws:RequestTag/<key> and aws:TagKeys, once for each set of them it reads, as
         // the caller's own policies are checked. The Service Reference gives the action both keys, and the session
         // tags page has a trust policy reading them: with aws:RequestTag "you can allow the principal to pass the

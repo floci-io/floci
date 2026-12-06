@@ -9,7 +9,8 @@ it. Two readings say which, and where:
   of the action's request named as the key is after its namespace, letter case aside, at any depth
   (`eks:endpointPublicAccess`, CreateCluster's `resourcesVpcConfig.endpointPublicAccess`; `cloudformation:RoleArn`,
   CreateStack's `RoleARN`). The member must carry a value or a list of values where the request reader reads it: in
-  the body, or at the top level of the query string; in a flat form only at the top level, and no list there. A key
+  the body, or at the top level of the query string; in a flat form only at the top level, a list there as its
+  numbered values (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys.member.1` and on). A key
   several members are named as, none is, or one is in the URI or a header, is not read this way, nor one IAM's or
   DynamoDB's own condition key table gives for the action (`regen_iam_condition_keys.py`,
   `regen_dynamodb_condition_keys.py`). An operation botocore does not model is read from the parameters a vendored
@@ -53,11 +54,13 @@ member of the query string is `?` and the parameter's name (`?remotePort`). A bo
 whole of (`payload`) is that member, so its members are the body's (S3 CreateBucket's `LocationConstraint`). A
 string member holding a JSON document is followed by `#` and the path inside the document
 (`EventPattern#source.*`, each literal string of the pattern's `source`).
-A Query request is read as a flat form, so its member must be top-level; an XML request is read from its body, so
-its member must not be in the URI or a header, nor reached through a map or a flattened list. A key read from the
-stored resource has no member. An operation botocore marks as served without credentials (`authtype: none`, Smithy's
-`noAuth`), as STS's AssumeRoleWithSAML and AssumeRoleWithWebIdentity are, is read for no key: the table gives what
-the caller's identity-based policy is checked with, and no identity-based policy is evaluated for a call nobody signs.
+A Query request is read as a flat form, so its member must be top-level, and a list is each of the parameters
+botocore numbers its values as, the `*` standing for the number (`TransitiveTagKeys.member.*`); an XML request is
+read from its body, so its member must not be in the URI or a header, nor reached through a map or a flattened list.
+A key read from the stored resource has no member. An operation botocore marks as served without credentials
+(`authtype: none`, Smithy's `noAuth`), as STS's AssumeRoleWithSAML and AssumeRoleWithWebIdentity are, is read for no
+key: the table gives what the caller's identity-based policy is checked with, and no identity-based policy is
+evaluated for a call nobody signs.
 `memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's `DNSName`),
 `memberTypes` its botocore type, so a boolean is read as the handler reads one, and `protocols` the protocol each
 action's request is read in, that of the SDK client whose model gives its members. `keyTypes` gives each key the types
@@ -194,8 +197,10 @@ NO_SERVICE = {"request": {}, "stored": ()}
 # The namespaces whose requests are also read by name, with the SDK clients each is read from: every namespace the
 # request resources table reads the requests of (`regen_iam_request_resources.py`).
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
-# A key the tag-on-create table reads: the tags a request names, and the keys of the tags it names.
-TAG_KEY_RE = re.compile(r"RequestTag|ResourceTag|TagKeys")
+# A key the tag-on-create table reads: the tags a request names, and the keys of the tags it names, by the key's own
+# name after its namespace, so a key that only holds tag keys in its name is read by name as any other
+# (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys`).
+TAG_KEY_RE = re.compile(r":(?:RequestTag/|ResourceTag/|TagKeys$)")
 # The condition key tables of their own namespaces, whose every key an action takes, read or not, is left to them:
 # IAM's (`regen_iam_condition_keys.py`), by action and key in each of its lists, and DynamoDB's
 # (`regen_dynamodb_condition_keys.py`), by the keys of each action.
@@ -314,8 +319,9 @@ def _member_names(model: dict, shape: str, seen: frozenset[str] = frozenset()) -
 
 def _named_readable(model: dict, shape: str, path: str) -> bool:
     """Whether the request reader reads the member at `path`: a value or a list of values the request carries in its
-    body, or at the top level of its query string; in a flat form only at the top level. A member the request names as
-    its whole body (`payload`) is no value of it: its own members are the body's."""
+    body, or at the top level of its query string; in a flat form only at the top level, a list as its numbered values
+    (`flat_list_carried`). A member the request names as its whole body (`payload`) is no value of it: its own members
+    are the body's."""
     spec = model["shapes"][shape]
     first, _, rest = path.partition(".")
     protocol = model["metadata"]["protocol"]
@@ -327,27 +333,44 @@ def _named_readable(model: dict, shape: str, path: str) -> bool:
                                                                                                   protocol)):
         return False
     try:
-        _, carried = named_carried(model, shape, path)
+        named_carried(model, shape, path)
     except ValueError:
         return False
-    # A flat form sends a list's values as numbered parameters (`Names.member.1`), which the reader does not read.
-    return protocol not in FLAT_PROTOCOLS or model["shapes"][carried].get("type") != "list"
+    return True
 
 
 def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
     """The member at `path` as the request carries it (`carried_member`), with its botocore shape; for a list of values
-    in a body, each value of it, as an ArrayOfString key holds them. A list in the query string is its one parameter,
-    repeated. A body the request names a member as the whole of (`payload`, S3's CreateBucketConfiguration) is that
-    member: a JSON object of its members, or its XML element, which the reader steps over as it does every body's
-    outermost one."""
+    in a body, each value of it, as an ArrayOfString key holds them, and in a flat form each numbered parameter
+    (`flat_list_carried`). A list in the query string is its one parameter, repeated. A body the request names a
+    member as the whole of (`payload`, S3's CreateBucketConfiguration) is that member: a JSON object of its members,
+    or its XML element, which the reader steps over as it does every body's outermost one."""
     protocol = model["metadata"]["protocol"]
     first, _, rest = path.partition(".")
     if rest and model["shapes"][shape].get("payload") == first:
         return named_carried(model, model["shapes"][shape]["members"][first]["shape"], rest)
     carried, member = carried_member(model, shape, path, protocol == "rest-xml")
-    if model["shapes"][member].get("type") != "list" or carried.startswith("?") or protocol in FLAT_PROTOCOLS:
+    if model["shapes"][member].get("type") != "list" or carried.startswith("?"):
         return carried, member
+    if protocol in FLAT_PROTOCOLS:
+        return flat_list_carried(model, shape, path, protocol)
     return carried_member(model, shape, path + ".*", protocol == "rest-xml")
+
+
+def flat_list_carried(model: dict, shape: str, path: str, protocol: str) -> tuple[str, str]:
+    """A top-level list of a flat form, as botocore numbers its values from 1: under the list's name and the name of
+    its member (`member` unless botocore names one) in a Query form (`TransitiveTagKeys.member.*`), under the name of
+    its member alone for a flattened list, and under the list's own name in EC2's (`GroupId.*`), with the shape of each
+    value."""
+    spec = model["shapes"][model["shapes"][shape]["members"][path]["shape"]]
+    element = spec["member"]
+    if protocol == "ec2":
+        prefix = path
+    elif spec.get("flattened"):
+        prefix = element.get("locationName", path)
+    else:
+        prefix = path + "." + element.get("locationName", "member")
+    return prefix + ".*", element["shape"]
 
 
 def _sent_as_named(model: dict, shape: str, path: str, protocol: str) -> bool:

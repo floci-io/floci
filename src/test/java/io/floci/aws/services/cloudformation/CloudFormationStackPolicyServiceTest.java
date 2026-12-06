@@ -110,7 +110,7 @@ class CloudFormationStackPolicyServiceTest {
     @Test
     void createStackChangeSetCarriesItsPolicyWhenItIsCreated() {
         ChangeSet changeSet = service.createChangeSetForCreateStack("policy-initial", "initial-create", TEMPLATE,
-                null, Map.of(), List.of(), Map.of(), REGION, false, POLICY);
+                null, Map.of(), List.of(), List.of(), Map.of(), REGION, false, POLICY);
 
         assertEquals(POLICY, changeSet.getStackPolicyBody());
         assertEquals(POLICY,
@@ -122,7 +122,7 @@ class CloudFormationStackPolicyServiceTest {
         createStack("policy-only");
 
         ChangeSet newPolicy = service.createChangeSetForUpdateStack("policy-only", "new-policy", TEMPLATE, null,
-                Map.of(), List.of(), Map.of(), REGION, POLICY);
+                Map.of(), List.of(), List.of(), Map.of(), REGION, POLICY);
 
         assertEquals("CREATE_COMPLETE", newPolicy.getStatus());
         assertEquals("AVAILABLE", newPolicy.getExecutionStatus());
@@ -131,7 +131,7 @@ class CloudFormationStackPolicyServiceTest {
 
         service.setStackPolicy("policy-only", POLICY, null, REGION);
         ChangeSet samePolicy = service.createChangeSetForUpdateStack("policy-only", "same-policy", TEMPLATE, null,
-                Map.of(), List.of(), Map.of(), REGION, POLICY);
+                Map.of(), List.of(), List.of(), Map.of(), REGION, POLICY);
 
         assertEquals("FAILED", samePolicy.getStatus());
         assertEquals(CloudFormationService.NO_CHANGES_REASON, samePolicy.getStatusReason());
