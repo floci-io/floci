@@ -341,7 +341,9 @@ class RedshiftAutomatedSnapshotServiceTest {
 
     @Test
     void sweepCannotReadNewRulesWithTheOldActivationTime() throws Exception {
-        // In memory: the stored schedule is a Mockito spy, which cannot be written to a JSON file.
+        // The stored schedule is a spy so the test can pause between its setters, which catches an update that
+        // changes the stored object in place. In-memory and persistent storage both hand the service that same
+        // object; persistent storage would also write it to JSON, which a Mockito spy cannot be. So: in memory.
         Fixture fixture = fixture("memory");
         Instant activation = Instant.now().minusSeconds(7200);
         Cluster cluster = seed(fixture, ACCOUNT, "warehouse", "us-east-1", "rate(24 hours)");
