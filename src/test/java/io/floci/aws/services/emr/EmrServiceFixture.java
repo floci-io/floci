@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrNotebookExecution;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.SessionServers;
@@ -179,6 +180,22 @@ final class EmrServiceFixture {
                 throw workFailure;
             }
             return onClusterWork.getOrDefault(clusterId, OnClusterWork.NONE);
+        }
+
+        // What YARN has of each cluster on its primary node, null where the node says nothing, each cluster whose node
+        // was asked, in order, by the service, which asks without holding itself, and what asking a cluster's throws.
+        final Map<String, YarnDemand> yarnDemand = new HashMap<>();
+        final List<String> yarnAsked = new ArrayList<>();
+        final Map<String, RuntimeException> yarnFailures = new HashMap<>();
+
+        @Override
+        public YarnDemand yarnDemand(String clusterId) {
+            assertFalse(service != null && Thread.holdsLock(service), "asked while EmrService was held");
+            yarnAsked.add(clusterId);
+            if (yarnFailures.containsKey(clusterId)) {
+                throw yarnFailures.get(clusterId);
+            }
+            return yarnDemand.get(clusterId);
         }
 
         // What each cluster's primary node says for its CloudWatch metrics, null where it says nothing, and each
@@ -648,6 +665,15 @@ final class EmrServiceFixture {
         cluster.setKeepJobFlowAliveWhenNoSteps(keepAlive);
         cluster.setSteps(new ArrayList<>(List.of(steps)));
         return cluster;
+    }
+
+    /** An instance group of that type and that many m5.xlarge instances, as RunJobFlow and AddInstanceGroups get it. */
+    static EmrInstanceGroup group(String type, int count) {
+        EmrInstanceGroup group = new EmrInstanceGroup();
+        group.setInstanceGroupType(type);
+        group.setInstanceType("m5.xlarge");
+        group.setRequestedInstanceCount(count);
+        return group;
     }
 
     /** A StartNotebookExecution request for the cluster of that id, with only the members it needs. */

@@ -72,8 +72,9 @@ final class EmrClusterLifecycle {
     static final Duration ON_CLUSTER_SAMPLE = Duration.ofMinutes(1);
     // "HDFS utilization is below 10%" is one of the guide's criteria of idleness.
     private static final double HDFS_BUSY_SHARE = 0.10;
-    // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher".
-    private static final Set<String> AUTO_TERMINATION_FROM_6_14 = Set.of(
+    // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher", and
+    // managed scaling in the same ones.
+    private static final Set<String> FROM_6_14 = Set.of(
             "ap-east-2", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", // partition-literal: the guide's list
             "ap-southeast-7", "ca-west-1", "eu-south-2", "mx-central-1"); // partition-literal: the guide's list
 
@@ -359,7 +360,21 @@ final class EmrClusterLifecycle {
      * form, such as the AWS runtime for Apache Spark's, has it.
      */
     static boolean autoTerminates(String releaseLabel, String region) {
-        if (region != null && AUTO_TERMINATION_FROM_6_14.contains(region)) {
+        return from530And610(releaseLabel, region);
+    }
+
+    /**
+     * Whether a cluster of that release, in that Region, has managed scaling: "With Amazon EMR versions 5.30.0 and
+     * higher (except for Amazon EMR 6.0.0)", and in the Regions where auto-termination comes with 6.14.0, "Amazon EMR
+     * managed scaling is available with Amazon EMR 6.14.0 and higher" too. A release label of another form has it.
+     */
+    static boolean scalesManaged(String releaseLabel, String region) {
+        return from530And610(releaseLabel, region);
+    }
+
+    // From 5.30.0 and 6.1.0, or from 6.14.0 in the Regions that have it only from then.
+    private static boolean from530And610(String releaseLabel, String region) {
+        if (region != null && FROM_6_14.contains(region)) {
             return EmrService.releaseAtLeast(releaseLabel, 6, 14, 0);
         }
         return EmrService.releaseAtLeast(releaseLabel, 6, 1, 0) || EmrService.releaseAtLeast(releaseLabel, 5, 30, 0)

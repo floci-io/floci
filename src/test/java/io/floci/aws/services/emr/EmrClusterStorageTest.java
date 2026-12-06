@@ -955,6 +955,37 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void whatYarnAsksOfAClusterIsReadOnItsReadyPrimaryNode() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        List<List<String>> reads = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsPending\":1,\"appsRunning\":2,\"containersPending\":3,"
+                        + "\"pendingMB\":6144,\"totalMB\":8192,\"activeNodes\":2}}", ""), "");
+
+        assertEquals(new ClusterStorage.YarnDemand(1, 2, 3, 6144, 8192, 2), storage.yarnDemand("j-1"));
+        String script = reads.getFirst().get(2);
+        assertTrue(script.startsWith("test -f /tmp/floci-hdfs-ready || exit 3; "), script);
+        assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
+        // Only YARN is asked.
+        assertFalse(script.contains("hdfs="), script);
+
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertNull(storage.yarnDemand("j-1"));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "curl: (7) Failed to connect");
+        assertThrows(IllegalStateException.class, () -> storage.yarnDemand("j-1"));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertNull(storage.yarnDemand("j-1"));
+    }
+
+    @Test
+    void aNodeWithoutYarnAsksForNothingAndCannotSayWhenItsResourceManagerDoesNot() {
+        assertEquals(ClusterStorage.YarnDemand.NONE, EmrClusterStorage.readYarnDemand("yarn=\n"));
+        assertEquals(new ClusterStorage.YarnDemand(0, 1, 0, 0, 0, 0),
+                EmrClusterStorage.readYarnDemand("yarn={\"clusterMetrics\":{\"appsRunning\":1}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readYarnDemand("yarn={\"RemoteException\":{}}\n"));
+    }
+
+    @Test
     void whatThePrimaryNodeLeavesOutCountsAsNoneAndWhatItCannotSayThrows() {
         assertEquals(ClusterStorage.OnClusterWork.NONE,
                 EmrClusterStorage.readOnClusterWork("yarn=\nhdfs=\nnow=1767225630\nisbusy=\n"));

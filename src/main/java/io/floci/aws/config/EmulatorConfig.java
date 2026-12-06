@@ -2467,6 +2467,14 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean cloudwatchMetricsEnabled();
 
+        /**
+         * Resize the core and task nodes of every running or waiting cluster with a ManagedScalingPolicy once a minute,
+         * within the policy's limits, as managed scaling does.
+         * Env: FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED
+         */
+        @WithDefault("true")
+        boolean managedScalingEnabled();
+
         @WithDefault("emr-7.5.0")
         String defaultReleaseLabel();
 

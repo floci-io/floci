@@ -31,6 +31,7 @@ import java.util.stream.LongStream;
 
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
+import static io.floci.aws.services.emr.EmrServiceFixture.group;
 import static io.floci.aws.services.emr.EmrServiceFixture.step;
 import static io.floci.aws.services.emr.EmrServiceFixture.stepStates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -946,14 +947,6 @@ class EmrServiceTest {
         } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
-    }
-
-    private static EmrInstanceGroup group(String type, int count) {
-        EmrInstanceGroup group = new EmrInstanceGroup();
-        group.setInstanceGroupType(type);
-        group.setInstanceType("m5.xlarge");
-        group.setRequestedInstanceCount(count);
-        return group;
     }
 
     private static EmrInstanceFleet fleet(String type, int onDemandCapacity) {

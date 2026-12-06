@@ -159,8 +159,8 @@ final class EmrClusterMetrics {
         return unitType.isString() ? unitType.asString() : null;
     }
 
-    // Whether an instance group or fleet in that state has ended.
-    private static boolean ended(String state) {
+    /** Whether an instance group or fleet in that state has ended. */
+    static boolean ended(String state) {
         return state != null && GROUPS_ENDED.contains(state);
     }
 
