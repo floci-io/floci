@@ -94,8 +94,7 @@ client that talks to the control plane does not reach it by accident.
   not cipher with is refused rather than read as bytes it is not.
 - **The PIN operations are the Visa path.** The PIN block is the one of the ISO 9564-1 format
   the request names: the formats 0 and 3 are eight-byte Triple DES blocks, and the format 4 is
-  a sixteen-byte AES block that binds the PIN to the whole account number rather than to the
-  twelve-digit account field. The blocks are enciphered in ECB mode, which is what the standard
+  a sixteen-byte AES block. The blocks are enciphered in ECB mode, which is what the standard
   defines, and they are not padded. The verification value is the Visa PIN verification value,
   computed under a key of the `TR31_V2_VISA_PIN_VERIFICATION_KEY` usage, and it is a four-digit
   verification value. The algorithm's transformed security parameter is sixteen digits: eleven
@@ -103,14 +102,16 @@ client that talks to the control plane does not reach it by accident.
   over is a four-digit one and a longer PIN has no verification value. A PIN that does not
   verify fails the request with `VerificationFailedException`, because the answer of a
   verification has no verdict in it.
-- **The account field is the account number without its check digit.** The formats 0 and 3
-  bind the PIN to the twelve-digit account field: the twelve right-most digits of the
-  account number, which is the PAN without its check digit. A `PrimaryAccountNumber` of
-  twelve digits is the field itself there, and a longer one is a PAN whose check digit is
-  dropped to leave the field, so a caller that holds the field and one that holds the PAN
-  agree on the block and on the verification value. The format 4 binds the PIN to the whole
-  account number, so a twelve-digit account number is a PAN there, and its check digit is
-  the one the verification value leaves out.
+- **The account field is the account number without its check digit.** Every format binds
+  the PIN to the twelve-digit account field: the twelve right-most digits of the account
+  number, which is the PAN without its check digit. A `PrimaryAccountNumber` of twelve digits
+  is the field itself, and a longer one is a PAN whose check digit is dropped to leave the
+  field, so a caller that holds the field and one that holds the PAN agree on the block and
+  on the verification value. The format 4 binds the field too, rather than the complete PAN
+  ISO 9564-1 puts in its PAN field: the reference's page for `TranslatePinData` says it
+  builds a format 4 block with the legacy PAN length, "PAN is the right most 12 digits
+  excluding the check digits". The block's PAN field is then the nibble `0`, the twelve
+  digits of the account field and zeros.
 - **The PIN block formats this service makes are the three the model names beside the format 1.**
   The reference's model names four formats for the PIN data: the format 0, the format 1, the
   format 3 and the format 4. This service makes the format 0, the format 3 and the format 4, so
