@@ -39,7 +39,7 @@
 # every operation, is generated from botocore's emr-containers model by
 # tools/aws/regen_emr_containers_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
-# contact and account information operations, is generated from botocore's Account model by
+# contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
 # src/main/resources/aws/kinesisvideo-request-shapes.json, the Kinesis Video Streams request constraints of the
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by

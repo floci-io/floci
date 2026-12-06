@@ -10,21 +10,28 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.PhoneVerification;
+import io.floci.aws.services.account.model.PrimaryContact;
 import io.floci.aws.services.organizations.AccountPlacementListener;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class AccountService implements Resettable, StoredResourceArns, AccountPlacementListener {
@@ -36,21 +43,38 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private static final String ACCOUNT_STATE_ACTIVE = "ACTIVE";
     private static final String JOINED_METHOD_CREATED = "CREATED";
     private static final String ORGANIZATIONS_STATE_PENDING_CLOSURE = "PENDING_CLOSURE";
+    private static final String VERIFICATION_STATUS_PENDING = "PENDING";
+    private static final String VERIFICATION_STATUS_VERIFIED = "VERIFIED";
+    private static final String VERIFICATION_STATUS_UNVERIFIED = "UNVERIFIED";
+    // The user guide's lifetime for a phone verification passcode.
+    private static final Duration PASSCODE_LIFETIME = Duration.ofMinutes(5);
+    // The spacing the contact's PhoneNumber pattern allows, which an SMS destination does not.
+    private static final Pattern PHONE_NUMBER_SPACING = Pattern.compile("[\\s()-]");
+    private static final Pattern E164_PHONE_NUMBER = Pattern.compile("\\+[1-9][0-9]{1,14}");
 
     private final AccountAwareStorageBackend<AlternateContact> contacts;
     private final AccountAwareStorageBackend<ContactInformation> contactInformation;
+    private final AccountAwareStorageBackend<PhoneVerification> phoneVerifications;
     private final AccountAwareStorageBackend<String> accountNames;
     private final OrganizationsService organizationsService;
+    private final SnsService snsService;
+    private final Clock clock;
+    private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public AccountService(StorageFactory storageFactory, OrganizationsService organizationsService) {
+    public AccountService(StorageFactory storageFactory, OrganizationsService organizationsService,
+                          SnsService snsService, Clock clock) {
         this.contacts = storageFactory.create("account", "account-alternate-contacts.json",
                 new TypeReference<Map<String, AlternateContact>>() {});
         this.contactInformation = storageFactory.create("account", "account-contact-information.json",
                 new TypeReference<Map<String, ContactInformation>>() {});
+        this.phoneVerifications = storageFactory.create("account", "account-phone-verifications.json",
+                new TypeReference<Map<String, PhoneVerification>>() {});
         this.accountNames = storageFactory.create("account", "account-names.json",
                 new TypeReference<Map<String, String>>() {});
         this.organizationsService = organizationsService;
+        this.snsService = snsService;
+        this.clock = clock;
     }
 
     public void putAlternateContact(String callerAccountId, JsonNode request) {
@@ -84,7 +108,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         contacts.deleteForAccount(targetAccountId, type);
     }
 
-    public void putContactInformation(String callerAccountId, JsonNode request) {
+    public synchronized void putContactInformation(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("PutContactInformation", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
         JsonNode contact = request.get("ContactInformation");
@@ -107,13 +131,77 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             throw validation("StateOrRegion is required when CountryCode is "
                     + information.getCountryCode() + ".");
         }
+        boolean phoneNumberChanged = contactInformation.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
+                .map(previous -> !previous.getPhoneNumber().equals(information.getPhoneNumber()))
+                .orElse(true);
         contactInformation.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, information);
+        // The verification status describes the number on file, and a passcode sent to another number is void.
+        if (phoneNumberChanged) {
+            phoneVerifications.deleteForAccount(targetAccountId, PRIMARY_CONTACT_KEY);
+        }
     }
 
-    public ContactInformation getContactInformation(String callerAccountId, JsonNode request) {
+    public PrimaryContact getContactInformation(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("GetContactInformation", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
-        return contactInformation.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
+        ContactInformation information = primaryContactOf(targetAccountId);
+        boolean verified = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
+                .map(verification -> information.getPhoneNumber().equals(verification.getVerifiedPhoneNumber()))
+                .orElse(false);
+        return new PrimaryContact(information,
+                verified ? VERIFICATION_STATUS_VERIFIED : VERIFICATION_STATUS_UNVERIFIED);
+    }
+
+    /**
+     * Texts a six-digit passcode to the primary contact's phone number through SNS, where {@code GET /_aws/sns}
+     * reads it back. A new passcode replaces an earlier one, and expires after {@link #PASSCODE_LIFETIME}.
+     */
+    public synchronized String sendPhoneNumberVerification(String callerAccountId, JsonNode request, String region) {
+        AccountRequestShapes.check("SendPhoneNumberVerification", request);
+        String targetAccountId = resolveTargetAccount(callerAccountId, request);
+        String phoneNumber = primaryContactOf(targetAccountId).getPhoneNumber();
+        String destination = PHONE_NUMBER_SPACING.matcher(phoneNumber).replaceAll("");
+        if (!E164_PHONE_NUMBER.matcher(destination).matches()) {
+            throw validation("The phone number in the primary contact information can't receive SMS text messages.");
+        }
+        String passcode = String.format("%06d", random.nextInt(1_000_000));
+        snsService.publish(null, null, destination, "Your verification code is " + passcode, null, null, region);
+        PhoneVerification verification = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
+                .orElseGet(PhoneVerification::new);
+        verification.setPendingPasscode(passcode);
+        verification.setPendingExpiresAt(clock.instant().plus(PASSCODE_LIFETIME));
+        phoneVerifications.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, verification);
+        return VERIFICATION_STATUS_PENDING;
+    }
+
+    /**
+     * Verifies the primary contact's phone number with the passcode outstanding for it. A wrong or expired
+     * passcode is used up, so the caller requests a new one, as the user guide says to.
+     */
+    public synchronized String verifyPhoneNumber(String callerAccountId, JsonNode request) {
+        AccountRequestShapes.check("VerifyPhoneNumber", request);
+        String targetAccountId = resolveTargetAccount(callerAccountId, request);
+        String phoneNumber = primaryContactOf(targetAccountId).getPhoneNumber();
+        PhoneVerification verification = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
+                .orElse(null);
+        if (verification == null || verification.getPendingPasscode() == null) {
+            throw invalidPasscode();
+        }
+        boolean accepted = verification.getPendingPasscode().equals(text(request, "Otp"))
+                && clock.instant().isBefore(verification.getPendingExpiresAt());
+        verification.clearPending();
+        if (accepted) {
+            verification.setVerifiedPhoneNumber(phoneNumber);
+        }
+        phoneVerifications.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, verification);
+        if (!accepted) {
+            throw invalidPasscode();
+        }
+        return VERIFICATION_STATUS_VERIFIED;
+    }
+
+    private ContactInformation primaryContactOf(String accountId) {
+        return contactInformation.getForAccount(accountId, PRIMARY_CONTACT_KEY)
                 .orElseThrow(AccountService::contactInformationNotFound);
     }
 
@@ -206,6 +294,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     public void clear() {
         contacts.clear();
         contactInformation.clear();
+        phoneVerifications.clear();
         accountNames.clear();
     }
 
@@ -251,6 +340,10 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private static AwsException notFound() {
         return new AwsException("ResourceNotFoundException",
                 "The alternate contact does not exist for the specified account and contact type.", 404);
+    }
+
+    private static AwsException invalidPasscode() {
+        return validation("The one-time passcode is incorrect or has expired. Request a new one and try again.");
     }
 
     private static AwsException contactInformationNotFound() {
