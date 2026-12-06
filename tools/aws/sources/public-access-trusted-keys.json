@@ -1,0 +1,419 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-control-access.html",
+      "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/rbp-block-public-access.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html"
+    ],
+    "fetcher": "tools/aws/fetch_public_access_trusted_keys.py",
+    "retrieved": "2026-12-06",
+    "note": "Each service's list of the condition keys its block public access page trusts, each item as it stands with the keys it names, each sentence elsewhere naming more of a service's keys, and the data type AWS gives each key: the IAM user guide's for an aws: key, the Service Reference's for a service key. `undocumented` lists the aws: keys the IAM user guide gives no section, which have no data type here."
+  },
+  "lists": {
+    "dsql": {
+      "page": "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/rbp-block-public-access.html",
+      "sentence": "Policies that restrict access by specifying certain condition keys are also not considered public. Along with evaluation of the principal specified in the resource-based policy, the following trusted condition keys are used to complete the evaluation of a resource-based policy for non-public access:",
+      "items": [
+        {
+          "text": "aws:PrincipalAccount",
+          "keys": [
+            "aws:PrincipalAccount"
+          ]
+        },
+        {
+          "text": "aws:PrincipalArn",
+          "keys": [
+            "aws:PrincipalArn"
+          ]
+        },
+        {
+          "text": "aws:PrincipalOrgID",
+          "keys": [
+            "aws:PrincipalOrgID"
+          ]
+        },
+        {
+          "text": "aws:PrincipalOrgPaths",
+          "keys": [
+            "aws:PrincipalOrgPaths"
+          ]
+        },
+        {
+          "text": "aws:SourceAccount",
+          "keys": [
+            "aws:SourceAccount"
+          ]
+        },
+        {
+          "text": "aws:SourceArn",
+          "keys": [
+            "aws:SourceArn"
+          ]
+        },
+        {
+          "text": "aws:SourceVpc",
+          "keys": [
+            "aws:SourceVpc"
+          ]
+        },
+        {
+          "text": "aws:SourceVpce",
+          "keys": [
+            "aws:SourceVpce"
+          ]
+        },
+        {
+          "text": "aws:UserId",
+          "keys": [
+            "aws:UserId"
+          ]
+        },
+        {
+          "text": "aws:PrincipalServiceName",
+          "keys": [
+            "aws:PrincipalServiceName"
+          ]
+        },
+        {
+          "text": "aws:PrincipalServiceNamesList",
+          "keys": [
+            "aws:PrincipalServiceNamesList"
+          ]
+        },
+        {
+          "text": "aws:PrincipalIsAWSService",
+          "keys": [
+            "aws:PrincipalIsAWSService"
+          ]
+        },
+        {
+          "text": "aws:Ec2InstanceSourceVpc",
+          "keys": [
+            "aws:Ec2InstanceSourceVpc"
+          ]
+        },
+        {
+          "text": "aws:SourceOrgID",
+          "keys": [
+            "aws:SourceOrgID"
+          ]
+        },
+        {
+          "text": "aws:SourceOrgPaths",
+          "keys": [
+            "aws:SourceOrgPaths"
+          ]
+        }
+      ]
+    },
+    "lambda": {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "sentence": "Constrain one of the following condition keys to a fixed value. These keys identify the authenticated caller and cannot be set by the requester.",
+      "items": [
+        {
+          "text": "aws:PrincipalAccount",
+          "keys": [
+            "aws:PrincipalAccount"
+          ]
+        },
+        {
+          "text": "aws:PrincipalArn",
+          "keys": [
+            "aws:PrincipalArn"
+          ]
+        },
+        {
+          "text": "aws:PrincipalOrgID",
+          "keys": [
+            "aws:PrincipalOrgID"
+          ]
+        },
+        {
+          "text": "aws:PrincipalOrgPaths",
+          "keys": [
+            "aws:PrincipalOrgPaths"
+          ]
+        },
+        {
+          "text": "aws:SourceAccount",
+          "keys": [
+            "aws:SourceAccount"
+          ]
+        },
+        {
+          "text": "aws:SourceArn",
+          "keys": [
+            "aws:SourceArn"
+          ]
+        },
+        {
+          "text": "aws:SourceOrgID",
+          "keys": [
+            "aws:SourceOrgID"
+          ]
+        },
+        {
+          "text": "aws:SourceOrgPaths",
+          "keys": [
+            "aws:SourceOrgPaths"
+          ]
+        },
+        {
+          "text": "aws:SourceVpc",
+          "keys": [
+            "aws:SourceVpc"
+          ]
+        },
+        {
+          "text": "aws:SourceVpcArn",
+          "keys": [
+            "aws:SourceVpcArn"
+          ]
+        },
+        {
+          "text": "aws:SourceVpce",
+          "keys": [
+            "aws:SourceVpce"
+          ]
+        },
+        {
+          "text": "aws:VpceAccount",
+          "keys": [
+            "aws:VpceAccount"
+          ]
+        },
+        {
+          "text": "aws:VpceOrgID",
+          "keys": [
+            "aws:VpceOrgID"
+          ]
+        },
+        {
+          "text": "aws:VpceOrgPaths",
+          "keys": [
+            "aws:VpceOrgPaths"
+          ]
+        },
+        {
+          "text": "aws:Ec2InstanceSourceVpc",
+          "keys": [
+            "aws:Ec2InstanceSourceVpc"
+          ]
+        },
+        {
+          "text": "aws:UserId",
+          "keys": [
+            "aws:UserId"
+          ]
+        },
+        {
+          "text": "aws:PrincipalServiceName",
+          "keys": [
+            "aws:PrincipalServiceName"
+          ]
+        },
+        {
+          "text": "aws:PrincipalServiceNamesList",
+          "keys": [
+            "aws:PrincipalServiceNamesList"
+          ]
+        },
+        {
+          "text": "aws:PrincipalIsAWSService",
+          "keys": [
+            "aws:PrincipalIsAWSService"
+          ]
+        },
+        {
+          "text": "lambda:SourceFunctionArn",
+          "keys": [
+            "lambda:SourceFunctionArn"
+          ]
+        }
+      ]
+    },
+    "s3": {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "sentence": "When evaluating a bucket policy, Amazon S3 begins by assuming that the policy is public. It then evaluates the policy to determine whether it qualifies as non-public. To be considered non-public, a bucket policy must grant access only to fixed values (values that don't contain a wildcard or an AWS Identity and Access Management Policy Variable) for one or more of the following:",
+      "items": [
+        {
+          "text": "An AWS principal, user, role, or service principal (e.g. aws:PrincipalOrgID)",
+          "keys": [
+            "aws:PrincipalOrgID"
+          ]
+        },
+        {
+          "text": "A set of Classless Inter-Domain Routings (CIDR) blocks, using aws:SourceIp. For more information about CIDR, see RFC 4632 on the RFC Editor website.",
+          "keys": [
+            "aws:SourceIp"
+          ]
+        },
+        {
+          "text": "aws:SourceArn",
+          "keys": [
+            "aws:SourceArn"
+          ]
+        },
+        {
+          "text": "aws:SourceVpc",
+          "keys": [
+            "aws:SourceVpc"
+          ]
+        },
+        {
+          "text": "aws:SourceVpce",
+          "keys": [
+            "aws:SourceVpce"
+          ]
+        },
+        {
+          "text": "aws:SourceOwner",
+          "keys": [
+            "aws:SourceOwner"
+          ]
+        },
+        {
+          "text": "aws:SourceAccount",
+          "keys": [
+            "aws:SourceAccount"
+          ]
+        },
+        {
+          "text": "aws:userid, outside the pattern \"AROLEID:*\"",
+          "keys": [
+            "aws:userid"
+          ]
+        },
+        {
+          "text": "s3:DataAccessPointArn",
+          "keys": [
+            "s3:DataAccessPointArn"
+          ],
+          "fixedAccount": "When used in a bucket policy, this value can contain a wildcard for the access point name without rendering the policy public, as long as the account ID is fixed."
+        },
+        {
+          "text": "s3:DataAccessPointAccount",
+          "keys": [
+            "s3:DataAccessPointAccount"
+          ]
+        }
+      ]
+    }
+  },
+  "named": {
+    "s3": [
+      {
+        "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-control-access.html",
+        "sentence": "In a policy that allows \"Principal\": \"*\", also include aws:PrincipalOrgID, aws:PrincipalAccount, or aws:PrincipalArn. S3 Block Public Access decides whether a policy is public from a fixed list of condition keys like these, so a policy limited only by agent and workload identity keys counts as public.",
+        "keys": [
+          "aws:PrincipalOrgID",
+          "aws:PrincipalAccount",
+          "aws:PrincipalArn"
+        ]
+      }
+    ]
+  },
+  "dataTypes": {
+    "aws:Ec2InstanceSourceVpc": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalAccount": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalArn": {
+      "type": "ARN",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalIsAWSService": {
+      "type": "Boolean",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalOrgID": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalOrgPaths": {
+      "type": "String (list)",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalServiceName": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:PrincipalServiceNamesList": {
+      "type": "String (list)",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceAccount": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceArn": {
+      "type": "ARN",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceIp": {
+      "type": "IP address",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceOrgID": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceOrgPaths": {
+      "type": "String (list)",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceVpc": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceVpcArn": {
+      "type": "ARN",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:SourceVpce": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:UserId": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:VpceAccount": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:VpceOrgID": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:VpceOrgPaths": {
+      "type": "String (list)",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "aws:userid": {
+      "type": "String",
+      "source": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    },
+    "lambda:SourceFunctionArn": {
+      "type": "ARN",
+      "source": "https://servicereference.us-east-1.amazonaws.com/v1/lambda/lambda.json"
+    },
+    "s3:DataAccessPointAccount": {
+      "type": "String",
+      "source": "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json"
+    },
+    "s3:DataAccessPointArn": {
+      "type": "ARN",
+      "source": "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json"
+    }
+  },
+  "undocumented": [
+    "aws:SourceOwner"
+  ]
+}

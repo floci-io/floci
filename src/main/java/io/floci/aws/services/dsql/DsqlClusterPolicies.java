@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.util.DefaultIndenter;
 import tools.jackson.core.util.DefaultPrettyPrinter;
@@ -61,16 +63,11 @@ final class DsqlClusterPolicies {
     /** Jackson's default pretty printer, with the line feed AWS writes on any platform. */
     private static final DefaultPrettyPrinter PRETTY =
             new DefaultPrettyPrinter().withObjectIndenter(new DefaultIndenter("  ", "\n"));
-    private static final String SOURCE_IP = "aws:sourceip";
-    private static final String PRINCIPAL_IS_AWS_SERVICE = "aws:principalisawsservice";
     /**
      * The trusted condition keys of DSQL's block public access page and those it was measured to
-     * accept too, {@code aws:SourceIp}, {@code aws:SourceVpcArn} and the three {@code aws:Vpce*}:
-     * the keys Lambda shares, and {@code aws:SourceIp}. Keys are matched in any case (measured).
+     * accept too, by each name in lower case: keys are matched in any case (measured).
      */
-    private static final Set<String> RESTRICTING_KEYS =
-            lowercase(PublicAccessConditions.with(PublicAccessConditions.TRUSTED_KEYS, "aws:SourceIp"));
-    private static final Set<String> ARN_KEYS = lowercase(PublicAccessConditions.ARN_KEYS);
+    private static final Map<String, TrustedKey> RESTRICTING_KEYS = PublicAccessTrustedKeys.ofAnyCase("dsql");
 
     private DsqlClusterPolicies() {
     }
@@ -255,8 +252,8 @@ final class DsqlClusterPolicies {
             Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
-                String lowered = key.getKey().toLowerCase(Locale.ROOT);
-                if (RESTRICTING_KEYS.contains(lowered) && restricts(name, lowered, texts(key.getValue()))) {
+                TrustedKey trusted = RESTRICTING_KEYS.get(key.getKey().toLowerCase(Locale.ROOT));
+                if (trusted != null && restricts(name, trusted, texts(key.getValue()))) {
                     return true;
                 }
             }
@@ -264,18 +261,18 @@ final class DsqlClusterPolicies {
         return false;
     }
 
-    private static boolean restricts(String operator, String key, List<String> values) {
-        if (SOURCE_IP.equals(key) && "IpAddress".equals(operator)) {
+    private static boolean restricts(String operator, TrustedKey key, List<String> values) {
+        if (key.holdsIpAddress() && "IpAddress".equals(operator)) {
             return values.stream().allMatch(PublicAccessConditions::isNarrowSourceIp);
         }
         return switch (operator) {
             case "StringEquals", "StringEqualsIgnoreCase" -> values.stream().noneMatch(value -> value.contains("${"));
-            case "StringLike" -> values.stream().allMatch(value -> ARN_KEYS.contains(key)
+            case "StringLike" -> values.stream().allMatch(value -> key.holdsArn()
                     ? PublicAccessConditions.isFixedAccountArn(value)
                     : PublicAccessConditions.isFixedValue(value));
             case "ArnEquals", "ArnLike" -> values.stream().allMatch(value -> value.split(":", 6).length < 6
                     || PublicAccessConditions.isFixedAccountArn(value));
-            case "Bool" -> PRINCIPAL_IS_AWS_SERVICE.equals(key) && values.stream().allMatch("true"::equalsIgnoreCase);
+            case "Bool" -> key.holdsBoolean() && values.stream().allMatch("true"::equalsIgnoreCase);
             default -> false;
         };
     }
@@ -330,12 +327,6 @@ final class DsqlClusterPolicies {
         Set<String> names = new HashSet<>();
         node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
-    }
-
-    private static Set<String> lowercase(Set<String> keys) {
-        Set<String> lowered = new HashSet<>();
-        keys.forEach(key -> lowered.add(key.toLowerCase(Locale.ROOT)));
-        return Set.copyOf(lowered);
     }
 
     private static AwsException refused(String message) {
