@@ -1372,6 +1372,218 @@ class DynamoDbPartiQLParserTest {
         assertEquals(message.replace("NWF ", "Statement wasn't well formed, can't be processed: "), refusal(statement));
     }
 
+    private static final String ITEM_HEAD =
+            "INSERT INTO \"pl1t0000000000000\" VALUE {'pk': 'p', 'sk': '000000', ";
+
+    private static String tupleKeyMessage(String message) {
+        return message
+                .replace("KEY ", "Tuple keys must be of type String. Actual type: ")
+                .replace("DUP ", "Duplicate keys in tuple. Key: ")
+                .replace("EMPTY", "Path component cannot be an empty string")
+                .replace("OVERFLOW", "Number overflow. Attempting to store a number with magnitude larger than "
+                        + "supported range")
+                .replace("NWF ", "Statement wasn't well formed, can't be processed: ");
+    }
+
+    private static String tupleKeyRefusal(String statement) {
+        JsonNode parameter = JacksonConfig.jsonMapper().readTree("{\"S\":\"k\"}");
+        List<JsonNode> values = statement.chars().filter(c -> c == '?').mapToObj(c -> parameter).toList();
+        return assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, values)).getMessage();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            foo: 1                     | KEY Id under root at 1:67:3
+            Foo: 1                     | KEY Id under root at 1:67:3
+            begins_with: 1             | KEY Id under root at 1:67:11
+            pk: 1                      | KEY Id under root at 1:67:2
+            "value": 1                 | KEY Id under root at 1:67:7
+            "": 1                      | KEY Id under root at 1:67:2
+            $a: 1                      | KEY Id under root at 1:67:2
+            _a: 1                      | KEY Id under root at 1:67:2
+            null: 1                    | KEY NULL under root at 1:67:4
+            NULL: 1                    | KEY NULL under root at 1:67:4
+            true: 1                    | KEY BOOL under root at 1:67:4
+            TRUE: 1                    | KEY BOOL under root at 1:67:4
+            false: 1                   | KEY BOOL under root at 1:67:5
+            missing: 1                 | KEY Missing under root at 1:67:7
+            MISSING: 1                 | KEY Missing under root at 1:67:7
+            1: 1                       | KEY INT under root at 1:67:1
+            -1: 1                      | KEY INT under root at 1:68:1
+            +1: 1                      | KEY INT under root at 1:68:1
+            - 1: 1                     | KEY INT under root at 1:69:1
+            1.5: 1                     | KEY DECIMAL under root at 1:67:3
+            -1.5: 1                    | KEY DECIMAL under root at 1:68:3
+            1e2: 1                     | KEY DECIMAL under root at 1:67:3
+            1e200: 1                   | KEY DECIMAL under root at 1:67:5
+            ?: 1                       | KEY Parameter under root at 1:67:1
+            [1]: 1                     | KEY List under root at 1:67:1
+            [foo]: 1                   | KEY List under root at 1:67:1
+            <<1>>: 1                   | KEY Bag under root at 1:67:2
+            <<>>: 1                    | KEY Bag under root at 1:67:2
+            {'a': 1}: 1                | KEY Struct under root at 1:67:1
+            {foo: 1}: 1                | KEY Struct under root at 1:67:1
+            foo.bar: 1                 | KEY Path under root at 1:67:3
+            foo[0]: 1                  | KEY Path under root at 1:67:3
+            foo.bar.baz: 1             | KEY Path under root at 1:67:3
+            "a"."b": 1                 | KEY Path under root at 1:67:3
+            'a'.b: 1                   | KEY Path under root at 1:67:3
+            'a'[0]: 1                  | KEY Path under root at 1:67:3
+            'it''s'.b: 1               | KEY Path under root at 1:67:7
+            foo(1): 1                  | KEY Call under root at 1:67:3
+            size(a): 1                 | KEY Call under root at 1:67:4
+            count(*): 1                | KEY CallAgg under root at 1:67:5
+            SELECT a FROM "pl1t0000000000000": 1 | KEY Select under root at 1:67:6
+            'm': {foo: 1}              | KEY Id under root at 1:73:3
+            'm': {1: 1}                | KEY INT under root at 1:73:1
+            'm': {"foo": 1}            | KEY Id under root at 1:73:5
+            'l': [{foo: 1}]            | KEY Id under root[0] at 1:74:3
+            'm': {'a': {foo: 1}}       | KEY Id under root.a at 1:79:3
+            - - 1: 1                   | KEY INT under root at 1:71:1
+            +-1: 1                     | KEY INT under root at 1:69:1
+            -+1: 1                     | KEY INT under root at 1:69:1
+            + + 1: 1                   | KEY INT under root at 1:71:1
+            - -1: 1                    | KEY INT under root at 1:70:1
+            - + - 1: 1                 | KEY INT under root at 1:73:1
+            - 1.5: 1                   | KEY DECIMAL under root at 1:69:3
+            -1e200: 1                  | KEY DECIMAL under root at 1:68:5
+            1e400: 1                   | KEY DECIMAL under root at 1:67:5
+            """)
+    void refusesATupleKeyThatIsNotAString(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            foo: bar                   | KEY Id under root at 1:67:3
+            foo: {'a': bar}            | KEY Id under root at 1:67:3
+            foo: 1, 'a': 1e200         | KEY Id under root at 1:67:3
+            'a': 1e200, foo: 1         | OVERFLOW under root
+            foo: 1, 'a': nope(1)       | KEY Id under root at 1:67:3
+            's': <<>>, foo: 1          | Empty bags are not supported
+            foo: 1, foo: 2             | KEY Id under root at 1:67:3
+            'foo': 1, foo: 2           | KEY Id under root at 1:77:3
+            '1': 1, 1: 2               | KEY INT under root at 1:75:1
+            null: 1, null: 2           | KEY NULL under root at 1:67:4
+            foo: 1, 'foo': 2, 'foo': 3 | KEY Id under root at 1:67:3
+            '': 1                      | EMPTY
+            'm': {'': 1}               | EMPTY
+            'l': [{'': 1}]             | EMPTY
+            '': bar                    | EMPTY
+            '': 1, foo: 1              | EMPTY
+            foo: 1, '': 1              | KEY Id under root at 1:67:3
+            '': 1, 'a': 1e200          | EMPTY
+            'a': 1e200, '': 1          | OVERFLOW under root
+            '': 1, '': 2               | EMPTY
+            '': 1, 'a': 1, 'a': 2      | EMPTY
+            - 1: 1, - 1: 2             | KEY INT under root at 1:69:1
+            +1: 1, +1: 2               | KEY INT under root at 1:68:1
+            -1: 1, -1: 2               | KEY INT under root at 1:68:1
+            'm': {- 1: 1, - 1: 2}      | KEY INT under root at 1:75:1
+            ?: 1, ?: 2                 | KEY Parameter under root at 1:67:1
+            [1]: 1, [1]: 2             | KEY List under root at 1:67:1
+            'm': {foo: 1, foo: 2}      | KEY Id under root at 1:73:3
+            1: 1, 'a': 1, 'a': 2       | KEY INT under root at 1:67:1
+            """)
+    void refusesTupleKeysInStatementOrder(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            'a': 1, 'a': 2                        | DUP a under root at 1:75:3
+            'pk': 'q'                             | DUP pk under root at 1:67:4
+            'a': 1, 'a': 2, 'a': 3                | DUP a under root at 1:75:3
+            'a': 1, 'b': 2, 'b': 3, 'a': 4        | DUP b under root at 1:83:3
+            'it''s': 1, 'it''s': 2                | DUP it's under root at 1:79:7
+            'a b': 1, 'a b': 2                    | DUP a b under root at 1:77:5
+            'a': 1, 'a': 2, foo: 1                | DUP a under root at 1:75:3
+            foo: 1, 'a': 1, 'a': 2                | KEY Id under root at 1:67:3
+            'a': 1, 'a': 2, '': 1                 | DUP a under root at 1:75:3
+            'a': 1, 'b': 1e200, 'a': 2            | OVERFLOW under root
+            'a': 1, 'a': 1e200                    | OVERFLOW under root
+            'a': 1, 'a': 2, 'b': 1e200            | DUP a under root at 1:75:3
+            'm': {'a': 1, 'a': 2}                 | DUP a under root at 1:72:1
+            'l': [{'a': 1, 'a': 2}]               | DUP a under root[0] at 1:73:1
+            'm': {'x': {'a': 1, 'a': 2}}          | DUP a under root.x at 1:78:1
+            'm': {'a': 1, 'a': 2, 'a': 3}         | DUP a under root at 1:72:1
+            'm': {'a': 1, 'b': 2, 'b': 3, 'a': 4} | DUP b under root at 1:72:1
+            'm': {'a': 1, 'a': 2}, foo: 1         | DUP a under root at 1:72:1
+            'm': {'a': 1, 'a': 2, foo: 1}         | DUP a under root at 1:72:1
+            'm': {'a': 1, 'a': 1e200}             | OVERFLOW under root.a
+            'm': {'a': 1, 'a': 2, 'b': 1e200}     | DUP a under root at 1:72:1
+            'm': {'b': 1e200, 'a': 1, 'a': 2}     | OVERFLOW under root.b
+            'a': 1, 'a': {'b': 1, 'b': 2}         | DUP b under root at 1:80:1
+            'a': {'b': 1, 'b': 2}, 'a': 1         | DUP b under root at 1:72:1
+            """)
+    void refusesARepeatedTupleKey(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            select: 1                  | NWF Unexpected term
+            update: 1                  | NWF Expected identifier for simple path
+            *: 1                       | NWF Unexpected term
+            """)
+    void keepsTheErrorsOfANestedStatementUsedAsAKey(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            'a' 'b': 1 | NWF Expected COLON
+            a b: 1 | NWF Expected COLON
+            'a'(1): 1 | NWF Expected COLON
+            foo 'a': 1 | NWF Expected COLON
+            1 foo: 1 | NWF Expected COLON
+            true foo: 1 | NWF Expected COLON
+            ? foo: 1 | NWF Expected COLON
+            [1] foo: 1 | NWF Expected COLON
+            foo | NWF Expected COLON
+            'a' 1 | NWF Expected COLON
+            """)
+    void requiresAColonAfterATupleKey(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            INSERT INTO "pl1t0000000000000" VALUE {pk: 'p', 'sk': 'x'}                            | KEY Id under root at 1:40:2
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 'p' AND sk = 'u'               | KEY Id under root at 1:37:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {foo: 1}                     | KEY Id under root at 1:59:3
+            UPDATE "pl1t0000000000000" SET m = {'a': 1, 'a': 2} WHERE pk = 'p' AND sk = 'u'       | DUP a under root at 1:36:1
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'a': 1, 'a': 2}             | DUP a under root at 1:58:1
+            UPDATE "pl1t0000000000000" SET m = {'': 1} WHERE pk = 'p' AND sk = 'u'                | EMPTY
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'': 1}                      | EMPTY
+            """)
+    void refusesTupleKeysInAnyStatement(String statement, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 1e200                                             | OVERFLOW under root
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1}                 | KEY Id under root at 1:82:3
+            UPDATE "pl1t0000000000000" SET m = {'a': 1, 'a': 2} WHERE pk = 'p' AND sk = 'u' AND a = {'b': 1, 'b': 2} | DUP b under root at 1:89:1
+            UPDATE "pl1t0000000000000" SET m = 1e200 WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1}                    | KEY Id under root at 1:79:3
+            UPDATE "pl1t0000000000000" SET m = {foo: 1}, n = 1e200 WHERE pk = 'p' AND sk = 'u'                       | KEY Id under root at 1:37:3
+            UPDATE "pl1t0000000000000" SET n = 1e200, m = {foo: 1} WHERE pk = 'p' AND sk = 'u'                       | OVERFLOW under root
+            FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1} SET m = {foo: 1}                   | KEY Id under root at 1:63:3
+            """)
+    void refusesTheWhereClauseBeforeTupleKeysInSet(String statement, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @Test
+    void keepsTupleKeysThatDifferOnlyInCase() {
+        Stmt.Insert insert = assertInstanceOf(Stmt.Insert.class,
+                DynamoDbPartiQLParser.parse(ITEM_HEAD + "'a': 1, 'A': 2}", List.of()));
+
+        assertTrue(insert.item().containsKey("a"));
+        assertTrue(insert.item().containsKey("A"));
+    }
+
     private static String refusal(String statement) {
         return assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of())).getMessage();
     }
