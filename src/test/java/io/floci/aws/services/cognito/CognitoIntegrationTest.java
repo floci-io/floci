@@ -2217,6 +2217,14 @@ class CognitoIntegrationTest {
                 { "UserPoolId": "%s", "PaginationToken": "not-a-token" }
                 """.formatted(pagedPoolId))
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "PaginationToken": "" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "PaginationToken": {} }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("SerializationException"));
     }
 
     // ── Issue #234: GetTokensFromRefreshToken ────────────────────────────

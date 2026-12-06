@@ -906,7 +906,7 @@ public class CognitoJsonHandler {
         String filter = request.path("Filter").isMissingNode() ? null : JsonNodes.asText(request.path("Filter"), null);
         PaginatedResult<CognitoUser> page = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter,
                 Pagination.parseMaxResults(request, "Limit", "SerializationException"),
-                request.hasNonNull("PaginationToken") ? JsonNodes.asText(request.path("PaginationToken")) : null);
+                Pagination.parseNextToken(request, "PaginationToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
         page.items().forEach(u -> items.add(userToNode(u)));

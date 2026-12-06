@@ -3250,6 +3250,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw validationError("Value '" + limit + "' at 'limit' failed to satisfy "
                     + "constraint: Member must have value " + constraint);
         }
+        if (paginationToken != null && paginationToken.isEmpty()) {
+            throw validationError("Value '' at 'paginationToken' failed to satisfy "
+                    + "constraint: Member must have length greater than or equal to 1");
+        }
         int pageSize = limit == null || limit == 0 ? MAX_LIST_USERS_LIMIT : limit;
         return Pagination.paginate(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,
                 paginationToken, "ListUsers:" + userPoolId,
