@@ -1,12 +1,14 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.acm.model.CertificateDetail;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
 import software.amazon.awssdk.services.cloudfront.model.DefaultCacheBehavior;
+import software.amazon.awssdk.services.cloudfront.model.Distribution;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
 import software.amazon.awssdk.services.cloudfront.model.DistributionResourceType;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenantSummary;
@@ -28,9 +30,13 @@ import software.amazon.awssdk.services.cloudfront.model.NoSuchDistributionExcept
 import software.amazon.awssdk.services.cloudfront.model.Origin;
 import software.amazon.awssdk.services.cloudfront.model.Origins;
 import software.amazon.awssdk.services.cloudfront.model.Parameter;
+import software.amazon.awssdk.services.cloudfront.model.ParameterDefinition;
+import software.amazon.awssdk.services.cloudfront.model.ParameterDefinitionSchema;
 import software.amazon.awssdk.services.cloudfront.model.PreconditionFailedException;
 import software.amazon.awssdk.services.cloudfront.model.ResourceNotDisabledException;
 import software.amazon.awssdk.services.cloudfront.model.S3OriginConfig;
+import software.amazon.awssdk.services.cloudfront.model.StringSchemaConfig;
+import software.amazon.awssdk.services.cloudfront.model.TenantConfig;
 import software.amazon.awssdk.services.cloudfront.model.ValidationTokenDetail;
 import software.amazon.awssdk.services.cloudfront.model.ValidationTokenHost;
 import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
@@ -40,6 +46,7 @@ import software.amazon.awssdk.services.route53.model.ChangeAction;
 import software.amazon.awssdk.services.route53.model.RRType;
 import software.amazon.awssdk.services.route53.model.ResourceRecord;
 import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.wafv2.Wafv2Client;
 import software.amazon.awssdk.services.wafv2.model.AllowAction;
 import software.amazon.awssdk.services.wafv2.model.DefaultAction;
@@ -47,6 +54,10 @@ import software.amazon.awssdk.services.wafv2.model.Scope;
 import software.amazon.awssdk.services.wafv2.model.VisibilityConfig;
 import software.amazon.awssdk.services.wafv2.model.WebACLSummary;
 
+import java.io.IOException;
+import java.net.Socket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
@@ -57,6 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 class CloudFrontDistributionTenantTest {
 
@@ -363,6 +375,55 @@ class CloudFrontDistributionTenantTest {
         }
     }
 
+    @Test
+    void servesEachTenantDomainWithItsOwnParametersWithTheAwsSdk() throws IOException {
+        assumeFalse(TestFixtures.isRealAws(), "the tenants' example.test domains reach only the emulator");
+        String unique = TestFixtures.uniqueName();
+        String acmeDomain = "acme-" + unique + ".example.test";
+        String globexDomain = "globex-" + unique + ".example.test";
+        Deque<Runnable> teardown = new ArrayDeque<>();
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
+             S3Client s3 = TestFixtures.s3Client()) {
+            try {
+                createBucketWithObject(s3, teardown, "acme-" + unique, "basic/index.html", "ACME-BASIC-" + unique);
+                createBucketWithObject(s3, teardown, "globex-" + unique, "dark/index.html", "GLOBEX-DARK-" + unique);
+                Distribution distribution = cloudFront.createDistribution(request -> request
+                        .distributionConfig(parameterizedConfig(unique))).distribution();
+                teardown.push(() -> disableAndDeleteDistribution(cloudFront, distribution.id()));
+                String acmeId = cloudFront.createDistributionTenant(request -> request
+                                .distributionId(distribution.id())
+                                .name("acme-" + unique)
+                                .domains(DomainItem.builder().domain(acmeDomain).build())
+                                .parameters(Parameter.builder().name("customer").value("acme").build()))
+                        .distributionTenant().id();
+                teardown.push(() -> disableAndDelete(cloudFront, acmeId));
+                String globexId = cloudFront.createDistributionTenant(request -> request
+                                .distributionId(distribution.id())
+                                .name("globex-" + unique)
+                                .domains(DomainItem.builder().domain(globexDomain).build())
+                                .parameters(Parameter.builder().name("customer").value("globex").build(),
+                                        Parameter.builder().name("theme").value("dark").build()))
+                        .distributionTenant().id();
+                teardown.push(() -> disableAndDelete(cloudFront, globexId));
+
+                assertEquals("-", distribution.domainName());
+                assertEquals("-", cloudFront.getDistribution(request -> request.id(distribution.id()))
+                        .distribution().domainName());
+                String acme = viewerGet(acmeDomain);
+                assertTrue(acme.startsWith("200 ") && acme.contains("ACME-BASIC-" + unique), acme);
+                String globex = viewerGet(globexDomain);
+                assertTrue(globex.startsWith("200 ") && globex.contains("GLOBEX-DARK-" + unique), globex);
+
+                String etag = cloudFront.getDistributionTenant(request -> request.identifier(acmeId)).eTag();
+                cloudFront.updateDistributionTenant(request -> request.id(acmeId).ifMatch(etag).enabled(false));
+                String disabled = viewerGet(acmeDomain);
+                assertTrue(disabled.startsWith("404 "), disabled);
+            } finally {
+                tearDown(teardown);
+            }
+        }
+    }
+
     /**
      * Runs each teardown step, newest first, whether or not an earlier one failed. A failing step is reported on
      * stderr rather than thrown, so the assertion that actually failed stays the headline.
@@ -392,6 +453,69 @@ class CloudFrontDistributionTenantTest {
                 .changes(Change.builder().action(action).resourceRecordSet(ResourceRecordSet.builder()
                         .name(name).type(RRType.CNAME).ttl(60L)
                         .resourceRecords(ResourceRecord.builder().value(target).build()).build()).build())));
+    }
+
+    private static void createBucketWithObject(S3Client s3, Deque<Runnable> teardown, String bucket, String key,
+                                               String body) {
+        s3.createBucket(request -> request.bucket(bucket));
+        teardown.push(() -> s3.deleteBucket(request -> request.bucket(bucket)));
+        s3.putObject(request -> request.bucket(bucket).key(key).contentType("text/html"),
+                RequestBody.fromString(body));
+        teardown.push(() -> s3.deleteObject(request -> request.bucket(bucket).key(key)));
+    }
+
+    /**
+     * The status code and body a viewer gets for {@code /} on {@code domain}, as {@code "200 <body>"}. The request goes
+     * to the emulator over a plain socket, since java.net.http refuses to set a Host header of its own.
+     */
+    private static String viewerGet(String domain) throws IOException {
+        URI endpoint = TestFixtures.endpoint();
+        try (Socket socket = new Socket(endpoint.getHost(), endpoint.getPort() == -1 ? 80 : endpoint.getPort())) {
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: " + domain + "\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            int status = response.indexOf(' ') + 1;
+            return response.substring(status, status + 3) + " "
+                    + response.substring(response.indexOf("\r\n\r\n") + 4);
+        }
+    }
+
+    /**
+     * A {@code tenant-only} distribution whose S3 origin is the bucket each tenant's {@code customer} names, under the
+     * folder its {@code theme} names, {@code basic} by default.
+     */
+    private static DistributionConfig parameterizedConfig(String unique) {
+        return DistributionConfig.builder()
+                .callerReference("compat-tenant-serving-" + unique)
+                .comment("multi-tenant serving")
+                .enabled(true)
+                .defaultRootObject("index.html")
+                .origins(Origins.builder().quantity(1).items(Origin.builder()
+                        .id("origin1")
+                        .domainName("{{customer}}-" + unique + ".s3." + TestFixtures.region().id() + "."
+                                + TestFixtures.dnsSuffix())
+                        .originPath("/{{theme}}")
+                        .s3OriginConfig(S3OriginConfig.builder().originAccessIdentity("").build())
+                        .build()).build())
+                .defaultCacheBehavior(DefaultCacheBehavior.builder()
+                        .targetOriginId("origin1")
+                        .viewerProtocolPolicy("allow-all")
+                        .build())
+                .viewerCertificate(ViewerCertificate.builder().cloudFrontDefaultCertificate(true).build())
+                .connectionMode("tenant-only")
+                .tenantConfig(TenantConfig.builder().parameterDefinitions(
+                        stringParameter("customer", true, null),
+                        stringParameter("theme", false, "basic")).build())
+                .build();
+    }
+
+    private static ParameterDefinition stringParameter(String name, boolean required, String defaultValue) {
+        return ParameterDefinition.builder()
+                .name(name)
+                .definition(ParameterDefinitionSchema.builder().stringSchema(StringSchemaConfig.builder()
+                        .required(required).defaultValue(defaultValue).build()).build())
+                .build();
     }
 
     private static DistributionConfig tenantOnlyConfig(String unique) {

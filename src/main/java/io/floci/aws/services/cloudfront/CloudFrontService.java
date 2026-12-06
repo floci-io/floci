@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -54,6 +55,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.security.SecureRandom;
@@ -114,6 +116,25 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /** The pattern a tenant parameter's Name declares, and the length its Value is held to. */
     private static final Pattern TENANT_PARAMETER_NAME = Pattern.compile("[a-zA-Z0-9-_]{1,128}");
     private static final int TENANT_PARAMETER_VALUE_MAX_LENGTH = 256;
+    /**
+     * A parameter in an origin's domain name or path, which each tenant's value replaces at the edge, as the
+     * Developer Guide's {@code {{parameter1}}.amzn-s3-demo-logging-bucket.s3.us-east-1.amazonaws.com} reads.
+     */
+    private static final Pattern TENANT_PARAMETER_PLACEHOLDER = Pattern.compile("\\{\\{([^{}]+)}}");
+    /**
+     * What a {@code tenant-only} distribution reports as its domain name: AWS answers {@code -}, the distribution
+     * being reached only through its tenants' domains.
+     */
+    private static final String TENANT_ONLY_DOMAIN_NAME = "-";
+    /**
+     * Which of the tenants claiming one domain holds it. A domain is claimed twice only while a claimant's managed
+     * certificate is pending, so a tenant whose certificate does not await issue comes first, and the earliest
+     * claimant among equals, whatever order the store keeps them in.
+     */
+    private static final Comparator<DistributionTenant> TENANT_CLAIM_ORDER =
+            Comparator.comparing(DistributionTenant::awaitsManagedCertificate)
+                    .thenComparing(DistributionTenant::getCreatedTime, Comparator.nullsLast(Comparator.naturalOrder()))
+                    .thenComparing(DistributionTenant::getId);
     /** UpdateDistributionTenant documents "up to 5 domains" for a tenant. */
     private static final int TENANT_MAX_DOMAINS = 5;
     private static final Set<String> TENANT_WEB_ACL_ACTIONS = Set.of("override", "disable");
@@ -202,6 +223,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final AccountAwareStorageBackend<Distribution> distStore;
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
+    /** Copies a tenant's distribution for serving, the way storage writes and reads it back. */
+    private final JsonMapper tenantViewMapper = JacksonConfig.jsonMapper();
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
     private final StorageBackend<String, List<Invalidation>> tenantInvalidationStore;
     private final StorageBackend<String, CachePolicy> cachePolicyStore;
@@ -331,7 +354,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             String id = generateDistributionId();
             dist.setId(id);
             dist.setArn(arn("distribution/" + id));
-            dist.setDomainName(domainNameFor(id));
+            dist.setDomainName(distributionDomainName(id, dist.getConfig(), null));
             dist.setStatus("Deployed");
             dist.setLastModifiedTime(Instant.now());
             dist.setEtag(UUID.randomUUID().toString());
@@ -369,7 +392,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             validateViewerCertificate(updated.getConfig());
             updated.setId(id);
             updated.setArn(existing.getArn());
-            updated.setDomainName(existing.getDomainName());
+            updated.setDomainName(distributionDomainName(id, updated.getConfig(), existing.getDomainName()));
             updated.setStatus("Deployed");
             updated.setLastModifiedTime(Instant.now());
             updated.setEtag(UUID.randomUUID().toString());
@@ -385,7 +408,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * it is minted when a distribution first selects the mode, on the create as on the update.
      */
     private void ensureDefaultConnectionGroupForTenantOnly(DistributionConfig config) {
-        if (config != null && "tenant-only".equals(config.getConnectionMode())) {
+        if (isTenantOnly(config)) {
             ensureDefaultConnectionGroup();
         }
     }
@@ -899,8 +922,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * header. A distribution matches when the host equals its assigned CloudFront domain name
      * ({@code <id>.cloudfront.net}), one of its alternate domain names (CNAME aliases), or one of
      * the local delivery hostnames {@code <id>.cloudfront.localhost.floci.io} and
-     * {@code <id>.cloudfront.localhost}. Any port suffix is ignored and matching is
-     * case-insensitive. Returns {@code null} when nothing matches.
+     * {@code <id>.cloudfront.localhost}. A {@code tenant-only} distribution matches none of these: it is reached
+     * through its tenants' domains, where it answers as {@link #tenantView} describes. An exact name, an alias's or
+     * a tenant's, wins over a wildcard. Any port suffix is ignored and matching is case-insensitive. Returns
+     * {@code null} when nothing matches.
      */
     public Distribution findByHost(String host) {
         if (host == null || host.isBlank()) {
@@ -909,7 +934,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         String hostname = stripPort(host);
         // Every request gets here once a distribution exists, so this lookup avoids copying strings.
         String rawPrefix = AccountAwareStorageBackend.rawKey(distStore.accountId(), "");
-        List<Distribution> distributions = distStore.scanRaw(rawKey -> rawKey.startsWith(rawPrefix));
+        List<Distribution> distributions = distStore.scanRaw(rawKey -> rawKey.startsWith(rawPrefix)).stream()
+                .filter(dist -> !isTenantOnly(dist.getConfig()))
+                .toList();
         for (Distribution dist : distributions) {
             if (hostname.equalsIgnoreCase(dist.getDomainName())) {
                 return dist;
@@ -930,6 +957,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 return dist;
             }
         }
+        String tenantRawPrefix = AccountAwareStorageBackend.rawKey(tenantStore.accountId(), "");
+        List<DistributionTenant> tenants = tenantStore.isEmptyInAllAccounts() ? List.of()
+                : tenantStore.scanRaw(rawKey -> rawKey.startsWith(tenantRawPrefix));
+        if (tenants.stream().anyMatch(tenant -> containsIgnoreCase(tenant.getDomains(), hostname))) {
+            return tenantView(holderOf(hostname, tenants));
+        }
         Distribution best = null;
         int bestSpecificity = -1;
         for (Distribution dist : distributions) {
@@ -944,7 +977,119 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 }
             }
         }
-        return best;
+        String bestTenantDomain = null;
+        for (DistributionTenant tenant : tenants) {
+            for (String domain : tenant.getDomains() == null ? List.<String>of() : tenant.getDomains()) {
+                if (wildcardAliasMatches(domain, hostname) && domain.length() > bestSpecificity) {
+                    bestTenantDomain = domain;
+                    bestSpecificity = domain.length();
+                }
+            }
+        }
+        return bestTenantDomain != null ? tenantView(holderOf(bestTenantDomain, tenants)) : best;
+    }
+
+    /**
+     * The tenant among {@code tenants} that holds {@code domain}, which at least one of them claims. A pending managed
+     * certificate may have issued since the tenants were read, so when a claimant awaits one the claim is settled the
+     * way GetDistributionTenantByDomain settles it, reading ACM; otherwise without the lock. Null when the claimants
+     * were deleted in between; any other failure, ACM's included, is the request's.
+     */
+    private DistributionTenant holderOf(String domain, List<DistributionTenant> tenants) {
+        List<DistributionTenant> claimants = tenants.stream()
+                .filter(tenant -> containsIgnoreCase(tenant.getDomains(), domain))
+                .toList();
+        if (claimants.stream().noneMatch(DistributionTenant::awaitsManagedCertificate)) {
+            return claimants.stream().min(TENANT_CLAIM_ORDER).orElse(null);
+        }
+        try {
+            return getDistributionTenantByDomain(domain);
+        } catch (AwsException e) {
+            if (!"EntityNotFound".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * What a viewer request for one of {@code tenant}'s domains is served by: a copy of the tenant's multi-tenant
+     * distribution whose origins carry the tenant's parameters, the stored distribution left as it is. Each
+     * {@code {{name}}} in an origin's domain name and path takes the tenant's value, or the default the
+     * distribution's {@code TenantConfig} defines for a parameter the tenant leaves out. The copy is enabled only
+     * while the distribution, the tenant and its connection group all are (a disabled tenant "won't serve traffic").
+     * A domain that is inactive, the tenant's managed certificate still pending, is not served at all
+     * ({@code null}), as the Developer Guide has CloudFront not respond to viewer requests for it; nor is a tenant
+     * whose distribution has left {@code tenant-only}, which is served by its own names again.
+     */
+    private Distribution tenantView(DistributionTenant tenant) {
+        if (tenant == null || tenant.awaitsManagedCertificate()) {
+            return null;
+        }
+        Distribution parent = distStore.get(tenant.getDistributionId()).orElse(null);
+        if (parent == null || !isTenantOnly(parent.getConfig())) {
+            return null;
+        }
+        ConnectionGroup group = tenant.getConnectionGroupId() == null ? null
+                : connectionGroupStore.get(tenant.getConnectionGroupId()).orElse(null);
+        Distribution view = tenantViewMapper.convertValue(parent, Distribution.class);
+        DistributionConfig config = view.getConfig();
+        config.setEnabled(parent.getConfig().isEnabled() && !Boolean.FALSE.equals(tenant.getEnabled())
+                && (group == null || !Boolean.FALSE.equals(group.getEnabled())));
+        Map<String, String> values = tenantParameterValues(parent.getConfig(), tenant);
+        for (Origin origin : config.getOrigins() == null ? List.<Origin>of() : config.getOrigins()) {
+            origin.setDomainName(withTenantParameters(origin.getDomainName(), values));
+            origin.setOriginPath(withTenantParameters(origin.getOriginPath(), values));
+        }
+        // The distribution itself has no domain name; the tenant is reached through its connection group.
+        if (group != null && group.getRoutingEndpoint() != null) {
+            view.setDomainName(group.getRoutingEndpoint());
+        }
+        return view;
+    }
+
+    /** Each parameter's value for {@code tenant}: its own, or the default its distribution defines. */
+    private static Map<String, String> tenantParameterValues(DistributionConfig config, DistributionTenant tenant) {
+        Map<String, String> values = new LinkedHashMap<>();
+        List<DistributionConfig.ParameterDefinition> definitions = config.getTenantConfig() == null ? null
+                : config.getTenantConfig().getParameterDefinitions();
+        for (DistributionConfig.ParameterDefinition definition : definitions == null
+                ? List.<DistributionConfig.ParameterDefinition>of() : definitions) {
+            DistributionConfig.StringSchema schema = definition.getDefinition() == null ? null
+                    : definition.getDefinition().getStringSchema();
+            if (definition.getName() != null && schema != null && schema.getDefaultValue() != null) {
+                values.put(definition.getName(), schema.getDefaultValue());
+            }
+        }
+        if (tenant.getParameters() != null) {
+            values.putAll(tenant.getParameters());
+        }
+        return values;
+    }
+
+    /** {@code value} with each {@code {{name}}} that has a value replaced by it; one without a value stays. */
+    private static String withTenantParameters(String value, Map<String, String> values) {
+        if (value == null || value.indexOf('{') < 0) {
+            return value;
+        }
+        Matcher placeholder = TENANT_PARAMETER_PLACEHOLDER.matcher(value);
+        return placeholder.replaceAll(match -> Matcher.quoteReplacement(
+                values.getOrDefault(match.group(1), match.group())));
+    }
+
+    /**
+     * A distribution's domain name: {@code -} while it is {@code tenant-only}, and otherwise the one it has, or a new
+     * one for a distribution that leaves the mode.
+     */
+    private String distributionDomainName(String id, DistributionConfig config, String current) {
+        if (isTenantOnly(config)) {
+            return TENANT_ONLY_DOMAIN_NAME;
+        }
+        return current == null || TENANT_ONLY_DOMAIN_NAME.equals(current) ? domainNameFor(id) : current;
+    }
+
+    private static boolean isTenantOnly(DistributionConfig config) {
+        return config != null && "tenant-only".equals(config.getConnectionMode());
     }
 
     /**
@@ -1750,11 +1895,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return "*".repeat(hidden) + value.substring(hidden);
     }
 
-    /**
-     * The tenant holding {@code domain}. A domain is claimed twice only while a claimant's managed certificate is
-     * pending, so a tenant whose certificate does not await issue answers first, and the earliest claimant among
-     * equals, whatever order the store keeps them in.
-     */
+    /** The tenant holding {@code domain}, in {@link #TENANT_CLAIM_ORDER} when more than one claims it. */
     public synchronized DistributionTenant getDistributionTenantByDomain(String domain) {
         if (domain == null) {
             throw tenantNotFound();
@@ -1766,12 +1907,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 claimants.add(tenant);
             }
         }
-        return claimants.stream()
-                .min(Comparator.comparing(DistributionTenant::awaitsManagedCertificate)
-                        .thenComparing(DistributionTenant::getCreatedTime,
-                                Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparing(DistributionTenant::getId))
-                .orElseThrow(CloudFrontService::tenantNotFound);
+        return claimants.stream().min(TENANT_CLAIM_ORDER).orElseThrow(CloudFrontService::tenantNotFound);
     }
 
     /**

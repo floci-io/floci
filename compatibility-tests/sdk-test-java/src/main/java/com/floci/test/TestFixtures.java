@@ -367,6 +367,15 @@ public final class TestFixtures {
         return metadata == null ? "aws" : metadata.partition().id();
     }
 
+    /**
+     * The DNS suffix of {@link #region()}'s partition ({@code amazonaws.com}, {@code amazonaws.com.cn}, ...), from
+     * the SDK's own region metadata. A region the SDK does not know is taken as commercial.
+     */
+    public static String dnsSuffix() {
+        RegionMetadata metadata = REGION.metadata();
+        return metadata == null ? "amazonaws.com" : metadata.partition().dnsSuffix();
+    }
+
     /** A regional ARN in the fixture partition and region. */
     public static String arn(String service, String accountId, String resource) {
         return arn(service, REGION.id(), accountId, resource);
