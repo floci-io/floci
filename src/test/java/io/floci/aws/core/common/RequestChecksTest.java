@@ -74,6 +74,19 @@ class RequestChecksTest {
                 () -> checks("pipes:CreatePipe", "{\"Name\":\"p\",\"RoleArn\":\"arn:aws:iam::000000000000:role/r\"}"));
     }
 
+    /**
+     * A create whose tags need either of two tagging actions is refused rather than misread, since no list of checks
+     * that must all pass says either: CreateLogGroup's API reference has "you must have either the logs:TagResource or
+     * logs:TagLogGroup permission". One carrying no tags needs neither.
+     */
+    @Test
+    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsIsNotReadFromABody() throws Exception {
+        assertThrows(IllegalArgumentException.class,
+                () -> checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}"));
+        assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
+                .map(RequestChecks.Check::action).toList());
+    }
+
     /** An operation the request-resource table does not read needs nothing here. */
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {

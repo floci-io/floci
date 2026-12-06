@@ -640,28 +640,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
 
-        // Tagged group creation requires either tagging permission, using the same resolved
-        // caller (including session, boundary and SCP ceilings) as the primary operation, on the
-        // group the table checks the create on; the evaluator matches TagLogGroup's policies on it
-        // with or without the trailing :* as it does the create's.
-        if ("logs:CreateLogGroup".equals(action) && conditionContext != null
-                && !conditionContext.getOrDefault("aws:TagKeys", List.of()).isEmpty()) {
-            String taggingResource = checkedOn.getFirst();
-            Map<String, List<String>> taggingContext = IamConditionContextResolver.withGlobalContext(
-                    conditionContext, taggingResource, region, accountId, accountId);
-            DecisionRecord tagResource = evaluator.explain(caller, "logs:TagResource", taggingResource,
-                    taggingContext);
-            if (tagResource.decision() == Decision.DENY
-                    && evaluator.evaluate(caller, null, "logs:TagLogGroup", taggingResource, taggingContext)
-                    == Decision.DENY) {
-                LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}",
-                        akid, "logs:TagResource", taggingResource);
-                ctx.abortWith(accessDeniedForRequest("logs:TagResource", credentialScope, ctx, taggingResource,
-                        policyRefusal(caller, akid, accountId, "logs:TagResource", taggingResource, tagResource)));
-                return;
-            }
-        }
-
         // PutAccountPolicy also needs the action for the type of policy it creates, and
         // DescribeAccountPolicies the one for the type it lists, as their API references say. An
         // unknown type needs nothing more: the handler refuses it.
@@ -1070,18 +1048,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * tag specification names, else on the resource a create makes, under a parent its action acts on or of the type
      * it is named after where it names others too, else on the resources the operation is checked on, with the set's tags as {@code aws:RequestTag/<key>} and
      * {@code aws:TagKeys}, the operation as the namespace's {@code CreateAction} key where the tagging action
-     * takes one, and the keys that say who is calling. Returns true when the request was aborted.
+     * takes one, and the keys that say who is calling. Where any one of the actions will do
+     * ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set lets the request through, and one refused by
+     * all of them is refused as the first action is. Returns true when the request was aborted.
      */
     private boolean abortIfTagOnCreateDenied(ContainerRequestContext ctx, CallerContext caller,
                                              RequestPrincipal principal, CallerArns callerArns, String action,
                                              String operation, TagOnCreate.Tagging tagging,
                                              String credentialScope, List<String> resources,
                                              String region, String accountId, String akid) {
+        Denial first = null;
         for (String tagAction : tagging.actions()) {
             // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
             List<String> created = RequestResources.created(operation, tagAction, ctx,
                     requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
             List<String> made = created.isEmpty() ? resources : created;
+            Denial denial = null;
             for (TagOnCreate.TagSet set : tagging.checked()) {
                 Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagAction, set, operation);
                 if (callerArns != null) {
@@ -1089,11 +1071,26 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 }
                 List<String> tagged = TagOnCreate.resources(tagging, operation, set, requestPartition(), region,
                         accountId, made);
-                if (abortIfDenied(ctx, caller, principal, tagAction, action, credentialScope, tagged,
-                        List.of(context), region, accountId, akid)) {
-                    return true;
+                denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, tagged,
+                        List.of(context), region, accountId);
+                if (denial != null) {
+                    break;
                 }
             }
+            if (denial == null && tagging.anyTagging()) {
+                return false;
+            }
+            if (denial != null && !tagging.anyTagging()) {
+                abortWith(ctx, caller, denial, credentialScope, region, accountId, akid);
+                return true;
+            }
+            if (first == null) {
+                first = denial;
+            }
+        }
+        if (first != null) {
+            abortWith(ctx, caller, first, credentialScope, region, accountId, akid);
+            return true;
         }
         return false;
     }
@@ -1173,6 +1170,26 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                   String action, String operationAction, String credentialScope,
                                   List<String> resources, List<Map<String, List<String>>> targetContexts,
                                   String region, String accountId, String akid) {
+        Denial denial = firstDenial(ctx, caller, principal, action, operationAction, credentialScope, resources,
+                targetContexts, region, accountId);
+        if (denial == null) {
+            return false;
+        }
+        abortWith(ctx, caller, denial, credentialScope, region, accountId, akid);
+        return true;
+    }
+
+    /** A check that refused: the action, the resource, the account owning it, and what the evaluator decided. */
+    private record Denial(String action, String resource, String resourceOwnerAccountId, DecisionRecord decided) {
+    }
+
+    /**
+     * The first check of {@code action} on each resource with each context that refuses it, as
+     * {@link #abortIfDenied} makes them, or null when every one allows it. Aborts nothing.
+     */
+    private Denial firstDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                               String action, String operationAction, String credentialScope, List<String> resources,
+                               List<Map<String, List<String>>> targetContexts, String region, String accountId) {
         for (int resourceIndex = 0; resourceIndex < resources.size(); resourceIndex++) {
             String resource = resources.get(resourceIndex);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
@@ -1229,30 +1246,36 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         effectiveResourcePolicies, principal, action, resource, effectiveContext);
                 DecisionRecord decided = evaluator.explain(
                         caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext);
-                if (decided.decision() != Decision.DENY) {
-                    continue;
+                if (decided.decision() == Decision.DENY) {
+                    return new Denial(action, resource, resourceOwnerAccountId, decided);
                 }
-                LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, resource);
-                // S3 answers the refusal with the caller, the resource and the policy that refused it, and
-                // CloudTrail records the message S3 answered; S3 Control keeps its own envelope.
-                boolean s3Request = "s3".equals(credentialScope)
-                        && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx);
-                String s3Message = s3Request
-                        ? refusalMessage(caller, caller.principalArn(), akid, accountId, resourceOwnerAccountId, action,
-                                resource, decided)
-                        : null;
-                if (s3Request) {
-                    emitS3DenialIfApplicable(akid, resource, ctx, region, s3Message);
-                }
-                abortIamAware(ctx, s3Message != null
-                                ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(resource))
-                                : accessDeniedForRequest(action, credentialScope, ctx, resource,
-                                        policyRefusal(caller, akid, accountId, action, resource, decided)),
-                        akid, action, credentialScope, region);
-                return true;
             }
         }
-        return false;
+        return null;
+    }
+
+    /** Aborts the request with AccessDenied for {@code denial}, naming its action, the permission that is missing. */
+    private void abortWith(ContainerRequestContext ctx, CallerContext caller, Denial denial, String credentialScope,
+                           String region, String accountId, String akid) {
+        String action = denial.action();
+        String resource = denial.resource();
+        LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, resource);
+        // S3 answers the refusal with the caller, the resource and the policy that refused it, and
+        // CloudTrail records the message S3 answered; S3 Control keeps its own envelope.
+        boolean s3Request = "s3".equals(credentialScope)
+                && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx);
+        String s3Message = s3Request
+                ? refusalMessage(caller, caller.principalArn(), akid, accountId, denial.resourceOwnerAccountId(),
+                        action, resource, denial.decided())
+                : null;
+        if (s3Request) {
+            emitS3DenialIfApplicable(akid, resource, ctx, region, s3Message);
+        }
+        abortIamAware(ctx, s3Message != null
+                        ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(resource))
+                        : accessDeniedForRequest(action, credentialScope, ctx, resource,
+                                policyRefusal(caller, akid, accountId, action, resource, denial.decided())),
+                akid, action, credentialScope, region);
     }
 
     /** The same contexts with every object-tag key removed, keeping the principal and global keys. */

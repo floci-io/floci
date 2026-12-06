@@ -340,7 +340,7 @@ def model_at(name: str, release: str, api_version: str, fetch=fetch_bytes) -> di
     try:
         body = fetch(url)
     except OSError as error:
-        raise SystemExit(f"error: botocore {release} holds no {name} model to read the legacy routes from: {error}")
+        raise SystemExit(f"error: botocore {release} holds no {name} model: {error}")
     if body[:2] == b"\x1f\x8b":
         body = gzip.decompress(body)
     try:

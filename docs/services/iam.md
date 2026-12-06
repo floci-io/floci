@@ -3552,7 +3552,10 @@ As with passed roles, an operation Floci does not serve is in the table too.
   is refused (see [STS](sts.md#session-tags)).
   EC2's are read from every tag specification, under `TagSpecification` or `TagSpecifications`, as EC2
   applies either, to the first that names no resource type. SQS's are read from `Tag.N.Key` and
-  `Tag.N.Value` over the Query protocol. The tagging action is also checked for tags under any other
+  `Tag.N.Value` over the Query protocol: the pinned SQS model speaks JSON alone, so the name a member goes by
+  in a Query request comes from the last botocore release whose model of the client speaks Query (1.34.89),
+  vendored in `tools/aws/sources/query-member-names.json` by `tools/aws/fetch_query_member_names.py`, for
+  each client Floci serves over Query whose pinned model does not. The tagging action is also checked for tags under any other
   spelling a handler might read, a member or a tag's key and value in any case, every element of a
   tag list and an object's structures, a form's list under any spelling and every number, so none a
   handler applies goes unchecked. An object's members, read as a map's tags, are a set of their own
@@ -3560,8 +3563,21 @@ As with passed roles, an operation Floci does not serve is in the table too.
   from a handler that iterates the object, as KMS's `CreateKey` does. CodeDeploy rejects an
   object-shaped tag collection at its handler boundary; the wider authorization scan is defensive
   and does not make that shape valid CodeDeploy input.
-- CloudWatch Logs `CreateLogGroup`, which takes either of two tagging actions, is checked as described
-  under CloudWatch Logs groups below.
+- A member named other than a bare tag name (`BackupPlanTags`, `ResourceTags`) is read as the tags of what the
+  operation makes only where its API reference says so, in the member's own description: "The tags to assign to
+  the backup plan." One holding tags of something else is not read: Connect's `CreateSecurityProfile`
+  `AllowedAccessControlTags`, "The list of tags that a security profile uses to restrict access to resources",
+  and EC2's `CreateIpamPool` `AllocationResourceTag`, "Tags that are required for resources that use CIDRs from
+  this IPAM pool". The sentences are vendored in `tools/aws/sources/tag-member-descriptions.json` by
+  `tools/aws/fetch_tag_member_descriptions.py`, from each operation's page as the botocore model's `uid` names
+  it, and a description saying neither fails the fetch rather than being guessed.
+- CloudWatch Logs `CreateLogGroup`, which the Service Reference lists with `logs:TagLogGroup` and
+  `logs:TagResource`, needs either: its API reference's `tags` says "To assign tags when you create a log group,
+  you must have either the logs:TagResource or logs:TagLogGroup permission", vendored in the same file. Each is
+  checked as any create's one tagging action is, and one allowing every set of tags lets the request through (the
+  table's `anyTagging`); a request both refuse is refused as the one the sentence names first, `logs:TagResource`,
+  is. Tags sent as a list are read as any create's are under another spelling, so they need one too, though the
+  Logs handler applies none.
 - RDS `CreateDataGroup`, which the Service Reference lists with `rds:AddTagsToDataGroup` and
   `rds:AddTagsToResource`, needs both, each checked as any create's one tagging action is. The Service
   Reference does not say whether a create's tags need one or both, so a vendored source,
@@ -3572,8 +3588,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
   checked on; the same section grants adding tags to a data group that exists "on data-group:*".
   Floci does not serve data groups yet, so it is checked from the start once it does.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and
-  EC2's `RequestSpotFleet`, whose tags are deeper in its configuration. A session's tags also need
+  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
+  tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
+  `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
   keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
   creates with tags itself. A REST service is read once Floci routes its requests by operation, as
@@ -3691,7 +3708,8 @@ formats a log group, from the generated table. `CreateLogGroup`, `DeleteLogGroup
 and `NotResource`, without bypassing session, boundary or SCP ceilings. An operation on an
 existing group reads that group's resource tags; creation uses the request's `tags` for
 `aws:RequestTag/<key>` and `aws:TagKeys`. Tagged creation additionally requires either
-`logs:TagResource` on the bare group ARN or `logs:TagLogGroup` on either group ARN form.
+`logs:TagResource` on the bare group ARN or `logs:TagLogGroup` on either group ARN form, from the tag-on-create
+table (above).
 The group name constraints apply before mutation, and deletion preserves streams and filters
 whose stored group identity belongs to another historical group. These four operations reject `:`
 or `*` in a group name. Historical names remain taggable through the ARN tagging APIs below;

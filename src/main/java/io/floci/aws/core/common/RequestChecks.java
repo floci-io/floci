@@ -30,7 +30,9 @@ public final class RequestChecks {
      * The checks a JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs in the partition,
      * Region and account given, {@code stored} finding what it names by name ({@link StoredResourceArns}); none for an
      * operation the request-resource table does not read. A role given by name is the account's of that name. An
-     * operation passing roles read by hand, from a request of its own, is not read here, and fails.
+     * operation passing roles read by hand, from a request of its own, is not read here, and fails, as does a tagged
+     * request whose tags need any one of several tagging actions ({@link TagOnCreate.Tagging#anyTagging}), which no
+     * list of checks that must all pass can say.
      */
     public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
                                  StoredResourceArns stored) {
@@ -53,6 +55,10 @@ public final class RequestChecks {
         // A request naming none of its resources is checked on *, as the filter checks it.
         List<String> resources = named.isEmpty() ? List.of("*") : named;
         Optional<TagOnCreate.Tagging> tagging = TagOnCreate.ofBody(operation, body);
+        if (tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent()) {
+            throw new IllegalArgumentException(operation + " needs any one of " + tagging.get().actions()
+                    + ", which a list of checks that must all pass cannot say");
+        }
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));

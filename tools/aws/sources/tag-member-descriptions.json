@@ -1,0 +1,394 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupPlan",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupVault",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateFramework",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateLogicallyAirGappedBackupVault",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateReportPlan",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateRestoreAccessBackupVault",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration",
+      "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/CreateExport",
+      "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateCustomModel",
+      "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateEvaluationJob",
+      "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCopyJob",
+      "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCustomizationJob",
+      "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob",
+      "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudget",
+      "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudgetAction",
+      "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalyMonitor",
+      "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalySubscription",
+      "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateCostCategoryDefinition",
+      "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/CreateIdentityPool",
+      "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/UpdateIdentityPool",
+      "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/CreateUserPool",
+      "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/UpdateUserPool",
+      "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile",
+      "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool",
+      "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup"
+    ],
+    "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
+    "retrieved": "2026-12-06",
+    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, or which tagging actions the tags need, copied as it stands."
+  },
+  "requests": [
+    {
+      "operation": "backup:CreateBackupPlan",
+      "parameter": "BackupPlanTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupPlan"
+    },
+    {
+      "operation": "backup:CreateBackupVault",
+      "parameter": "BackupVaultTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupVault"
+    },
+    {
+      "operation": "backup:CreateFramework",
+      "parameter": "FrameworkTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateFramework"
+    },
+    {
+      "operation": "backup:CreateLogicallyAirGappedBackupVault",
+      "parameter": "BackupVaultTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateLogicallyAirGappedBackupVault"
+    },
+    {
+      "operation": "backup:CreateReportPlan",
+      "parameter": "ReportPlanTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateReportPlan"
+    },
+    {
+      "operation": "backup:CreateRestoreAccessBackupVault",
+      "parameter": "BackupVaultTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateRestoreAccessBackupVault"
+    },
+    {
+      "operation": "backup:CreateTieringConfiguration",
+      "parameter": "TieringConfigurationTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration"
+    },
+    {
+      "operation": "bcm-data-exports:CreateExport",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/CreateExport"
+    },
+    {
+      "operation": "bedrock:CreateCustomModel",
+      "parameter": "modelTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateCustomModel"
+    },
+    {
+      "operation": "bedrock:CreateEvaluationJob",
+      "parameter": "jobTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateEvaluationJob"
+    },
+    {
+      "operation": "bedrock:CreateModelCopyJob",
+      "parameter": "targetModelTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCopyJob"
+    },
+    {
+      "operation": "bedrock:CreateModelCustomizationJob",
+      "parameter": "customModelTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCustomizationJob"
+    },
+    {
+      "operation": "bedrock:CreateModelCustomizationJob",
+      "parameter": "jobTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCustomizationJob"
+    },
+    {
+      "operation": "bedrock:CreateModelImportJob",
+      "parameter": "importedModelTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob"
+    },
+    {
+      "operation": "bedrock:CreateModelImportJob",
+      "parameter": "jobTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob"
+    },
+    {
+      "operation": "budgets:CreateBudget",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudget"
+    },
+    {
+      "operation": "budgets:CreateBudgetAction",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudgetAction"
+    },
+    {
+      "operation": "ce:CreateAnomalyMonitor",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalyMonitor"
+    },
+    {
+      "operation": "ce:CreateAnomalySubscription",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalySubscription"
+    },
+    {
+      "operation": "ce:CreateCostCategoryDefinition",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateCostCategoryDefinition"
+    },
+    {
+      "operation": "cognito-identity:CreateIdentityPool",
+      "parameter": "IdentityPoolTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/CreateIdentityPool"
+    },
+    {
+      "operation": "cognito-identity:UpdateIdentityPool",
+      "parameter": "IdentityPoolTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/UpdateIdentityPool"
+    },
+    {
+      "operation": "cognito-idp:CreateUserPool",
+      "parameter": "UserPoolTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/CreateUserPool"
+    },
+    {
+      "operation": "cognito-idp:UpdateUserPool",
+      "parameter": "UserPoolTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/UpdateUserPool"
+    },
+    {
+      "operation": "connect:CreateSecurityProfile",
+      "parameter": "AllowedAccessControlTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile"
+    },
+    {
+      "operation": "ec2:CreateIpamPool",
+      "parameter": "AllocationResourceTag",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool"
+    },
+    {
+      "operation": "logs:CreateLogGroup",
+      "parameter": "tags",
+      "question": "eitherOf",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup"
+    }
+  ],
+  "members": [
+    {
+      "operation": "backup:CreateBackupPlan",
+      "parameter": "BackupPlanTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupPlan",
+      "attaches": true,
+      "sentence": "The tags to assign to the backup plan."
+    },
+    {
+      "operation": "backup:CreateBackupVault",
+      "parameter": "BackupVaultTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupVault",
+      "attaches": true,
+      "sentence": "The tags to assign to the backup vault."
+    },
+    {
+      "operation": "backup:CreateFramework",
+      "parameter": "FrameworkTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateFramework",
+      "attaches": true,
+      "sentence": "The tags to assign to the framework."
+    },
+    {
+      "operation": "backup:CreateLogicallyAirGappedBackupVault",
+      "parameter": "BackupVaultTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateLogicallyAirGappedBackupVault",
+      "attaches": true,
+      "sentence": "The tags to assign to the vault."
+    },
+    {
+      "operation": "backup:CreateReportPlan",
+      "parameter": "ReportPlanTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateReportPlan",
+      "attaches": true,
+      "sentence": "The tags to assign to the report plan."
+    },
+    {
+      "operation": "backup:CreateRestoreAccessBackupVault",
+      "parameter": "BackupVaultTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateRestoreAccessBackupVault",
+      "attaches": true,
+      "sentence": "Optional tags to assign to the restore access backup vault."
+    },
+    {
+      "operation": "backup:CreateTieringConfiguration",
+      "parameter": "TieringConfigurationTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration",
+      "attaches": true,
+      "sentence": "The tags to assign to the tiering configuration."
+    },
+    {
+      "operation": "bcm-data-exports:CreateExport",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/CreateExport",
+      "attaches": true,
+      "sentence": "An optional list of tags to associate with the specified export."
+    },
+    {
+      "operation": "bedrock:CreateCustomModel",
+      "parameter": "modelTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateCustomModel",
+      "attaches": true,
+      "sentence": "A list of key-value pairs to associate with the custom model resource."
+    },
+    {
+      "operation": "bedrock:CreateEvaluationJob",
+      "parameter": "jobTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateEvaluationJob",
+      "attaches": true,
+      "sentence": "Tags to attach to the model evaluation job."
+    },
+    {
+      "operation": "bedrock:CreateModelCopyJob",
+      "parameter": "targetModelTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCopyJob",
+      "attaches": true,
+      "sentence": "Tags to associate with the target model."
+    },
+    {
+      "operation": "bedrock:CreateModelCustomizationJob",
+      "parameter": "customModelTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCustomizationJob",
+      "attaches": true,
+      "sentence": "Tags to attach to the resulting custom model."
+    },
+    {
+      "operation": "bedrock:CreateModelCustomizationJob",
+      "parameter": "jobTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCustomizationJob",
+      "attaches": true,
+      "sentence": "Tags to attach to the job."
+    },
+    {
+      "operation": "bedrock:CreateModelImportJob",
+      "parameter": "importedModelTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob",
+      "attaches": true,
+      "sentence": "Tags to attach to the imported model."
+    },
+    {
+      "operation": "bedrock:CreateModelImportJob",
+      "parameter": "jobTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob",
+      "attaches": true,
+      "sentence": "Tags to attach to this import job."
+    },
+    {
+      "operation": "budgets:CreateBudget",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudget",
+      "attaches": true,
+      "sentence": "An optional list of tags to associate with the specified budget."
+    },
+    {
+      "operation": "budgets:CreateBudgetAction",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudgetAction",
+      "attaches": true,
+      "sentence": "An optional list of tags to associate with the specified budget action."
+    },
+    {
+      "operation": "ce:CreateAnomalyMonitor",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalyMonitor",
+      "attaches": true,
+      "sentence": "An optional list of tags to associate with the specified AnomalyMonitor ."
+    },
+    {
+      "operation": "ce:CreateAnomalySubscription",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalySubscription",
+      "attaches": true,
+      "sentence": "An optional list of tags to associate with the specified AnomalySubscription ."
+    },
+    {
+      "operation": "ce:CreateCostCategoryDefinition",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateCostCategoryDefinition",
+      "attaches": true,
+      "sentence": "An optional list of tags to associate with the specified CostCategory ."
+    },
+    {
+      "operation": "cognito-identity:CreateIdentityPool",
+      "parameter": "IdentityPoolTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/CreateIdentityPool",
+      "attaches": true,
+      "sentence": "Tags to assign to the identity pool."
+    },
+    {
+      "operation": "cognito-identity:UpdateIdentityPool",
+      "parameter": "IdentityPoolTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/UpdateIdentityPool",
+      "attaches": true,
+      "sentence": "The tags that are assigned to the identity pool."
+    },
+    {
+      "operation": "cognito-idp:CreateUserPool",
+      "parameter": "UserPoolTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/CreateUserPool",
+      "attaches": true,
+      "sentence": "The tag keys and values to assign to the user pool."
+    },
+    {
+      "operation": "cognito-idp:UpdateUserPool",
+      "parameter": "UserPoolTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/UpdateUserPool",
+      "attaches": true,
+      "sentence": "The tag keys and values to assign to the user pool."
+    },
+    {
+      "operation": "connect:CreateSecurityProfile",
+      "parameter": "AllowedAccessControlTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile",
+      "attaches": false,
+      "sentence": "The list of tags that a security profile uses to restrict access to resources in Connect Customer."
+    },
+    {
+      "operation": "ec2:CreateIpamPool",
+      "parameter": "AllocationResourceTag",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool",
+      "attaches": false,
+      "sentence": "Tags that are required for resources that use CIDRs from this IPAM pool."
+    }
+  ],
+  "tagging": [
+    {
+      "operation": "logs:CreateLogGroup",
+      "parameter": "tags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",
+      "eitherOf": [
+        "logs:TagResource",
+        "logs:TagLogGroup"
+      ],
+      "sentence": "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup permission."
+    }
+  ]
+}

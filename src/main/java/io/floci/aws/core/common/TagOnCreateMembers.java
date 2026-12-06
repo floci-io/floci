@@ -22,9 +22,12 @@ import java.util.Set;
  * tagging actions is read where a vendored AWS page says the tags it carries need all of them, as the Aurora User
  * Guide has for a data group: "To add tags when you create a data group, grant rds:AddTagsToResource and
  * rds:AddTagsToDataGroup on *". Where that page grants them on {@code *}, as this one does, the operation is marked
- * {@code anyResource}, and they are checked there. Every operation of the namespaces it reads is in it
- * once: with the members to read, as one Floci checks by hand, or as one whose request carries no tags it
- * can read. {@code make iam-tag-on-create-check} re-derives every member from botocore and
+ * {@code anyResource}, and they are checked there. One is read where its API reference says the tags need either of
+ * them, as CreateLogGroup's does: "To assign tags when you create a log group, you must have either the
+ * logs:TagResource or logs:TagLogGroup permission." It is marked {@code anyTagging}, and any one of them allowing
+ * every set of tags lets it through. Every operation of the namespaces it reads is in it once: with the members to
+ * read, or as one whose request carries no tags it can read. {@code make iam-tag-on-create-check} re-derives every
+ * member from botocore and
  * {@code make iam-tag-on-create-verify} checks every operation against AWS.
  *
  * <p>A missing or malformed resource is a build defect, so loading fails with
@@ -54,21 +57,22 @@ final class TagOnCreateMembers {
     }
 
     /**
-     * What an operation needs: the tagging actions, every one of them, whether one takes the CreateAction key,
-     * whether the operation's own action takes the request's tags as well, the keys naming a resource type's tags
-     * that take them too ({@code requestTagKeys}, as prefixes such as {@code s3tables:TableBucketTag/}), whether AWS
-     * grants the tagging actions on any resource ({@code *}), and its members.
+     * What an operation needs: the tagging actions, every one of them unless {@code anyTagging} says any one will do,
+     * whether one takes the CreateAction key, whether the operation's own action takes the request's tags as well,
+     * the keys naming a resource type's tags that take them too ({@code requestTagKeys}, as prefixes such as
+     * {@code s3tables:TableBucketTag/}), whether AWS grants the tagging actions on any resource ({@code *}), and its
+     * members.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 boolean anyResource, List<Member> members) {
+                 boolean anyResource, boolean anyTagging, List<Member> members) {
     }
 
     /**
-     * The file: the entries read from it, the operations checked by hand or not read, and, for each namespace
-     * whose tag specifications name a resource type, the ARN of each type, still holding {@code ${Partition}},
-     * {@code ${Region}} and {@code ${Account}}.
+     * The file: the entries read from it, the operations not read, and, for each namespace whose tag specifications
+     * name a resource type, the ARN of each type, still holding {@code ${Partition}}, {@code ${Region}} and
+     * {@code ${Account}}.
      */
-    record Table(Map<String, Entry> entries, Set<String> byHand, Set<String> notRead,
+    record Table(Map<String, Entry> entries, Set<String> notRead,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
                  Map<String, Map<String, String>> resourceArns) {
     }
@@ -97,13 +101,10 @@ final class TagOnCreateMembers {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
         Map<String, Entry> entries = new LinkedHashMap<>();
-        Set<String> byHand = new LinkedHashSet<>();
         Set<String> notRead = new LinkedHashSet<>();
         operations.properties().forEach(operation -> {
             JsonNode entry = operation.getValue();
-            if (entry.has("byHand")) {
-                byHand.add(operation.getKey());
-            } else if (entry.has("notRead")) {
+            if (entry.has("notRead")) {
                 notRead.add(operation.getKey());
             } else if (entry.path("tags").isArray() && !entry.path("tags").isEmpty()
                     && entry.path("tagging").isArray() && !entry.path("tagging").isEmpty()) {
@@ -116,7 +117,8 @@ final class TagOnCreateMembers {
                         .toList(),
                         JsonNodes.asBoolean(entry.path("createAction"), false), requestTags,
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
-                        JsonNodes.asBoolean(entry.path("anyResource"), false), List.copyOf(members)));
+                        JsonNodes.asBoolean(entry.path("anyResource"), false),
+                        JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -140,7 +142,7 @@ final class TagOnCreateMembers {
                         + " tags, but gives no ARN for them");
             }
         });
-        return new Table(Map.copyOf(entries), Set.copyOf(byHand), Set.copyOf(notRead),
+        return new Table(Map.copyOf(entries), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()),

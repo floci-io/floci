@@ -43,18 +43,28 @@ class TagOnCreateMembersTest {
         TagOnCreateMembers.Table table = TagOnCreateMembers.table();
         assertFalse(table.entries().isEmpty());
         for (String operation : table.entries().keySet()) {
-            assertFalse(table.byHand().contains(operation) || table.notRead().contains(operation), operation);
+            assertFalse(table.notRead().contains(operation), operation);
             assertTrue(table.namespaces().contains(operation.substring(0, operation.indexOf(':'))), operation);
         }
-        assertFalse(table.byHand().stream().anyMatch(table.notRead()::contains));
         assertTrue(table.otherNamespaces().stream().noneMatch(table.namespaces()::contains));
         assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
     }
 
-    /** The operations the table says Floci checks by hand are the ones {@link TagOnCreate} leaves to the filter. */
+    /**
+     * CreateLogGroup's API reference says "To assign tags when you create a log group, you must have either the
+     * logs:TagResource or logs:TagLogGroup permission", so the table lets its tags through on either.
+     */
     @Test
-    void exactlyTheOperationsCheckedByHandAreLeftToTheFilter() {
-        assertEquals(TagOnCreate.BY_HAND, TagOnCreateMembers.table().byHand());
+    void anOperationWhoseTagsNeedEitherOfTwoTaggingActionsIsReadAsTakingAnyOne() {
+        Entry entry = TagOnCreateMembers.of("logs:CreateLogGroup");
+        // In the order its API reference names them, so a refusal names logs:TagResource.
+        assertEquals(List.of("logs:TagResource", "logs:TagLogGroup"), entry.tagging());
+        assertTrue(entry.anyTagging());
+        assertFalse(TagOnCreateMembers.of("sqs:CreateQueue").anyTagging());
+        TagOnCreate.Tagging tagging = TagOnCreate.of("logs:CreateLogGroup",
+                json("{\"logGroupName\":\"g\",\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
+        assertTrue(tagging.anyTagging());
+        assertEquals(entry.tagging(), tagging.actions());
     }
 
     @Test
@@ -165,7 +175,7 @@ class TagOnCreateMembersTest {
     private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
         return Optional.of(new TagOnCreate.Tagging(entry.tagging(), List.of(new TagOnCreate.TagSet(
                 member.resourceType() == null ? null : "thing", Map.of("team", "blue"))), List.of(), entry.createAction(),
-                entry.requestTags(), entry.requestTagKeys(), entry.anyResource()));
+                entry.requestTags(), entry.requestTagKeys(), entry.anyResource(), entry.anyTagging()));
     }
 
     /**
