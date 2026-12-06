@@ -2183,6 +2183,42 @@ class CognitoIntegrationTest {
         assertTrue(resp.path("Users").size() >= 1);
     }
 
+    @Test
+    @Order(63)
+    void listUsersPagesByLimitAndPaginationToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedUsersPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("carol", "alice", "bob")) {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListUsers", """
+                { "UserPoolId": "%s", "Limit": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Users").size());
+        assertEquals("alice", first.path("Users").get(0).path("Username").asString());
+        assertEquals("bob", first.path("Users").get(1).path("Username").asString());
+
+        JsonNode second = cognitoJson("ListUsers", """
+                { "UserPoolId": "%s", "Limit": 2, "PaginationToken": "%s" }
+                """.formatted(pagedPoolId, first.path("PaginationToken").asString()));
+        assertEquals(1, second.path("Users").size());
+        assertEquals("carol", second.path("Users").get(0).path("Username").asString());
+        assertFalse(second.has("PaginationToken"));
+
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "Limit": 61 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "PaginationToken": "not-a-token" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
     // ── Issue #234: GetTokensFromRefreshToken ────────────────────────────
 
     @Test

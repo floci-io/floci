@@ -133,6 +133,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Pattern.compile("[^\\s\\p{Cntrl}@<>,;]+@[^\\s\\p{Cntrl}@<>,;]+");
     private static final int EMAIL_ATTRIBUTE_MAX_LENGTH = 2048;
     private static final int MAX_AUTH_EVENTS_PAGE = 60;
+    private static final int MAX_LIST_USERS_LIMIT = 60;
     /**
      * No configured CloudFront suffix, for the test constructors: the suffix then follows the
      * request's partition. CDI wires {@code floci.services.cloudfront.domain-suffix}.
@@ -3234,6 +3235,25 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return all;
         }
         return all.stream().filter(u -> matchesUserFilter(u, filter)).toList();
+    }
+
+    /**
+     * One ListUsers page, ordered by username. The token is a cursor on the last user listed, so
+     * creating or deleting a user between two pages does not shift the next page.
+     */
+    public PaginatedResult<CognitoUser> listUsers(String userPoolId, String filter, Integer limit,
+                                                  String paginationToken) {
+        if (limit != null && (limit < 0 || limit > MAX_LIST_USERS_LIMIT)) {
+            String constraint = limit < 0
+                    ? "greater than or equal to 0"
+                    : "less than or equal to " + MAX_LIST_USERS_LIMIT;
+            throw validationError("Value '" + limit + "' at 'limit' failed to satisfy "
+                    + "constraint: Member must have value " + constraint);
+        }
+        int pageSize = limit == null || limit == 0 ? MAX_LIST_USERS_LIMIT : limit;
+        return Pagination.paginate(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,
+                paginationToken, "ListUsers:" + userPoolId,
+                invalid -> new AwsException("InvalidParameterException", "Invalid PaginationToken", 400));
     }
 
     private boolean matchesUserFilter(CognitoUser user, String filter) {
