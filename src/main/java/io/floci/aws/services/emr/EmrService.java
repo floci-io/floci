@@ -1117,18 +1117,25 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The cluster of that id, whichever account and Region holds it, as the host of its HBase's web interface names it
-     * ({@link EmrHbaseRoutes}), at the master's web port its {@code hbase-site} names, refused with IAM enforcement
-     * on ({@link EmrHbase#UI_REFUSED}); empty where there is none, or it runs no HBase of Floci's.
+     * ({@link EmrHbaseRoutes}), at the master's web port its {@code hbase-site} names, refused where HBase does not run
+     * with its classifications ({@link EmrHbase#refusal}), and with IAM enforcement on ({@link EmrHbase#UI_REFUSED});
+     * empty where there is none, or it installs no HBase of Floci's.
      */
     Optional<EmrClusterHostRoutes.HostedCluster> hbaseCluster(String clusterId) {
         return locatedCluster(clusterId)
                 .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
-                        && withHbase(located.cluster()))
-                .map(located -> new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
-                        located.cluster().getId(), located.cluster().getState(),
-                        EmrHbase.masterUiPort(EmrSparkSteps.hbaseSite(located.cluster().getConfigurations(),
-                                SNAPSHOT_MAPPER)),
-                        iamEnforced ? String.format(EmrHbase.UI_REFUSED, located.cluster().getId()) : null));
+                        && installsFlociHbase(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    String notRun = hbaseRefusal(cluster);
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(),
+                            EmrHbase.masterUiPort(EmrSparkSteps.hbaseSite(cluster.getConfigurations(),
+                                    SNAPSHOT_MAPPER)),
+                            notRun != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
+                                    EmrHbase.APPLICATION, notRun)
+                                    : iamEnforced ? String.format(EmrHbase.UI_REFUSED, cluster.getId()) : null);
+                });
     }
 
     // A cluster with the account and Region that hold it.
@@ -3195,6 +3202,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             cluster.setStorageCreated(true);
             String known = cluster.getId();
             clusterStorage.identify(known, node -> nodeIdentity(known, accountId, region, node));
+            String hbaseRefusal = installsFlociHbase(cluster) ? hbaseRefusal(cluster) : null;
+            if (hbaseRefusal != null) {
+                // Failing closed, as for a query engine: none of it starts, and the rest of the cluster carries on.
+                LOG.warnv("The HBase of EMR cluster {0} does not run: {1}", known, hbaseRefusal);
+            }
         }
         String image = cluster.getBootstrapImage() != null ? cluster.getBootstrapImage() : imageTemplate;
         Supplier<String> releaseImage = cluster.getBootstrapImage() == null ? releaseImage(cluster) : null;
@@ -3583,29 +3595,48 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private record EngineSettings(String imageTemplate, int memoryMb, int maxWorkers, int workerMemoryMb) {
     }
 
-    // Whether a cluster runs Floci's HBase: it installs HBase, floci.services.emr.hbase.enabled runs it, and its nodes
-    // run in containers of their own, as HBase's region servers run on its core nodes and its root folder is in its
-    // HDFS.
-    private boolean withHbase(EmrCluster cluster) {
+    // Whether a cluster installs Floci's HBase: it installs HBase, floci.services.emr.hbase.enabled runs it, and its
+    // nodes run in containers of their own, as HBase's region servers run on its core nodes and its root folder, or its
+    // write-ahead logs, are in its HDFS. It may not run (withHbase).
+    private boolean installsFlociHbase(EmrCluster cluster) {
         return hbaseEnabled && EmrSparkSteps.installsHbase(cluster.getReleaseLabel(), cluster.getApplications(),
                 SNAPSHOT_MAPPER) && runsYarn(cluster);
     }
 
-    // What a cluster's HBase runs with, its classifications (ClusterStorage.Hbase); null where it runs none.
+    // Whether a cluster runs Floci's HBase: it installs it, and HBase runs with its classifications (hbaseRefusal), as
+    // nothing of it starts otherwise, the cluster's image not even taking it.
+    private boolean withHbase(EmrCluster cluster) {
+        return installsFlociHbase(cluster) && hbaseRefusal(cluster) == null;
+    }
+
+    // Why HBase does not run with a cluster's hbase and hbase-site classifications (EmrHbase.refusal); null where it
+    // runs.
+    private static String hbaseRefusal(EmrCluster cluster) {
+        String configurations = cluster.getConfigurations();
+        return EmrHbase.refusal(cluster.getReleaseLabel(),
+                EmrSparkSteps.hbaseProperties(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER));
+    }
+
+    // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role
+    // (ClusterStorage.Hbase); null where it runs none.
     private ClusterStorage.Hbase hbaseOf(EmrCluster cluster) {
         if (!withHbase(cluster)) {
             return null;
         }
         String configurations = cluster.getConfigurations();
+        boolean s3 = EmrHbase.onS3(EmrSparkSteps.hbaseProperties(configurations, SNAPSHOT_MAPPER));
         return new ClusterStorage.Hbase(EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.hbaseLog4j2(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.hbaseEnvironment(configurations, SNAPSHOT_MAPPER),
-                EmrSparkSteps.zookeeperConfig(configurations, SNAPSHOT_MAPPER));
+                EmrSparkSteps.zookeeperConfig(configurations, SNAPSHOT_MAPPER), s3,
+                s3 ? instanceProfileRole(cluster, regionResolver.getAccountId()) : null);
     }
 
     // The variables a step on a cluster with Floci's HBase runs with, as EMR's run on its primary node, where HBase's
     // configuration is: the cluster's hbase-site.xml, its ZooKeeper on the primary node, with its log properties and
-    // the variables its hbase-env exports, so its hbase shell reaches the cluster's HBase; none on another cluster.
+    // the variables its hbase-env exports, so its hbase shell reaches the cluster's HBase; none on another cluster. For
+    // HBase on S3, Floci's S3 where the step's environment says it reaches it, which Hadoop reads as HBase starts.
     private Map<String, String> hbaseStepEnvironment(EmrCluster cluster) {
         ClusterStorage.Yarn yarn = withHbase(cluster) ? yarnOf(cluster) : null;
         if (yarn == null) {
@@ -3613,7 +3644,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         Map<String, String> variables = new LinkedHashMap<>(yarn.hbase().environment());
         variables.put(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.site(yarn.hbase().site(),
-                masterPrivateDnsName(cluster), yarn.hbase().zookeeperPort(), yarn.replication())));
+                masterPrivateDnsName(cluster), yarn.hbase().zookeeperPort(), yarn.replication(),
+                yarn.hbase().s3() ? EmrServerlessSparkRunner.s3Settings("${env.AWS_REGION}", "${env.AWS_ENDPOINT_URL}")
+                        : null)));
         if (!yarn.hbase().log4j2().isEmpty()) {
             variables.put(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(yarn.hbase().log4j2()));
         }

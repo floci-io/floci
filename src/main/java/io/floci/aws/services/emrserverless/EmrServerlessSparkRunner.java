@@ -111,9 +111,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The folder of a step's image holding the Hadoop its cluster's nodes run from, which its hadoop command runs from
     // on YARN, as the MapReduce home the local job runner uses has no YARN client to speak of.
     private static final String HADOOP_ROOT_VARIABLE = "FLOCI_HADOOP_ROOT";
-    // S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
-    // not.
-    private static final List<String> AWS_SDK_JARS = List.of("/usr/share/aws/aws-java-sdk-v2/*",
+    /**
+     * S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
+     * not.
+     */
+    public static final List<String> AWS_SDK_JARS = List.of("/usr/share/aws/aws-java-sdk-v2/*",
             "/usr/share/aws/emr/serverless-goodies/lib/emr-serverless-spark-goodies.jar");
     // The java.base packages Hadoop 3.4's JVMs reach into, which Java 17 opens only when told, through
     // JDK_JAVA_OPTIONS, which Java 9 on reads and Java 8, on which a release may run and which refuses the options
@@ -1640,16 +1642,27 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint) {
-        return List.of(
-                new SparkSetting("fs.s3a.endpoint", flociEndpoint),
-                new SparkSetting("fs.s3a.endpoint.region", region),
-                new SparkSetting("fs.s3a.path.style.access", "true"),
-                new SparkSetting("fs.s3a.committer.magic.track.commits.in.memory.enabled", "true"),
-                new SparkSetting("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem"),
-                new SparkSetting("fs.AbstractFileSystem.s3.impl", "org.apache.hadoop.fs.s3a.S3A"),
-                new SparkSetting("aws.glue.endpoint", flociEndpoint),
-                new SparkSetting("hive.metastore.glue.catalogid", accountId),
-                new SparkSetting("aws.region", region));
+        List<SparkSetting> settings = new ArrayList<>();
+        s3Settings(region, flociEndpoint).forEach((key, value) -> settings.add(new SparkSetting(key, value)));
+        settings.add(new SparkSetting("aws.glue.endpoint", flociEndpoint));
+        settings.add(new SparkSetting("hive.metastore.glue.catalogid", accountId));
+        settings.add(new SparkSetting("aws.region", region));
+        return settings;
+    }
+
+    /**
+     * The Hadoop settings of a client in a cluster that reaches Floci's S3 at {@code flociEndpoint} in {@code region}:
+     * S3A, for {@code s3://} paths too, as the steps reach it.
+     */
+    public static Map<String, String> s3Settings(String region, String flociEndpoint) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("fs.s3a.endpoint", flociEndpoint);
+        settings.put("fs.s3a.endpoint.region", region);
+        settings.put("fs.s3a.path.style.access", "true");
+        settings.put("fs.s3a.committer.magic.track.commits.in.memory.enabled", "true");
+        settings.put("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem");
+        settings.put("fs.AbstractFileSystem.s3.impl", "org.apache.hadoop.fs.s3a.S3A");
+        return settings;
     }
 
     // A cluster's HDFS, as Hadoop settings: its NameNode, on the cluster's primary node, which hdfs:// paths without a

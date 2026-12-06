@@ -239,10 +239,18 @@ public interface ClusterStorage {
      * hbase-site.xml} gets after Floci's ({@link EmrHbase#site}), its {@code hbase-log4j2} properties, which its {@code
      * log4j2.properties} gets after its image's own, the variables its {@code hbase-env} exports, which HBase's
      * environment gets, and its {@code zookeeper-config} properties, which ZooKeeper's {@code zoo.cfg} gets after
-     * Floci's ({@link EmrHbase#zookeeperConfig}).
+     * Floci's ({@link EmrHbase#zookeeperConfig}); its root folder in S3 where {@code s3}, its {@code hbase}
+     * classification saying so ({@link EmrHbase#onS3}), else in the cluster's HDFS; and the role of the cluster's
+     * instance profile, a session of which its daemons reach S3 with, as its metastore does, null where IAM holds none.
      */
     record Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
-                 Map<String, String> zookeeperConfig) {
+                 Map<String, String> zookeeperConfig, boolean s3, String role) {
+
+        /** HBase whose root folder is in the cluster's HDFS. */
+        Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
+              Map<String, String> zookeeperConfig) {
+            this(site, log4j2, environment, zookeeperConfig, false, null);
+        }
 
         /** The port its ZooKeeper takes clients on, which its {@code zookeeper-config} may name. */
         int zookeeperPort() {

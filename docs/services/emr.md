@@ -974,7 +974,20 @@ holding the driver and its executors, or a command or a script. The cluster itse
   download. The primary node runs ZooKeeper and HBase's master once its HDFS is up, and each core node a region server,
   which the primary node runs itself where the cluster has no core nodes, as it runs a DataNode then; a task node runs
   none, as it holds no HDFS. HBase keeps its root folder in the cluster's HDFS, at `/user/hbase`, its files in as many
-  copies as the cluster's HDFS keeps, where HBase's own default is three. A region server goes by its node's host name,
+  copies as the cluster's HDFS keeps, where HBase's own default is three. Where the cluster's `hbase` classification's
+  `hbase.emr.storageMode` is `s3`, HBase keeps its root folder in Floci's S3 instead, at the `s3://` location its
+  `hbase-site`'s `hbase.rootdir` names, through S3A, which Floci points at its S3 for `s3://` too, as for steps, and its
+  write-ahead logs in the cluster's HDFS, at `/user/hbase/WAL`, as "WAL is the only Apache HBase component that gets
+  stored in the local disk for clusters" then. Its daemons reach S3 as the cluster's EC2 instance profile's role, each
+  node with a session of its own, as the metastore does, and a step's `hbase` with the step's credentials. Where
+  `hbase.rootdir` names no `s3://` location, a bucket's root with the slash at its end that "you must add", Floci runs
+  no HBase on the cluster. From `emr-6.15.0`, HBase runs on the
+  release's own Hadoop, the image keeping it without the Hadoop jars Apache's build bundles, as HBase's reference guide
+  asks of a cluster ("it is _critical_ that the version of Hadoop that is out on your cluster match what is under
+  HBase") and as its S3A is the release's. HBase 2.6 is tested on Hadoop 3.3.5 and later, and "Known to not be
+  fully-functional" on 3.3.4 and earlier, which `emr-6.8.0` to `emr-6.14.0` ship (3.3.3), so on those HBase runs on
+  its own Hadoop jars, on HDFS alone: HBase on S3 runs no HBase there. Where Floci runs no HBase, it logs why, and the
+  host of its web interface answers with a `403` that says so. A region server goes by its node's host name,
   as HBase's master would name it after its container, which Docker's reverse DNS gives, and the region server stops
   when told a name other than its own ("Master passed us a different hostname to use", measured on HBase 2.6.4). The
   cluster's `hbase-site` properties go into HBase's `hbase-site.xml` after Floci's, its `hbase-log4j2` ones after the
@@ -990,9 +1003,10 @@ holding the driver and its executors, or a command or a script. The cluster itse
   starts the primary node in the background as the cluster becomes ready, steps or none, as it does for Trino. A step
   runs `hbase shell`, as EMR's "Run hbase shell" on the primary node does, through `command-runner.jar`: Floci's `hbase`
   runs Apache HBase's launcher on the image's Java 17 with the cluster's `hbase-site.xml`, its ZooKeeper on the primary
-  node, its log properties and its `hbase-env`. Its `hbase` classification, `hbase-policy`, `hbase-metrics`,
-  `zookeeper-logback`, HBase's REST and Thrift servers, HBase on S3 and a cluster with ZooKeeper alone are not applied
-  or run (see **Known limitations**). Its master's web interface, which EMR serves on the primary node at
+  node, its log properties and its `hbase-env`. The rest of its `hbase` classification, such as read replicas
+  (`hbase.emr.readreplica.enabled`) and EMR WAL (`hbase.emr.wal.enabled`), `hbase-policy`, `hbase-metrics`,
+  `zookeeper-logback`, HBase's REST and Thrift servers and a cluster with ZooKeeper alone are not applied or run (see
+  **Known limitations**). Its master's web interface, which EMR serves on the primary node at
   `http://master-public-dns-name:16010/`, is at `http://<cluster-id>.emr-hbase.<floci-host>:<port>`, which Floci's
   certificate covers with `*.emr-hbase.localhost` and `*.emr-hbase.localhost.floci.io`, as for Trino: EMR's on-cluster
   application UIs have no HBase, so no AWS API gives an address for it. Until the primary node is ready, the host
@@ -1234,11 +1248,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster becomes ready (see **Presto**). PrestoDB authenticates a client only over its own HTTPS, which Floci does not
   give it, and lets every request in over HTTP, Floci's TLS included, so a cluster whose `presto-config` sets
   `http-server.authentication.type` runs no PrestoDB at all.
-- **HBase is Apache's build, on HDFS alone, with only some of its configuration applied.** EMR ships its own `-amzn`
-  builds; Floci downloads Apache's HBase 2.6.4 and ZooKeeper 3.9.3 for every release (see **HBase**). HBase on S3
-  (`hbase.emr.storageMode`), the `hbase` classification, `hbase-policy`, `hbase-metrics` and `zookeeper-logback` are not
-  applied, HBase's REST and Thrift servers do not run, and a cluster whose `Applications` name ZooKeeper without HBase
-  runs no ZooKeeper.
+- **HBase is Apache's build, with only some of its configuration applied.** EMR ships its own `-amzn` builds; Floci
+  downloads Apache's HBase 2.6.4 and ZooKeeper 3.9.3 for every release (see **HBase**), which runs on S3 only from
+  `emr-6.15.0`. Of the `hbase` classification only `hbase.emr.storageMode` is applied, so read replicas and EMR WAL are
+  not; `hbase-policy`, `hbase-metrics` and `zookeeper-logback` are not applied, HBase's REST and Thrift servers do not
+  run, and a cluster whose `Applications` name ZooKeeper without HBase runs no ZooKeeper.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or

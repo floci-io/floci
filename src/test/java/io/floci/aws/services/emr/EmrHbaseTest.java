@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -10,11 +11,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // It starts bash to run Floci's hbase, and opens no socket.
@@ -26,7 +30,7 @@ class EmrHbaseTest {
     @Test
     void theClustersSiteIsADistributedHbaseOnItsHdfsAndZookeeperWithItsClassificationAfterFlocis() {
         Map<String, String> site = EmrHbase.site(Map.of("hbase.rootdir", "hdfs://elsewhere:8020/hbase",
-                "hbase.regionserver.handler.count", "60"), PRIMARY, 2182, 2);
+                "hbase.regionserver.handler.count", "60"), PRIMARY, 2182, 2, null);
 
         assertEquals("true", site.get("hbase.cluster.distributed"));
         assertEquals(PRIMARY, site.get("hbase.zookeeper.quorum"));
@@ -41,12 +45,59 @@ class EmrHbaseTest {
                 "hbase.zookeeper.property.clientPort", "dfs.replication", "hbase.regionserver.handler.count"),
                 List.copyOf(site.keySet()));
         assertEquals("hdfs://" + PRIMARY + ":8020/user/hbase",
-                EmrHbase.site(Map.of(), PRIMARY, 2181, 1).get("hbase.rootdir"));
+                EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null).get("hbase.rootdir"));
+    }
+
+    @Test
+    void hbaseOnS3KeepsItsRootFolderWhereTheClusterNamesItReachingFlocisS3AndItsWriteAheadLogsInItsHdfs() {
+        Map<String, String> s3 = new LinkedHashMap<>();
+        s3.put("fs.s3a.endpoint", "http://floci:4566");
+        s3.put("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem");
+        Map<String, String> site = EmrHbase.site(Map.of("hbase.rootdir", "s3://tables/hbase/",
+                "fs.s3a.endpoint", "http://elsewhere:4566"), PRIMARY, 2181, 2, s3);
+
+        assertEquals("s3://tables/hbase/", site.get("hbase.rootdir"));
+        assertEquals("hdfs://" + PRIMARY + ":8020/user/hbase/WAL", site.get("hbase.wal.dir"));
+        assertEquals("org.apache.hadoop.fs.s3a.S3AFileSystem", site.get("fs.s3.impl"));
+        // Floci's settings come first, so the cluster's own win in their place.
+        assertEquals("http://elsewhere:4566", site.get("fs.s3a.endpoint"));
+        assertEquals(List.of("hbase.cluster.distributed", "hbase.wal.dir", "fs.s3a.endpoint", "fs.s3.impl",
+                "hbase.zookeeper.quorum", "hbase.zookeeper.property.clientPort", "dfs.replication", "hbase.rootdir"),
+                List.copyOf(site.keySet()));
+    }
+
+    @Test
+    void hbaseRunsOnTheReleasesHadoopFromTheFirstReleaseWhoseHadoopItIsTestedOn() {
+        assertFalse(EmrHbase.onReleaseHadoop("emr-6.14.0"));
+        assertTrue(EmrHbase.onReleaseHadoop("emr-6.15.0"));
+        assertTrue(EmrHbase.onReleaseHadoop("emr-7.5.0"));
+    }
+
+    @Test
+    void hbaseOnS3DoesNotRunOnAnEarlierReleaseOrWithoutAnS3RootFolder() {
+        Map<String, String> s3 = Map.of("hbase.emr.storageMode", " S3 ");
+        Map<String, String> root = Map.of("hbase.rootdir", "s3://tables/");
+
+        assertTrue(EmrHbase.onS3(s3));
+        assertFalse(EmrHbase.onS3(Map.of("hbase.emr.storageMode", "hdfs")));
+        assertFalse(EmrHbase.onS3(Map.of()));
+        assertNull(EmrHbase.refusal("emr-7.5.0", s3, root));
+        assertNull(EmrHbase.refusal("emr-7.5.0", s3, Map.of("hbase.rootdir", "s3a://tables/hbase")));
+        assertEquals("HBase on Amazon S3 runs on the release's Hadoop, and HBase 2.6 is tested on Hadoop 3.3.5 and"
+                + " later, which releases from emr-6.15.0 ship, not on emr-6.14.0's",
+                EmrHbase.refusal("emr-6.14.0", s3, root));
+        assertEquals(EmrHbase.NO_S3_ROOT, EmrHbase.refusal("emr-7.5.0", s3, Map.of()));
+        assertEquals(EmrHbase.NO_S3_ROOT, EmrHbase.refusal("emr-7.5.0", s3,
+                Map.of("hbase.rootdir", "hdfs://elsewhere:8020/hbase")));
+        // A bucket's root takes the slash at its end the Release Guide asks for.
+        assertEquals(EmrHbase.NO_S3_ROOT, EmrHbase.refusal("emr-7.5.0", s3, Map.of("hbase.rootdir", "s3://tables")));
+        // HBase on HDFS runs on any release.
+        assertNull(EmrHbase.refusal("emr-6.14.0", Map.of(), Map.of()));
     }
 
     @Test
     void aRegionServerGoesByItsNodesHostAsTheMastersReverseDnsWouldNameItAfterItsContainer() {
-        Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(Map.of(), PRIMARY, 2181, 1),
+        Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null),
                 "ip-10-1-0-1.ec2.internal");
 
         assertEquals("ip-10-1-0-1.ec2.internal", site.get("hbase.unsafe.regionserver.hostname"));
@@ -59,7 +110,7 @@ class EmrHbaseTest {
         assertEquals("${env.FLOCI_HDFS_BIND}", site.get("hbase.regionserver.info.bindAddress"));
         // Unless the cluster's hbase-site names one; its name is Floci's, as another would stop it.
         Map<String, String> named = EmrHbase.daemonSite(EmrHbase.site(Map.of("hbase.regionserver.ipc.address",
-                "10.1.0.1", "hbase.unsafe.regionserver.hostname", "elsewhere"), PRIMARY, 2181, 1),
+                "10.1.0.1", "hbase.unsafe.regionserver.hostname", "elsewhere"), PRIMARY, 2181, 1, null),
                 "ip-10-1-0-1.ec2.internal");
         assertEquals("10.1.0.1", named.get("hbase.regionserver.ipc.address"));
         assertEquals("ip-10-1-0-1.ec2.internal", named.get("hbase.unsafe.regionserver.hostname"));
@@ -75,9 +126,9 @@ class EmrHbaseTest {
         // The daemons' site names the master's web port, Floci's where the cluster's would turn the interface off, as
         // the nodes' readiness is read there.
         assertEquals("16011", EmrHbase.daemonSite(EmrHbase.site(Map.of("hbase.master.info.port", "16011"), PRIMARY,
-                2181, 1), PRIMARY).get("hbase.master.info.port"));
+                2181, 1, null), PRIMARY).get("hbase.master.info.port"));
         assertEquals("16010", EmrHbase.daemonSite(EmrHbase.site(Map.of("hbase.master.info.port", "-1"), PRIMARY,
-                2181, 1), PRIMARY).get("hbase.master.info.port"));
+                2181, 1, null), PRIMARY).get("hbase.master.info.port"));
     }
 
     @Test
@@ -105,25 +156,34 @@ class EmrHbaseTest {
         Files.writeString(home.resolve("conf/log4j2.properties"), "rootLogger = INFO,console\n");
         Path launcher = home.resolve("bin/hbase");
         Files.writeString(launcher, "#!/bin/bash\ncat \"$HBASE_CONF_DIR/hbase-site.xml\" \"$HBASE_CONF_DIR"
-                + "/log4j2.properties\"\necho \"lookup=$HBASE_DISABLE_HADOOP_CLASSPATH_LOOKUP\"\necho \"args=$*\"\n");
+                + "/log4j2.properties\"\necho \"lookup=$HBASE_DISABLE_HADOOP_CLASSPATH_LOOKUP\"\n"
+                + "echo \"classpath=$HBASE_CLASSPATH\"\necho \"args=$*\"\n");
         Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxr-xr-x"));
-        Path command = folder.resolve("hbase-command");
-        assertTrue(EmrHbase.COMMAND.contains(EmrHbase.HOME + "/bin/hbase"));
-        Files.writeString(command, EmrHbase.COMMAND.replace(EmrHbase.HOME, home.toString())
-                .replace("/tmp/floci-hbase-conf", folder.resolve("conf").toString()));
-        ProcessBuilder builder = new ProcessBuilder("bash", command.toString(), "shell", "-n")
-                .redirectErrorStream(true);
-        builder.environment().put(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(Map.of("hbase.zookeeper.quorum",
-                PRIMARY)));
-        builder.environment().put(EmrHbase.LOG4J2_VARIABLE, "logger.zk.level = WARN");
-        Process process = builder.start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+        // HBase on its own Hadoop jars leaves the image's off its class path; on the release's, the launcher finds it,
+        // and S3A's AWS SDK goes on it from where the image has it, here nowhere.
+        for (boolean releaseHadoop : List.of(false, true)) {
+            Path command = folder.resolve("hbase-command");
+            String text = EmrHbase.command(releaseHadoop);
+            assertTrue(text.contains(EmrHbase.HOME + "/bin/hbase"));
+            assertEquals(releaseHadoop, text.contains(" " + EmrServerlessSparkRunner.AWS_SDK_JARS.get(1) + ";"));
+            Files.writeString(command, text.replace(EmrHbase.HOME, home.toString())
+                    .replace("/tmp/floci-hbase-conf", folder.resolve("conf").toString()));
+            ProcessBuilder builder = new ProcessBuilder("bash", command.toString(), "shell", "-n")
+                    .redirectErrorStream(true);
+            builder.environment().remove("HBASE_DISABLE_HADOOP_CLASSPATH_LOOKUP");
+            builder.environment().remove("HBASE_CLASSPATH");
+            builder.environment().put(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(Map.of("hbase.zookeeper.quorum",
+                    PRIMARY)));
+            builder.environment().put(EmrHbase.LOG4J2_VARIABLE, "logger.zk.level = WARN");
+            Process process = builder.start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS));
 
-        assertEquals(0, process.exitValue(), output);
-        assertEquals("<configuration>\n<property><name>hbase.zookeeper.quorum</name><value>" + PRIMARY
-                + "</value></property>\n</configuration>\nrootLogger = INFO,console\n\nlogger.zk.level = WARN\n"
-                + "lookup=true\nargs=shell -n\n", output);
+            assertEquals(0, process.exitValue(), output);
+            assertEquals("<configuration>\n<property><name>hbase.zookeeper.quorum</name><value>" + PRIMARY
+                    + "</value></property>\n</configuration>\nrootLogger = INFO,console\n\nlogger.zk.level = WARN\n"
+                    + "lookup=" + (releaseHadoop ? "" : "true") + "\nclasspath=\nargs=shell -n\n", output);
+        }
     }
 
     @Test

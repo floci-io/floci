@@ -1007,7 +1007,8 @@ class EmrClusterStorageTest {
                 () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
 
         // The primary node's daemons, its own region server among them only where it works, named after the node.
-        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication());
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
+                null);
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
         verify(spec).withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
                 EmrHbase.zookeeperConfig(hbase.zookeeperConfig())));
@@ -1053,13 +1054,69 @@ class EmrClusterStorageTest {
 
         // HBase reaches ZooKeeper at its zoo.cfg's port, and each node's checks ask there and at the master's web
         // port, which Docker publishes.
-        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, 2182, TWO_NODES.replication());
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, 2182, TWO_NODES.replication(), null);
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
         verify(spec, times(2)).withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, "2182");
         verify(spec, times(2)).withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, "16011");
         verify(spec).withLoopbackPortBinding(16011, 0);
         verify(spec, never()).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+    }
+
+    @Test
+    void hbaseOnS3sDaemonsReachFlocisS3AtItsAddressOnTheClustersNetwork() {
+        nodesStart(coreName, taskName);
+        String endpoint = "http://host.docker.internal:4566";
+        when(awsEnv.flociEndpoint(false)).thenReturn(endpoint);
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(),
+                Map.of(), Map.of(), true, role);
+        // A session of the instance profile's role for each node that runs a daemon of HBase's.
+        Optional<SessionCreds> primary = Optional.of(new SessionCreds("ASIAPRIMARY", "secret", "token"));
+        Optional<SessionCreds> core = Optional.of(new SessionCreds("ASIACORE", "secret", "token"));
+        when(roleCredentials.forRole(role, "123456789012", hdfsName)).thenReturn(primary);
+        when(roleCredentials.forRole(role, "123456789012", coreName)).thenReturn(core);
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, primary, "123456789012"))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, core, "123456789012"))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The master and the core node's region server alike, each with its node's session.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
+                EmrServerlessSparkRunner.s3Settings("us-east-1", endpoint));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        assertEquals("s3://tables/hbase/", site.get("hbase.rootdir"));
+        assertEquals("hdfs://" + HOST + ":8020/user/hbase/WAL", site.get("hbase.wal.dir"));
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
+        // A task node runs none of HBase's daemons, so it has no session.
+        verify(roleCredentials, never()).forRole(anyString(), anyString(), eq(taskName));
+
+        // The sessions go with the containers.
+        storage.stopManagedContainers();
+        verify(roleCredentials).unregister("123456789012", "ASIAPRIMARY");
+        verify(roleCredentials).unregister("123456789012", "ASIACORE");
+    }
+
+    @Test
+    void aCoreNodeFoundRunningForHbaseOnS3WithoutASessionOfThisProcessStartsAgainAndATaskNodeStays() {
+        nodesStart(coreName, taskName);
+        when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(),
+                Map.of(), Map.of(), true, null);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The core node's region server reached S3 with a session an earlier process held; the task node runs none.
+        verify(spec).withName(coreName);
+        verify(spec, never()).withName(taskName);
     }
 
     @Test

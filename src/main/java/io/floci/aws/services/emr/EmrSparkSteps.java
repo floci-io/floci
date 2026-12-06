@@ -383,6 +383,14 @@ final class EmrSparkSteps {
         return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION);
     }
 
+    /**
+     * The properties of a cluster's {@code hbase} classification, "Amazon EMR-curated settings for Apache HBase", which
+     * say whether HBase's root folder is in S3 ({@link EmrHbase#STORAGE_MODE}).
+     */
+    static Map<String, String> hbaseProperties(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase");
+    }
+
     /** The properties of a cluster's {@code hbase-site}, which "Change values in HBase's hbase-site.xml file". */
     static Map<String, String> hbaseSite(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, "hbase-site");
