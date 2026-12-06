@@ -15,6 +15,7 @@ import io.floci.aws.services.swf.model.SwfDomain;
 import io.floci.aws.services.swf.model.SwfHistoryEvent;
 import io.floci.aws.services.swf.model.SwfWorkflowExecution;
 import io.floci.aws.services.swf.model.SwfWorkflowType;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
@@ -29,7 +30,9 @@ import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -86,12 +89,22 @@ class SwfServiceTest {
         lambdaResponse = new LambdaInvocationResult("{\"ok\":true}", null);
         lambdaFailure = null;
         lambdaGate = null;
+        setUpService(clock);
+    }
+
+    private void setUpService(Clock serviceClock) {
         service = new SwfService(new InMemoryStorageFactory(),
-                new RegionResolver("us-east-1", "000000000000"), clock, recordingLambdaInvoker());
+                new RegionResolver("us-east-1", "000000000000"), serviceClock, recordingLambdaInvoker());
 
         service.registerDomain(DOMAIN, "unit test domain", "7", Map.of(), REGION);
         service.registerWorkflowType(REGION, DOMAIN, workflowType("W", "1"));
         service.registerActivityType(REGION, DOMAIN, activityType("A", "1"));
+    }
+
+    private ManualClock useDeadlineClock() {
+        ManualClock deadlineClock = new ManualClock(Instant.parse("2026-01-01T00:00:00.250Z"));
+        setUpService(deadlineClock);
+        return deadlineClock;
     }
 
     /**
@@ -323,10 +336,16 @@ class SwfServiceTest {
 
     @Test
     void activityScheduleToStartTimeout_expiresTheTaskAndSchedulesANewDecision() {
+        ManualClock deadlineClock = useDeadlineClock();
         String runId = start("wf-s2s");
         scheduleActivity("wf-s2s", "act-s2s");
 
-        clock.advance(Duration.ofSeconds(31));
+        deadlineClock.advance(Duration.ofSeconds(30).minusMillis(1));
+        service.sweep();
+        assertNull(lastAttribute(service.describeWorkflowExecution(REGION, DOMAIN, "wf-s2s", runId),
+                "ActivityTaskTimedOut", "timeoutType"), "the task has one millisecond left to be started");
+
+        deadlineClock.advance(Duration.ofMillis(1));
         service.sweep();
 
         SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-s2s", runId);
@@ -340,12 +359,18 @@ class SwfServiceTest {
 
     @Test
     void activityStartToCloseTimeout_expiresAStartedTask() {
+        ManualClock deadlineClock = useDeadlineClock();
         start("wf-s2c");
         scheduleActivity("wf-s2c", "act-s2c");
         SwfActivityTask task = service.pollForActivityTask(REGION, DOMAIN, "act-tl", "w").orElseThrow();
         assertEquals("act-s2c", task.getActivityId());
 
-        clock.advance(Duration.ofSeconds(61));
+        deadlineClock.advance(Duration.ofSeconds(60).minusMillis(1));
+        service.sweep();
+        assertNull(lastAttribute(service.describeWorkflowExecution(REGION, DOMAIN, "wf-s2c", null),
+                "ActivityTaskTimedOut", "timeoutType"), "the worker has one millisecond left to finish");
+
+        deadlineClock.advance(Duration.ofMillis(1));
         service.sweep();
 
         SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-s2c", null);
@@ -357,6 +382,7 @@ class SwfServiceTest {
 
     @Test
     void activityHeartbeatTimeout_expiresATaskThatStopsHeartbeating() {
+        ManualClock deadlineClock = useDeadlineClock();
         SwfActivityType heartbeating = activityType("HB", "1");
         heartbeating.setDefaultTaskHeartbeatTimeout("10");
         heartbeating.setDefaultTaskStartToCloseTimeout("600");
@@ -371,15 +397,21 @@ class SwfServiceTest {
         SwfActivityTask task = service.pollForActivityTask(REGION, DOMAIN, "act-tl", "w").orElseThrow();
 
         // A heartbeat resets the window, so the task survives the first advance.
-        clock.advance(Duration.ofSeconds(8));
+        deadlineClock.advance(Duration.ofSeconds(8));
         assertFalse(service.recordActivityTaskHeartbeat(task.getTaskToken(), "alive"));
-        clock.advance(Duration.ofSeconds(8));
+        deadlineClock.advance(Duration.ofSeconds(8));
         service.sweep();
         SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-hb", null);
         assertNull(lastAttribute(execution, "ActivityTaskTimedOut", "timeoutType"),
                 "a heartbeat within the window must keep the task alive");
 
-        clock.advance(Duration.ofSeconds(11));
+        deadlineClock.advance(Duration.ofSeconds(2).minusMillis(1));
+        service.sweep();
+        execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-hb", null);
+        assertNull(lastAttribute(execution, "ActivityTaskTimedOut", "timeoutType"),
+                "the window runs for ten seconds from the last heartbeat");
+
+        deadlineClock.advance(Duration.ofMillis(1));
         service.sweep();
         execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-hb", null);
         assertEquals("HEARTBEAT", lastAttribute(execution, "ActivityTaskTimedOut", "timeoutType"));
@@ -387,10 +419,16 @@ class SwfServiceTest {
 
     @Test
     void decisionTaskStartToCloseTimeout_reschedulesTheTaskForAnotherDecider() {
+        ManualClock deadlineClock = useDeadlineClock();
         String runId = start("wf-dt-timeout");
         SwfDecisionTask abandoned = service.pollForDecisionTask(REGION, DOMAIN, "tl", "dead").orElseThrow();
 
-        clock.advance(Duration.ofSeconds(11));
+        deadlineClock.advance(Duration.ofSeconds(10).minusMillis(1));
+        service.sweep();
+        assertNull(lastAttribute(service.describeWorkflowExecution(REGION, DOMAIN, "wf-dt-timeout", runId),
+                "DecisionTaskTimedOut", "timeoutType"), "the decider has one millisecond left to respond");
+
+        deadlineClock.advance(Duration.ofMillis(1));
         service.sweep();
 
         SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-dt-timeout", runId);
@@ -404,9 +442,15 @@ class SwfServiceTest {
 
     @Test
     void workflowExecutionStartToCloseTimeout_closesTheExecutionAsTimedOut() {
+        ManualClock deadlineClock = useDeadlineClock();
         String runId = start("wf-exec-timeout");
 
-        clock.advance(Duration.ofSeconds(301));
+        deadlineClock.advance(Duration.ofSeconds(300).minusMillis(1));
+        service.sweep();
+        assertEquals("OPEN",
+                service.describeWorkflowExecution(REGION, DOMAIN, "wf-exec-timeout", runId).getExecutionStatus());
+
+        deadlineClock.advance(Duration.ofMillis(1));
         service.sweep();
 
         SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-exec-timeout", runId);
@@ -417,6 +461,7 @@ class SwfServiceTest {
 
     @Test
     void timerFires_onceItsStartToFireTimeoutElapses() {
+        ManualClock deadlineClock = useDeadlineClock();
         String runId = start("wf-timer");
         SwfDecisionTask decision = service.pollForDecisionTask(REGION, DOMAIN, "tl", "d").orElseThrow();
         service.respondDecisionTaskCompleted(decision.getTaskToken(), List.of(
@@ -426,7 +471,12 @@ class SwfServiceTest {
         assertEquals(1, service.openTimerCount(
                 service.describeWorkflowExecution(REGION, DOMAIN, "wf-timer", runId)));
 
-        clock.advance(Duration.ofSeconds(31));
+        deadlineClock.advance(Duration.ofSeconds(30).minusMillis(1));
+        service.sweep();
+        assertEquals(1, service.openTimerCount(
+                service.describeWorkflowExecution(REGION, DOMAIN, "wf-timer", runId)));
+
+        deadlineClock.advance(Duration.ofMillis(1));
         service.sweep();
 
         SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, "wf-timer", runId);
