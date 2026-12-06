@@ -758,9 +758,7 @@ class AccountServiceTest {
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
         service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
 
-        ObjectNode changed = contactInformationRequest();
-        contactOf(changed).put("PhoneNumber", "+12065550199");
-        service.putContactInformation(ACCOUNT_ID, changed);
+        putPhoneNumber("+12065550199");
         assertEquals("UNVERIFIED", verificationStatus());
 
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
@@ -768,13 +766,49 @@ class AccountServiceTest {
     }
 
     @Test
-    void changingThePhoneNumberVoidsThePendingPasscode() {
+    void verifyPhoneNumberConflictsOnceThePhoneNumberChanged() {
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
         String passcode = sendPasscode();
 
-        ObjectNode changed = contactInformationRequest();
-        contactOf(changed).put("PhoneNumber", "+12065550199");
-        service.putContactInformation(ACCOUNT_ID, changed);
+        putPhoneNumber("+12065550199");
+
+        assertPasscodeConflicts(passcode);
+        assertPasscodeConflicts(otherPasscodeThan(passcode));
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    @Test
+    void aPasscodeSentToTheNewPhoneNumberVerifiesIt() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        sendPasscode();
+        putPhoneNumber("+12065550199");
+
+        service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1");
+        String passcode = passcodeOf(lastSms("+12065550199", "us-east-1"));
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void thePendingPasscodeVerifiesOnceThePhoneNumberIsBackToTheOneItWasSentTo() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+        putPhoneNumber("+12065550199");
+        assertPasscodeConflicts(passcode);
+
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+    }
+
+    @Test
+    void anExpiredPasscodeIsRejectedAlsoAfterThePhoneNumberChanged() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+        putPhoneNumber("+12065550199");
+
+        clock.advance(Duration.ofMinutes(5));
 
         assertPasscodeRejected(passcode);
     }
@@ -796,9 +830,7 @@ class AccountServiceTest {
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
         service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
 
-        ObjectNode rewritten = contactInformationRequest();
-        contactOf(rewritten).put("PhoneNumber", "+1 (206) 555-0100");
-        service.putContactInformation(ACCOUNT_ID, rewritten);
+        putPhoneNumber("+1 (206) 555-0100");
 
         assertEquals("VERIFIED", verificationStatus());
     }
@@ -808,9 +840,7 @@ class AccountServiceTest {
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
         String passcode = sendPasscode();
 
-        ObjectNode rewritten = contactInformationRequest();
-        contactOf(rewritten).put("PhoneNumber", "+1 206-555-0100");
-        service.putContactInformation(ACCOUNT_ID, rewritten);
+        putPhoneNumber("+1 206-555-0100");
 
         assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
         assertEquals("VERIFIED", verificationStatus());
@@ -828,9 +858,7 @@ class AccountServiceTest {
 
     @Test
     void sendPhoneNumberVerificationTextsTheNumberWithoutItsSpacing() {
-        ObjectNode request = contactInformationRequest();
-        contactOf(request).put("PhoneNumber", "+1 (206) 555-0100");
-        service.putContactInformation(ACCOUNT_ID, request);
+        putPhoneNumber("+1 (206) 555-0100");
 
         service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1");
 
@@ -840,9 +868,7 @@ class AccountServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"+0 206 555 0100", "+1206555010012345", "+()"})
     void sendPhoneNumberVerificationRefusesANumberThatCannotReceiveSms(String phoneNumber) {
-        ObjectNode request = contactInformationRequest();
-        contactOf(request).put("PhoneNumber", phoneNumber);
-        service.putContactInformation(ACCOUNT_ID, request);
+        putPhoneNumber(phoneNumber);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1"));
@@ -912,6 +938,13 @@ class AccountServiceTest {
         return service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).verificationStatus();
     }
 
+    /** Puts the contact information of the tests with the given phone number. */
+    private void putPhoneNumber(String phoneNumber) {
+        ObjectNode request = contactInformationRequest();
+        contactOf(request).put("PhoneNumber", phoneNumber);
+        service.putContactInformation(ACCOUNT_ID, request);
+    }
+
     private String sendPasscode() {
         service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1");
         return passcodeOf(lastSms("+12065550100", "us-east-1"));
@@ -943,6 +976,13 @@ class AccountServiceTest {
                 () -> service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
         assertEquals("ValidationException", error.getErrorCode());
         assertTrue(error.getMessage().contains("passcode"), error.getMessage());
+    }
+
+    private void assertPasscodeConflicts(String passcode) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("ConflictException", error.getErrorCode());
+        assertEquals(409, error.getHttpStatus());
     }
 
     private static OrganizationAccount organizationAccount(String joinedMethod, String status, Instant joined) {

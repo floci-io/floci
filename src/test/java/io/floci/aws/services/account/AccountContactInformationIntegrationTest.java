@@ -172,6 +172,23 @@ class AccountContactInformationIntegrationTest {
     }
 
     @Test
+    void verifyPhoneNumberAfterThePhoneNumberChangedReturnsConflictException() {
+        String account = newAccount();
+        String phoneNumber = phoneNumberOf(account);
+        put(account, contactWithPhoneNumber(phoneNumber)).statusCode(200);
+        account(account, "/sendPhoneNumberVerification", "{}").statusCode(200);
+        String message = textedMessages(account, phoneNumber).body("messages", hasSize(1))
+                .extract().path("messages[0].Message");
+
+        put(account, contactWithPhoneNumber("+1425555" + phoneNumber.substring(phoneNumber.length() - 4)))
+                .statusCode(200);
+
+        verify(account, message.substring(message.length() - 6))
+                .statusCode(409).body("__type", equalTo("ConflictException"));
+        get(account, "{}").statusCode(200).body("VerificationStatus", equalTo("UNVERIFIED"));
+    }
+
+    @Test
     void verifyPhoneNumberWithoutAPasscodeSentReturnsValidationException() {
         String account = newAccount();
         put(account, contactInformationRequest()).statusCode(200);

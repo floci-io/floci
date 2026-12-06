@@ -136,10 +136,14 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                         .equals(withoutSpacing(information.getPhoneNumber())))
                 .orElse(true);
         contactInformation.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, information);
-        // The verification status describes the number on file, and a passcode sent to another number is void.
-        // Writing the same number with other spacing keeps both.
+        // The verification status describes the number on file, so a new number is unverified. Writing the same
+        // number with other spacing keeps it. An outstanding passcode stays: it keeps the number it was sent to,
+        // which VerifyPhoneNumber compares with the number on file.
         if (phoneNumberChanged) {
-            phoneVerifications.deleteForAccount(targetAccountId, PRIMARY_CONTACT_KEY);
+            phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY).ifPresent(verification -> {
+                verification.setVerifiedPhoneNumber(null);
+                phoneVerifications.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, verification);
+            });
         }
     }
 
@@ -175,6 +179,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         PhoneVerification verification = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
                 .orElseGet(PhoneVerification::new);
         verification.setPendingPasscode(passcode);
+        verification.setPendingPhoneNumber(destination);
         verification.setPendingExpiresAt(clock.instant().plus(PASSCODE_LIFETIME));
         phoneVerifications.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, verification);
         return VERIFICATION_STATUS_PENDING;
@@ -182,7 +187,9 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     /**
      * Verifies the primary contact's phone number with the passcode outstanding for it. A wrong or expired
-     * passcode is used up, so the caller requests a new one, as the user guide says to.
+     * passcode is used up, so the caller requests a new one, as the user guide says to. When the number on file is
+     * no longer the one an unexpired passcode was sent to, the API reference answers {@code ConflictException}, and
+     * the passcode is neither checked nor used up.
      */
     public synchronized String verifyPhoneNumber(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("VerifyPhoneNumber", request);
@@ -193,8 +200,12 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         if (verification == null || verification.getPendingPasscode() == null) {
             throw invalidPasscode();
         }
-        boolean accepted = verification.getPendingPasscode().equals(text(request, "Otp"))
-                && clock.instant().isBefore(verification.getPendingExpiresAt());
+        boolean expired = !clock.instant().isBefore(verification.getPendingExpiresAt());
+        if (!expired && !phoneNumber.equals(verification.getPendingPhoneNumber())) {
+            throw new AwsException("ConflictException", "The primary contact phone number changed after the "
+                    + "one-time passcode was sent. Request a new one for the current phone number.", 409);
+        }
+        boolean accepted = !expired && verification.getPendingPasscode().equals(text(request, "Otp"));
         verification.clearPending();
         if (accepted) {
             verification.setVerifiedPhoneNumber(phoneNumber);

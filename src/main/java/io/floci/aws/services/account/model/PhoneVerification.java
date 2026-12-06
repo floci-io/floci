@@ -8,7 +8,7 @@ import java.time.Instant;
 
 /**
  * The verification of an account's primary contact phone number: the number once it is verified, and the
- * one-time passcode outstanding for it. A new phone number starts without one.
+ * one-time passcode outstanding, with the number it was sent to.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -16,6 +16,7 @@ import java.time.Instant;
 public class PhoneVerification {
     private String verifiedPhoneNumber;
     private String pendingPasscode;
+    private String pendingPhoneNumber;
     private Instant pendingExpiresAt;
 
     public String getVerifiedPhoneNumber() {
@@ -34,6 +35,14 @@ public class PhoneVerification {
         this.pendingPasscode = pendingPasscode;
     }
 
+    public String getPendingPhoneNumber() {
+        return pendingPhoneNumber;
+    }
+
+    public void setPendingPhoneNumber(String pendingPhoneNumber) {
+        this.pendingPhoneNumber = pendingPhoneNumber;
+    }
+
     public Instant getPendingExpiresAt() {
         return pendingExpiresAt;
     }
@@ -45,6 +54,7 @@ public class PhoneVerification {
     /** Drops the outstanding passcode, which a verification or a failed attempt ends. */
     public void clearPending() {
         pendingPasscode = null;
+        pendingPhoneNumber = null;
         pendingExpiresAt = null;
     }
 }
