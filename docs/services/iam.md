@@ -4012,8 +4012,17 @@ floci populates:
 - The `iam:` keys an IAM request carries in its own parameters, from
   `src/main/resources/aws/iam-condition-keys.json`. `tools/aws/regen_iam_condition_keys.py`
   generates it: for each action and `iam:` key the AWS Service Reference lists, the key is read
-  when the request has a string parameter of the same name, ignoring case. Its `BY_HAND` list
-  names the parameter for a key whose value sits under another name. The table reads:
+  when the request has a string parameter of the same name, ignoring case. A key whose value sits
+  under another name is read from the parameter the IAM user guide describes it in the words of:
+  `tools/aws/fetch_iam_condition_key_members.py` copies the
+  [guide's](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)
+  sentence on the key and the IAM API reference's on the parameter into
+  `tools/aws/sources/iam-condition-key-members.json`, the words one captures being the words the
+  other must use. The guide's "duration of temporary access requested in a delegation request",
+  "specified in seconds", is `CreateDelegationRequest`'s `SessionDuration`, "The duration for which
+  the delegated session should remain active, in seconds", and its "policy template ARN used to
+  define permissions" is the `PolicyTemplateArn` field of the request's `Permissions`. The table
+  reads:
   - `iam:PolicyARN` from `PolicyArn` on `AttachRolePolicy`, `DetachRolePolicy`,
     `AttachUserPolicy`, `DetachUserPolicy`, `AttachGroupPolicy` and `DetachGroupPolicy`.
   - `iam:PermissionsBoundary` from `PermissionsBoundary` on `CreateRole`, `CreateUser`,
@@ -4065,10 +4074,13 @@ floci populates:
   nothing here while AWS evaluates it.
 
   The table's `fromTarget` entries read `iam:PermissionsBoundary` from the role or user the
-  request names in `RoleName` or `UserName`: its stored boundary, on the 15 actions on an
-  existing role or user, such as `AttachRolePolicy`, `PutUserPolicy`, `GetRole` and
-  `DeleteRolePermissionsBoundary`. A role or user without a boundary, or one that does not
-  exist, carries no value for the key.
+  request names, by the parameter `iam-request-resources.json` fills its ARN from (`RoleName` or
+  `UserName`): its stored boundary, on the 15 actions on an existing role or user, such as
+  `AttachRolePolicy`, `PutUserPolicy`, `GetRole` and `DeleteRolePermissionsBoundary`. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam.html)
+  describes the key as the policy "set as the permissions boundary on the IAM entity (user or
+  role)", which the same vendored file copies with the two types. A role or user without a
+  boundary, or one that does not exist, carries no value for the key.
 
   Resource tags use the same `fromTarget` route: `aws:ResourceTag/<key>` and
   `iam:ResourceTag/<key>` come from the stored role or user named by the generated target,
@@ -4079,7 +4091,7 @@ floci populates:
   IAM's stored lookup answers the same tags for the user or role ARN a request is checked on,
   in the account the ARN names, so `sts:AssumeRole`, which this table does not cover, sees the
   role's tags too; on an IAM action both routes give the same values.
-  A resource-tag pair no `RoleName` or `UserName` names is in the table's `fromResourceTags`
+  A resource-tag pair whose request names no role or user is in the table's `fromResourceTags`
   when `iam-request-resources.json` resolves the action's request to a resource of one of the
   pair's types it gives the key's prefix (`resourceTagKeys`): the condition resolver reads the key
   from the tags IAM holds on the resource that request names, a customer managed policy's,
@@ -4087,10 +4099,8 @@ floci populates:
   virtual MFA device's as a role's or a user's, read in place in the ARN's account. A create the
   generated tag-on-create table lists (`iam-tag-on-create.json`) acts on a resource that does not
   exist yet and stays in `notRead`, as a role's or a user's create does; so does a pair the
-  request-resources table resolves to no such resource. `PassRole` is a reasoned generator exception: the
-  [IAM guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_tags.html) warns that
-  ResourceTag conditions with this action do not have reliable results. Caller principal
-  tags are not read here.
+  request-resources table resolves to no such resource. `PassRole` is no API operation of its own,
+  so its pairs stay in `notRead` too. Caller principal tags are not read here.
 
   The `requestTags` entries cover all 16 IAM tagging actions: the Tag/Untag pairs for
   instance profiles, MFA devices, OIDC providers, policies, roles, SAML providers,
