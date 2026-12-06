@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -9,7 +10,10 @@ import io.floci.aws.services.cloudfront.model.ConnectionGroup;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
+import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.aws.services.wafv2.model.WebAcl;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -20,11 +24,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -45,10 +51,34 @@ class CloudFrontDistributionTenantServiceTest {
     private final Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
 
     private CloudFrontService service() {
+        return new CloudFrontService(storageFactory(), config(), new RegionResolver("us-east-1", ACCOUNT));
+    }
+
+    /** The service with WAF wired in, so a web ACL a tenant names must be a {@code CLOUDFRONT} one that exists. */
+    private CloudFrontService service(WafV2Service waf) {
+        StorageFactory storageFactory = storageFactory();
+        RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
+        return new CloudFrontService(storageFactory, config(), regionResolver, null, null,
+                new CloudFrontKeyValueStoreService(storageFactory, regionResolver), waf);
+    }
+
+    private WafV2Service waf() {
+        return new WafV2Service(storageFactory(), new RegionResolver("us-east-1", ACCOUNT), JacksonConfig.jsonMapper());
+    }
+
+    private static String webAcl(WafV2Service waf, String scope, String name) {
+        return waf.createWebAcl(new WebAcl(), scope, name, "us-east-1").getArn();
+    }
+
+    private StorageFactory storageFactory() {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(invocation -> stores.computeIfAbsent(invocation.getArgument(1, String.class),
                         ignored -> AccountAwareStorageBackend.inMemory("000000000000")));
+        return storageFactory;
+    }
+
+    private static EmulatorConfig config() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.DnsConfig dnsConfig = mock(EmulatorConfig.DnsConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
@@ -62,8 +92,7 @@ class CloudFrontDistributionTenantServiceTest {
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.cloudfront()).thenReturn(cloudFrontConfig);
         when(cloudFrontConfig.domainSuffix()).thenReturn(Optional.empty());
-
-        return new CloudFrontService(storageFactory, config, new RegionResolver("us-east-1", ACCOUNT));
+        return config;
     }
 
     private static Distribution distribution(String connectionMode, String... aliases) {
@@ -468,5 +497,275 @@ class CloudFrontDistributionTenantServiceTest {
                 distribution("direct", "WWW.taken.example.com"), Map.of())));
         assertEquals(taken, errorMessage(() -> service.createDistribution(
                 distribution("direct", "acme.example.com"), Map.of())));
+    }
+
+    @Test
+    void aNewTenantIdHasTheShapeCloudFrontIssues() {
+        CloudFrontService service = service();
+
+        DistributionTenant tenant = create(service, tenantOnly(service), "acme", "acme.example.com");
+
+        assertTrue(tenant.getId().matches("dt_[A-Za-z0-9]{27}"), tenant.getId());
+    }
+
+    @Test
+    void associatingAWebAclMakesItTheTenantsOverrideAndDisassociatingRemovesIt() {
+        WafV2Service waf = waf();
+        CloudFrontService service = service(waf);
+        String aclArn = webAcl(waf, "CLOUDFRONT", "edge");
+        DistributionTenant tenant = create(service, tenantOnly(service), "acme", "acme.example.com");
+        String createdEtag = tenant.getEtag();
+
+        DistributionTenant associated = service.associateDistributionTenantWebAcl(tenant.getId(), aclArn, createdEtag);
+        String associatedEtag = associated.getEtag();
+
+        assertEquals("override", associated.getCustomizations().getWebAclAction());
+        assertEquals(aclArn, associated.getCustomizations().getWebAclArn());
+        assertNotEquals(createdEtag, associatedEtag);
+        assertEquals(List.of("acme"), names(service.listDistributionTenantsByCustomization(null, 100, aclArn, null)));
+
+        DistributionTenant cleared = service.disassociateDistributionTenantWebAcl(tenant.getId(), associatedEtag);
+
+        assertNull(cleared.getCustomizations());
+        assertNotEquals(associatedEtag, cleared.getEtag());
+        assertEquals(List.of(), service.listDistributionTenantsByCustomization(null, 100, aclArn, null));
+    }
+
+    @Test
+    void disassociatingATenantWithNoWebAclSucceedsAndLeavesItUnchanged() {
+        CloudFrontService service = service();
+        String distributionId = tenantOnly(service);
+        DistributionTenant bare = create(service, distributionId, "acme", "acme.example.com");
+        TenantCustomizations disable = new TenantCustomizations();
+        disable.setWebAclAction("disable");
+        DistributionTenant disabled = service.createDistributionTenant(distributionId, "beta",
+                List.of("beta.example.com"), Map.of(), disable, null, null, null);
+
+        assertEquals(bare.getEtag(),
+                service.disassociateDistributionTenantWebAcl(bare.getId(), bare.getEtag()).getEtag());
+        DistributionTenant kept = service.disassociateDistributionTenantWebAcl(disabled.getId(), disabled.getEtag());
+        assertEquals(disabled.getEtag(), kept.getEtag());
+        assertEquals("disable", kept.getCustomizations().getWebAclAction());
+    }
+
+    @Test
+    void aTenantsWebAclMustBeACloudFrontWebAclThatExists() {
+        WafV2Service waf = waf();
+        CloudFrontService service = service(waf);
+        String regional = webAcl(waf, "REGIONAL", "regional");
+        String missing = "arn:aws:wafv2:us-east-1:" + ACCOUNT
+                + ":global/webacl/missing/00000000-0000-0000-0000-000000000000";
+        String invalid = "The specified web ACL isn't valid. Specify a web ACL that was previously validated "
+                + "and try again.";
+        String distributionId = tenantOnly(service);
+        DistributionTenant tenant = create(service, distributionId, "acme", "acme.example.com");
+
+        for (String arn : new String[] {missing, regional, "not-an-arn"}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.associateDistributionTenantWebAcl(tenant.getId(), arn, tenant.getEtag()));
+            assertEquals("InvalidArgument", refused.getErrorCode());
+            assertEquals(invalid, refused.getMessage());
+            TenantCustomizations override = new TenantCustomizations();
+            override.setWebAclAction("override");
+            override.setWebAclArn(arn);
+            assertEquals(invalid, errorMessage(() -> service.createDistributionTenant(distributionId, "beta",
+                    List.of("beta.example.com"), Map.of(), override, null, null, null)));
+            assertEquals(invalid, errorMessage(() -> service.updateDistributionTenant(tenant.getId(),
+                    tenant.getEtag(), null, null, override, null, null, null)));
+        }
+        assertEquals(tenant.getEtag(), service.getDistributionTenant(tenant.getId()).getEtag());
+        assertEquals(List.of("acme"), names(service.listDistributionTenants(null, 100, distributionId, null)));
+    }
+
+    @Test
+    void anUpdateMayKeepAWebAclThatWasDeletedButNotNameAnotherMissingOne() {
+        WafV2Service waf = waf();
+        CloudFrontService service = service(waf);
+        WebAcl acl = waf.createWebAcl(new WebAcl(), "CLOUDFRONT", "edge", "us-east-1");
+        TenantCustomizations kept = new TenantCustomizations();
+        kept.setWebAclAction("override");
+        kept.setWebAclArn(acl.getArn());
+        DistributionTenant tenant = service.createDistributionTenant(tenantOnly(service), "acme",
+                List.of("acme.example.com"), Map.of(), kept, null, null, null);
+        waf.deleteWebAcl("CLOUDFRONT", acl.getId(), "edge", acl.getLockToken());
+
+        DistributionTenant updated = service.updateDistributionTenant(tenant.getId(), tenant.getEtag(), null,
+                List.of("acme.example.com", "www.acme.example.com"), kept, null, null, null);
+
+        assertEquals(acl.getArn(), updated.getCustomizations().getWebAclArn());
+        TenantCustomizations other = new TenantCustomizations();
+        other.setWebAclAction("override");
+        other.setWebAclArn(acl.getArn().replace("/edge/", "/other/"));
+        assertEquals("InvalidArgument", errorCode(() -> service.updateDistributionTenant(tenant.getId(),
+                updated.getEtag(), null, null, other, null, null, null)));
+    }
+
+    @Test
+    void aReplayedTenantBatchAnswersWithTheOriginalAndItsReferenceWithOtherPathsIsRefused() {
+        CloudFrontService service = service();
+        String distributionId = tenantOnly(service);
+        DistributionTenant a = create(service, distributionId, "alpha", "alpha.example.com");
+        DistributionTenant b = create(service, distributionId, "bravo", "bravo.example.com");
+
+        Invalidation original = service.createInvalidationForDistributionTenant(a.getId(), batch("r", "/x", "/y"));
+        Invalidation replay = service.createInvalidationForDistributionTenant(a.getId(), batch("r", "/y", "/x"));
+        AwsException reused = assertThrows(AwsException.class,
+                () -> service.createInvalidationForDistributionTenant(a.getId(), batch("r", "/z")));
+        Invalidation elsewhere = service.createInvalidationForDistributionTenant(b.getId(), batch("r", "/x", "/y"));
+
+        assertEquals(original.getId(), replay.getId());
+        assertEquals("InvalidArgument", reused.getErrorCode());
+        assertEquals("Your request contains a caller reference that was used for a previous invalidation batch "
+                + "for the same distribution.", reused.getMessage());
+        assertNotEquals(original.getId(), elsewhere.getId());
+        assertEquals(List.of(original.getId()),
+                ids(service.listInvalidationsForDistributionTenant(a.getId(), null, 100)));
+        assertEquals(List.of("/x", "/y"), service.getInvalidationForDistributionTenant(a.getId(), original.getId())
+                .getPaths());
+    }
+
+    @Test
+    void aTenantInvalidationChecksTheIdFormatThenTheBatchThenTheTenant() {
+        CloudFrontService service = service();
+        Supplier<Invalidation> refusedBatch = () -> {
+            throw new AwsException("InconsistentQuantities", "batch", 400);
+        };
+
+        assertEquals("InvalidArgument",
+                errorCode(() -> service.createInvalidationForDistributionTenant("NOSUCHTENANT", refusedBatch)));
+        assertEquals("InconsistentQuantities", errorCode(
+                () -> service.createInvalidationForDistributionTenant("dt_" + "A".repeat(27), refusedBatch)));
+        assertEquals("EntityNotFound", errorCode(
+                () -> service.createInvalidationForDistributionTenant("dt_" + "A".repeat(27), invalidation("/*"))));
+    }
+
+    @Test
+    void webAclCallsAndDeleteCheckTheIdShapeThenIfMatchThenTheTenantThenItsEtag() {
+        CloudFrontService service = service();
+        DistributionTenant tenant = create(service, tenantOnly(service), "acme", "acme.example.com");
+        String unknown = "dt_" + "A".repeat(27);
+        String acl = "arn:aws:wafv2:us-east-1:" + ACCOUNT + ":global/webacl/edge/1";
+        String stale = "Your request is missing requirements for this operation. Update your request and try again.";
+
+        for (String malformed : new String[] {"NOSUCHTENANT", "dt_short", "dt-" + "A".repeat(27)}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.associateDistributionTenantWebAcl(malformed, acl, null));
+            assertEquals("InvalidArgument", refused.getErrorCode());
+            assertEquals("Id format is invalid", refused.getMessage());
+            assertEquals("InvalidArgument",
+                    errorCode(() -> service.disassociateDistributionTenantWebAcl(malformed, null)));
+            assertEquals("InvalidArgument", errorCode(() -> service.deleteDistributionTenant(malformed, null)));
+        }
+        assertEquals("InvalidIfMatchVersion",
+                errorCode(() -> service.associateDistributionTenantWebAcl(unknown, acl, null)));
+        assertEquals("EntityNotFound",
+                errorCode(() -> service.associateDistributionTenantWebAcl(unknown, acl, tenant.getEtag())));
+        assertEquals("EntityNotFound",
+                errorCode(() -> service.disassociateDistributionTenantWebAcl(unknown, tenant.getEtag())));
+        AwsException precondition = assertThrows(AwsException.class,
+                () -> service.associateDistributionTenantWebAcl(tenant.getId(), acl, "E000000000000"));
+        assertEquals("PreconditionFailed", precondition.getErrorCode());
+        assertEquals(stale, precondition.getMessage());
+        assertEquals(stale, errorMessage(() -> service.disassociateDistributionTenantWebAcl(tenant.getId(), "E0")));
+    }
+
+    @Test
+    void aTenantStoredUnderAnOlderShorterIdIsStillReachable() {
+        CloudFrontService service = service();
+        DistributionTenant tenant = create(service, tenantOnly(service), "acme", "acme.example.com");
+        String legacyId = "dt_" + "B".repeat(24);
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<DistributionTenant> tenants =
+                (AccountAwareStorageBackend<DistributionTenant>) stores.get("cloudfront-distribution-tenants.json");
+        tenants.delete(tenant.getId());
+        tenant.setId(legacyId);
+        tenants.put(legacyId, tenant);
+
+        Invalidation created = service.createInvalidationForDistributionTenant(legacyId, invalidation("/a"));
+
+        assertEquals(created.getId(), service.getInvalidationForDistributionTenant(legacyId, created.getId()).getId());
+        DistributionTenant disabled = service.updateDistributionTenant(legacyId, tenant.getEtag(), null, null, null,
+                null, null, false);
+        service.deleteDistributionTenant(legacyId, disabled.getEtag());
+        assertEquals("EntityNotFound", errorCode(() -> service.getDistributionTenant(legacyId)));
+    }
+
+    @Test
+    void aTenantsInvalidationsAreListedMostRecentFirstAndStayWithIt() {
+        CloudFrontService service = service();
+        String distributionId = tenantOnly(service);
+        DistributionTenant a = create(service, distributionId, "acme", "acme.example.com");
+        DistributionTenant b = create(service, distributionId, "beta", "beta.example.com");
+        Invalidation first = service.createInvalidationForDistributionTenant(a.getId(), invalidation("/one/*"));
+        Invalidation second = service.createInvalidationForDistributionTenant(a.getId(), invalidation("/two/*"));
+        Invalidation third = service.createInvalidationForDistributionTenant(a.getId(), invalidation("/three/*"));
+        Invalidation other = service.createInvalidationForDistributionTenant(b.getId(), invalidation("/*"));
+
+        assertEquals("Completed", first.getStatus());
+        assertEquals(List.of("/two/*"), service.getInvalidationForDistributionTenant(a.getId(), second.getId())
+                .getPaths());
+        assertEquals(List.of(third.getId(), second.getId(), first.getId()),
+                ids(service.listInvalidationsForDistributionTenant(a.getId(), null, 100)));
+        assertEquals(List.of(second.getId(), first.getId()),
+                ids(service.listInvalidationsForDistributionTenant(a.getId(), third.getId(), 100)));
+        assertEquals(List.of(other.getId()), ids(service.listInvalidationsForDistributionTenant(b.getId(), null, 100)));
+        AwsException notTheirs = assertThrows(AwsException.class,
+                () -> service.getInvalidationForDistributionTenant(b.getId(), first.getId()));
+        assertEquals("EntityNotFound", notTheirs.getErrorCode());
+        assertEquals("The specified invalidation does not exist.", notTheirs.getMessage());
+        assertEquals(List.of(), service.listInvalidations(distributionId, null, 100));
+    }
+
+    @Test
+    void tenantInvalidationCallsAnswerAMalformedOrUnknownTenantAsAwsDoes() {
+        CloudFrontService service = service();
+        String unknown = "dt_" + "C".repeat(27);
+        String missingTenant = "The specified distribution tenant doesn't exist.";
+
+        AwsException malformedCreate = assertThrows(AwsException.class,
+                () -> service.createInvalidationForDistributionTenant("NOSUCHTENANT", invalidation("/*")));
+        assertEquals("InvalidArgument", malformedCreate.getErrorCode());
+        assertEquals("Id format is invalid", malformedCreate.getMessage());
+        AwsException malformedGet = assertThrows(AwsException.class,
+                () -> service.getInvalidationForDistributionTenant("NOSUCHTENANT", "IABC"));
+        assertEquals("EntityNotFound", malformedGet.getErrorCode());
+        assertEquals(404, malformedGet.getHttpStatus());
+        assertEquals("DistributionTenantId format is invalid", malformedGet.getMessage());
+        assertEquals(missingTenant,
+                errorMessage(() -> service.createInvalidationForDistributionTenant(unknown, invalidation("/*"))));
+        assertEquals(missingTenant, errorMessage(() -> service.getInvalidationForDistributionTenant(unknown, "IABC")));
+        assertEquals(missingTenant,
+                errorMessage(() -> service.listInvalidationsForDistributionTenant(unknown, null, 100)));
+    }
+
+    @Test
+    void deletingATenantDropsItsInvalidations() {
+        CloudFrontService service = service();
+        DistributionTenant tenant = service.createDistributionTenant(tenantOnly(service), "acme",
+                List.of("acme.example.com"), Map.of(), null, null, null, false);
+        service.createInvalidationForDistributionTenant(tenant.getId(), invalidation("/*"));
+        AccountAwareStorageBackend<?> invalidations = stores.get("cloudfront-tenant-invalidations.json");
+        assertTrue(invalidations.get(tenant.getId()).isPresent());
+
+        service.deleteDistributionTenant(tenant.getId(), tenant.getEtag());
+
+        assertFalse(invalidations.get(tenant.getId()).isPresent());
+    }
+
+    private static Supplier<Invalidation> invalidation(String path) {
+        return batch("ref-" + System.nanoTime(), path);
+    }
+
+    private static Supplier<Invalidation> batch(String callerReference, String... paths) {
+        return () -> {
+            Invalidation invalidation = new Invalidation();
+            invalidation.setCallerReference(callerReference);
+            invalidation.setPaths(List.of(paths));
+            return invalidation;
+        };
+    }
+
+    private static List<String> ids(List<Invalidation> invalidations) {
+        return invalidations.stream().map(Invalidation::getId).toList();
     }
 }
