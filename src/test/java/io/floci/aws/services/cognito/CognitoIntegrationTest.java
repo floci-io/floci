@@ -48,6 +48,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -860,6 +861,47 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + invitee + "') }", hasSize(0));
+    }
+
+    @Test
+    void adminListDevicesListsNoDevicesAndRefusesWhatAwsRefuses() throws Exception {
+        String trackingPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "DeviceTrackingPool", "DeviceConfiguration": { "ChallengeRequiredOnNewDevice": false } }
+                """).path("UserPool").path("Id").asString();
+        String untrackedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "UntrackedDevicesPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String poolId : List.of(trackingPoolId, untrackedPoolId)) {
+            cognitoAction("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "alice", "MessageAction": "SUPPRESS" }
+                    """.formatted(poolId)).then().statusCode(200);
+        }
+        String listDevices = """
+                { "UserPoolId": "%s", "Username": "alice", "Limit": %d%s }
+                """;
+
+        cognitoAction("AdminListDevices", listDevices.formatted(trackingPoolId, 60, ""))
+                .then()
+                .statusCode(200)
+                .body("Devices", hasSize(0))
+                .body("PaginationToken", nullValue());
+        cognitoAction("AdminListDevices", listDevices.formatted(trackingPoolId, 61, ""))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'limit' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 60"));
+        cognitoAction("AdminListDevices", listDevices.formatted(trackingPoolId, 1, ", \"PaginationToken\": \"abc\""))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Pagination token exception in operation 'ListDevices': decoding error; "
+                        + "possible tampering detected"));
+        cognitoAction("AdminListDevices", listDevices.formatted(untrackedPoolId, 60, ""))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidUserPoolConfigurationException"))
+                .body("message", equalTo("Device tracking not currently enabled for this pool."));
     }
 
     @Test

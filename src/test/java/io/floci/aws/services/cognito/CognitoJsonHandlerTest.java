@@ -117,6 +117,63 @@ class CognitoJsonHandlerTest {
     }
 
     @Test
+    void adminListDevicesReadsLimitAndPaginationTokenAndListsNoDevices() {
+        ObjectNode poolReq = mapper.createObjectNode();
+        poolReq.put("PoolName", "devices-pool");
+        poolReq.putObject("DeviceConfiguration").put("ChallengeRequiredOnNewDevice", false);
+        String poolId = ((JsonNode) handler.handle("CreateUserPool", poolReq, "us-east-1").getEntity())
+                .get("UserPool").get("Id").asString();
+        ObjectNode userReq = mapper.createObjectNode();
+        userReq.put("UserPoolId", poolId);
+        userReq.put("Username", "alice");
+        userReq.put("MessageAction", "SUPPRESS");
+        handler.handle("AdminCreateUser", userReq, "us-east-1");
+
+        ObjectNode listReq = mapper.createObjectNode();
+        listReq.put("UserPoolId", poolId);
+        listReq.put("Username", "alice");
+        listReq.put("Limit", 60);
+        Response listed = handler.handle("AdminListDevices", listReq, "us-east-1");
+        assertEquals(200, listed.getStatus());
+        assertEquals(mapper.createObjectNode().set("Devices", mapper.createArrayNode()), listed.getEntity());
+
+        listReq.put("Limit", 61);
+        assertTrue(assertThrows(AwsException.class, () -> handler.handle("AdminListDevices", listReq, "us-east-1"))
+                .getMessage().contains("Value '61' at 'limit'"));
+        listReq.put("Limit", 1);
+        listReq.put("PaginationToken", "");
+        assertTrue(assertThrows(AwsException.class, () -> handler.handle("AdminListDevices", listReq, "us-east-1"))
+                .getMessage().startsWith("2 validation errors detected: Value '' at 'paginationToken'"));
+        listReq.put("PaginationToken", 7);
+        AwsException numericToken = assertThrows(AwsException.class,
+                () -> handler.handle("AdminListDevices", listReq, "us-east-1"));
+        assertEquals("SerializationException", numericToken.getErrorCode());
+        assertEquals("PaginationToken must be a string.", numericToken.getMessage());
+    }
+
+    @Test
+    void adminDeleteSoftwareTokenNamesTheUserItWasGiven() {
+        ObjectNode poolReq = mapper.createObjectNode();
+        poolReq.put("PoolName", "totp-pool");
+        String poolId = ((JsonNode) handler.handle("CreateUserPool", poolReq, "us-east-1").getEntity())
+                .get("UserPool").get("Id").asString();
+        ObjectNode userReq = mapper.createObjectNode();
+        userReq.put("UserPoolId", poolId);
+        userReq.put("Username", "alice");
+        userReq.put("MessageAction", "SUPPRESS");
+        handler.handle("AdminCreateUser", userReq, "us-east-1");
+
+        ObjectNode deleteReq = mapper.createObjectNode();
+        deleteReq.put("UserPoolId", poolId);
+        deleteReq.put("Username", "alice");
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("AdminDeleteSoftwareToken", deleteReq, "us-east-1")).getErrorCode());
+        deleteReq.put("Username", "bob");
+        assertEquals("UserNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("AdminDeleteSoftwareToken", deleteReq, "us-east-1")).getErrorCode());
+    }
+
+    @Test
     void createAndDescribeUserPoolAgreeOnUnconfiguredOptionalBlocks() {
         // #2200: CreateUserPool and a later DescribeUserPool disagreed on DeviceConfiguration,
         // EmailConfiguration, and UserPoolAddOns when the request never configured them - an

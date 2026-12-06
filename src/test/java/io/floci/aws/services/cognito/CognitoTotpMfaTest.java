@@ -469,6 +469,54 @@ class CognitoTotpMfaTest {
         assertNull(older.getLastSoftwareTokenMfaStep());
     }
 
+    @Test
+    void adminDeleteSoftwareTokenRemovesTheAuthenticatorSoSignInAsksForANewOne() {
+        registerSoftwareToken();
+        UserPool stored = service.describeUserPool(pool.getId());
+        assertEquals(List.of("SOFTWARE_TOKEN_MFA"),
+                CognitoService.userMfaSettingList(stored, service.adminGetUser(pool.getId(), USERNAME)));
+
+        service.adminDeleteSoftwareToken(pool.getId(), USERNAME);
+
+        CognitoUser user = service.adminGetUser(pool.getId(), USERNAME);
+        assertNull(user.getSoftwareTokenMfaSecret());
+        assertNull(user.getSoftwareTokenMfaSettings());
+        assertEquals(List.of(), CognitoService.userMfaSettingList(stored, user));
+        assertNull(CognitoService.preferredMfaSetting(stored, user));
+        // The pool requires software-token MFA, so the next sign-in registers a new authenticator.
+        assertEquals("MFA_SETUP", passwordLogin().get("ChallengeName"));
+    }
+
+    @Test
+    void aSoftwareTokenChallengeIssuedBeforeTheDeletionIsNotAnsweredByTheOldAuthenticator() {
+        String secret = registerSoftwareToken();
+        String session = (String) passwordLogin().get("Session");
+
+        service.adminDeleteSoftwareToken(pool.getId(), USERNAME);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> answerSoftwareTokenChallenge(session, CognitoTotp.code(secret, clock.instant())));
+        assertEquals("CodeMismatchException", refused.getErrorCode());
+    }
+
+    @Test
+    void adminDeleteSoftwareTokenRefusesAUserWithoutAVerifiedAuthenticatorAndAnUnknownUser() {
+        AwsException unconfigured = assertThrows(AwsException.class,
+                () -> service.adminDeleteSoftwareToken(pool.getId(), USERNAME));
+        assertEquals("ResourceNotFoundException", unconfigured.getErrorCode());
+        assertEquals("Software token MFA has not been configured for this user.", unconfigured.getMessage());
+
+        // An association still waiting for its first code is not a configured factor either.
+        service.associateSoftwareToken(null, (String) passwordLogin().get("Session"));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.adminDeleteSoftwareToken(pool.getId(), USERNAME)).getErrorCode());
+
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.adminDeleteSoftwareToken(pool.getId(), "nobody"));
+        assertEquals("UserNotFoundException", unknown.getErrorCode());
+        assertEquals("User does not exist.", unknown.getMessage());
+    }
+
     private String registerSoftwareToken() {
         Map<String, Object> associated = service.associateSoftwareToken(null, (String) passwordLogin().get("Session"));
         String secret = (String) associated.get("SecretCode");
