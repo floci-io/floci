@@ -40,8 +40,9 @@ background dispatcher fires schedule targets on time. Supported expressions:
 `ValidationException`, including when a Step Functions task calls Scheduler.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
-window are skipped. The dispatcher ticks every
-`floci.services.scheduler.tick-interval-seconds` (default `10`).
+window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`
+(default `10`) before its first scan and after each completed scan. Reset pauses scans
+and clears pending retries before dispatch resumes.
 
 Rate schedules use the same dispatcher whether created or updated directly or
 through Step Functions. A changed future `StartDate` takes effect before the

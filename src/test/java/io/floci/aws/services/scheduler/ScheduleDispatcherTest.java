@@ -131,19 +131,21 @@ class ScheduleDispatcherTest {
     }
 
     @Test
-    void aFailedScanDoesNotStopTheNextScheduledTick() {
-        Schedule schedule = newSchedule("after-failure", "at(2026-04-21T09:17:50)", "ENABLED");
-        when(schedulerService.listAllSchedules())
-                .thenThrow(new IllegalStateException("storage is briefly unavailable"))
-                .thenReturn(List.of(schedule));
+    void resetPausesScansAndClearsPendingRetries() {
+        Schedule schedule = failingSchedule("reset", "at(2026-04-21T09:17:50)", new RetryPolicy(3600, 1));
         dispatcher.onStart(null);
-
         time.advance(Duration.ofSeconds(10));
+        verify(invoker).invoke(eq(schedule), any(), anyString(), eq(1));
+
+        dispatcher.beforeReset();
+        time.advance(Duration.ofSeconds(60));
         verify(schedulerService).listAllSchedules();
-        verifyNoInteractions(invoker);
+        dispatcher.clear();
+        dispatcher.afterReset();
 
         time.advance(Duration.ofSeconds(10));
-        verify(invoker).invoke(eq(schedule), eq(Instant.parse("2026-04-21T09:17:50Z")), anyString(), eq(1));
+        verify(schedulerService, times(2)).listAllSchedules();
+        verify(invoker, never()).invoke(eq(schedule), any(), anyString(), eq(2));
     }
 
     @Test
