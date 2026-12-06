@@ -1,5 +1,6 @@
 package io.floci.aws.services.opensearch;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -10,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -183,9 +185,10 @@ public class OpenSearchDomainManager {
                 config.services().opensearch().proxyMaxPort());
         specBuilder.withPortBinding(OPENSEARCH_PORT, hostPort);
 
+        boolean securityPlugin = OpenSearchSecurityPlugin.appliesTo(domain);
         ContainerInfo info;
         try {
-            applyEngineEnv(specBuilder, domain.getEngineVersion());
+            applyEngineEnv(specBuilder, domain.getEngineVersion(), securityPlugin);
 
             Optional<String> configuredDataVolume = config.services().opensearch().dataVolume()
                     .filter(dataVolume -> !dataVolume.isBlank());
@@ -209,7 +212,9 @@ public class OpenSearchDomainManager {
 
             ContainerSpec spec = specBuilder.build();
 
-            info = lifecycleManager.createAndStart(spec);
+            info = securityPlugin
+                    ? lifecycleManager.createAndStart(spec, containerId -> placeSecurityConfig(containerId, domain))
+                    : lifecycleManager.createAndStart(spec);
         } catch (RuntimeException e) {
             portAllocator.release(hostPort);
             throw e;
@@ -225,6 +230,7 @@ public class OpenSearchDomainManager {
             }
             domain.setContainerId(info.containerId());
             domain.setHostPort(hostPort);
+            domain.setSecurityPluginEnabled(securityPlugin);
         }
 
         EndpointInfo endpoint = info.getEndpoint(OPENSEARCH_PORT);
@@ -342,7 +348,10 @@ public class OpenSearchDomainManager {
         if (endpoint == null || endpoint.isBlank()) {
             return false;
         }
-        String url = endpoint + "/_cluster/health";
+        // The Security plugin answers its own health check without credentials once it has read its security index,
+        // which a single node does only once it is up; the cluster health it guards needs a mapped user.
+        boolean securityPlugin = Boolean.TRUE.equals(domain.getSecurityPluginEnabled());
+        String url = endpoint + (securityPlugin ? OpenSearchSecurityPlugin.HEALTH_PATH : "/_cluster/health");
         try {
             HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
             conn.setConnectTimeout(2000);
@@ -350,7 +359,9 @@ public class OpenSearchDomainManager {
             int code = conn.getResponseCode();
             if (code == 200) {
                 String body = new String(conn.getInputStream().readAllBytes());
-                boolean ready = body.contains("\"green\"") || body.contains("\"yellow\"");
+                boolean ready = securityPlugin
+                        ? body.contains("\"UP\"")
+                        : body.contains("\"green\"") || body.contains("\"yellow\"");
                 if (ready) {
                     LOG.infov("OpenSearch domain {0} is ready (internal check)", domain.getDomainName());
                 }
@@ -361,6 +372,14 @@ public class OpenSearchDomainManager {
             // Silently ignore during polling
             return false;
         }
+    }
+
+    /** Places the Security plugin's configuration in a created container, for its first start to read. */
+    private void placeSecurityConfig(String containerId, Domain domain) {
+        DockerClient docker = lifecycleManager.getDockerClient();
+        // Readable by the image's opensearch user, which runs the node.
+        OpenSearchSecurityPlugin.configFiles(domain).forEach((name, content) -> RetryingTarCopier.copyBytes(
+                docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY, name, content, 0644));
     }
 
     public void stopDomain(Domain domain) {
@@ -500,11 +519,11 @@ public class OpenSearchDomainManager {
 
     /**
      * Engine env that differs between OpenSearch lines and Elasticsearch. Both
-     * the security-plugin disable flag and the v2.12+ initial admin password
+     * the security-plugin setting and the v2.12+ initial admin password
      * are baked here rather than the call site so the {@link #startDomain}
      * builder chain stays linear.
      */
-    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion) {
+    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion, boolean securityPlugin) {
         if (engineVersion != null && engineVersion.startsWith("Elasticsearch")) {
             // The OSS distribution of Elasticsearch ships without x-pack, so
             // any xpack.* setting is rejected as unknown and the node refuses
@@ -512,11 +531,20 @@ public class OpenSearchDomainManager {
             // — leave the env empty and let the image use its bare defaults.
             return;
         }
-        specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
+        if (securityPlugin) {
+            // Fine-grained access control: the plugin runs from the configuration placed before the first start, and
+            // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
+            // an environment setting overrides the one the installer writes to opensearch.yml.
+            specBuilder.withEnv("plugins.security.ssl.http.enabled", "false");
+        } else {
+            specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
+        }
         // OpenSearch 2.12+ refuses to start without an initial admin password
         // even when the security plugin is disabled (the bootstrap check fires
-        // before plugin config). Provide a fixed value — the security plugin
-        // is off so this isn't a real credential.
+        // before plugin config). Provide a fixed value: it isn't a real
+        // credential, since with the plugin off nothing checks it, and with it
+        // on the internal user database Floci places has no admin user to set
+        // it on.
         if (requiresInitialAdminPassword(engineVersion)) {
             specBuilder.withEnv("OPENSEARCH_INITIAL_ADMIN_PASSWORD", "FlociAdmin1!");
         }

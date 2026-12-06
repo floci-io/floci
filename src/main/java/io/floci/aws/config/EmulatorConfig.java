@@ -3236,6 +3236,23 @@ public interface EmulatorConfig {
 
         @WithDefault("false")
         boolean keepRunningOnShutdown();
+
+        /** Opt-in fine-grained access control for the domains that enable it. */
+        FineGrainedAccessControlConfig fineGrainedAccessControl();
+
+        interface FineGrainedAccessControlConfig {
+            /**
+             * When true, an OpenSearch domain created with {@code AdvancedSecurityOptions} enabled and an internal
+             * master user runs the OpenSearch Security plugin, which enforces its users, roles and role mappings and
+             * serves their {@code _plugins/_security} APIs. Off by default: a domain container runs with the plugin
+             * disabled, whatever its {@code AdvancedSecurityOptions} say. A domain created while it was on keeps the
+             * plugin when it is turned off later, as AWS doesn't let fine-grained access control be disabled.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
+             */
+            @WithDefault("false")
+            boolean enabled();
+        }
     }
 
     interface EcsServiceConfig {

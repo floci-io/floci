@@ -994,8 +994,10 @@ public class OpenSearchController {
             if (mu.has("MasterUserARN")) {
                 m.setMasterUserArn(JsonNodes.asText(mu.get("MasterUserARN")));
             }
-            // Master password intentionally not stored — AWS never echoes it
-            // back and we have no use for it without a real security plugin.
+            if (mu.has("MasterUserPassword")) {
+                // Held only until the service hashes it; it is never stored or answered.
+                m.setMasterUserPassword(JsonNodes.asText(mu.get("MasterUserPassword")));
+            }
             opts.setMasterUserOptions(m);
         }
         return opts;
