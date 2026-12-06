@@ -2362,14 +2362,17 @@ public class CloudFrontController {
         if (cfg == null) {
             return "";
         }
+        // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
+        boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
                 .elem("Enabled", cfg.isEnabled())
                 .elem("Comment", cfg.getComment() != null ? cfg.getComment() : "")
                 .elem("DefaultRootObject", cfg.getDefaultRootObject() != null ? cfg.getDefaultRootObject() : "")
                 .elem("HttpVersion", cfg.getHttpVersion() != null ? cfg.getHttpVersion() : "http2")
-                .elem("PriceClass", cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
-                .elem("IsIPV6Enabled", cfg.isIPV6Enabled())
+                .elem("PriceClass", multiTenant ? null
+                        : cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
+                .elem("IsIPV6Enabled", multiTenant ? null : String.valueOf(cfg.isIPV6Enabled()))
                 .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "");
 
         List<Origin> origins = cfg.getOrigins();
@@ -2378,7 +2381,7 @@ public class CloudFrontController {
         xml.raw(xmlEmptyOriginGroups());
 
         if (cfg.getDefaultCacheBehavior() != null) {
-            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior()));
+            xml.raw(xmlDefaultCacheBehavior(cfg.getDefaultCacheBehavior(), multiTenant));
         }
 
         List<CacheBehavior> cacheBehaviors = cfg.getCacheBehaviors();
@@ -2387,7 +2390,7 @@ public class CloudFrontController {
         if (cbCount > 0) {
             xml.start("Items");
             for (CacheBehavior cb : cacheBehaviors) {
-                xml.raw(xmlCacheBehavior(cb));
+                xml.raw(xmlCacheBehavior(cb, multiTenant));
             }
             xml.end("Items");
         }
@@ -2420,15 +2423,17 @@ public class CloudFrontController {
 
         List<String> aliases = cfg.getAliases();
         int aliasCount = aliases != null ? aliases.size() : 0;
-        xml.start("Aliases").elem("Quantity", aliasCount);
-        if (aliasCount > 0) {
-            xml.start("Items");
-            for (String a : aliases) {
-                xml.elem("CNAME", a);
+        if (!multiTenant) {
+            xml.start("Aliases").elem("Quantity", aliasCount);
+            if (aliasCount > 0) {
+                xml.start("Items");
+                for (String a : aliases) {
+                    xml.elem("CNAME", a);
+                }
+                xml.end("Items");
             }
-            xml.end("Items");
+            xml.end("Aliases");
         }
-        xml.end("Aliases");
 
         xml.raw(xmlViewerCertificate(cfg.getViewerCertificate()));
         xml.raw(xmlRestrictions(cfg.getGeoRestriction()));
@@ -2620,7 +2625,7 @@ public class CloudFrontController {
         return xml.build();
     }
 
-    private String xmlDefaultCacheBehavior(DefaultCacheBehavior dcb) {
+    private String xmlDefaultCacheBehavior(DefaultCacheBehavior dcb, boolean multiTenant) {
         XmlBuilder xml = new XmlBuilder()
                 .start("DefaultCacheBehavior")
                 .elem("TargetOriginId", dcb.getTargetOriginId())
@@ -2642,7 +2647,7 @@ public class CloudFrontController {
                 dcb.isTrustedKeyGroupsEnabled(), dcb.getTrustedKeyGroups()));
 
         xml.raw(xmlAllowedMethods(dcb.getAllowedMethods(), dcb.getCachedMethods()));
-        xml.raw(xmlCacheBehaviorForwardedValues(dcb.getCachePolicyId(), dcb.getForwardedValues()));
+        xml.raw(xmlCacheBehaviorForwardedValues(dcb.getCachePolicyId(), dcb.getForwardedValues(), multiTenant));
 
         xml.raw(xmlFunctionAssociations(dcb.getFunctionAssociations()));
         xml.raw(xmlLambdaFunctionAssociations(dcb.getLambdaFunctionAssociations()));
@@ -2651,7 +2656,7 @@ public class CloudFrontController {
         return xml.build();
     }
 
-    private String xmlCacheBehavior(CacheBehavior cb) {
+    private String xmlCacheBehavior(CacheBehavior cb, boolean multiTenant) {
         XmlBuilder xml = new XmlBuilder()
                 .start("CacheBehavior")
                 .elem("PathPattern", cb.getPathPattern())
@@ -2674,7 +2679,7 @@ public class CloudFrontController {
                 cb.isTrustedKeyGroupsEnabled(), cb.getTrustedKeyGroups()));
 
         xml.raw(xmlAllowedMethods(cb.getAllowedMethods(), cb.getCachedMethods()));
-        xml.raw(xmlCacheBehaviorForwardedValues(cb.getCachePolicyId(), cb.getForwardedValues()));
+        xml.raw(xmlCacheBehaviorForwardedValues(cb.getCachePolicyId(), cb.getForwardedValues(), multiTenant));
 
         xml.raw(xmlFunctionAssociations(cb.getFunctionAssociations()));
         xml.raw(xmlLambdaFunctionAssociations(cb.getLambdaFunctionAssociations()));
@@ -2785,8 +2790,11 @@ public class CloudFrontController {
     // When a cache behavior uses the legacy (non-cache-policy) form, AWS echoes a full ForwardedValues
     // object. Floci dropped it, so the provider's read either lost the config or, on newer provider
     // versions, dereferenced the missing object. Emit the submitted values in the shape AWS returns.
-    private String xmlCacheBehaviorForwardedValues(String cachePolicyId, Map<String, Object> forwardedValues) {
-        if (cachePolicyId != null && !cachePolicyId.isEmpty()) {
+    // A multi-tenant distribution can't have the legacy form, so it gets none: echoing one would make
+    // the config it reads back one its update refuses.
+    private String xmlCacheBehaviorForwardedValues(String cachePolicyId, Map<String, Object> forwardedValues,
+                                                   boolean multiTenant) {
+        if (multiTenant || cachePolicyId != null && !cachePolicyId.isEmpty()) {
             return "";
         }
         boolean queryString = forwardedValues != null
@@ -3192,6 +3200,8 @@ public class CloudFrontController {
                 values.getOrDefault("PriceClass", "PriceClass_All"));
         cfg.setIPV6Enabled("true".equalsIgnoreCase(
                 values.getOrDefault("IsIPV6Enabled", "true")));
+        CloudFrontService.refuseIpv6OnAMultiTenantDistribution(
+                values.get("ConnectionMode"), values.get("IsIPV6Enabled"));
         cfg.setWebAclId(values.containsKey("WebACLId")
                 ? values.get("WebACLId") : values.get("WebAclId"));
         cfg.setContinuousDeploymentPolicyId(
@@ -3888,29 +3898,6 @@ public class CloudFrontController {
         }
     }
 
-    private static Map<String, Object> forwardedValuesModel(
-            Boolean queryString,
-            String cookiesForward,
-            List<String> cookieNames,
-            List<String> headers,
-            List<String> queryStringCacheKeys) {
-        Map<String, Object> forwardedValues = new LinkedHashMap<>();
-        forwardedValues.put("QueryString", queryString != null && queryString);
-        if (cookiesForward != null) {
-            forwardedValues.put("CookiesForward", cookiesForward);
-        }
-        if (cookieNames != null && !cookieNames.isEmpty()) {
-            forwardedValues.put("CookieNames", List.copyOf(cookieNames));
-        }
-        if (headers != null && !headers.isEmpty()) {
-            forwardedValues.put("Headers", List.copyOf(headers));
-        }
-        if (queryStringCacheKeys != null && !queryStringCacheKeys.isEmpty()) {
-            forwardedValues.put("QueryStringCacheKeys", List.copyOf(queryStringCacheKeys));
-        }
-        return forwardedValues;
-    }
-
     private DefaultCacheBehavior parseDefaultCacheBehavior(String body) {
         DefaultCacheBehavior dcb = new DefaultCacheBehavior();
         if (body == null || body.isEmpty()) {
@@ -4176,7 +4163,7 @@ public class CloudFrontController {
             target.setCachedMethods(cachedMethods);
         }
         if (sawForwardedValues) {
-            target.setForwardedValues(forwardedValuesModel(
+            target.setForwardedValues(CacheBehaviorSettings.forwardedValues(
                     forwardedQueryString,
                     forwardedCookiesForward,
                     forwardedCookieNames,

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
@@ -13,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -137,6 +140,81 @@ class CloudFormationCloudFrontDistributionTenantIntegrationTest {
                 assertThrows(AwsException.class, () -> cloudFrontService.getDistributionTenant(tenantId))
                         .getErrorCode());
         acmService.deleteCertificate(certificateArn, "us-east-1");
+    }
+
+    @Test
+    void aStackChoosesItsConditionalTenantConfigAndIsHeldToTheMultiTenantRules() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String chosen = "cfn-cloudfront-mt-chosen-" + suffix;
+        String omitted = "cfn-cloudfront-mt-omitted-" + suffix;
+        String forwarded = "cfn-cloudfront-mt-forwarded-" + suffix;
+        String ipv6 = "cfn-cloudfront-mt-ipv6-" + suffix;
+        String conditionalTenantConfig = """
+                "TenantConfig": {"Fn::If": ["%s",
+                  {"ParameterDefinitions": [{"Name": "TenantPath",
+                                             "Definition": {"StringSchema": {"Required": true}}}]},
+                  {"Ref": "AWS::NoValue"}]}""";
+        try {
+            CfnRequests.deploy("CreateStack", chosen, distributionOnly("\"ConnectionMode\": \"tenant-only\",",
+                    "\"OriginPath\": \"/{{TenantPath}}\",", "", conditionalTenantConfig.formatted("Always")),
+                    CFN_AUTH, "CREATE_COMPLETE");
+            CfnRequests.deploy("CreateStack", omitted, distributionOnly("", "", "",
+                    conditionalTenantConfig.formatted("Never")), CFN_AUTH, "CREATE_COMPLETE");
+            CfnRequests.deploy("CreateStack", forwarded, distributionOnly("\"ConnectionMode\": \"tenant-only\",", "",
+                    "\"ForwardedValues\": {\"QueryString\": false},", ""), CFN_AUTH, "ROLLBACK_COMPLETE");
+            CfnRequests.deploy("CreateStack", ipv6, distributionOnly(
+                    "\"ConnectionMode\": \"tenant-only\", \"IPV6Enabled\": true,", "", "", ""), CFN_AUTH,
+                    "ROLLBACK_COMPLETE");
+
+            DistributionConfig.TenantConfig tenantConfig = cloudFrontService.getDistribution(
+                    CfnRequests.physicalId(chosen, "Dist", CFN_AUTH)).getConfig().getTenantConfig();
+            assertEquals(List.of("TenantPath"), tenantConfig.getParameterDefinitions().stream()
+                    .map(DistributionConfig.ParameterDefinition::getName).toList());
+            assertNull(cloudFrontService.getDistribution(CfnRequests.physicalId(omitted, "Dist", CFN_AUTH))
+                    .getConfig().getTenantConfig());
+            assertThat(CfnStackWaits.failedResourceReason(forwarded, CFN_AUTH),
+                    containsString("You can't specify the ForwardedValues field for a multi-tenant distribution."));
+            assertThat(CfnStackWaits.failedResourceReason(ipv6, CFN_AUTH),
+                    containsString("You can't specify the IsIPV6Enabled field for a multi-tenant distribution."));
+        } finally {
+            for (String stackName : List.of(chosen, omitted, forwarded, ipv6)) {
+                deleteStack(stackName);
+            }
+        }
+    }
+
+    /**
+     * A template of one distribution, with {@code configMembers}, {@code originMembers},
+     * {@code behaviorMembers} and {@code tenantConfig} spliced into its config, origin and default
+     * cache behavior, and two conditions to choose with: {@code Always} and {@code Never}.
+     */
+    private static String distributionOnly(String configMembers, String originMembers, String behaviorMembers,
+                                           String tenantConfig) {
+        return """
+                {
+                  "Conditions": {
+                    "Always": {"Fn::Equals": ["a", "a"]},
+                    "Never": {"Fn::Equals": ["a", "b"]}
+                  },
+                  "Resources": {
+                    "Dist": {
+                      "Type": "AWS::CloudFront::Distribution",
+                      "Properties": {
+                        "DistributionConfig": {
+                          %s
+                          "Enabled": true,
+                          "Origins": [{"Id": "origin1", %s
+                                       "DomainName": "example-bucket.s3.us-east-1.amazonaws.com",
+                                       "S3OriginConfig": {"OriginAccessIdentity": ""}}],
+                          "DefaultCacheBehavior": {%s "TargetOriginId": "origin1",
+                                                   "ViewerProtocolPolicy": "redirect-to-https"}%s
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(configMembers, originMembers, behaviorMembers,
+                tenantConfig.isEmpty() ? "" : "," + tenantConfig);
     }
 
     private static String withManagedCertificate(String template) {

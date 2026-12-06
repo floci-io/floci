@@ -61,6 +61,7 @@ import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -126,6 +127,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * being reached only through its tenants' domains.
      */
     private static final String TENANT_ONLY_DOMAIN_NAME = "-";
+    /** How many parameters one origin field of a multi-tenant distribution may hold; AWS refuses a third. */
+    private static final int TENANT_PARAMETERS_PER_FIELD = 2;
     /**
      * Which of the tenants claiming one domain holds it. A domain is claimed twice only while a claimant's managed
      * certificate is pending, so a tenant whose certificate does not await issue comes first, and the earliest
@@ -347,6 +350,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateTrustedKeyGroups(dist.getConfig());
         validateOriginAccessControls(dist.getConfig());
         validateConnectionMode(dist.getConfig());
+        validateTenantConfigRules(dist.getConfig());
         validateViewerCertificateSettings(dist.getConfig(), DistributionWrite.CREATE);
         applyDefaultCertificateProtocolVersion(dist.getConfig());
         return whileCertificatesHeld(dist.getConfig(), () -> {
@@ -386,6 +390,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateTrustedKeyGroups(updated.getConfig());
         validateOriginAccessControls(updated.getConfig());
         validateConnectionMode(updated.getConfig());
+        // A distribution keeps the mode it was created in; an omitted mode reads as direct, as on the create.
+        if (!effectiveConnectionMode(existing).equals(effectiveConnectionMode(updated))) {
+            throw new AwsException("IllegalUpdate",
+                    "You can't update the ConnectionMode field for this distribution.", 400);
+        }
+        validateTenantConfigRules(updated.getConfig());
         validateViewerCertificateSettings(updated.getConfig(), DistributionWrite.UPDATE);
         applyDefaultCertificateProtocolVersion(updated.getConfig());
         return whileCertificatesHeld(updated.getConfig(), () -> {
@@ -405,7 +415,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /**
      * The account's default connection group stands behind every {@code tenant-only} distribution, so
-     * it is minted when a distribution first selects the mode, on the create as on the update.
+     * it is minted with the first one. The update calls it too, so a {@code tenant-only} distribution
+     * stored without the group gets it.
      */
     private void ensureDefaultConnectionGroupForTenantOnly(DistributionConfig config) {
         if (isTenantOnly(config)) {
@@ -513,6 +524,100 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (!CONNECTION_MODES.contains(config.getConnectionMode())) {
             throw new AwsException("InvalidArgument", "The ConnectionMode specified is not valid.", 400);
         }
+    }
+
+    /**
+     * The rules a distribution's tenant settings are held to beyond their shape, as AWS answers them. A standard
+     * distribution takes no {@code {{name}}} parameter in an origin path and no {@code TenantConfig}. A
+     * {@code tenant-only} one takes no {@code ForwardedValues} on any cache behavior, no parameter definition that
+     * is both required and given a default, and at most {@value #TENANT_PARAMETERS_PER_FIELD} parameters in an
+     * origin's domain name or path, each one a parameter its {@code TenantConfig} defines. {@code IsIPV6Enabled} is
+     * refused where the value is read, by {@link #refuseIpv6OnAMultiTenantDistribution}.
+     */
+    private static void validateTenantConfigRules(DistributionConfig config) {
+        if (config == null) {
+            return;
+        }
+        List<Origin> origins = config.getOrigins() == null ? List.of() : config.getOrigins();
+        if (!isTenantOnly(config)) {
+            if (origins.stream().anyMatch(origin -> !tenantParametersIn(origin.getOriginPath()).isEmpty())) {
+                throw new AwsException("InvalidArgument",
+                        "The parameter originPath contains one or more parameters that are not valid.", 400);
+            }
+            if (config.getTenantConfig() != null) {
+                throw new AwsException("InvalidArgument",
+                        "The parameter TenantConfig cannot be set for a direct distribution.", 400);
+            }
+            return;
+        }
+        boolean forwardedValues = config.getDefaultCacheBehavior() != null
+                && config.getDefaultCacheBehavior().getForwardedValues() != null
+                || config.getCacheBehaviors() != null && config.getCacheBehaviors().stream()
+                .anyMatch(behavior -> behavior.getForwardedValues() != null);
+        if (forwardedValues) {
+            throw fieldNotForMultiTenantDistribution("ForwardedValues");
+        }
+        Set<String> defined = new HashSet<>();
+        for (DistributionConfig.ParameterDefinition definition : parameterDefinitions(config)) {
+            DistributionConfig.StringSchema schema = stringSchema(definition);
+            if (schema != null && Boolean.TRUE.equals(schema.getRequired()) && schema.getDefaultValue() != null) {
+                throw new AwsException("InvalidArgument", "One or more parameter definition schemas aren't valid. "
+                        + "Review the parameters for the multi-tenant distribution and try again.", 400);
+            }
+            defined.add(definition.getName());
+        }
+        for (Origin origin : origins) {
+            for (String field : Arrays.asList(origin.getDomainName(), origin.getOriginPath())) {
+                List<String> parameters = tenantParametersIn(field);
+                if (parameters.size() > TENANT_PARAMETERS_PER_FIELD) {
+                    throw new AwsException("InvalidArgument", "Your request exceeds the maximum number of parameters "
+                            + "per field. Specify fewer parameters and try again.", 400);
+                }
+                if (!defined.containsAll(parameters)) {
+                    throw new AwsException("InvalidArgument", "A parameter in the DistributionConfig doesn't exist in "
+                            + "the ParameterDefinitions list. Remove the parameter and try again.", 400);
+                }
+            }
+        }
+    }
+
+    /** The string schema of a parameter definition, or null when it has none. */
+    private static DistributionConfig.StringSchema stringSchema(DistributionConfig.ParameterDefinition definition) {
+        return definition.getDefinition() == null ? null : definition.getDefinition().getStringSchema();
+    }
+
+    /** The parameter definitions of {@code config}'s {@code TenantConfig}; none when it has none. */
+    private static List<DistributionConfig.ParameterDefinition> parameterDefinitions(DistributionConfig config) {
+        List<DistributionConfig.ParameterDefinition> definitions = config == null || config.getTenantConfig() == null
+                ? null : config.getTenantConfig().getParameterDefinitions();
+        return definitions == null ? List.of() : definitions;
+    }
+
+    /**
+     * Refuses an {@code IsIPV6Enabled} of {@code true} that a request or a stack gives a {@code tenant-only}
+     * distribution, which takes its IPv6 setting from its connection group. It is checked where the value is read,
+     * since the stored flag defaults to true and so can't tell whether it was given.
+     *
+     * @param ipv6Enabled the value as given, or null when it wasn't
+     */
+    public static void refuseIpv6OnAMultiTenantDistribution(String connectionMode, String ipv6Enabled) {
+        if ("tenant-only".equals(connectionMode) && "true".equalsIgnoreCase(ipv6Enabled)) {
+            throw fieldNotForMultiTenantDistribution("IsIPV6Enabled");
+        }
+    }
+
+    /** AWS's refusal of a direct-distribution field on a multi-tenant one, naming the field. */
+    private static AwsException fieldNotForMultiTenantDistribution(String field) {
+        return new AwsException("InvalidArgument",
+                "You can't specify the " + field + " field for a multi-tenant distribution.", 400);
+    }
+
+    /** The name of each {@code {{name}}} parameter in {@code value}, in order; none for null. */
+    private static List<String> tenantParametersIn(String value) {
+        if (value == null || value.indexOf('{') < 0) {
+            return List.of();
+        }
+        return TENANT_PARAMETER_PLACEHOLDER.matcher(value).results().map(match -> match.group(1)).toList();
     }
 
     /**
@@ -1020,7 +1125,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * while the distribution, the tenant and its connection group all are (a disabled tenant "won't serve traffic").
      * A domain that is inactive, the tenant's managed certificate still pending, is not served at all
      * ({@code null}), as the Developer Guide has CloudFront not respond to viewer requests for it; nor is a tenant
-     * whose distribution has left {@code tenant-only}, which is served by its own names again.
+     * whose distribution isn't {@code tenant-only}.
      */
     private Distribution tenantView(DistributionTenant tenant) {
         if (tenant == null || tenant.awaitsManagedCertificate()) {
@@ -1051,12 +1156,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /** Each parameter's value for {@code tenant}: its own, or the default its distribution defines. */
     private static Map<String, String> tenantParameterValues(DistributionConfig config, DistributionTenant tenant) {
         Map<String, String> values = new LinkedHashMap<>();
-        List<DistributionConfig.ParameterDefinition> definitions = config.getTenantConfig() == null ? null
-                : config.getTenantConfig().getParameterDefinitions();
-        for (DistributionConfig.ParameterDefinition definition : definitions == null
-                ? List.<DistributionConfig.ParameterDefinition>of() : definitions) {
-            DistributionConfig.StringSchema schema = definition.getDefinition() == null ? null
-                    : definition.getDefinition().getStringSchema();
+        for (DistributionConfig.ParameterDefinition definition : parameterDefinitions(config)) {
+            DistributionConfig.StringSchema schema = stringSchema(definition);
             if (definition.getName() != null && schema != null && schema.getDefaultValue() != null) {
                 values.put(definition.getName(), schema.getDefaultValue());
             }
@@ -1078,14 +1179,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     /**
-     * A distribution's domain name: {@code -} while it is {@code tenant-only}, and otherwise the one it has, or a new
-     * one for a distribution that leaves the mode.
+     * A distribution's domain name: {@code -} for a {@code tenant-only} one, and otherwise the one it has, or a new
+     * one on the create.
      */
     private String distributionDomainName(String id, DistributionConfig config, String current) {
         if (isTenantOnly(config)) {
             return TENANT_ONLY_DOMAIN_NAME;
         }
-        return current == null || TENANT_ONLY_DOMAIN_NAME.equals(current) ? domainNameFor(id) : current;
+        return current == null ? domainNameFor(id) : current;
     }
 
     private static boolean isTenantOnly(DistributionConfig config) {
@@ -1475,12 +1576,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                     ManagedCertificateRequest managedCertificate) {
         requireTenantName(name);
         requireTenantDomains(domains);
-        requireTenantOnlyDistribution(distributionId);
+        Distribution distribution = requireTenantOnlyDistribution(distributionId);
+        requireEnabledForANewTenant(distribution);
         String groupId = connectionGroupId == null || connectionGroupId.isBlank()
                 ? ensureDefaultConnectionGroup().getId()
                 : getConnectionGroup(connectionGroupId).getId();
         validateTenantCustomizations(customizations, null);
         validateTenantParameters(parameters);
+        requireRequiredTenantParameters(distribution, parameters);
         for (DistributionTenant existing : tenantStore.scan(k -> true)) {
             if (name.equals(existing.getName())) {
                 throw new AwsException("EntityAlreadyExists",
@@ -1949,14 +2052,22 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             requireTenantDomains(domains);
             ensureTenantDomainsAvailable(domains, id);
         }
+        Distribution distribution;
         if (distributionId != null && !distributionId.isBlank()) {
-            requireTenantOnlyDistribution(distributionId);
+            distribution = requireTenantOnlyDistribution(distributionId);
+            // Naming the distribution the tenant already has, as a stack's update does, moves nothing.
+            if (!distributionId.equals(tenant.getDistributionId())) {
+                requireEnabledForANewTenant(distribution);
+            }
+        } else {
+            distribution = distStore.get(tenant.getDistributionId()).orElse(null);
         }
         String groupId = connectionGroupId == null || connectionGroupId.isBlank() ? null
                 : getConnectionGroup(connectionGroupId).getId();
         validateTenantCustomizations(customizations,
                 tenant.getCustomizations() == null ? null : tenant.getCustomizations().getWebAclArn());
         validateTenantParameters(parameters);
+        requireRequiredTenantParameters(distribution, parameters != null ? parameters : tenant.getParameters());
         List<String> certificateDomains = managedCertificateDomains(managedCertificate,
                 domains != null ? domains : tenant.getDomains(),
                 groupId != null ? groupId : tenant.getConnectionGroupId());
@@ -2149,7 +2260,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * The API declares no code for a standard distribution, so Floci reads it as
      * {@code InvalidArgument}; a distribution that does not exist is {@code EntityNotFound}.
      */
-    private void requireTenantOnlyDistribution(String distributionId) {
+    private Distribution requireTenantOnlyDistribution(String distributionId) {
         Distribution dist = distributionId == null || distributionId.isBlank() ? null
                 : distStore.get(distributionId).orElse(null);
         if (dist == null) {
@@ -2158,6 +2269,33 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (!"tenant-only".equals(effectiveConnectionMode(dist))) {
             throw new AwsException("InvalidArgument",
                     "The distribution " + distributionId + " is not a multi-tenant distribution.", 400);
+        }
+        return dist;
+    }
+
+    /**
+     * A disabled distribution takes no new tenant until it is enabled: AWS answers {@code InvalidAssociation} before
+     * it looks at the tenant's parameters. A tenant it already has keeps it, and can still be updated.
+     */
+    private static void requireEnabledForANewTenant(Distribution distribution) {
+        if (!distribution.getConfig().isEnabled()) {
+            throw new AwsException("InvalidAssociation", "The specified multi-tenant distribution is disabled.", 409);
+        }
+    }
+
+    /**
+     * A tenant gives a value for each parameter its distribution's {@code TenantConfig} marks required, as AWS
+     * refuses a tenant that leaves one out. On an update the check reads the tenant as the update leaves it.
+     */
+    private static void requireRequiredTenantParameters(Distribution distribution, Map<String, String> parameters) {
+        for (DistributionConfig.ParameterDefinition definition
+                : parameterDefinitions(distribution == null ? null : distribution.getConfig())) {
+            DistributionConfig.StringSchema schema = stringSchema(definition);
+            if (schema != null && Boolean.TRUE.equals(schema.getRequired())
+                    && (parameters == null || !parameters.containsKey(definition.getName()))) {
+                throw new AwsException("InvalidArgument", "A parameter referenced in the multi-tenant distribution "
+                        + "configuration is missing. Specify the parameter and try again.", 400);
+            }
         }
     }
 
