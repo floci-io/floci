@@ -2,9 +2,12 @@ package io.floci.aws.services.networkfirewall;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.aMapWithSize;
@@ -20,6 +23,10 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class NetworkFirewallIntegrationTest {
@@ -1152,6 +1159,77 @@ class NetworkFirewallIntegrationTest {
             .statusCode(200)
             .body("Tags.size()", equalTo(1))
             .body("Tags[0].Key", equalTo("b"));
+    }
+
+    @Test
+    void listTagsResources_withMaxResults_pagesThenResumesOnTheToken() {
+        String arn = ruleGroupWithTags("paged-tags-rg", 5);
+        JsonPath first = tagPage(arn, 2, null);
+        JsonPath second = tagPage(arn, 2, first.getString("NextToken"));
+        JsonPath third = tagPage(arn, 2, second.getString("NextToken"));
+
+        assertAll(
+            () -> assertEquals(List.of("k0", "k1"), first.getList("Tags.Key", String.class)),
+            () -> assertEquals(List.of("k2", "k3"), second.getList("Tags.Key", String.class)),
+            () -> assertEquals(List.of("k4"), third.getList("Tags.Key", String.class)),
+            () -> assertTrue(first.getMap("$").containsKey("NextToken")),
+            () -> assertTrue(second.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(third.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withoutMaxResultsOrWithZeroAnswersEveryTagOnOnePage() {
+        String arn = ruleGroupWithTags("unpaged-tags-rg", 5);
+        JsonPath omitted = tagPage(arn, null, null);
+        JsonPath zero = tagPage(arn, 0, null);
+
+        assertAll(
+            () -> assertEquals(5, omitted.getList("Tags").size()),
+            () -> assertEquals(5, zero.getList("Tags").size()),
+            () -> assertFalse(omitted.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(zero.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withMaxResultsOutsideTheModeledRange_isRefused() {
+        String arn = ruleGroupWithTags("tag-page-size-rg", 5);
+        for (int maxResults : new int[] {-1, 101}) {
+            call("ListTagsForResource",
+                    "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":" + maxResults + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":100}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    @Test
+    void listTagsResources_withAnotherListingsToken_isRefused() {
+        String arn = ruleGroupWithTags("tag-token-rg", 5);
+        String other = ruleGroupWithTags("tag-token-other-rg", 5);
+        String token = tagPage(arn, 2, null).getString("NextToken");
+
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + other + "\",\"MaxResults\":2,"
+                + "\"NextToken\":\"" + token + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":2,"
+                + "\"NextToken\":\"not-a-token\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    private static String ruleGroupWithTags(String name, int tagCount) {
+        String arn = createRuleGroupArn(name);
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + manyTags(tagCount) + "}")
+            .statusCode(200);
+        return arn;
+    }
+
+    private static JsonPath tagPage(String arn, Integer maxResults, String token) {
+        String body = "{\"ResourceArn\":\"" + arn + "\""
+                + (maxResults == null ? "" : ",\"MaxResults\":" + maxResults)
+                + (token == null ? "" : ",\"NextToken\":\"" + token + "\"") + "}";
+        return call("ListTagsForResource", body).statusCode(200).extract().jsonPath();
     }
 
     @Test

@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.storage.StorageBackend;
@@ -33,6 +35,7 @@ public class NetworkFirewallService {
     private static final String NOT_FOUND_MESSAGE =
             "No object with the provided name or resource identifier was found";
     private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final int TAG_PAGE_SIZE = 100;
     private static final Pattern TAGGABLE_RESOURCE =
             Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
@@ -592,19 +595,54 @@ public class NetworkFirewallService {
         }
     }
 
-    // shortcut: no MaxResults/NextToken, the full tag list is returned; no pagination helper exists in this service.
-    public synchronized ObjectNode listTagsForResource(String arn, String region) {
+    /**
+     * One page of the tags the ARN names, paged on the tag key. AWS caps a page at 100 entries and
+     * answers an unsupported value with {@code InvalidRequestException}, which is what a token this
+     * listing did not mint is. A resource holds at most {@value #MAX_TAGS_PER_RESOURCE} tags, so only
+     * a {@code MaxResults} below that cuts a page.
+     */
+    public synchronized ObjectNode listTagsForResource(String arn, Integer maxResults, String nextToken,
+                                                       String region) {
+        int limit = tagPageSize(maxResults);
         requireResourceArn(arn, region);
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode tags = result.putArray("Tags");
+        ArrayNode held = null;
         for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
             ObjectNode stored = store.get(arn).orElse(null);
             if (stored != null) {
-                tags.addAll((ArrayNode) tagHolder(stored).withArray("Tags").deepCopy());
-                return result;
+                held = (ArrayNode) tagHolder(stored).withArray("Tags").deepCopy();
+                break;
             }
         }
-        throw notFound();
+        if (held == null) {
+            throw notFound();
+        }
+        List<JsonNode> all = new ArrayList<>();
+        held.forEach(all::add);
+        PaginatedResult<JsonNode> page = Pagination.paginate(all, tag -> JsonNodes.asText(tag.path("Key")),
+                limit, nextToken, "ListTagsForResource:" + arn,
+                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode tags = result.putArray("Tags");
+        page.items().forEach(tags::add);
+        if (page.nextToken() != null) {
+            result.put("NextToken", page.nextToken());
+        }
+        return result;
+    }
+
+    /**
+     * {@code MaxResults} as a page size, against the modeled 0 to 100. Both 0 and an absent member ask
+     * for a whole page, which is why neither is refused.
+     */
+    private static int tagPageSize(Integer maxResults) {
+        if (maxResults == null || maxResults == 0) {
+            return TAG_PAGE_SIZE;
+        }
+        if (maxResults < 0 || maxResults > TAG_PAGE_SIZE) {
+            throw new AwsException("InvalidRequestException",
+                    "MaxResults must be between 0 and " + TAG_PAGE_SIZE + ".", 400);
+        }
+        return maxResults;
     }
 
     /**
