@@ -170,6 +170,33 @@ final class PaymentCryptographyKeyRules {
     }
 
     /**
+     * The error a key that is not there is refused with.
+     *
+     * <p>The message and the member of the error carry the one identifier, so they come
+     * from the one value.
+     *
+     * @param identifier the key that is not there
+     * @param status the status the refusal carries
+     * @return the error
+     */
+    static AwsException keyNotFound(String identifier, int status) {
+        return notFound("Key not found: " + identifier, identifier, status);
+    }
+
+    /**
+     * The error an alias that is not there is refused with.
+     *
+     * <p>The message and the member of the error carry the one name, so they come from
+     * the one value.
+     *
+     * @param name the alias that is not there
+     * @return the error
+     */
+    static AwsException aliasNotFound(String name) {
+        return notFound("Alias " + name + " is not found", name, 400);
+    }
+
+    /**
      * The key a request names, and the rules it has to satisfy before it does any work.
      *
      * <p>The key is the one the request names in the region the request is for, and it has
@@ -185,7 +212,7 @@ final class PaymentCryptographyKeyRules {
                                               String region) {
         PaymentCryptographyKey key = service.findKey(region, identifier);
         if (key == null) {
-            throw notFound("Key not found: " + identifier, identifier, 404);
+            throw keyNotFound(identifier, 404);
         }
         requireEnabled(key);
         return key;

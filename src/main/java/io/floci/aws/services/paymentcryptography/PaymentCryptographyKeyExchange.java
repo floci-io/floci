@@ -434,7 +434,7 @@ final class PaymentCryptographyKeyExchange {
         String token = text(material, "ImportToken");
         Issued issued = take(importTokens, token, "KEY_CRYPTOGRAM");
         if (issued == null) {
-            throw notFound(token.isEmpty() ? "(missing)" : token);
+            throw PaymentCryptographyKeyRules.keyNotFound(token.isEmpty() ? "(missing)" : token, 400);
         }
         byte[] clear;
         try {
@@ -1060,7 +1060,7 @@ final class PaymentCryptographyKeyExchange {
     private PaymentCryptographyKey usableKey(String identifier, String region) {
         PaymentCryptographyKey key = service.findKey(region, identifier);
         if (key == null) {
-            throw notFound(identifier);
+            throw PaymentCryptographyKeyRules.keyNotFound(identifier, 400);
         }
         PaymentCryptographyKeyRules.requireEnabled(key);
         return key;
@@ -1201,11 +1201,6 @@ final class PaymentCryptographyKeyExchange {
     /** The error a bad request is refused with. */
     private static AwsException validation(String message) {
         return new AwsException("ValidationException", message, 400);
-    }
-
-    /** The error a missing key is refused with. */
-    private static AwsException notFound(String identifier) {
-        return PaymentCryptographyKeyRules.notFound("Key not found: " + identifier, identifier, 400);
     }
 
     /**
@@ -1382,7 +1377,7 @@ final class PaymentCryptographyKeyExchange {
         }
         Issued signing = take(exportTokens, token, EXPORT_MATERIAL_TYPE);
         if (signing == null) {
-            throw notFound(token);
+            throw PaymentCryptographyKeyRules.keyNotFound(token, 400);
         }
         String nonce = text(material, "RandomNonce");
         if (!nonce.isEmpty() && !Bytes.isHex(nonce)) {
@@ -1490,7 +1485,7 @@ final class PaymentCryptographyKeyExchange {
         }
         Issued issued = take(importTokens, token, "TR34_KEY_BLOCK");
         if (issued == null) {
-            throw notFound(token);
+            throw PaymentCryptographyKeyRules.keyNotFound(token, 400);
         }
         // The shape check settles the members the model requires and the values it names,
         // so the block, the signing certificate, the authority and the format are there.

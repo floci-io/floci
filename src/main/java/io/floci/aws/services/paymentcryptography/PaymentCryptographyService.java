@@ -593,8 +593,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         liveKey(key);
         PaymentCryptographyAlias existing = findAlias(key.getRegion(), aliasName);
         if (existing == null) {
-            throw PaymentCryptographyKeyRules.notFound("Alias " + aliasName + " is not found",
-                    aliasName, 400);
+            throw PaymentCryptographyKeyRules.aliasNotFound(aliasName);
         }
         existing.setKeyArn(key.getArn());
         existing.setKeyId(key.getKeyId());
@@ -611,8 +610,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     public synchronized PaymentCryptographyAlias detachAlias(String region, String aliasName) {
         PaymentCryptographyAlias existing = findAlias(region, aliasName);
         if (existing == null) {
-            throw PaymentCryptographyKeyRules.notFound("Alias " + aliasName + " is not found",
-                    aliasName, 400);
+            throw PaymentCryptographyKeyRules.aliasNotFound(aliasName);
         }
         existing.setKeyArn(null);
         existing.setKeyId(null);
@@ -623,8 +621,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** Removes a name from a region. */
     public synchronized void deleteAlias(String region, String aliasName) {
         if (findAlias(region, aliasName) == null) {
-            throw PaymentCryptographyKeyRules.notFound("Alias " + aliasName + " is not found",
-                    aliasName, 400);
+            throw PaymentCryptographyKeyRules.aliasNotFound(aliasName);
         }
         aliasStore.delete(aliasKey(aliasName, region));
     }
@@ -994,7 +991,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
                                           String checkValueAlgorithm) {
         PaymentCryptographyKey key = findKey(region, keyIdentifier);
         if (key == null) {
-            throw PaymentCryptographyKeyRules.notFound("Key not found: " + keyIdentifier, keyIdentifier, 400);
+            throw PaymentCryptographyKeyRules.keyNotFound(keyIdentifier, 400);
         }
         PaymentCryptographyKeyRules.requireEnabled(key);
         // An initial key leaves instead of the key itself: the service derives it and does
@@ -1864,7 +1861,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private PaymentCryptographyKey primaryOf(String region, String keyIdentifier) {
         PaymentCryptographyKey key = findKey(region, keyIdentifier);
         if (key == null) {
-            throw PaymentCryptographyKeyRules.notFound("Key not found: " + keyIdentifier, keyIdentifier, 400);
+            throw PaymentCryptographyKeyRules.keyNotFound(keyIdentifier, 400);
         }
         requireNotReplica(key, "only the primary may be replicated");
         return key;
