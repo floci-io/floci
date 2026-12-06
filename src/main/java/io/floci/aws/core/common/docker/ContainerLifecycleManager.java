@@ -43,6 +43,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -376,13 +377,19 @@ public class ContainerLifecycleManager {
         }
         List<String> env = ContainerCaBundle.appendEnv(spec.env());
         Path javaTrustStore = null;
+        List<String> jvmImageEnv = List.of();
         if (spec.javaTrustStore()) {
             Optional<Path> trustStore = ContainerCaBundle.javaTrustStoreHostPath(config);
             Optional<List<String>> imageEnv = trustStore.isPresent() ? imageEnv(resolvedImage) : Optional.empty();
             if (imageEnv.isPresent()) {
                 javaTrustStore = trustStore.get();
-                env = ContainerCaBundle.appendJavaTrustEnv(env, imageEnv.get());
+                jvmImageEnv = imageEnv.get();
+                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv);
             }
+        }
+        if (spec.httpsFlociEndpoint() != null && (!spec.javaTrustStore() || javaTrustStore != null)
+                && !ContainerCaBundle.namesOwnTrustStore(spec.env(), jvmImageEnv)) {
+            env = withHttpsFlociEndpoint(env, spec.httpsFlociEndpoint());
         }
         String containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
         if (copyCaBundle(containerId, caBundle.get(), javaTrustStore)) {
@@ -390,13 +397,32 @@ public class ContainerLifecycleManager {
         }
         // SSL_CERT_FILE and friends replace the image's trust store, and so does JAVA_TOOL_OPTIONS
         // the JVM's, so they must never name a file that is not there. Start over without them: the
-        // container keeps its own trust.
+        // container keeps its own trust, and the spec's own environment names Floci over http.
         if (removeAnonymousVolumes) {
             removeIfExistsStrict(containerId, true);
         } else {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
         }
         return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
+    }
+
+    /**
+     * {@code env} with Floci's own {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT} naming {@code httpsEndpoint}
+     * where they name the same host and port over http. Floci's entry for each is the first: a launcher puts the
+     * workload's own entries after Floci's, and Docker gives the container the last. So a value the workload set
+     * itself is kept, even one naming Floci over http.
+     */
+    static List<String> withHttpsFlociEndpoint(List<String> env, String httpsEndpoint) {
+        String httpEndpoint = "http://" + httpsEndpoint.substring("https://".length());
+        Set<String> seen = new HashSet<>();
+        List<String> upgraded = new ArrayList<>(env.size());
+        for (String entry : env) {
+            int separator = entry.indexOf('=');
+            String key = separator < 0 ? entry : entry.substring(0, separator);
+            boolean floci = seen.add(key) && (key.equals("AWS_ENDPOINT_URL") || key.equals("FLOCI_ENDPOINT"));
+            upgraded.add(floci && entry.equals(key + "=" + httpEndpoint) ? key + "=" + httpsEndpoint : entry);
+        }
+        return upgraded;
     }
 
     private String createContainer(ContainerSpec spec, String resolvedImage, String platform,

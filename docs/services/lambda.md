@@ -1337,7 +1337,10 @@ being mounted as an empty local volume.
     Docker network is configured, Floci automatically attaches Lambda
     containers to the current Compose network. Floci then injects
     `AWS_ENDPOINT_URL=http://floci:4566` into Lambda containers and returns
-    SQS `QueueUrl` values with the same reachable host.
+    SQS `QueueUrl` values with the same reachable host. With TLS on, a function
+    on a managed runtime gets `https://floci:4566` instead, as
+    [Containers Floci Launches](../configuration/tls.md#containers-floci-launches)
+    describes.
 
     This avoids function-side rewrites from `localhost` or `localhost.floci.io`
     to `floci`, and keeps normal AWS SDK clients pointed at the Docker DNS name

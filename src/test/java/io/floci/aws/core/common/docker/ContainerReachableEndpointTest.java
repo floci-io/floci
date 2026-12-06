@@ -12,6 +12,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -158,6 +159,14 @@ class ContainerReachableEndpointTest {
 
         assertEquals(Optional.empty(), endpoint(4510).httpsBaseUrl(true));
         assertEquals(Optional.empty(), endpoint(4510).httpsBaseUrl(false));
+    }
+
+    @Test
+    void httpsBaseUrlIsEmptyWithTlsOff() {
+        when(tls.enabled()).thenReturn(false);
+
+        assertEquals(Optional.empty(), endpoint(4566).httpsBaseUrl(true));
+        verifyNoInteractions(tlsCertificates);
     }
 
     @Test

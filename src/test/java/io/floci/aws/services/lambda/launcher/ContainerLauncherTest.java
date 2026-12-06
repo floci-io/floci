@@ -22,6 +22,7 @@ import com.github.dockerjava.api.model.VersionComponent;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -517,10 +518,15 @@ class ContainerLauncherTest {
 
     private ContainerLauncher newLauncher(ImageResolver selectedResolver,
                                           CurrentContainerNetworkResolver networkResolver) {
+        return newLauncher(selectedResolver, networkResolver,
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
+    }
+
+    private ContainerLauncher newLauncher(ImageResolver selectedResolver,
+                                          CurrentContainerNetworkResolver networkResolver,
+                                          ContainerReachableEndpoint endpoint) {
         ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
                 networkResolver, new ContainerEngineDetector(dockerClient));
-        ContainerReachableEndpoint endpoint =
-                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
         return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, selectedResolver,
                 runtimeApiServerFactory, dockerHostResolver, config, regionResolver, ecrRegistryManager,
                 layerService, new LaunchedContainerAwsEnv(endpoint),
@@ -703,6 +709,71 @@ class ContainerLauncherTest {
         launcher.launch(fn);
 
         assertEquals(javaTrustStore, captureRealContainerSpec().javaTrustStore());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"python3.12, true", "nodejs22.x, true", "java21, true", "ruby3.3, true", "dotnet8, true",
+            "provided.al2023, false", "provided.al2, false"})
+    void launchFunction_namesFlociOverHttpsUnderTlsForAManagedRuntime(String runtime, boolean https)
+            throws Exception {
+        TlsCertificateManager certificates = enableTlsServing();
+
+        newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                embeddedDnsServer, certificates, 4566)).launch(presigningFunction(runtime));
+
+        ContainerSpec spec = captureRealContainerSpec();
+        assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://127.0.0.1:4566"));
+        assertEquals(https ? "https://127.0.0.1:4566" : null, spec.httpsFlociEndpoint());
+    }
+
+    @Test
+    void launchFunction_keepsAContainerImageOnFlociOverHttpUnderTls() {
+        TlsCertificateManager certificates = enableTlsServing();
+
+        newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                embeddedDnsServer, certificates, 4566)).launch(imageFunction());
+
+        assertNull(captureRealContainerSpec().httpsFlociEndpoint());
+    }
+
+    @Test
+    void launchFunction_keepsFlociOverHttpWhenTheCertificateDoesNotNameItsHost() throws Exception {
+        TlsCertificateManager certificates = enableTlsServing();
+        when(certificates.serves("127.0.0.1")).thenReturn(false);
+
+        newLauncher(imageResolver, null, new ContainerReachableEndpoint(config, dockerHostResolver,
+                embeddedDnsServer, certificates, 4566)).launch(presigningFunction("python3.12"));
+
+        assertNull(captureRealContainerSpec().httpsFlociEndpoint());
+    }
+
+    @Test
+    void launchFunction_keepsFlociOverHttpWithTlsOff() throws Exception {
+        launcher.launch(presigningFunction("python3.12"));
+
+        assertNull(captureRealContainerSpec().httpsFlociEndpoint());
+    }
+
+    // A zip function on runtime, with an empty code directory: one whose SDK presigns URLs naming Floci.
+    private LambdaFunction presigningFunction(String runtime) throws IOException {
+        Path codePath = Files.createDirectory(tempDir.resolve("code"));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("presigning-fn");
+        fn.setRuntime(runtime);
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        return fn;
+    }
+
+    // TLS on, Floci on port 4566, under a certificate that names every host.
+    private TlsCertificateManager enableTlsServing() {
+        EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
+        lenient().when(tls.enabled()).thenReturn(true);
+        lenient().when(config.tls()).thenReturn(tls);
+        lenient().when(config.port()).thenReturn(4566);
+        TlsCertificateManager certificates = mock(TlsCertificateManager.class);
+        lenient().when(certificates.serves(anyString())).thenReturn(true);
+        return certificates;
     }
 
     @Test
