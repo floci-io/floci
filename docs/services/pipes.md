@@ -202,11 +202,11 @@ the field on a source its parameter block does not describe, for example
 - A pipe never delivers a stream record more than 24 hours old, as on AWS, where the stream has
   dropped it by then: on the first read or on a retry, whatever
   `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says. With retention off, the default, the
-  stream itself still holds the record, and `GetRecords` and Lambda event source mappings still read
-  it. Such records at the head of a batch are skipped without a dead-letter message, and the records
-  after them follow as a new batch, with fresh retries.
-- With neither limit set, a batch that keeps failing blocks its shard until it is delivered or its
-  first record is 24 hours old and the pipe skips it, as above. With the native engine, the stream
+  stream itself still holds the record, and `GetRecords` still reads it; Lambda event source
+  mappings skip it the same way. Such records at the head of a batch are skipped without a
+  dead-letter message, and the records after them follow as a new batch, with fresh retries.
+- With neither limit set, a record that keeps failing blocks its shard until it is delivered or,
+  once it is 24 hours old, its next retry skips it, as above. With the native engine, the stream
   also drops its oldest records once it holds more than `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS`
   records (1000 by default). Dropped records are gone without a dead-letter message, and the pipe
   goes on with the records after them.

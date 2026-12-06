@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongPredicate;
 
 @ApplicationScoped
 public class DynamoDbStreamService {
@@ -512,6 +514,23 @@ public class DynamoDbStreamService {
      */
     public static boolean pastRetention(long createdSeconds, Instant now) {
         return createdSeconds < now.minus(RETENTION).getEpochSecond();
+    }
+
+    /**
+     * How many records at the head of a batch, stream records or the events made from them, have an
+     * {@code ApproximateCreationDateTime}, in epoch seconds, that {@code old} accepts. A shard's records come in the
+     * order they were written, so the old ones lead the batch; a record without a creation time ends the count.
+     */
+    public static int leadingRecordsWritten(List<JsonNode> records, LongPredicate old) {
+        int count = 0;
+        for (JsonNode record : records) {
+            long created = JsonNodes.asLong(record.path("dynamodb").path("ApproximateCreationDateTime"), 0L);
+            if (created <= 0 || !old.test(created)) {
+                break;
+            }
+            count++;
+        }
+        return count;
     }
 
     /**

@@ -46,7 +46,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 
 @ApplicationScoped
@@ -461,7 +460,8 @@ public class PipesPoller implements Resettable {
             return;
         }
         Instant now = Instant.ofEpochMilli(clockMs.getAsLong());
-        int gone = leadingRecordsWritten(records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+        int gone = DynamoDbStreamService.leadingRecordsWritten(
+                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
                 created -> DynamoDbStreamService.pastRetention(created, now));
         if (gone > 0) {
             // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its retention
@@ -597,25 +597,8 @@ public class PipesPoller implements Resettable {
      */
     private static int expiredRecords(JsonNode streamParameters, List<JsonNode> records, long nowMillis) {
         int maximum = JsonNodes.asInt(streamParameters.path("MaximumRecordAgeInSeconds"), -1);
-        return leadingRecordsWritten(records,
+        return DynamoDbStreamService.leadingRecordsWritten(records,
                 created -> StreamBatchFailures.maximumRecordAgeExceeded(maximum, created * 1_000L, nowMillis));
-    }
-
-    /**
-     * How many records at the head of the batch have an {@code ApproximateCreationDateTime}, in epoch seconds, that
-     * {@code old} accepts. A shard's records come in the order they were written, so the old ones lead the batch; a
-     * record without a creation time ends the count.
-     */
-    private static int leadingRecordsWritten(List<JsonNode> records, LongPredicate old) {
-        int count = 0;
-        for (JsonNode record : records) {
-            long created = JsonNodes.asLong(record.path("dynamodb").path("ApproximateCreationDateTime"), 0L);
-            if (created <= 0 || !old.test(created)) {
-                break;
-            }
-            count++;
-        }
-        return count;
     }
 
     /**
