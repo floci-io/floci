@@ -499,6 +499,111 @@ def test_a_member_holding_a_document_takes_each_key_its_entries_give(corrections
         r.entry_for("svc:PutThing", ["svc"], {"svc": m})
 
 
+TEMPLATE_KEYS = {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}
+
+
+def template_model() -> dict:
+    """An Auto Scaling like model: a group naming a launch template itself and in each override of a policy, a refresh
+    naming one beside its group, and a launch configuration made from an instance unless it names a profile."""
+    return model({"CreateGroup": "GroupIn", "StartRefresh": "RefreshIn", "CreateConfiguration": "ConfigurationIn"}, {
+        "GroupIn": structure(LaunchTemplate="Spec", Policy="Policy", ServiceLinkedRoleARN="String"),
+        "Policy": structure(Overrides="Overrides"),
+        "Overrides": {"type": "list", "member": {"shape": "Override"}},
+        "Override": structure(LaunchTemplateSpecification="Spec"),
+        "RefreshIn": structure(GroupName="String", Desired="Desired"),
+        "Desired": structure(LaunchTemplate="Spec"),
+        "ConfigurationIn": structure(IamInstanceProfile="String", InstanceId="String"),
+        "Spec": structure(LaunchTemplateId="String", LaunchTemplateName="String", Version="String")}, "query")
+
+
+def template_source(members, checks=()) -> dict:
+    return {"members": members, "launchTemplate": dict(TEMPLATE_KEYS), "checks": list(checks)}
+
+
+def test_a_member_naming_a_launch_template_is_read_by_the_keys_of_its_structure(corrections, tmp_path):
+    # Each structure the source says names a launch template, at every path the request holds it at, what a refresh
+    # leaves out taken from the group it names.
+    m = template_model()
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([
+        {"operation": "CreateGroup", "member": "LaunchTemplate", "namesLaunchTemplate": True},
+        {"type": "Override", "member": "LaunchTemplateSpecification", "namesLaunchTemplate": True},
+        {"type": "Desired", "member": "LaunchTemplate", "namesLaunchTemplate": True, "appliedTo": "GroupName"}]))
+    assert r.entry_for("svc:CreateGroup", ["svc"], {"svc": m})["roles"] == [
+        {"member": "LaunchTemplate", "passedTo": "svc", "launchTemplate": TEMPLATE_KEYS},
+        {"member": "Policy.Overrides[].LaunchTemplateSpecification", "passedTo": "svc", "launchTemplate": TEMPLATE_KEYS},
+        {"member": "ServiceLinkedRoleARN", "passedTo": "svc"}]
+    assert r.entry_for("svc:StartRefresh", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Desired.LaunchTemplate", "passedTo": "svc",
+         "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "GroupName"}}]
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"operation": "CreateGroup", "member": "ServiceLinkedRoleARN", "namesLaunchTemplate": True}, "is not the structure"),
+    ({"type": "Desired", "member": "LaunchTemplate", "namesLaunchTemplate": True, "appliedTo": "Missing"},
+     "no string member of the request"),
+])
+def test_a_launch_template_that_is_no_structure_or_applied_to_no_member_fails(corrections, tmp_path, entry, message):
+    m = template_model()
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([entry]))
+    operation = "svc:StartRefresh" if entry.get("type") == "Desired" else "svc:CreateGroup"
+    with pytest.raises(ValueError, match=message):
+        r.entry_for(operation, ["svc"], {"svc": m})
+
+
+def test_an_instance_member_names_nothing_beside_the_profile_it_yields_to_and_a_default_role_is_excepted(corrections,
+                                                                                                        tmp_path):
+    m = template_model()
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([
+        {"operation": "CreateConfiguration", "member": "IamInstanceProfile", "namesInstanceProfile": True},
+        {"operation": "CreateConfiguration", "member": "InstanceId", "namesInstance": True,
+         "unless": ["IamInstanceProfile"]},
+        {"operation": "CreateGroup", "member": "ServiceLinkedRoleARN", "trustedBy": ["svc.amazonaws.com"],
+         "exceptRoles": ["DefaultRole"]}]))
+    assert r.entry_for("svc:CreateConfiguration", ["svc"], {"svc": m})["roles"] == [
+        {"member": "IamInstanceProfile", "passedTo": "svc", "instanceProfile": True},
+        {"member": "InstanceId", "passedTo": "svc", "instance": True, "unless": ["IamInstanceProfile"]}]
+    assert {"member": "ServiceLinkedRoleARN", "passedTo": "svc", "exceptRoles": ["DefaultRole"]} in r.entry_for(
+        "svc:CreateGroup", ["svc"], {"svc": m})["roles"]
+
+
+def test_the_members_a_role_is_read_beside_go_by_their_names_on_the_wire(corrections, tmp_path):
+    m = template_model()
+    m["shapes"]["ConfigurationIn"]["members"]["IamInstanceProfile"]["locationName"] = "Profile"
+    m["shapes"]["RefreshIn"]["members"]["GroupName"]["locationName"] = "Group"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([
+        {"operation": "CreateConfiguration", "member": "InstanceId", "namesInstance": True,
+         "unless": ["IamInstanceProfile"]},
+        {"type": "Desired", "member": "LaunchTemplate", "namesLaunchTemplate": True, "appliedTo": "GroupName"}]))
+    assert r.entry_for("svc:CreateConfiguration", ["svc"], {"svc": m})["roles"] == [
+        {"member": "InstanceId", "passedTo": "svc", "instance": True, "unless": ["Profile"]}]
+    assert r.entry_for("svc:StartRefresh", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Desired.LaunchTemplate", "passedTo": "svc", "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "Group"}}]
+
+
+def test_operations_a_source_says_check_pass_role_are_listed_with_its_members_service(corrections, tmp_path):
+    # The guide's sentence lists an operation the reference does not, and a service it does not for another.
+    role_document(corrections, tmp_path, template_source(
+        [{"operation": "CreateGroup", "member": "LaunchTemplate", "namesLaunchTemplate": True,
+          "passedToService": ["ec2.amazonaws.com"]}],
+        [{"operations": ["CreateGroup", "StartRefresh"], "reads": "namesLaunchTemplate"}]))
+    upstream = {"svc:CreateGroup": {"passedTo": ["svc"], "clients": ["svc"]},
+                "svc:PutHook": {"passedTo": ["svc"], "clients": ["svc"]}}
+    assert r.checked_operations(upstream) == {
+        "svc:CreateGroup": {"passedTo": ["ec2", "svc"], "clients": ["svc"]},
+        "svc:PutHook": {"passedTo": ["svc"], "clients": ["svc"]},
+        "svc:StartRefresh": {"passedTo": ["ec2"], "clients": ["svc"]}}
+    assert upstream["svc:CreateGroup"]["passedTo"] == ["svc"]
+    role_document(corrections, tmp_path, template_source(
+        [{"operation": "CreateGroup", "member": "LaunchTemplate", "namesLaunchTemplate": True}],
+        [{"operations": ["StartRefresh"], "reads": "namesLaunchTemplate"}]))
+    with pytest.raises(ValueError, match="gives those members no service"):
+        r.checked_operations(upstream)
+
+
 def test_a_query_map_a_key_step_cannot_match_is_not_read_by_its_key():
     # A flattened map, or one naming its key otherwise, is sent in pairs PassedRoles does not match by the key.
     for spec in ({"flattened": True}, {"key": {"shape": "String", "locationName": "Name"}}):
@@ -840,6 +945,12 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Type": ["LAUNCH"]}, heldBy=1), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"Role Arn": False}), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"RoleArn": "no"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(instance=True, instanceProfile=True), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(unless=["b", "a"]), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(exceptRoles=[]), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(launchTemplate={"id": "LaunchTemplateId"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(
+        launchTemplate={**TEMPLATE_KEYS, "group": "GroupName"}), "unknown field"),
     (lambda d: d["operations"].update({"other:D": {"passedTo": [], "notRead": "x"}}), "namespace the file reads"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
@@ -880,6 +991,15 @@ def test_the_vendored_file_is_well_formed():
         {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
         {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
     assert document["operations"]["rds:ModifyOptionGroup"].get("byHand")
+    # Auto Scaling's guide names StartInstanceRefresh among the calls checking iam:PassRole for a launch template's
+    # instance profile, which the reference does not list; a refresh's desired template is applied to its group.
+    assert document["operations"]["autoscaling:StartInstanceRefresh"]["roles"][0] == {
+        "member": "DesiredConfiguration.LaunchTemplate", "passedTo": "ec2",
+        "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "AutoScalingGroupName"}}
+    assert {"member": "ServiceLinkedRoleARN", "passedTo": "autoscaling", "exceptRoles": ["AWSServiceRoleForAutoScaling"]} \
+        in document["operations"]["autoscaling:UpdateAutoScalingGroup"]["roles"]
+    assert {"member": "InstanceId", "passedTo": "ec2", "instance": True, "unless": ["IamInstanceProfile"]} in document[
+        "operations"]["autoscaling:CreateLaunchConfiguration"]["roles"]
     # A launch constraint's parameters document names its launch role by ARN or by name, by the type a create names
     # or, for an update, the constraint's own.
     assert document["operations"]["servicecatalog:CreateConstraint"]["roles"] == [

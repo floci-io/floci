@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,15 +53,14 @@ import java.util.regex.Pattern;
  *
  * <p>An Auto Scaling group is different: the EC2 Auto Scaling user guide has the permission "needed on
  * the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template
- * that specifies an instance profile", and an instance refresh to a desired configuration needs it
- * the same way. A group request passes the roles of the instance profile in each launch template it
- * names, at the version the group launches from, to {@code ec2.amazonaws.com}; a refresh's desired
- * configuration is read merged with the group, as Auto Scaling applies it. A launch configuration
- * passes its profile's roles where it is created, the one it names or else the one of the instance it
- * is made from. A service-linked role the request names and a lifecycle hook's role go
- * to {@code autoscaling.amazonaws.com}, except the default service-linked role: the permission is
+ * that specifies an instance profile", and names StartInstanceRefresh among the calls that check it. The table
+ * reads each launch template a group request names by its id, name and version, and passes the roles of the
+ * template's instance profile to {@code ec2.amazonaws.com}; a refresh's desired template is merged with the group's,
+ * as Auto Scaling applies it. A launch configuration passes its profile's roles where it is created, the one it
+ * names or else the one of the instance it is made from. A service-linked role the request names and a lifecycle
+ * hook's role go to {@code autoscaling.amazonaws.com}, except the default service-linked role: the permission is
  * "Needed when a nondefault service-linked role, an IAM role for a lifecycle hook, or a launch
- * template that specifies an instance profile ... is provided".
+ * template that specifies an instance profile ... is provided". The vendored Auto Scaling role source gives each.
  *
  * <p>An ECS request that starts tasks from a task definition passes the definition's task role and
  * task execution role: the ECS developer guide has the role EventBridge runs scheduled tasks with
@@ -152,9 +153,7 @@ final class PassedRoles {
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
 
-    private static final String EC2 = ServicePrincipals.of("ec2");
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
-    private static final String AUTOSCALING = ServicePrincipals.of("autoscaling");
     private static final String RDS = ServicePrincipals.of("rds");
 
 
@@ -163,9 +162,6 @@ final class PassedRoles {
 
     private static final String STACK_SET_ADMINISTRATION_ROLE = "AWSCloudFormationStackSetAdministrationRole";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
-    /** The end of the default Auto Scaling service-linked role's ARN; passing that role needs no permission. */
-    private static final String DEFAULT_AUTOSCALING_ROLE =
-            ":role/aws-service-role/" + AUTOSCALING + "/AWSServiceRoleForAutoScaling";
 
     /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
     record PassedRole(String roleArn, String passedToService) {
@@ -253,10 +249,6 @@ final class PassedRoles {
                 yield stackSetAdministrationRole(form.get("AdministrationRoleARN"), form.get("PermissionModel"),
                         form.get("StackSetName"), lookups, "cloudformation:UpdateStackSet".equals(action));
             }
-            case "autoscaling:CreateLaunchConfiguration" -> launchConfiguration(ctx, lookups);
-            case "autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup" ->
-                    autoScalingGroup(ctx, lookups);
-            case "autoscaling:StartInstanceRefresh" -> instanceRefresh(ctx, lookups);
             case "rds:ModifyOptionGroup" -> optionGroupRoles(ctx);
             default -> null;
         };
@@ -417,7 +409,12 @@ final class PassedRoles {
                         .map(text -> document(text, "OpenAPI definition")).toList()));
                 continue;
             }
-            if (!whenHolds(operation, member, form, body, lookups)) {
+            if (!whenHolds(operation, member, form, body, lookups) || namesAny(member.unless(), form, body)) {
+                continue;
+            }
+            if (member.launchTemplate() != null) {
+                passed.addAll(passed(launchTemplateRoles(member, form, body, lookups),
+                        member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo())));
                 continue;
             }
             List<String> roles = new ArrayList<>();
@@ -442,9 +439,10 @@ final class PassedRoles {
     }
 
     /**
-     * The roles a member's values pass, to the service the table gives it: a member naming an instance profile or a
-     * task definition passes the roles of the one each value names, as {@code held} finds them; one taking a role by
-     * name the role {@code named} gives for a name; any other the role ARNs it holds.
+     * The roles a member's values pass, to the service the table gives it: a member naming an instance profile, an
+     * instance or a task definition passes the roles of the one each value names, as {@code held} finds them; one
+     * taking a role by name the role {@code named} gives for a name; any other the role ARNs it holds; none of them a
+     * role whose name the member's {@code exceptRoles} gives.
      */
     private static List<PassedRole> memberRoles(PassedRoleMembers.Member member, List<String> values,
                                                 UnaryOperator<String> named,
@@ -461,13 +459,21 @@ final class PassedRoles {
                     roles.addAll(key.byName() ? heldOrNamedRoles(found, named) : found);
                 }
             }
-        } else if (member.instanceProfile() || member.taskDefinition()) {
+        } else if (member.instanceProfile() || member.instance() || member.taskDefinition()) {
             roles = new ArrayList<>();
             for (String value : values) {
                 roles.addAll(held.apply(member, value));
             }
         } else {
             roles = member.byName() ? heldOrNamedRoles(values, named) : values;
+        }
+        if (!member.exceptRoles().isEmpty() && member.passedTo() != null) {
+            // A role exceptRoles names is the service's default service-linked role, under the service-linked path of
+            // the service the member's role goes to; a role of that name under any other path is passed as any other.
+            String path = ":role" + ServiceLinkedRoles.PATH + ServicePrincipals.of(member.passedTo()) + "/";
+            roles = roles.stream()
+                    .filter(role -> role == null || member.exceptRoles().stream().noneMatch(name -> role.endsWith(path + name)))
+                    .toList();
         }
         return passed(roles, member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
     }
@@ -509,17 +515,69 @@ final class PassedRoles {
         return true;
     }
 
+    /**
+     * Whether the request names anything in one of the members given, as a launch configuration made from an instance
+     * names its own instance profile, which overrides the instance's.
+     */
+    private static boolean namesAny(Set<String> others, Map<String, String> form, JsonNode body) {
+        return others.stream().anyMatch(other -> blankToNull(topLevel(other, form, body)) != null);
+    }
+
     /** What a member of the request itself holds, read from the form or the JSON body; null when it holds nothing. */
     private static String topLevel(String member, Map<String, String> form, JsonNode body) {
         return !form.isEmpty() ? form.get(member) : body == null ? null : JsonNodes.asText(body.path(member), null);
     }
 
+    /**
+     * The roles of the instance profile of each launch template a member names, by the keys of the structure naming it,
+     * at the version it names; what the structure leaves out is taken from the template of the resource the request's
+     * {@code appliedTo} member names, as a refresh's desired configuration is applied to its group.
+     */
+    private static List<String> launchTemplateRoles(PassedRoleMembers.Member member, Map<String, String> form,
+                                                    JsonNode body, Lookups lookups) {
+        PassedRoleMembers.LaunchTemplate keys = member.launchTemplate();
+        List<UnaryOperator<String>> templates = new ArrayList<>();
+        if (!form.isEmpty()) {
+            Set<String> holders = new LinkedHashSet<>();
+            for (String key : member.queryKeys() == null ? Set.<String>of() : form.keySet()) {
+                Matcher matcher = member.queryKeys().matcher(key);
+                if (matcher.matches()) {
+                    holders.add(matcher.group("holder"));
+                }
+            }
+            holders.forEach(holder -> templates.add(field -> form.get(holder + "." + field)));
+        } else {
+            List<JsonNode> nodes = new ArrayList<>();
+            collect(body, member.steps(), 0, nodes::add);
+            nodes.forEach(node -> templates.add(field -> JsonNodes.asText(node.path(field), null)));
+        }
+        String applied = keys.appliedTo() == null ? null : blankToNull(topLevel(keys.appliedTo(), form, body));
+        List<String> roles = new ArrayList<>();
+        for (UnaryOperator<String> template : templates) {
+            String id = blankToNull(template.apply(keys.id()));
+            String name = blankToNull(template.apply(keys.name()));
+            String version = blankToNull(template.apply(keys.version()));
+            Optional<String> profile = keys.appliedTo() != null
+                    ? applied == null ? Optional.empty()
+                    : lookups.instanceRefreshInstanceProfile(applied, id, name, version)
+                    : id == null && name == null ? Optional.empty()
+                    : lookups.launchTemplateInstanceProfile(id, name, version);
+            profile.ifPresent(found -> roles.addAll(instanceProfileRoles(lookups, found)));
+        }
+        return roles;
+    }
+
     static void collect(JsonNode node, List<PassedRoleMembers.Step> steps, int index, List<String> found) {
+        collect(node, steps, index, (Consumer<JsonNode>) reached -> addScalar(reached, found));
+    }
+
+    /** Each node the steps reach from {@code node}, a structure as well as a scalar. */
+    static void collect(JsonNode node, List<PassedRoleMembers.Step> steps, int index, Consumer<JsonNode> found) {
         if (node == null) {
             return;
         }
         if (index == steps.size()) {
-            addScalar(node, found);
+            found.accept(node);
             return;
         }
         PassedRoleMembers.Step step = steps.get(index);
@@ -715,95 +773,6 @@ final class PassedRoles {
                 ? List.of() : passed(List.of(lookups.roleArn(STACK_SET_ADMINISTRATION_ROLE)), CLOUDFORMATION);
     }
 
-    /** The roles of the profile a launch configuration names, or else takes from the instance it is made from. */
-    private static List<PassedRole> launchConfiguration(ContainerRequestContext ctx, Lookups lookups) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String profile = blankToNull(form.get("IamInstanceProfile"));
-        String instanceId = blankToNull(form.get("InstanceId"));
-        if (profile == null && instanceId != null) {
-            profile = lookups.launchConfigurationInstanceProfile(instanceId).orElse(null);
-        }
-        return fromInstanceProfile(lookups, profile);
-    }
-
-    /**
-     * StartInstanceRefresh: the roles of the launch template the group launches from once the desired
-     * configuration is applied to it, which may name only a version of the group's template or keep the
-     * group's version for a template it names, and those of its mixed instances policy's templates.
-     */
-    private static List<PassedRole> instanceRefresh(ContainerRequestContext ctx, Lookups lookups) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String desired = "DesiredConfiguration.LaunchTemplate.";
-        List<PassedRole> passed = new ArrayList<>();
-        String group = blankToNull(form.get("AutoScalingGroupName"));
-        if (group != null) {
-            lookups.instanceRefreshInstanceProfile(group, form.get(desired + "LaunchTemplateId"),
-                            form.get(desired + "LaunchTemplateName"), form.get(desired + "Version"))
-                    .ifPresent(profile -> passed.addAll(fromInstanceProfile(lookups, profile)));
-        }
-        passed.addAll(mixedInstancesPolicyRoles(form, "DesiredConfiguration.", lookups));
-        return passed;
-    }
-
-    /**
-     * CreateAutoScalingGroup and UpdateAutoScalingGroup: the roles of the launch templates' instance
-     * profiles, and a service-linked role and the lifecycle hooks' roles.
-     */
-    private static List<PassedRole> autoScalingGroup(ContainerRequestContext ctx, Lookups lookups) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        List<String> roles = new ArrayList<>();
-        String serviceLinkedRole = blankToNull(form.get("ServiceLinkedRoleARN"));
-        if (serviceLinkedRole != null && !serviceLinkedRole.endsWith(DEFAULT_AUTOSCALING_ROLE)) {
-            roles.add(serviceLinkedRole);
-        }
-        for (String hook : members(form, "LifecycleHookSpecificationList")) {
-            roles.add(form.get(hook + "RoleARN"));
-        }
-        List<PassedRole> passed = new ArrayList<>(launchTemplateRoles(form, "LaunchTemplate.", lookups));
-        passed.addAll(mixedInstancesPolicyRoles(form, "", lookups));
-        passed.addAll(passed(roles, AUTOSCALING));
-        return passed;
-    }
-
-    /** The roles of the mixed instances policy's launch template under {@code prefix}, and of each override's. */
-    private static List<PassedRole> mixedInstancesPolicyRoles(Map<String, String> form, String prefix,
-                                                              Lookups lookups) {
-        String mixed = prefix + "MixedInstancesPolicy.LaunchTemplate.";
-        List<PassedRole> passed = new ArrayList<>(launchTemplateRoles(form, mixed + "LaunchTemplateSpecification.",
-                lookups));
-        for (String override : members(form, mixed + "Overrides")) {
-            passed.addAll(launchTemplateRoles(form, override + "LaunchTemplateSpecification.", lookups));
-        }
-        return passed;
-    }
-
-    /** The roles of the instance profile in the launch template a request names under {@code template}. */
-    private static List<PassedRole> launchTemplateRoles(Map<String, String> form, String template, Lookups lookups) {
-        String id = blankToNull(form.get(template + "LaunchTemplateId"));
-        String name = blankToNull(form.get(template + "LaunchTemplateName"));
-        if (id == null && name == null) {
-            return List.of();
-        }
-        return lookups.launchTemplateInstanceProfile(id, name, blankToNull(form.get(template + "Version")))
-                .map(profile -> fromInstanceProfile(lookups, profile))
-                .orElse(List.of());
-    }
-
-    /**
-     * The prefix of each {@code list}.member.N, from 1 up to the first N the form holds nothing under,
-     * as the handlers read numbered members.
-     */
-    private static List<String> members(Map<String, String> form, String list) {
-        List<String> members = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String member = list + ".member." + i + ".";
-            if (form.keySet().stream().noneMatch(key -> key.startsWith(member))) {
-                return members;
-            }
-            members.add(member);
-        }
-    }
-
     /**
      * The role each option of a ModifyOptionGroup request takes in its {@code IAM_ROLE_ARN} setting, read
      * as the RDS handler reads {@code OptionsToInclude}: in either list form, each option from 1 up to the
@@ -868,17 +837,17 @@ final class PassedRoles {
     }
 
     /** The roles of the instance profile {@code profile}, given by its name or its ARN. */
-    private static List<PassedRole> fromInstanceProfile(Lookups lookups, String profile) {
-        return passed(instanceProfileRoles(lookups, profile), EC2);
-    }
-
     /**
-     * The roles the resource a member's {@code value} names holds: an instance profile's, by its name or its ARN, or a
-     * task definition's, which takes a role by its name as well ("The short name or full Amazon Resource Name (ARN) of
+     * The roles the resource a member's {@code value} names holds: an instance profile's, by its name or its ARN, an
+     * instance's profile's, or a task definition's, which takes a role by its name as well ("The short name or full Amazon Resource Name (ARN) of
      * the IAM role"), a name being the role {@code named} gives for it.
      */
     private static List<String> heldRoles(Lookups lookups, PassedRoleMembers.Member member, String value,
                                           UnaryOperator<String> named) {
+        if (member.instance()) {
+            return blankToNull(value) == null ? List.of() : lookups.launchConfigurationInstanceProfile(value)
+                    .map(profile -> instanceProfileRoles(lookups, profile)).orElse(List.of());
+        }
         if (!member.taskDefinition()) {
             return instanceProfileRoles(lookups, value);
         }

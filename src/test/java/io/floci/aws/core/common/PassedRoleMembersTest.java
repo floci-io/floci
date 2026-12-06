@@ -47,14 +47,19 @@ class PassedRoleMembersTest {
     private static final String HELD = "arn:aws:iam::111122223333:role/held/named-role";
     private static final String PROFILE = "passed-profile";
     private static final String TASK_DEFINITION = "passed-task:1";
+    private static final String INSTANCE = "i-passed";
+    private static final String LAUNCH_TEMPLATE = "lt-passed";
+    private static final String GROUP = "passed-group";
 
     /** The prefix of a resource that holds, at whatever member, the value the rest of its name gives. */
     private static final String HOLDS = "holds-";
 
     /**
      * IAM holds {@code named-role} under the path {@code /held/}, the instance profile {@code passed-profile}
-     * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; a resource
-     * named with {@link #HOLDS} holds the value the rest of its name gives; nothing else is there to look up.
+     * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; the instance
+     * {@code i-passed} and the launch template {@code lt-passed} take that profile, and so does the group
+     * {@code passed-group} once a refresh applies that template; a resource named with {@link #HOLDS} holds the value
+     * the rest of its name gives; nothing else is there to look up.
      */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
@@ -79,18 +84,19 @@ class PassedRoleMembersTest {
 
         @Override
         public Optional<String> launchTemplateInstanceProfile(String templateId, String templateName, String version) {
-            return Optional.empty();
+            return LAUNCH_TEMPLATE.equals(templateId) ? Optional.of(PROFILE) : Optional.empty();
         }
 
         @Override
         public Optional<String> launchConfigurationInstanceProfile(String instanceId) {
-            return Optional.empty();
+            return INSTANCE.equals(instanceId) ? Optional.of(PROFILE) : Optional.empty();
         }
 
         @Override
         public Optional<String> instanceRefreshInstanceProfile(String groupName, String templateId,
                                                                String templateName, String version) {
-            return Optional.empty();
+            return GROUP.equals(groupName) && LAUNCH_TEMPLATE.equals(templateId) ? Optional.of(PROFILE)
+                    : Optional.empty();
         }
 
         @Override
@@ -209,8 +215,8 @@ class PassedRoleMembersTest {
 
     /**
      * The role a request names at the member: a JSON document naming it where the member holds one, the instance
-     * profile or task definition holding it where the member names one, by name where the member takes one, else by
-     * ARN.
+     * profile, instance, launch template or task definition holding it where the member names one, by name where the
+     * member takes one, else by ARN.
      */
     private static String value(Member member) {
         if (!member.document().isEmpty()) {
@@ -224,6 +230,12 @@ class PassedRoleMembersTest {
         if (member.taskDefinition()) {
             return TASK_DEFINITION;
         }
+        if (member.instance()) {
+            return INSTANCE;
+        }
+        if (member.launchTemplate() != null) {
+            return LAUNCH_TEMPLATE;
+        }
         return member.byName() ? NAMED : ROLE;
     }
 
@@ -232,7 +244,9 @@ class PassedRoleMembersTest {
             return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
         }
         boolean byName = member.document().isEmpty() ? member.byName() : member.document().getFirst().byName();
-        return new PassedRole(byName && !member.instanceProfile() && !member.taskDefinition() ? HELD : ROLE,
+        boolean held = member.instanceProfile() || member.taskDefinition() || member.instance()
+                || member.launchTemplate() != null;
+        return new PassedRole(byName && !held ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
     }
 
@@ -268,8 +282,14 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
+        // A launch template is named by its id, what it leaves out taken from the group the request names.
+        PassedRoleMembers.LaunchTemplate template = member.launchTemplate();
+        ObjectNode request = (ObjectNode) nest(member.steps(), template == null ? StringNode.valueOf(value)
+                : MAPPER.createObjectNode().put(template.id(), value));
+        if (template != null && template.appliedTo() != null) {
+            request.put(template.appliedTo(), GROUP);
+        }
         // Each other member the member's condition names holds one of its values, or the resource it is read from does.
-        ObjectNode request = (ObjectNode) nest(member.steps(), StringNode.valueOf(value));
         conditions(member).forEach(request::put);
         return request;
     }
@@ -320,6 +340,13 @@ class PassedRoleMembersTest {
                 parameters.add(String.join(".", parts) + ".key="
                         + URLEncoder.encode(step.key(), StandardCharsets.UTF_8));
                 parts.add("value");
+            }
+        }
+        PassedRoleMembers.LaunchTemplate template = member.launchTemplate();
+        if (template != null) {
+            parts.add(template.id());
+            if (template.appliedTo() != null) {
+                parameters.add(template.appliedTo() + "=" + GROUP);
             }
         }
         parameters.addFirst(String.join(".", parts) + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8));

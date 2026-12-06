@@ -73,11 +73,27 @@ final class PassedRoleMembers {
      * role, or, with {@code heldBy}, while the resource the request names in that member holds one, as a launch
      * constraint's update goes by the constraint's type. A member with {@code document} holds a JSON document whose
      * keys name the roles, as a launch constraint's {@code Parameters} does by {@code RoleArn} or
-     * {@code LocalRoleName}.
+     * {@code LocalRoleName}. A member naming an EC2 instance ({@code instance}) passes the roles of the instance's
+     * profile, and one naming a launch template ({@code launchTemplate}) those of the template's, its
+     * {@code queryKeys} matching each form parameter of the structure and capturing the structure's own as
+     * {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
+     * launch configuration made from an instance takes the instance's profile unless it names one, and passes none of
+     * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
+     * Auto Scaling's default service-linked role.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
                   boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
-                  Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document) {
+                  Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
+                  boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate) {
+    }
+
+    /**
+     * The structure a member names a launch template by: the keys of the template's id, name and version, and the
+     * member of the request naming the resource whose template fills in what the structure leaves out
+     * ({@code appliedTo}, null for none), as a refresh's desired configuration names a new version of its group's
+     * current template.
+     */
+    record LaunchTemplate(String id, String name, String version, String appliedTo) {
     }
 
     /** A key of the JSON document a member holds, by its steps in the document, and whether it names a role by name. */
@@ -166,8 +182,14 @@ final class PassedRoleMembers {
         String passedTo = role.hasNonNull("passedTo") ? JsonNodes.asText(role.get("passedTo")) : null;
         JsonNode openApi = role.path("openApi");
         JsonNode pipeline = role.path("pipeline");
+        JsonNode template = role.path("launchTemplate");
         // A form carries no OpenAPI definition and no pipeline configuration.
-        return new Member(path, steps, openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps), passedTo,
+        Pattern queryKeys = openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps);
+        if (template.isObject() && queryKeys != null) {
+            // A launch template is a structure, which a form sends as each of its keys under the member's name.
+            queryKeys = Pattern.compile("(?<holder>" + queryKeys.pattern() + ")\\.[^.]+");
+        }
+        return new Member(path, steps, queryKeys, passedTo,
                 JsonNodes.asBoolean(role.path("byName"), false),
                 JsonNodes.asBoolean(role.path("instanceProfile"), false),
                 JsonNodes.asBoolean(role.path("taskDefinition"), false), openApi.isObject() ? new OpenApi(
@@ -175,7 +197,19 @@ final class PassedRoleMembers {
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),
                 pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")),
-                JsonNodes.asText(role.path("heldBy"), null), document(operation, role.path("document")));
+                JsonNodes.asText(role.path("heldBy"), null), document(operation, role.path("document")),
+                JsonNodes.asBoolean(role.path("instance"), false),
+                texts(role.path("unless")), texts(role.path("exceptRoles")),
+                template.isObject() ? new LaunchTemplate(JsonNodes.asText(template.path("id")),
+                        JsonNodes.asText(template.path("name")), JsonNodes.asText(template.path("version")),
+                        JsonNodes.asText(template.path("appliedTo"), null)) : null);
+    }
+
+    /** The texts a list holds; none for no list. */
+    private static Set<String> texts(JsonNode node) {
+        Set<String> texts = new LinkedHashSet<>();
+        node.forEach(value -> texts.add(JsonNodes.asText(value)));
+        return Set.copyOf(texts);
     }
 
     private static Pipeline pipeline(String operation, JsonNode pipeline) {

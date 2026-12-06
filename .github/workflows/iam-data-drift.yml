@@ -74,6 +74,7 @@ on:
       - 'tools/aws/sources/observabilityadmin-roles.json'
       - 'tools/aws/fetch_observabilityadmin_roles.py'
       - 'tools/aws/test_fetch_observabilityadmin_roles.py'
+      - 'tools/aws/sources/autoscaling-roles.json'
       - 'tools/aws/sources/budgets-roles.json'
       - 'tools/aws/sources/codepipeline-roles.json'
       - 'tools/aws/sources/cognito-idp-roles.json'

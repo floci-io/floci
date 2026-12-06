@@ -71,7 +71,7 @@ TRUST_RE = re.compile(r'"Principal"\s*:\s*\{\s*"Service"')
 # The description's sentence linking the guide's page of the role.
 SEE_RE = re.compile(r'For more information, see\s*<a[^>]*href="(?P<href>[^"#][^"]*)"')
 # A service-linked role page's sentence naming the services the role trusts.
-TRUSTS_RE = re.compile(r"\btrusts the following services to assume the role:\s*(?P<services>[a-z0-9.-]+\.amazonaws\.com"
+TRUSTS_RE = re.compile(r"\btrusts the following services? to assume the role:\s*(?P<services>[a-z0-9.-]+\.amazonaws\.com"
                        r"(?:\s*(?:,|and)\s*[a-z0-9.-]+\.amazonaws\.com)*)")
 SERVICE_RE = re.compile(r"[a-z0-9.-]+\.amazonaws\.com")
 
@@ -120,6 +120,21 @@ def read_description(page: str, member: dict) -> tuple[str, list[str]]:
     return text(found), links
 
 
+def statements(policy: object) -> list[dict]:
+    """The statements of the policies a JSON example holds: its own, or those of a policy it nests, as the output of
+    iam create-service-linked-role holds the role's trust policy under Role.AssumeRolePolicyDocument."""
+    if isinstance(policy, list):
+        return [statement for value in policy for statement in statements(value)]
+    if not isinstance(policy, dict):
+        return []
+    if isinstance(policy.get("Statement"), list):
+        return [statement for statement in policy["Statement"] if isinstance(statement, dict)]
+    if isinstance(policy.get("Statement"), dict):
+        # IAM's policy grammar lets Statement be one statement rather than a list of them.
+        return [policy["Statement"]]
+    return [statement for value in policy.values() for statement in statements(value)]
+
+
 def trusted_by(page: str) -> set[str]:
     """The service principals the page's trust policies name, or its service-linked role says it trusts."""
     services: set[str] = set()
@@ -128,9 +143,10 @@ def trusted_by(page: str) -> set[str]:
         if not TRUST_RE.search(shown):
             continue
         policy = shown[shown.index("{"):shown.rindex("}") + 1]
-        for statement in json.loads(policy)["Statement"]:
-            service = statement["Principal"]["Service"]
-            services.update([service] if isinstance(service, str) else service)
+        for statement in statements(json.loads(policy)):
+            service = statement.get("Principal", {}).get("Service")
+            if service is not None:
+                services.update([service] if isinstance(service, str) else service)
     for match in TRUSTS_RE.finditer(text(body(page))):
         services.update(SERVICE_RE.findall(match.group("services")))
     return services

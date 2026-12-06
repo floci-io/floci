@@ -118,12 +118,31 @@
     "athena:UpdateWorkGroup": {"passedTo": ["athena"], "roles": [
       {"member": "ConfigurationUpdates.ExecutionRole", "passedTo": "athena"}
     ]},
-    "autoscaling:CreateAutoScalingGroup": {"passedTo": ["autoscaling", "ec2"], "byHand": "the roles of each launch template's instance profile, and the service-linked and lifecycle hook roles"},
-    "autoscaling:CreateLaunchConfiguration": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile it names or takes from an instance"},
+    "autoscaling:CreateAutoScalingGroup": {"passedTo": ["autoscaling", "ec2"], "roles": [
+      {"member": "LaunchTemplate", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "LifecycleHookSpecificationList[].RoleARN", "passedTo": "autoscaling"},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.Overrides[].LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "ServiceLinkedRoleARN", "passedTo": "autoscaling", "exceptRoles": ["AWSServiceRoleForAutoScaling"]}
+    ]},
+    "autoscaling:CreateLaunchConfiguration": {"passedTo": ["ec2"], "roles": [
+      {"member": "IamInstanceProfile", "passedTo": "ec2", "byName": true, "instanceProfile": true},
+      {"member": "InstanceId", "passedTo": "ec2", "instance": true, "unless": ["IamInstanceProfile"]}
+    ]},
     "autoscaling:PutLifecycleHook": {"passedTo": ["autoscaling"], "roles": [
       {"member": "RoleARN", "passedTo": "autoscaling"}
     ]},
-    "autoscaling:UpdateAutoScalingGroup": {"passedTo": ["autoscaling"], "byHand": "the roles of each launch template's instance profile, and the service-linked and lifecycle hook roles"},
+    "autoscaling:StartInstanceRefresh": {"passedTo": ["ec2"], "roles": [
+      {"member": "DesiredConfiguration.LaunchTemplate", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version", "appliedTo": "AutoScalingGroupName"}},
+      {"member": "DesiredConfiguration.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "DesiredConfiguration.MixedInstancesPolicy.LaunchTemplate.Overrides[].LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}}
+    ]},
+    "autoscaling:UpdateAutoScalingGroup": {"passedTo": ["autoscaling", "ec2"], "roles": [
+      {"member": "LaunchTemplate", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.Overrides[].LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "ServiceLinkedRoleARN", "passedTo": "autoscaling", "exceptRoles": ["AWSServiceRoleForAutoScaling"]}
+    ]},
     "backup:CreateBackupPlan": {"passedTo": ["malware-protection.guardduty"], "roles": [
       {"member": "BackupPlan.ScanSettings[].ScannerRoleArn", "passedTo": "malware-protection.guardduty"}
     ]},
