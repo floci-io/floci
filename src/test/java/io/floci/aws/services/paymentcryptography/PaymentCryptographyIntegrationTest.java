@@ -334,13 +334,14 @@ class PaymentCryptographyIntegrationTest {
     }
 
     /**
-     * The shape check settles the members the model requires, so a request missing one is
-     * refused by it, before the operation does any work. The refusal a caller sees is
-     * therefore the shape check's, and the service does not repeat the check.
+     * The shape check settles what the model allows, so a request that names no member the
+     * model requires, or one whose value the model does not allow, is refused by it, before
+     * the operation does any work. The refusal a caller sees is therefore the shape check's,
+     * and the service does not repeat the check.
      */
-    @ParameterizedTest(name = "{index}: the request names no {2}")
+    @ParameterizedTest(name = "{index}: the model refuses {2}")
     @MethodSource("theRequestsTheModelRefuses")
-    void theModelCheckRefusesARequestThatNamesNoMember(String action, String body, String member) {
+    void theModelCheckRefusesARequestItDoesNotAllow(String action, String body, String member) {
         // A key of the request is made for it, and the body names it with the %s the
         // source carries, so the request names a key that is there.
         String arn = keyArn();
@@ -352,8 +353,8 @@ class PaymentCryptographyIntegrationTest {
     }
 
     /**
-     * The requests the model's shape check refuses, and the member each of them names no
-     * value for.
+     * The requests the model's shape check refuses, and the member each of them is refused
+     * at, whether it names no value for or a value the model does not allow.
      *
      * <p>The body of a request carries the key it names as the %s the source cannot fill,
      * because the source is read before the emulator runs. A body that names a key in
@@ -783,8 +784,8 @@ class PaymentCryptographyIntegrationTest {
         // The reference says the resource of a policy must be every resource or the ARN of
         // the key the policy is on, so a policy that names another key is refused. A grant
         // to everyone is refused as a public policy, whether the wildcard is the principal
-        // itself or one among a list of them. A policy that grants nothing, names no
-        // action or no principal, or is not one document, is refused as well.
+        // itself or one among a list of them. A policy that grants nothing, names no action,
+        // no principal or no resource, or is not one document, is refused as well.
         String arn = keyArn();
 
         Response answer = call("PutResourcePolicy", putPolicyBody(arn, policy.replace("%s", arn)));
@@ -835,6 +836,11 @@ class PaymentCryptographyIntegrationTest {
                         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                                 + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                                 + "\"Resource\":\"*\"}]}", "ValidationException"),
+                Arguments.of("a grant names a resource too",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"]}]}",
+                        "ValidationException"),
                 Arguments.of("the whole string is what the key keeps, so a string that is not "
                                 + "one document is not a policy",
                         "{\"Version\":\"2012-10-17\",\"Statement\":[]} "
