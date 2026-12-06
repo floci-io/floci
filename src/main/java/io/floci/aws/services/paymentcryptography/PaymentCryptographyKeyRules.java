@@ -135,8 +135,11 @@ final class PaymentCryptographyKeyRules {
     /**
      * The family a key's algorithm has to be for an operation, when either of two will do.
      *
-     * <p>The CMAC is defined over a block cipher, and the reference's guide lets the key of
-     * the CMAC usage be a Triple DES one or an AES one, so either family serves it.
+     * <p>The cipher runs under the key's own algorithm: an AES key is encrypted with AES and
+     * a Triple DES one with Triple DES. The CMAC is defined over a block cipher, and the
+     * reference's guide lets the key of the CMAC usage be a Triple DES one or an AES one, so
+     * either family serves it. A key whose algorithm this service does not cipher with is
+     * refused rather than run through the cipher it does have.
      *
      * @param key the key the operation runs under
      * @param what the operation, for the message
