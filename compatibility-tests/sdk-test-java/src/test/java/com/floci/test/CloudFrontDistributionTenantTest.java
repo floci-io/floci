@@ -8,7 +8,11 @@ import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTen
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
 import software.amazon.awssdk.services.cloudfront.model.DefaultCacheBehavior;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
+import software.amazon.awssdk.services.cloudfront.model.DistributionResourceType;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenantSummary;
+import software.amazon.awssdk.services.cloudfront.model.DnsConfiguration;
+import software.amazon.awssdk.services.cloudfront.model.DnsConfigurationStatus;
+import software.amazon.awssdk.services.cloudfront.model.DomainConflict;
 import software.amazon.awssdk.services.cloudfront.model.DomainItem;
 import software.amazon.awssdk.services.cloudfront.model.EntityAlreadyExistsException;
 import software.amazon.awssdk.services.cloudfront.model.EntityNotFoundException;
@@ -17,6 +21,7 @@ import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantRes
 import software.amazon.awssdk.services.cloudfront.model.InvalidArgumentException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
+import software.amazon.awssdk.services.cloudfront.model.ListDomainConflictsResponse;
 import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateDetails;
 import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateRequest;
 import software.amazon.awssdk.services.cloudfront.model.NoSuchDistributionException;
@@ -29,6 +34,12 @@ import software.amazon.awssdk.services.cloudfront.model.S3OriginConfig;
 import software.amazon.awssdk.services.cloudfront.model.ValidationTokenDetail;
 import software.amazon.awssdk.services.cloudfront.model.ValidationTokenHost;
 import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
+import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.Change;
+import software.amazon.awssdk.services.route53.model.ChangeAction;
+import software.amazon.awssdk.services.route53.model.RRType;
+import software.amazon.awssdk.services.route53.model.ResourceRecord;
+import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 import software.amazon.awssdk.services.wafv2.Wafv2Client;
 import software.amazon.awssdk.services.wafv2.model.AllowAction;
 import software.amazon.awssdk.services.wafv2.model.DefaultAction;
@@ -36,6 +47,8 @@ import software.amazon.awssdk.services.wafv2.model.Scope;
 import software.amazon.awssdk.services.wafv2.model.VisibilityConfig;
 import software.amazon.awssdk.services.wafv2.model.WebACLSummary;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -233,6 +246,152 @@ class CloudFrontDistributionTenantTest {
                 }
             }
         }
+    }
+
+    @Test
+    void verifiesATenantsDnsConfigurationAgainstRoute53WithTheAwsSdk() {
+        String unique = TestFixtures.uniqueName();
+        String zone = "vdc-" + unique + ".example.com";
+        String shop = "shop." + zone;
+        String api = "api." + zone;
+        String unzoned = "vdc-" + unique + ".unzoned.test";
+        Deque<Runnable> teardown = new ArrayDeque<>();
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
+             Route53Client route53 = TestFixtures.route53Client()) {
+            try {
+                String distributionId = cloudFront.createDistribution(request -> request
+                                .distributionConfig(tenantOnlyConfig("vdc-" + unique)))
+                        .distribution().id();
+                teardown.push(() -> disableAndDeleteDistribution(cloudFront, distributionId));
+                String zoneId = route53.createHostedZone(request -> request.name(zone)
+                        .callerReference("vdc-" + unique)).hostedZone().id();
+                teardown.push(() -> route53.deleteHostedZone(request -> request.id(zoneId)));
+                String tenantId = cloudFront.createDistributionTenant(request -> request
+                                .distributionId(distributionId)
+                                .name("compat-vdc-" + unique)
+                                .domains(DomainItem.builder().domain(shop).build(),
+                                        DomainItem.builder().domain(api).build(),
+                                        DomainItem.builder().domain(unzoned).build()))
+                        .distributionTenant().id();
+                teardown.push(() -> disableAndDelete(cloudFront, tenantId));
+                String groupId = cloudFront.getDistributionTenant(request -> request.identifier(tenantId))
+                        .distributionTenant().connectionGroupId();
+                String routingEndpoint = cloudFront.getConnectionGroup(request -> request.identifier(groupId))
+                        .connectionGroup().routingEndpoint();
+                changeCname(route53, zoneId, ChangeAction.CREATE, shop, routingEndpoint);
+                teardown.push(() -> changeCname(route53, zoneId, ChangeAction.DELETE, shop, routingEndpoint));
+
+                List<DnsConfiguration> all = cloudFront.verifyDnsConfiguration(request -> request
+                        .identifier(tenantId)).dnsConfigurationList();
+                List<DnsConfiguration> one = cloudFront.verifyDnsConfiguration(request -> request
+                        .identifier(tenantId).domain(api)).dnsConfigurationList();
+                InvalidArgumentException notHeld = assertThrows(InvalidArgumentException.class,
+                        () -> cloudFront.verifyDnsConfiguration(request -> request
+                                .identifier(tenantId).domain("elsewhere-" + unique + ".example.com")));
+
+                assertEquals(List.of(shop, api, unzoned), all.stream().map(DnsConfiguration::domain).toList());
+                assertEquals(List.of(DnsConfigurationStatus.VALID_CONFIGURATION,
+                                DnsConfigurationStatus.INVALID_CONFIGURATION,
+                                DnsConfigurationStatus.UNKNOWN_CONFIGURATION),
+                        all.stream().map(DnsConfiguration::status).toList());
+                assertNull(all.get(0).reason());
+                assertNotNull(all.get(2).reason());
+                assertEquals(List.of(api), one.stream().map(DnsConfiguration::domain).toList());
+                assertEquals("The specified domain name isn't associated with the distribution tenant. Specify "
+                        + "another domain name and try again.", notHeld.awsErrorDetails().errorMessage());
+            } finally {
+                tearDown(teardown);
+            }
+        }
+    }
+
+    @Test
+    void listsDomainConflictsWithTheAwsSdk() {
+        String unique = TestFixtures.uniqueName();
+        String zone = "ldc-" + unique + ".example.com";
+        String shop = "shop." + zone;
+        Deque<Runnable> teardown = new ArrayDeque<>();
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
+             AcmClient acm = TestFixtures.acmClient()) {
+            try {
+                String distributionId = cloudFront.createDistribution(request -> request
+                                .distributionConfig(tenantOnlyConfig("ldc-" + unique)))
+                        .distribution().id();
+                teardown.push(() -> disableAndDeleteDistribution(cloudFront, distributionId));
+                CreateDistributionTenantResponse wildcardTenant = cloudFront.createDistributionTenant(request -> request
+                        .distributionId(distributionId)
+                        .name("compat-ldc-wild-" + unique)
+                        .domains(DomainItem.builder().domain("*." + zone).build()));
+                String wildcardId = wildcardTenant.distributionTenant().id();
+                teardown.push(() -> disableAndDelete(cloudFront, wildcardId));
+                String shopId = cloudFront.createDistributionTenant(request -> request
+                                .distributionId(distributionId)
+                                .name("compat-ldc-shop-" + unique)
+                                .domains(DomainItem.builder().domain(shop).build())
+                                .managedCertificateRequest(ManagedCertificateRequest.builder()
+                                        .validationTokenHost(ValidationTokenHost.SELF_HOSTED).build()))
+                        .distributionTenant().id();
+                teardown.push(() -> disableAndDeleteWithItsCertificate(cloudFront, acm, shopId));
+                String account = wildcardTenant.distributionTenant().arn().split(":")[4];
+
+                ListDomainConflictsResponse first = cloudFront.listDomainConflicts(request -> request.domain(shop)
+                        .domainControlValidationResource(resource -> resource.distributionTenantId(shopId))
+                        .maxItems(1));
+                ListDomainConflictsResponse second = cloudFront.listDomainConflicts(request -> request.domain(shop)
+                        .domainControlValidationResource(resource -> resource.distributionTenantId(shopId))
+                        .marker(first.nextMarker()).maxItems(1));
+                InvalidArgumentException uncertified = assertThrows(InvalidArgumentException.class,
+                        () -> cloudFront.listDomainConflicts(request -> request.domain(shop)
+                                .domainControlValidationResource(resource -> resource
+                                        .distributionTenantId(wildcardId))));
+
+                String hiddenAccount = "******" + account.substring(6);
+                assertEquals(List.of(DomainConflict.builder().domain("*." + zone)
+                        .resourceType(DistributionResourceType.DISTRIBUTION_TENANT)
+                        .resourceId("*".repeat(15) + wildcardId.substring(15)).accountId(hiddenAccount).build()),
+                        first.domainConflicts());
+                assertEquals(List.of(DomainConflict.builder().domain(shop)
+                        .resourceType(DistributionResourceType.DISTRIBUTION_TENANT)
+                        .resourceId("*".repeat(15) + shopId.substring(15)).accountId(hiddenAccount).build()),
+                        second.domainConflicts());
+                assertNull(second.nextMarker());
+                assertEquals("There must be at least one certificate in the distribution tenant or distribution, or "
+                        + "there must be a managed certificate request", uncertified.awsErrorDetails().errorMessage());
+            } finally {
+                tearDown(teardown);
+            }
+        }
+    }
+
+    /**
+     * Runs each teardown step, newest first, whether or not an earlier one failed. A failing step is reported on
+     * stderr rather than thrown, so the assertion that actually failed stays the headline.
+     */
+    private static void tearDown(Deque<Runnable> steps) {
+        while (!steps.isEmpty()) {
+            try {
+                steps.pop().run();
+            } catch (RuntimeException e) {
+                System.err.println("CloudFrontDistributionTenantTest: teardown step failed: " + e);
+            }
+        }
+    }
+
+    /** Deletes a tenant and then the managed certificate it requested, which ACM refuses while the tenant exists. */
+    private static void disableAndDeleteWithItsCertificate(CloudFrontClient cloudFront, AcmClient acm,
+                                                           String tenantId) {
+        String certificateArn = cloudFront.getManagedCertificateDetails(request -> request.identifier(tenantId))
+                .managedCertificateDetails().certificateArn();
+        disableAndDelete(cloudFront, tenantId);
+        acm.deleteCertificate(request -> request.certificateArn(certificateArn));
+    }
+
+    private static void changeCname(Route53Client route53, String zoneId, ChangeAction action, String name,
+                                    String target) {
+        route53.changeResourceRecordSets(request -> request.hostedZoneId(zoneId).changeBatch(batch -> batch
+                .changes(Change.builder().action(action).resourceRecordSet(ResourceRecordSet.builder()
+                        .name(name).type(RRType.CNAME).ttl(60L)
+                        .resourceRecords(ResourceRecord.builder().value(target).build()).build()).build())));
     }
 
     private static DistributionConfig tenantOnlyConfig(String unique) {
