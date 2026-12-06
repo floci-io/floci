@@ -599,8 +599,8 @@ class S3ServiceTest {
                 "application/octet-stream", null);
 
         S3Object latest = objectStore.get("versioned-leak-bucket/big.bin").orElseThrow();
-        S3Object versioned = objectStore.get("versioned-leak-bucket/big.bin#v#" + put.getVersionId())
-                .orElseThrow();
+        S3Object versioned = objectStore.get(
+                S3Service.versionedKey("versioned-leak-bucket", "big.bin", put.getVersionId())).orElseThrow();
         assertNull(latest.getData(),
                 "Latest S3Object cached in objectStore must not retain byte[] after disk persistence");
         assertNull(versioned.getData(),

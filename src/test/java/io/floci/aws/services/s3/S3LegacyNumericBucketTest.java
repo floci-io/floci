@@ -135,7 +135,7 @@ class S3LegacyNumericBucketTest {
         PersistentStorage<String, S3Object> raw = reload();
         S3Object version = new S3Object(BUCKET, KEY, "old-version".getBytes(UTF_8), "text/plain");
         version.setVersionId("old-version-id");
-        String versionKey = STORE_KEY + "#v#old-version-id";
+        String versionKey = S3Service.versionedKey(BUCKET, KEY, "old-version-id");
         raw.put(versionKey, version);
         raw = reload();
         S3Service service = service(raw, global);

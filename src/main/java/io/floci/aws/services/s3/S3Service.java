@@ -2915,19 +2915,20 @@ public class S3Service implements Resettable, ResourceProvider {
     /** The current versions under {@code fullPrefix}: no version history entries and no archived null versions. */
     private List<S3Object> scanCurrentObjects(String bucketOwnerAccount, String bucketName, String fullPrefix) {
         String nullPrefix = nullVersionPrefix(bucketName);
+        String historyPrefix = versionPrefix(bucketName);
         if (objectStore instanceof AccountAwareStorageBackend<?> aware) {
             @SuppressWarnings("unchecked")
             AccountAwareStorageBackend<S3Object> typed = (AccountAwareStorageBackend<S3Object>) aware;
             String account = globalBucketNamespace ? bucketOwnerAccount : typed.accountId();
             String rawPrefix = AccountAwareStorageBackend.rawKey(account, fullPrefix);
             String rawNullPrefix = AccountAwareStorageBackend.rawKey(account, nullPrefix);
-            int keyStart = account.length() + 1;
+            String rawHistoryPrefix = AccountAwareStorageBackend.rawKey(account, historyPrefix);
             return typed.scanRaw(raw -> raw.startsWith(rawPrefix)
-                    && raw.indexOf("#v#", keyStart) < 0
+                    && !raw.startsWith(rawHistoryPrefix)
                     && !raw.startsWith(rawNullPrefix));
         }
         return objectStore.scan(key -> key.startsWith(fullPrefix)
-                && !key.contains("#v#")
+                && !key.startsWith(historyPrefix)
                 && !key.startsWith(nullPrefix));
     }
 
@@ -3395,24 +3396,30 @@ public class S3Service implements Resettable, ResourceProvider {
                                                  String keyMarker, String versionIdMarker) {
         ensureBucketExists(bucketName);
 
-        String versionPrefix = bucketName + "/";
-        String fullPrefix = prefix != null ? versionPrefix + prefix : versionPrefix;
+        String keyPrefix = bucketName + "/";
+        String fullPrefix = prefix != null ? keyPrefix + prefix : keyPrefix;
 
-        // Scan for versioned entries (contain #v#)
-        List<S3Object> versions = new ArrayList<>(objectStore.scan(key ->
-                key.startsWith(fullPrefix)
-                        && key.contains("#v#")
-                        && !key.startsWith(nullVersionPrefix(bucketName))));
-        objectStore.scan(key -> key.startsWith(nullVersionPrefix(bucketName)))
+        // The version history: every version under the version namespace, and archived null versions. A store key
+        // there starts with the namespace and the object's key, so the prefix narrows the scan and the object's own
+        // key settles it, since a prefix running into the separator would also match a shorter key's versions.
+        String historyPrefix = versionPrefix(bucketName);
+        String nullPrefix = nullVersionPrefix(bucketName);
+        List<S3Object> versions = new ArrayList<>();
+        objectStore.scan(key -> key.startsWith(historyPrefix + (prefix != null ? prefix : "")))
+                .stream()
+                .filter(object -> prefix == null || object.getKey().startsWith(prefix))
+                .forEach(versions::add);
+        objectStore.scan(key -> key.startsWith(nullPrefix))
                 .stream()
                 .filter(object -> prefix == null || object.getKey().startsWith(prefix))
                 .forEach(versions::add);
 
-        // Also include non-versioned objects (no #v# in storage key, versionId == null).
+        // Also include non-versioned objects (stored only at their object key, versionId == null).
         // These are objects uploaded when versioning was disabled or before versioning was enabled.
         // Versioned latest-pointer entries (also stored at the plain key) are excluded because
-        // they have a non-null versionId; their #v# entry is already captured above.
-        objectStore.scan(key -> key.startsWith(fullPrefix) && !key.contains("#v#"))
+        // they have a non-null versionId; their history entry is already captured above.
+        objectStore.scan(key -> key.startsWith(fullPrefix) && !key.startsWith(historyPrefix)
+                        && !key.startsWith(nullPrefix))
                 .stream()
                 .filter(obj -> obj.getVersionId() == null)
                 // A promoted null version is indexed under both the plain latest key and its
@@ -8489,27 +8496,136 @@ public class S3Service implements Resettable, ResourceProvider {
         return bucketName + "/" + key;
     }
 
-    // S3 object keys can contain "#v#", so the legacy version-key suffix can collide with a
-    // plain object. Null-version history is new and needs no migration; keep it in a namespace
-    // that no path-safe bucket/object key can reach instead of widening that collision surface.
+    // An object is stored at "<bucket>/<key>", and S3 object keys can contain any text, so version history kept
+    // beside the objects would share their namespace: a version once stored at "<bucket>/<key>#v#<versionId>" was
+    // also the store key of the object named "<key>#v#<versionId>". History lives in two namespaces no object key
+    // reaches, the null version in one and every other version in the other, and requirePublicObjectKey keeps
+    // them out of reach. Within the version namespace the version id, which never contains '#', follows the last
+    // "#v#", so no two versions share a store key either.
     private static final String NULL_VERSION_STORAGE_PREFIX = "\0null-version/";
+    private static final String VERSION_STORAGE_PREFIX = "\0version/";
+    private static final String VERSION_SEPARATOR = "#v#";
 
     private static void requirePublicObjectKey(String key) {
-        if (key.startsWith(NULL_VERSION_STORAGE_PREFIX)) {
+        if (key.startsWith(NULL_VERSION_STORAGE_PREFIX) || key.startsWith(VERSION_STORAGE_PREFIX)) {
             throw new AwsException("InvalidArgument", "The specified object key is not valid.", 400);
         }
     }
 
-    private String nullVersionPrefix(String bucketName) {
+    private static String nullVersionPrefix(String bucketName) {
         return bucketName + "/" + NULL_VERSION_STORAGE_PREFIX;
     }
 
-    private String versionedKey(String bucketName, String key, String versionId) {
+    private static String versionPrefix(String bucketName) {
+        return bucketName + "/" + VERSION_STORAGE_PREFIX;
+    }
+
+    /** The store key of one version of an object; package-private so tests name stored versions as the service does. */
+    static String versionedKey(String bucketName, String key, String versionId) {
         requirePublicObjectKey(key);
         if ("null".equals(versionId)) {
             return nullVersionPrefix(bucketName) + key;
         }
-        return bucketName + "/" + key + "#v#" + versionId;
+        return versionPrefix(bucketName) + key + VERSION_SEPARATOR + versionId;
+    }
+
+    /**
+     * Moves the version history stored before it had a namespace of its own, at {@code <bucket>/<key>#v#<versionId>}
+     * beside the objects, to the store key {@link #versionedKey} gives it now. An entry there is a version rather
+     * than an object when its store key is not its own object's, which also finds a version that a later object
+     * named like it displaced. Each entry stays in the account that owns it: an unprefixed entry from before
+     * accounts is the default account's, as reads treat it, even when its bucket's name looks like an account id.
+     * An entry whose new store key already holds something other than that version stays where it is, so the move
+     * never discards one of two entries; an entry there that is the version is one a move cut short wrote, and the
+     * old copy goes. Runs at startup, after the stores load and before any request.
+     */
+    public void migrateLegacyVersionHistory() {
+        int moved = 0;
+        int kept = 0;
+        if (objectStore instanceof AccountAwareStorageBackend<?> aware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<S3Object> typed = (AccountAwareStorageBackend<S3Object>) aware;
+            for (Map.Entry<String, S3Object> entry : typed.scanAllAccountsWithRawKeys().entrySet()) {
+                String rawKey = entry.getKey();
+                if (!rawKey.contains(VERSION_SEPARATOR)) {
+                    continue;
+                }
+                S3Object stored = entry.getValue();
+                String bucketPrefix = stored.getBucketName() + "/";
+                boolean scoped = AccountAwareStorageBackend.hasAccountPrefix(rawKey)
+                        && rawKey.startsWith(bucketPrefix, 13);
+                String storeKey = scoped ? rawKey.substring(13) : rawKey;
+                String destination = legacyVersionDestination(storeKey, stored);
+                if (destination == null) {
+                    continue;
+                }
+                String accountId = scoped ? rawKey.substring(0, 12) : typed.defaultAccountId();
+                Optional<S3Object> occupant = typed.getForAccount(accountId, destination);
+                if (occupant.isPresent() && !sameVersion(occupant.get(), stored)) {
+                    keepLegacyVersion(rawKey, destination);
+                    kept++;
+                    continue;
+                }
+                if (occupant.isEmpty()) {
+                    typed.putForAccount(accountId, destination, stored);
+                }
+                typed.deleteRaw(rawKey);
+                moved++;
+            }
+        } else {
+            for (String storeKey : new ArrayList<>(objectStore.keys())) {
+                if (!storeKey.contains(VERSION_SEPARATOR)) {
+                    continue;
+                }
+                S3Object stored = objectStore.get(storeKey).orElse(null);
+                String destination = stored == null ? null : legacyVersionDestination(storeKey, stored);
+                if (destination == null) {
+                    continue;
+                }
+                Optional<S3Object> occupant = objectStore.get(destination);
+                if (occupant.isPresent() && !sameVersion(occupant.get(), stored)) {
+                    keepLegacyVersion(storeKey, destination);
+                    kept++;
+                    continue;
+                }
+                if (occupant.isEmpty()) {
+                    objectStore.put(destination, stored);
+                }
+                objectStore.delete(storeKey);
+                moved++;
+            }
+        }
+        if (moved > 0 || kept > 0) {
+            LOG.infov("Moved {0} S3 version history entries into the version namespace; kept {1} in place", moved,
+                    kept);
+        }
+    }
+
+    private static void keepLegacyVersion(String storeKey, String destination) {
+        LOG.warnv("Kept the S3 version history entry at {0} in place: {1} already holds another entry",
+                storeKey, destination);
+    }
+
+    private static boolean sameVersion(S3Object occupant, S3Object version) {
+        return Objects.equals(occupant.getBucketName(), version.getBucketName())
+                && Objects.equals(occupant.getKey(), version.getKey())
+                && storedVersionId(occupant).equals(storedVersionId(version));
+    }
+
+    /** Where a version stored at {@code storeKey} under the old layout belongs now, or null for any other entry. */
+    private String legacyVersionDestination(String storeKey, S3Object stored) {
+        String bucketName = stored.getBucketName();
+        String key = stored.getKey();
+        if (bucketName == null || key == null || !storeKey.startsWith(bucketName + "/")
+                || key.startsWith(NULL_VERSION_STORAGE_PREFIX) || key.startsWith(VERSION_STORAGE_PREFIX)) {
+            return null;
+        }
+        String inBucket = storeKey.substring(bucketName.length() + 1);
+        if (inBucket.equals(key) || !inBucket.contains(VERSION_SEPARATOR)
+                || inBucket.startsWith(NULL_VERSION_STORAGE_PREFIX) || inBucket.startsWith(VERSION_STORAGE_PREFIX)) {
+            return null;
+        }
+        return versionedKey(bucketName, key, storedVersionId(stored));
     }
 
     private static String storedVersionId(S3Object object) {
