@@ -794,6 +794,31 @@ class AccountServiceTest {
     }
 
     @Test
+    void rewritingThePhoneNumberWithOtherSpacingKeepsTheVerification() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
+
+        ObjectNode rewritten = contactInformationRequest();
+        contactOf(rewritten).put("PhoneNumber", "+1 (206) 555-0100");
+        service.putContactInformation(ACCOUNT_ID, rewritten);
+
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void rewritingThePhoneNumberWithOtherSpacingKeepsThePendingPasscode() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+
+        ObjectNode rewritten = contactInformationRequest();
+        contactOf(rewritten).put("PhoneNumber", "+1 206-555-0100");
+        service.putContactInformation(ACCOUNT_ID, rewritten);
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
     void sendingAPasscodeToAVerifiedNumberKeepsItVerified() {
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
         service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));

@@ -2,6 +2,7 @@ package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -132,10 +133,12 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                     + information.getCountryCode() + ".");
         }
         boolean phoneNumberChanged = contactInformation.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
-                .map(previous -> !previous.getPhoneNumber().equals(information.getPhoneNumber()))
+                .map(previous -> !withoutSpacing(previous.getPhoneNumber())
+                        .equals(withoutSpacing(information.getPhoneNumber())))
                 .orElse(true);
         contactInformation.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, information);
         // The verification status describes the number on file, and a passcode sent to another number is void.
+        // Writing the same number with other spacing keeps both.
         if (phoneNumberChanged) {
             phoneVerifications.deleteForAccount(targetAccountId, PRIMARY_CONTACT_KEY);
         }
@@ -146,7 +149,8 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
         ContactInformation information = primaryContactOf(targetAccountId);
         boolean verified = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
-                .map(verification -> information.getPhoneNumber().equals(verification.getVerifiedPhoneNumber()))
+                .map(verification -> withoutSpacing(information.getPhoneNumber())
+                        .equals(verification.getVerifiedPhoneNumber()))
                 .orElse(false);
         return new PrimaryContact(information,
                 verified ? VERIFICATION_STATUS_VERIFIED : VERIFICATION_STATUS_UNVERIFIED);
@@ -154,18 +158,21 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     /**
      * Texts a six-digit passcode to the primary contact's phone number through SNS, where {@code GET /_aws/sns}
-     * reads it back. A new passcode replaces an earlier one, and expires after {@link #PASSCODE_LIFETIME}.
+     * reads it back as the account whose contact it is. A new passcode replaces an earlier one, and expires after
+     * {@link #PASSCODE_LIFETIME}.
      */
     public synchronized String sendPhoneNumberVerification(String callerAccountId, JsonNode request, String region) {
         AccountRequestShapes.check("SendPhoneNumberVerification", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
-        String phoneNumber = primaryContactOf(targetAccountId).getPhoneNumber();
-        String destination = PHONE_NUMBER_SPACING.matcher(phoneNumber).replaceAll("");
+        String destination = withoutSpacing(primaryContactOf(targetAccountId).getPhoneNumber());
         if (!E164_PHONE_NUMBER.matcher(destination).matches()) {
             throw validation("The phone number in the primary contact information can't receive SMS text messages.");
         }
         String passcode = String.format("%06d", random.nextInt(1_000_000));
-        snsService.publish(null, null, destination, "Your verification code is " + passcode, null, null, region);
+        // SNS keeps an SMS for the account of the request scope. Sending as the contact's own account lets that
+        // account read the passcode back, also when its management account asked for it.
+        RequestScopes.runAs(targetAccountId, region, () -> snsService.publish(
+                null, null, destination, "Your verification code is " + passcode, null, null, region));
         PhoneVerification verification = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
                 .orElseGet(PhoneVerification::new);
         verification.setPendingPasscode(passcode);
@@ -181,7 +188,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     public synchronized String verifyPhoneNumber(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("VerifyPhoneNumber", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
-        String phoneNumber = primaryContactOf(targetAccountId).getPhoneNumber();
+        String phoneNumber = withoutSpacing(primaryContactOf(targetAccountId).getPhoneNumber());
         PhoneVerification verification = phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY)
                 .orElse(null);
         if (verification == null || verification.getPendingPasscode() == null) {
@@ -198,6 +205,11 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             throw invalidPasscode();
         }
         return VERIFICATION_STATUS_VERIFIED;
+    }
+
+    /** The phone number without the spacing its pattern allows, as SMS addresses it. */
+    private static String withoutSpacing(String phoneNumber) {
+        return PHONE_NUMBER_SPACING.matcher(phoneNumber).replaceAll("");
     }
 
     private ContactInformation primaryContactOf(String accountId) {

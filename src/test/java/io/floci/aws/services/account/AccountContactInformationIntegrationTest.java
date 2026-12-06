@@ -159,7 +159,7 @@ class AccountContactInformationIntegrationTest {
 
         account(account, "/sendPhoneNumberVerification", "{}").statusCode(200)
                 .body("Status", equalTo("PENDING"));
-        // The SMS is kept for the account that sent it, which the request's credentials name.
+        // The SMS is kept for the account whose contact it is, which the request's credentials name.
         String message = given().header("Authorization", EnforcementFixtures.auth(account, "sns"))
                 .queryParam("phone", phoneNumber).get("/_aws/sns").then().statusCode(200)
                 .body("messages", hasSize(1))
