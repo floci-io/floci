@@ -300,8 +300,7 @@ class ManagedSecretRotationServiceTest {
             assertThrows(AwsException.class, () -> service.deleteSecret(original.getArn(), null, true, REGION));
             service.cancelRotateSecret(original.getArn(), REGION);
             finish.countDown();
-            awaitRotation("in-flight rotation to publish after cancellation").untilAsserted(() ->
-                    assertEquals(activeToken, service.describeSecret(original.getArn(), REGION).getCurrentVersionId()));
+            awaitPublishedRotation(service, original.getArn(), activeToken);
             assertFalse(service.describeSecret(original.getArn(), REGION).isRotationEnabled());
             assertNull(service.describeSecret(original.getArn(), REGION).getNextRotationDate());
         } finally {
