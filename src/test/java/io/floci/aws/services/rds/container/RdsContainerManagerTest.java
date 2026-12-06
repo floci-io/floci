@@ -400,7 +400,7 @@ class RdsContainerManagerTest {
     }
 
     @Test
-    void restoreScriptInstallsTheSlotFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
+    void restoreScriptInstallsTheDatabaseFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
         Files.writeString(tempDir.resolve("dump.sql"), """
                 CREATE ROLE other;
                 \\connect template1
@@ -412,7 +412,7 @@ class RdsContainerManagerTest {
                 while [ $# -gt 0 ]; do
                   if [ "$1" = -f ]; then
                     cp "$2" "$CAPTURE/replayed.sql"
-                    cp "$CAPTURE/slot-functions.sql" "$CAPTURE/installed.sql"
+                    cp "$CAPTURE/database-functions.sql" "$CAPTURE/installed.sql"
                   fi
                   shift
                 done
@@ -420,17 +420,17 @@ class RdsContainerManagerTest {
 
         runStubbedScript(RdsContainerManager.postgresRestoreScript());
 
-        String install = "\\i " + tempDir + "/slot-functions.sql\n";
+        String install = "\\i " + tempDir + "/database-functions.sql\n";
         assertEquals("CREATE ROLE other;\n\\connect template1\n" + install + "SELECT 1;\n"
                         + "\\connect -reuse-previous=on \"dbname='app db'\"\n" + install
                         + "CREATE VIEW changes AS SELECT 1;\n",
                 Files.readString(tempDir.resolve("replayed.sql")));
-        assertEquals(RdsContainerManager.postgresSlotFunctionsSql(),
+        assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql(),
                 Files.readString(tempDir.resolve("installed.sql")));
     }
 
     @Test
-    void slotFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
+    void databaseFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
         writeStubPsql("""
                 while [ $# -gt 0 ]; do
                   case "$1" in
@@ -448,11 +448,11 @@ class RdsContainerManagerTest {
                 printf '%s' "$sql" > "$CAPTURE/sql"
                 """);
 
-        runStubbedScript(RdsContainerManager.postgresSlotFunctionsScript());
+        runStubbedScript(RdsContainerManager.postgresDatabaseFunctionsScript());
 
         assertEquals("admin:postgres\0admin:odd\nname \0admin:template1\0",
                 Files.readString(tempDir.resolve("runs")));
-        assertEquals(RdsContainerManager.postgresSlotFunctionsSql().stripTrailing(),
+        assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql().stripTrailing(),
                 Files.readString(tempDir.resolve("sql")));
     }
 

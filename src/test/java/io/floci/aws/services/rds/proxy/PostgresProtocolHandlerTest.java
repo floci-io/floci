@@ -282,7 +282,7 @@ class PostgresProtocolHandlerTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void installsTheSlotFunctionsAsTheSuperuserWhereTheBuiltInIsStillInPlace(boolean handover) throws Exception {
+    void installsTheDatabaseFunctionsAsTheSuperuserWhereTheyAreMissing(boolean handover) throws Exception {
         ByteArrayOutputStream input = new ByteArrayOutputStream();
         DataOutputStream clientOut = new DataOutputStream(input);
         writeStartup(clientOut, "dbadmin", "appdb");
@@ -298,53 +298,53 @@ class PostgresProtocolHandlerTest {
             writeReadyForQuery(out);
         });
 
-        assertNotNull(authenticateWithSlotFunctions(client, backends(session, installer), SLOT_FUNCTIONS_SQL,
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session, installer), DATABASE_FUNCTIONS_SQL,
                 handover ? new PostgresProtocolHandler.BackendLogin("rdsadmin", "start-secret") : null, 5000));
 
         assertLoggedIn(client);
         assertEquals("appdb", frontendStartup(session).get("database"));
-        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.UNWRAPPED_SLOT_FUNCTIONS_QUERY),
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.MISSING_DATABASE_FUNCTIONS_QUERY),
                 frontendMessages(session));
         Map<String, String> installerStartup = frontendStartup(installer);
         assertEquals(handover ? "rdsadmin" : "dbadmin", installerStartup.get("user"));
         assertEquals("appdb", installerStartup.get("database"));
-        assertEquals(List.of(handover ? "p:start-secret" : "p:adminpass", SLOT_FUNCTIONS_SQL, "X"),
+        assertEquals(List.of(handover ? "p:start-secret" : "p:adminpass", DATABASE_FUNCTIONS_SQL, "X"),
                 frontendMessages(installer));
     }
 
     @Test
-    void skipsTheInstallWhereTheSlotFunctionsAreInPlace() throws Exception {
+    void skipsTheInstallWhereTheDatabaseFunctionsAreInPlace() throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(out -> {
             writeCommandComplete(out, "SELECT 0");
             writeReadyForQuery(out);
         });
 
-        assertNotNull(authenticateWithSlotFunctions(client, backends(session), SLOT_FUNCTIONS_SQL, null, 5000));
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), DATABASE_FUNCTIONS_SQL, null, 5000));
 
         assertLoggedIn(client);
-        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.UNWRAPPED_SLOT_FUNCTIONS_QUERY),
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.MISSING_DATABASE_FUNCTIONS_QUERY),
                 frontendMessages(session));
     }
 
     @Test
-    void aFailedCheckForTheSlotFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+    void aFailedCheckForTheDatabaseFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(out -> writeErrorAndReadyForQuery(out, "ERROR", "42501",
                 "permission denied for table pg_proc"));
 
         List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
-                assertNotNull(assertDoesNotThrow(() -> authenticateWithSlotFunctions(client, backends(session),
-                        SLOT_FUNCTIONS_SQL, null, 5000))));
+                assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, backends(session),
+                        DATABASE_FUNCTIONS_SQL, null, 5000))));
 
         assertLoggedIn(client);
         assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
-                "Could not check for the replication slot functions in database postgres: "
+                "Could not check for the Floci database functions in database postgres: "
                         + "permission denied for table pg_proc")));
     }
 
     @Test
-    void aFailedInstallOfTheSlotFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+    void aFailedInstallOfTheDatabaseFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(out -> {
             writeDataRow(out, "1");
@@ -355,12 +355,12 @@ class PostgresProtocolHandlerTest {
                 "canceling statement due to lock timeout"));
 
         List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
-                assertNotNull(assertDoesNotThrow(() -> authenticateWithSlotFunctions(client,
-                        backends(session, installer), SLOT_FUNCTIONS_SQL, null, 5000))));
+                assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client,
+                        backends(session, installer), DATABASE_FUNCTIONS_SQL, null, 5000))));
 
         assertLoggedIn(client);
         assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
-                "Could not install the replication slot functions in database postgres: "
+                "Could not install the Floci database functions in database postgres: "
                         + "canceling statement due to lock timeout")));
     }
 
@@ -386,19 +386,19 @@ class PostgresProtocolHandlerTest {
             };
 
             List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
-                    assertNotNull(assertDoesNotThrow(() -> authenticateWithSlotFunctions(client, connector,
-                            SLOT_FUNCTIONS_SQL, null, 500))));
+                    assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, connector,
+                            DATABASE_FUNCTIONS_SQL, null, 500))));
 
             assertLoggedIn(client);
             LogRecord failure = records.stream().filter(record -> LogCapture.formatted(record).equals(
-                    "Could not install the replication slot functions in database postgres")).findFirst().orElseThrow();
+                    "Could not install the Floci database functions in database postgres")).findFirst().orElseThrow();
             assertEquals(timesOut ? "SocketTimeoutException" : "IOException",
                     failure.getThrown().getClass().getSimpleName());
         }
     }
 
     @Test
-    void aReplicationConnectionIsNotCheckedForTheSlotFunctions() throws Exception {
+    void aReplicationConnectionIsNotCheckedForTheDatabaseFunctions() throws Exception {
         ByteArrayOutputStream input = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(input);
         Map<String, String> startup = new LinkedHashMap<>();
@@ -410,7 +410,7 @@ class PostgresProtocolHandlerTest {
         MemorySocket client = new MemorySocket(input.toByteArray());
         MemorySocket session = loggedInBackend(answers -> { });
 
-        assertNotNull(authenticateWithSlotFunctions(client, backends(session), SLOT_FUNCTIONS_SQL, null, 5000));
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), DATABASE_FUNCTIONS_SQL, null, 5000));
 
         assertLoggedIn(client);
         assertEquals("database", frontendStartup(session).get("replication"));
@@ -418,11 +418,11 @@ class PostgresProtocolHandlerTest {
     }
 
     @Test
-    void aSessionIsNotCheckedForTheSlotFunctionsWithoutTheirSql() throws Exception {
+    void aSessionIsNotCheckedForTheDatabaseFunctionsWithoutTheirSql() throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(answers -> { });
 
-        assertNotNull(authenticateWithSlotFunctions(client, backends(session), null, null, 5000));
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), null, null, 5000));
 
         assertLoggedIn(client);
         assertEquals(List.of("p:adminpass"), frontendMessages(session));
@@ -3052,7 +3052,7 @@ class PostgresProtocolHandlerTest {
         out.flush();
     }
 
-    private static final String SLOT_FUNCTIONS_SQL = "SELECT 'install the slot functions'";
+    private static final String DATABASE_FUNCTIONS_SQL = "SELECT 'install the database functions'";
 
     @FunctionalInterface
     private interface BackendAnswers {
@@ -3080,13 +3080,13 @@ class PostgresProtocolHandlerTest {
         };
     }
 
-    private PostgresProtocolHandler.AuthenticatedSession authenticateWithSlotFunctions(
-            MemorySocket client, PostgresProtocolHandler.BackendConnector backends, String slotFunctionsSql,
+    private PostgresProtocolHandler.AuthenticatedSession authenticateWithDatabaseFunctions(
+            MemorySocket client, PostgresProtocolHandler.BackendConnector backends, String databaseFunctionsSql,
             PostgresProtocolHandler.BackendLogin handoverLogin, int timeoutMillis) throws IOException {
         return PostgresProtocolHandler.authenticate(client, backends, "dbadmin", "adminpass", "postgres",
                 false, testSigV4Validator(), testBinding(), testTlsCertificates(),
                 (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, timeoutMillis, true, true,
-                (user, database, parameters) -> { }, null, false, handoverLogin, slotFunctionsSql);
+                (user, database, parameters) -> { }, null, false, handoverLogin, databaseFunctionsSql);
     }
 
     private static void assertLoggedIn(MemorySocket client) throws IOException {
