@@ -872,7 +872,7 @@ public class EcrService implements ResourceProvider, Resettable {
                                                 List<ImageIdentifier> requested,
                                                 String registryId,
                                                 String region) {
-        return describeImages(repositoryName, requested, registryId, region, null);
+        return describeImages(repositoryName, requested, registryId, region, null, null, null);
     }
 
     public DescribeImagesResult describeImages(String repositoryName,
@@ -880,25 +880,59 @@ public class EcrService implements ResourceProvider, Resettable {
                                                 String registryId,
                                                 String region,
                                                 String tagStatus) {
+        return describeImages(repositoryName, requested, registryId, region, tagStatus, null, null);
+    }
+
+    public DescribeImagesResult describeImages(String repositoryName,
+                                                List<ImageIdentifier> requested,
+                                                String registryId,
+                                                String region,
+                                                String tagStatus,
+                                                Integer maxResults,
+                                                String nextToken) {
+        boolean explicitRequest = requested != null && !requested.isEmpty();
+        if (explicitRequest && (maxResults != null || nextToken != null)) {
+            throw new AwsException("InvalidParameterException",
+                    "Pagination cannot be used with imageIds.", 400);
+        }
         String status = normalizeTagStatus(tagStatus);
+        int limit = maxResults != null ? maxResults : 100;
+        if (!explicitRequest && (limit < 1 || limit > 1000)) {
+            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
+        }
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
+        }
         Repository repo = requireRepo(repositoryName, registryId, region);
+        String namespace = "DescribeImages:" + region + ":" + repo.getRegistryId() + ":" + repositoryName
+                + ":" + status;
+        if (nextToken != null && !Pagination.tokenStartsWith(nextToken, namespace + ":")) {
+            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
+        }
         requireRegistry();
         String internal = resolveRegistryRepoName(repo.getRegistryId(), region, repositoryName);
         RegistryHttpClient http = registryManager.httpClient();
 
         List<String> refs = new ArrayList<>();
-        if (requested == null || requested.isEmpty()) {
-            refs.addAll(callRegistry(
-                    () -> imageReferences(http, repo.getRegistryId(), region, repositoryName, internal, status),
-                    EcrService::registryUnavailable));
+        String responseNextToken = null;
+        if (!explicitRequest) {
+            PaginatedResult<String> page = callRegistry(() -> Pagination.paginate(
+                    imageReferences(http, repo.getRegistryId(), region, repositoryName, internal, status),
+                    Function.identity(), limit, nextToken, namespace,
+                    token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400)),
+                    EcrService::registryUnavailable);
+            refs.addAll(page.items());
+            responseNextToken = page.nextToken();
         } else {
             for (ImageIdentifier id : requested) {
-                if (id.getImageTag() != null) refs.add(id.getImageTag());
-                else if (id.getImageDigest() != null) refs.add(id.getImageDigest());
+                if (id.getImageTag() != null) {
+                    refs.add(id.getImageTag());
+                } else if (id.getImageDigest() != null) {
+                    refs.add(id.getImageDigest());
+                }
             }
         }
 
-        boolean explicitRequest = requested != null && !requested.isEmpty();
         List<ImageDetail> details = new ArrayList<>();
         List<ImageFailure> failures = new ArrayList<>();
         for (String ref : refs) {
@@ -941,7 +975,7 @@ public class EcrService implements ResourceProvider, Resettable {
                     "The image with imageId(s) " + requested + " does not exist within the repository with name '"
                             + repositoryName + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
         }
-        return new DescribeImagesResult(details, failures);
+        return new DescribeImagesResult(details, failures, responseNextToken);
     }
 
     public BatchGetImageResult batchGetImage(String repositoryName,
@@ -2263,7 +2297,11 @@ public class EcrService implements ResourceProvider, Resettable {
     // Result records
     // ============================================================
 
-    public record DescribeImagesResult(List<ImageDetail> imageDetails, List<ImageFailure> failures) {}
+    public record DescribeImagesResult(List<ImageDetail> imageDetails, List<ImageFailure> failures, String nextToken) {
+        public DescribeImagesResult(List<ImageDetail> imageDetails, List<ImageFailure> failures) {
+            this(imageDetails, failures, null);
+        }
+    }
     public record BatchGetImageResult(List<Image> images, List<ImageFailure> failures) {}
     public record BatchDeleteImageResult(List<ImageIdentifier> imageIds, List<ImageFailure> failures) {}
 

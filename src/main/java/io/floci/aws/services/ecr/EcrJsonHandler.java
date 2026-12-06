@@ -349,17 +349,10 @@ public class EcrJsonHandler {
     private Response handleListImages(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
-        JsonNode limit = request.get("maxResults");
-        if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit))) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
-        }
-        JsonNode token = request.get("nextToken");
-        if (token != null && !token.isNull() && !token.isString()) {
-            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
-        }
-        Integer maxResults = request.hasNonNull("maxResults") ? JsonNodes.asInt(limit, 0) : null;
+        Integer maxResults = parseImageMaxResults(request);
+        String nextToken = parseImageNextToken(request);
         PaginatedResult<ImageIdentifier> page = service.listImages(repo, registryId, region,
-                maxResults, JsonNodes.asText(request.path("nextToken"), null), tagStatus(request));
+                maxResults, nextToken, tagStatus(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -373,6 +366,22 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
+    private static Integer parseImageMaxResults(JsonNode request) {
+        JsonNode limit = request.get("maxResults");
+        if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit))) {
+            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
+        }
+        return request.hasNonNull("maxResults") ? JsonNodes.asInt(limit, 0) : null;
+    }
+
+    private static String parseImageNextToken(JsonNode request) {
+        JsonNode token = request.get("nextToken");
+        if (token != null && !token.isNull() && !token.isString()) {
+            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
+        }
+        return JsonNodes.asText(request.path("nextToken"), null);
+    }
+
     private static String tagStatus(JsonNode request) {
         return JsonNodes.asText(request.path("filter").path("tagStatus"), null);
     }
@@ -381,9 +390,11 @@ public class EcrJsonHandler {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         List<ImageIdentifier> requested = parseImageIds(request.path("imageIds"));
+        Integer maxResults = parseImageMaxResults(request);
+        String nextToken = parseImageNextToken(request);
 
         EcrService.DescribeImagesResult result = service.describeImages(repo, requested, registryId, region,
-                tagStatus(request));
+                tagStatus(request), maxResults, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = objectMapper.createArrayNode();
@@ -396,6 +407,9 @@ public class EcrJsonHandler {
             failures.add(buildImageFailure(f));
         }
         response.set("failures", failures);
+        if (result.nextToken() != null) {
+            response.put("nextToken", result.nextToken());
+        }
         return Response.ok(response).build();
     }
 
