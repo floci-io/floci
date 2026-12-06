@@ -6552,6 +6552,38 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * Whether pool {@code userPoolId} no longer stands behind the ID token {@code token}: the pool did not sign it,
+     * or it names a user that is gone (a user re-created under the name has another {@code sub}), disabled, or
+     * signed out globally since the token was issued, or the token was revoked. What an identity pool asks the user
+     * pool when its provider entry turns on {@code ServerSideTokenCheck}, which AWS documents as making sure "that
+     * the user has not been globally signed out or deleted".
+     */
+    public boolean identityTokenIsInactive(String userPoolId, String token) {
+        try {
+            VerifiedJwt verified = verifyJwtSignatureAndIssuer(token);
+            JsonNode claims = verified.claims();
+            String username = textClaim(claims, "cognito:username");
+            String subject = textClaim(claims, "sub");
+            if (!userPoolId.equals(verified.poolId()) || !"id".equals(textClaim(claims, "token_use"))
+                    || username == null || subject == null) {
+                return true;
+            }
+            validateTokenNotRevoked(textClaim(claims, "jti"), userPoolId, "id");
+            String originJti = textClaim(claims, "origin_jti");
+            if (originJti != null) {
+                validateTokenNotRevoked(originJti, userPoolId, "id");
+            }
+            validateUserNotGloballySignedOut(username, userPoolId, "id", requiredNumericClaim(claims, "iat"));
+            CognitoUser user = userStore.get(userKey(userPoolId, username)).orElse(null);
+            return user == null || !user.isEnabled()
+                    || !subject.equals(user.getAttributes().getOrDefault("sub", user.getUsername()));
+        } catch (Exception e) {
+            LOG.debug("ID token not live in its user pool", e);
+            return true;
+        }
+    }
+
+    /**
      * The id of the Floci pool that issued and signed this token, after the same alg, issuer, kid
      * and signature checks Cognito applies to its own tokens; empty when any of them fails.
      */

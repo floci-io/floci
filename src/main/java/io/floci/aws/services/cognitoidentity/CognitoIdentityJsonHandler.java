@@ -123,6 +123,13 @@ public class CognitoIdentityJsonHandler {
                 yield Response.ok(principalTagAttributeMapNode(identityPoolId, attributeMap)).build();
             }
 
+            case "GetId" -> {
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", cognitoIdentityService.getId(text(request, "IdentityPoolId"),
+                        strictStringMap(request.get("Logins"), "Logins"), region));
+                yield Response.ok(response).build();
+            }
+
             case "GetOpenIdTokenForDeveloperIdentity" -> {
                 CognitoIdentityService.DeveloperOpenIdToken result =
                         cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
