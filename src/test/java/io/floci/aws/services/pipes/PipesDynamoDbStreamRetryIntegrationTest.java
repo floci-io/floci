@@ -2,7 +2,10 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.pipes.model.Pipe;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.SqsTestQueue;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -31,9 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class PipesDynamoDbStreamRetryIntegrationTest {
 
-    private static final String SQS_CONTENT_TYPE = "application/x-www-form-urlencoded";
-    private static final String QUEUE_URL_PREFIX = "http://localhost:4566/000000000000/";
     private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
@@ -41,6 +43,9 @@ class PipesDynamoDbStreamRetryIntegrationTest {
 
     @Inject
     PipesService pipes;
+
+    @Inject
+    SqsService sqsService;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -50,7 +55,6 @@ class PipesDynamoDbStreamRetryIntegrationTest {
     @Test
     void aFailedRecordIsRetriedThenSentToTheDeadLetterQueueAndTheNextRecordFollows() throws Exception {
         String table = "pipe-retry-orders";
-        String dlq = "pipe-retry-dlq";
         AtomicLong clock = new AtomicLong(System.currentTimeMillis());
         poller.setClockForTest(clock::get);
         // The pipe's timer would race the polls this test makes; it does not fire within the test.
@@ -65,7 +69,7 @@ class PipesDynamoDbStreamRetryIntegrationTest {
                         "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "NEW_AND_OLD_IMAGES"}
                     }
                     """.formatted(table)).statusCode(200).extract().path("TableDescription.LatestStreamArn");
-            sqs("CreateQueue", "QueueName", dlq);
+            SqsTestQueue deadLetters = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "pipe-retry-dlq-");
 
             given()
                 .contentType("application/json")
@@ -81,11 +85,11 @@ class PipesDynamoDbStreamRetryIntegrationTest {
                                 "BatchSize": 1,
                                 "MaximumRetryAttempts": 2,
                                 "MaximumRecordAgeInSeconds": 21600,
-                                "DeadLetterConfig": {"Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}
+                                "DeadLetterConfig": {"Arn": "%s"}
                             }
                         }
                     }
-                    """.formatted(streamArn, dlq))
+                    """.formatted(streamArn, deadLetters.arn()))
             .when()
                 .post("/v1/pipes/pipe-retry")
             .then()
@@ -100,10 +104,10 @@ class PipesDynamoDbStreamRetryIntegrationTest {
                 // sends it to the dead-letter queue; then the next record, from where the first one ended.
                 long start = clock.get();
                 failThreeTimes(pipe, clock);
-                List<String> dead = new ArrayList<>(receiveDeadLetters(dlq));
+                List<String> dead = receiveAll(deadLetters);
                 assertEquals(1, dead.size(), "only the first record is done with: " + dead);
                 failThreeTimes(pipe, clock);
-                dead.addAll(receiveDeadLetters(dlq));
+                dead.addAll(receiveAll(deadLetters));
                 assertEquals(2, dead.size(), dead.toString());
                 List<Long> deadLettered = List.of(start + 900, start + 1_800);
                 List<BigInteger> sequences = new ArrayList<>();
@@ -123,6 +127,7 @@ class PipesDynamoDbStreamRetryIntegrationTest {
                         "the shard's records reach the dead-letter queue in order: " + dead);
             } finally {
                 given().delete("/v1/pipes/pipe-retry").then().statusCode(200);
+                deadLetters.delete();
             }
         } finally {
             poller.setClockForTest(System::currentTimeMillis);
@@ -144,27 +149,12 @@ class PipesDynamoDbStreamRetryIntegrationTest {
         }
     }
 
-    private List<String> receiveDeadLetters(String dlq) {
-        return given()
-                .contentType(SQS_CONTENT_TYPE)
-                .formParam("Action", "ReceiveMessage")
-                .formParam("QueueUrl", QUEUE_URL_PREFIX + dlq)
-                .formParam("MaxNumberOfMessages", "10")
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().xmlPath().getList("ReceiveMessageResponse.ReceiveMessageResult.Message.Body");
-    }
-
-    private static void sqs(String action, String name, String value) {
-        given()
-            .contentType(SQS_CONTENT_TYPE)
-            .formParam("Action", action)
-            .formParam(name, value)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+    /** The bodies of every message in {@code queue}, received one at a time until none is left. */
+    private static List<String> receiveAll(SqsTestQueue queue) {
+        List<String> bodies = new ArrayList<>();
+        for (List<Message> received = queue.receive(); !received.isEmpty(); received = queue.receive()) {
+            bodies.add(received.getFirst().getBody());
+        }
+        return bodies;
     }
 }
