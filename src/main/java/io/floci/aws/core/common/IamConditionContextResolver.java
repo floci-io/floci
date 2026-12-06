@@ -109,7 +109,6 @@ public class IamConditionContextResolver {
     public static final String OBJECT_LOCK_LEGAL_HOLD = "s3:object-lock-legal-hold";
     public static final String SERVER_SIDE_ENCRYPTION = "s3:x-amz-server-side-encryption";
     public static final String SERVER_SIDE_ENCRYPTION_KMS_KEY_ID = "s3:x-amz-server-side-encryption-aws-kms-key-id";
-    static final String REQUEST_AUTH_TYPE = "lambda:Request/WebFunctionAuthType";
     static final String RESOURCE_AUTH_TYPE = "lambda:Resource/WebFunctionAuthType";
 
     private final Instance<DynamoDbFacade> dynamoDbFacade;
@@ -354,17 +353,28 @@ public class IamConditionContextResolver {
         return null;
     }
 
+    /**
+     * The condition keys a request for {@code action} carries: those its namespace's own reader gives, where it has
+     * one, and each other key the request condition key table reads from its members.
+     */
     public Map<String, List<String>> resolve(String credentialScope, String action,
                                              ContainerRequestContext ctx) {
-        return switch (credentialScope) {
+        Map<String, List<String>> own = switch (credentialScope) {
             case "s3" -> s3ConditionContext(action, ctx);
             case "ec2" -> ec2ConditionContext(action, ctx);
             case "dynamodb" -> dynamoDbConditionContext(action, ctx);
             case "iam" -> iamConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
-            default -> requestMemberConditions(action, ctx);
+            default -> null;
         };
+        Map<String, List<String>> members = requestMemberConditions(action, ctx);
+        if (own == null || members == null) {
+            return own == null ? members : own;
+        }
+        Map<String, List<String>> conditions = new LinkedHashMap<>(own);
+        members.forEach(conditions::putIfAbsent);
+        return conditions;
     }
 
     /**
@@ -611,11 +621,13 @@ public class IamConditionContextResolver {
 
     /**
      * The keys a request for {@code action} carries in its own members, such as an OpenTunnel remotePort, read
-     * through {@code parameter} from the table in {@code request-condition-keys.json}; null when it carries none.
+     * through {@code parameter} from the table in {@code request-condition-keys.json}; null when it carries none. The
+     * table names a member of the query string by {@code ?} and the parameter's name, which is what {@code parameter}
+     * is given.
      */
     static Map<String, List<String>> requestConditions(String action, Function<String, String> parameter) {
         return requestConditions(action, member -> {
-            String value = parameter.apply(member);
+            String value = parameter.apply(member.startsWith("?") ? member.substring(1) : member);
             return value == null ? List.of() : List.of(value);
         }, null);
     }
@@ -635,7 +647,7 @@ public class IamConditionContextResolver {
             return null;
         }
         String namespace = action.substring(0, action.indexOf(':'));
-        String protocol = RequestConditionKeys.protocol(namespace);
+        String protocol = RequestConditionKeys.protocol(action);
         List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
                 .flatMap(member -> placedMembers(member).stream()).filter(member -> !member.startsWith("?")).toList();
         Function<String, List<String>> body;
@@ -656,7 +668,8 @@ public class IamConditionContextResolver {
             if (json == null && !bodyMembers.isEmpty()) {
                 return null;
             }
-            body = member -> json == null ? List.of() : memberValues(json, member);
+            body = member -> json == null ? List.of()
+                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(action, member)));
         } else {
             return null;
         }
@@ -709,17 +722,21 @@ public class IamConditionContextResolver {
      * The scalar values of the member at {@code member} in a JSON body, a path as the table writes it: the values at
      * the path ({@link #jsonValues}), or, for a string member holding a JSON document, the path after {@code #} read
      * in each document it holds (an EventBridge rule's {@code EventPattern#source.*}, the literal strings of its
-     * {@code source}). A document that is not JSON, which the handler refuses, names nothing.
+     * {@code source}). A document that is not JSON, which the handler refuses, names nothing. A {@code bool} member
+     * is read as AWS's JSON deserializers read one ({@link JsonBooleanCoercion#deserialized}): a string {@code yes}
+     * is {@code true}, and a number, which they refuse before the request is authorized, names nothing.
      */
-    private static List<String> memberValues(JsonNode body, String member) {
+    private static List<String> memberValues(JsonNode body, String member, boolean bool) {
         int document = member.indexOf('#');
         if (document < 0) {
-            return jsonValues(body, member.split("\\."), 0, new ArrayList<>());
+            return jsonValues(body, member.split("\\."), 0, new ArrayList<>(), bool);
         }
         List<String> found = new ArrayList<>();
-        for (String text : jsonValues(body, member.substring(0, document).split("\\."), 0, new ArrayList<>())) {
+        for (String text : jsonValues(body, member.substring(0, document).split("\\."), 0, new ArrayList<>(),
+                false)) {
             try {
-                jsonValues(DOCUMENT_MAPPER.readTree(text), member.substring(document + 1).split("\\."), 0, found);
+                jsonValues(DOCUMENT_MAPPER.readTree(text), member.substring(document + 1).split("\\."), 0, found,
+                        bool);
             } catch (JacksonException ignored) {
                 // A document that is not JSON names nothing; the handler refuses the request.
             }
@@ -729,23 +746,26 @@ public class IamConditionContextResolver {
 
     /**
      * The scalar values at {@code path} in a JSON body, a member path as the table writes it, {@code *} stepping into
-     * every element of a list or map; a JSON null, a structure or a list where the path ends names nothing.
+     * every element of a list or map; a JSON null, a structure or a list where the path ends names nothing. A value
+     * read as a {@code bool} is {@code true} or {@code false}, as {@link JsonBooleanCoercion#deserialized} reads it,
+     * and one it refuses names nothing.
      */
-    private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found) {
+    private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return found;
         }
         if (step == path.length) {
-            if (node.isValueNode()) {
-                found.add(JsonNodes.asText(node));
+            Boolean deserialized = bool ? JsonBooleanCoercion.deserialized(node) : null;
+            if (node.isValueNode() && (!bool || deserialized != null)) {
+                found.add(bool ? deserialized.toString() : JsonNodes.asText(node));
             }
             return found;
         }
         if ("*".equals(path[step])) {
-            node.forEach(element -> jsonValues(element, path, step + 1, found));
+            node.forEach(element -> jsonValues(element, path, step + 1, found, bool));
             return found;
         }
-        return jsonValues(node.get(path[step]), path, step + 1, found);
+        return jsonValues(node.get(path[step]), path, step + 1, found, bool);
     }
 
     /**
@@ -756,10 +776,12 @@ public class IamConditionContextResolver {
                                                                RequestConditionSpelling spelling) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
+            // A key holding an ARN takes no name a member also accepts (ECS's cluster): AWS gives it the ARN.
+            boolean arns = RequestConditionKeys.takesArns(key);
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
                 for (String value : values.apply(member)) {
-                    if (value != null && !value.isBlank()) {
+                    if (value != null && !value.isBlank() && (!arns || AwsArnUtils.isArn(value))) {
                         conditions.computeIfAbsent(key, ignored -> new ArrayList<>())
                                 .add(spelling == null ? value : spelling.spell(shape, value));
                     }
@@ -878,13 +900,12 @@ public class IamConditionContextResolver {
 
     // ── Lambda ──────────────────────────────────────────────────────────────────
 
-    /** The authType a web function endpoint request names, and the one the endpoint has before it. */
+    /**
+     * The authType a web function endpoint has before the request; the one the request names is read from its members,
+     * as every key the request condition key table reads.
+     */
     private Map<String, List<String>> lambdaConditionContext(String action, ContainerRequestContext ctx) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        for (String member : RequestConditionKeys.members(action, REQUEST_AUTH_TYPE)) {
-            PassedRoles.values(PassedRoles.jsonBody(ctx), member.split("\\."))
-                    .forEach(value -> putIfPresent(conditions, REQUEST_AUTH_TYPE, value));
-        }
         if (RequestConditionKeys.takes(action, RESOURCE_AUTH_TYPE)) {
             putIfPresent(conditions, RESOURCE_AUTH_TYPE, storedAuthType(action, ctx));
         }

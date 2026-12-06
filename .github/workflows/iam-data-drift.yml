@@ -7,7 +7,7 @@ name: IAM Data Drift
 # operations that pass a Lambda network connector, the table of the
 # tagging actions operations that tag what they create need, the table of the resources each
 # operation's request names, the DynamoDB condition key table, the IAM condition key table, the
-# S3 Control tag condition key table, and the request condition key table (Lambda Web and Redshift). It
+# S3 Control tag condition key table, and the request condition key table. It
 # also checks the routes rest-routes.json takes from the AWS page that documents an endpoint botocore does
 # not model (Glue's Iceberg REST endpoint) and the legacy routes it takes from the botocore release whose
 # model still gave them (SES v2's list GETs). That
@@ -177,6 +177,12 @@ on:
       - 'tools/aws/sources/sts-source-identity.json'
       - 'tools/aws/fetch_sts_source_identity.py'
       - 'tools/aws/test_fetch_sts_source_identity.py'
+      - 'tools/aws/sources/lambda-condition-keys.json'
+      - 'tools/aws/fetch_lambda_conditions.py'
+      - 'tools/aws/test_fetch_lambda_conditions.py'
+      - 'tools/aws/sources/ec2-instance-connect-tunnel-parameters.json'
+      - 'tools/aws/fetch_eic_tunnel_parameters.py'
+      - 'tools/aws/test_fetch_eic_tunnel_parameters.py'
       - 'tools/aws/sources/sts-session-tags.json'
       - 'tools/aws/fetch_sts_session_tags.py'
       - 'tools/aws/test_fetch_sts_session_tags.py'
