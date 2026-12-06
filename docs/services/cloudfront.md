@@ -56,8 +56,8 @@ and answer `InvalidIfMatchVersion` without it, `PreconditionFailed` on a stale v
 ### Distribution Tenants
 
 A distribution tenant is a customer of a multi-tenant distribution: it carries its own domains, a
-connection group, and optional parameters and customizations. The tenants' data plane (serving by
-tenant domain), managed certificates (`GetManagedCertificateDetails`), `VerifyDnsConfiguration` and
+connection group, and optional parameters and customizations, and may ask CloudFront for a managed
+certificate. The tenants' data plane (serving by tenant domain), `VerifyDnsConfiguration` and
 `ListDomainConflicts` are not implemented.
 
 | Operation | Method | Path |
@@ -74,6 +74,7 @@ tenant domain), managed certificates (`GetManagedCertificateDetails`), `VerifyDn
 | `CreateInvalidationForDistributionTenant` | POST | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
 | `GetInvalidationForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{DistributionTenantId}/invalidation/{Id}` |
 | `ListInvalidationsForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
+| `GetManagedCertificateDetails` | GET | `/2020-05-31/managed-certificate/{Identifier}` |
 
 The service model does not spell every outcome out, so these are Floci's readings of it:
 
@@ -95,8 +96,10 @@ The service model does not spell every outcome out, so these are Floci's reading
   documents), answered with `EntityLimitExceeded` beyond that. A domain is unique, ignoring case,
   across all tenants and all distribution `Aliases` (`CNAMEAlreadyExists`), in both directions: a
   distribution cannot claim an alias a tenant holds, whether in its configuration or through
-  `AssociateAlias`, which also answers `CNAMEAlreadyExists` for a tenant's domain. Floci performs no DNS or certificate checks, so
-  every domain reads back with `Status: active`, and the tenant itself reads `Status: Deployed`.
+  `AssociateAlias`, which also answers `CNAMEAlreadyExists` for a tenant's domain. A tenant whose managed
+  certificate is not issued yet holds an unvalidated claim, so another tenant may claim its domains too.
+  Every domain reads back with `Status: active`, or `inactive` while the tenant's managed certificate is
+  not issued, and the tenant itself reads `Status: Deployed`.
 - `Enabled` defaults to true. `DeleteDistributionTenant` requires the tenant to be disabled
   (`ResourceNotDisabled`) and, like `UpdateDistributionTenant`, requires `If-Match`: it answers
   `InvalidIfMatchVersion` without it and `PreconditionFailed` on a stale value. Every write rotates
@@ -113,8 +116,28 @@ The service model does not spell every outcome out, so these are Floci's reading
   has since been deleted in WAFv2. A distribution's
   `TenantConfig.ParameterDefinitions` is limited to five entries, matching CloudFront's quota for
   parameters per multi-tenant distribution. Definitions are stored and returned, but tenant
-  parameters are not checked against the distribution. `ManagedCertificateRequest` is accepted and
-  ignored.
+  parameters are not checked against the distribution.
+- A `ManagedCertificateRequest` on `CreateDistributionTenant` or `UpdateDistributionTenant` requests an
+  ACM certificate in the partition's global region (`us-east-1` in `aws`), with `ManagedBy: CLOUDFRONT`
+  and `HTTP` validation, for the tenant's domains as the request leaves them, `PrimaryDomainName`
+  first. HTTP validation covers no wildcard, so wildcard domains are left out, and a tenant with only
+  wildcard domains is refused. `ValidationTokenHost` is required and is `cloudfront` or `self-hosted`,
+  `CertificateTransparencyLoggingPreference` is `enabled` or `disabled`, and `PrimaryDomainName` must be
+  one of the tenant's domains; each failure is `InvalidArgument`. With `cloudfront`, CloudFront serves
+  the validation token itself, so every covered domain must already point at the tenant's connection
+  group in a public Route 53 hosted zone of Floci, by one of the records the CloudFront Developer Guide
+  lists: a CNAME of the domain naming the group's routing endpoint, or a TXT record naming it at
+  `_cf-challenge.<domain>` or at `_<domain>` (`_.<domain>` for a zone apex). A domain that does not is
+  refused with `InvalidArgument` ("The provided Domain Name is not valid. Could not verify Domain Name
+  ownership. It may not be pointing to a valid CloudFront resource.") and nothing is created. The
+  certificate issues after ACM's validation wait (`FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS`), and the
+  tenant moves its `ETag` when it records the new status. Deleting the tenant leaves the certificate in
+  ACM.
+- `GetManagedCertificateDetails` takes the tenant's id, name or ARN and answers its certificate's ARN,
+  status (`pending-validation`, `issued` and so on), `ValidationTokenHost` and one
+  `ValidationTokenDetail` per covered domain with the HTTP redirect ACM expects. A tenant that never
+  requested a certificate answers with none of these members, and an unknown one is `EntityNotFound`
+  ("The specified distribution tenant doesn't exist.").
 - `AWS::CloudFront::DistributionTenant` updates are declarative: a template that drops
   `ConnectionGroupId` moves the tenant back to the account's default connection group, which is what
   a create without it picks.

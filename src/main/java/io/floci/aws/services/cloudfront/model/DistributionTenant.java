@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -22,6 +23,12 @@ public class DistributionTenant {
     private Instant createdTime;
     private Instant lastModifiedTime;
     private String etag;
+    /** The ACM certificate CloudFront requested for the tenant, null when it never requested one. */
+    private String managedCertificateArn;
+    /** {@code cloudfront} or {@code self-hosted}, as the request named it. */
+    private String validationTokenHost;
+    /** The managed certificate's status as the tenant last recorded it, in CloudFront's form. */
+    private String managedCertificateStatus;
 
     public DistributionTenant() {}
 
@@ -63,4 +70,26 @@ public class DistributionTenant {
 
     public String getEtag() { return etag; }
     public void setEtag(String etag) { this.etag = etag; }
+
+    public String getManagedCertificateArn() { return managedCertificateArn; }
+    public void setManagedCertificateArn(String managedCertificateArn) {
+        this.managedCertificateArn = managedCertificateArn;
+    }
+
+    public String getValidationTokenHost() { return validationTokenHost; }
+    public void setValidationTokenHost(String validationTokenHost) { this.validationTokenHost = validationTokenHost; }
+
+    public String getManagedCertificateStatus() { return managedCertificateStatus; }
+    public void setManagedCertificateStatus(String managedCertificateStatus) {
+        this.managedCertificateStatus = managedCertificateStatus;
+    }
+
+    /**
+     * Whether the tenant's domains wait on its managed certificate: one was requested and is not issued. Such a
+     * domain reads back {@code inactive}, and another tenant may still claim it.
+     */
+    @JsonIgnore
+    public boolean awaitsManagedCertificate() {
+        return managedCertificateArn != null && !"issued".equals(managedCertificateStatus);
+    }
 }

@@ -347,7 +347,8 @@ public class CloudFrontController {
                     tenantCustomizations(request),
                     tenantParameters(request),
                     tenantText(request, "ConnectionGroupId"),
-                    xmlBoolean(tenantText(request, "Enabled")));
+                    xmlBoolean(tenantText(request, "Enabled")),
+                    managedCertificateRequest(request));
             return Response.created(URI.create("/2020-05-31/distribution-tenant/" + tenant.getId()))
                     .type(XML)
                     .header("ETag", tenant.getEtag())
@@ -362,7 +363,7 @@ public class CloudFrontController {
     @Path("/distribution-tenant/{Identifier}")
     public Response getDistributionTenant(@PathParam("Identifier") String identifier) {
         try {
-            DistributionTenant tenant = service.getDistributionTenant(identifier);
+            DistributionTenant tenant = service.readDistributionTenant(identifier);
             return Response.ok(xmlDistributionTenant(tenant), XML)
                     .header("ETag", tenant.getEtag())
                     .build();
@@ -384,6 +385,33 @@ public class CloudFrontController {
         }
     }
 
+    @GET
+    @Path("/managed-certificate/{Identifier}")
+    public Response getManagedCertificateDetails(@PathParam("Identifier") String identifier) {
+        try {
+            ManagedCertificateDetails details = service.getManagedCertificateDetails(identifier);
+            XmlBuilder xml = new XmlBuilder().start("ManagedCertificateDetails", NS)
+                    .elem("CertificateArn", details.certificateArn())
+                    .elem("CertificateStatus", details.certificateStatus());
+            if (!details.validationTokenDetails().isEmpty()) {
+                // The list declares no member name either, so the SDKs read its items as member elements.
+                xml.start("ValidationTokenDetails");
+                for (ManagedCertificateDetails.ValidationTokenDetail token : details.validationTokenDetails()) {
+                    xml.start("member")
+                            .elem("Domain", token.domain())
+                            .elem("RedirectFrom", token.redirectFrom())
+                            .elem("RedirectTo", token.redirectTo())
+                            .end("member");
+                }
+                xml.end("ValidationTokenDetails");
+            }
+            xml.elem("ValidationTokenHost", details.validationTokenHost());
+            return Response.ok(xml.end("ManagedCertificateDetails").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
     @PUT
     @Path("/distribution-tenant/{Id}")
     public Response updateDistributionTenant(@PathParam("Id") String id,
@@ -397,7 +425,8 @@ public class CloudFrontController {
                     tenantCustomizations(request),
                     tenantParameters(request),
                     tenantText(request, "ConnectionGroupId"),
-                    xmlBoolean(tenantText(request, "Enabled")));
+                    xmlBoolean(tenantText(request, "Enabled")),
+                    managedCertificateRequest(request));
             return Response.ok(xmlDistributionTenant(tenant), XML)
                     .header("ETag", tenant.getEtag())
                     .build();
@@ -4832,6 +4861,17 @@ public class CloudFrontController {
         return result;
     }
 
+    /** The {@code ManagedCertificateRequest}, or null when the request carries none. */
+    private static ManagedCertificateRequest managedCertificateRequest(XmlParser.XmlElement request) {
+        XmlParser.XmlElement element = request == null ? null : request.child("ManagedCertificateRequest");
+        if (element == null) {
+            return null;
+        }
+        return new ManagedCertificateRequest(tenantText(element, "ValidationTokenHost"),
+                tenantText(element, "PrimaryDomainName"),
+                tenantText(element, "CertificateTransparencyLoggingPreference"));
+    }
+
     private static Map<String, String> tenantParameters(XmlParser.XmlElement request) {
         XmlParser.XmlElement parameters = request == null ? null : request.child("Parameters");
         if (parameters == null) {
@@ -4929,16 +4969,18 @@ public class CloudFrontController {
     }
 
     /**
-     * Every domain reads back {@code active}: Floci performs no DNS or certificate validation. The
+     * A domain reads back {@code inactive} while the tenant's managed certificate is not issued, and
+     * {@code active} otherwise. The
      * {@code Domains} and {@code Parameters} lists declare no member name, so the SDKs read their
      * items as {@code member} elements; requests are read by position, whatever the items are called.
      */
     private static void appendTenantDomains(XmlBuilder xml, DistributionTenant tenant) {
         xml.start("Domains");
+        String status = tenant.awaitsManagedCertificate() ? "inactive" : "active";
         for (String domain : tenant.getDomains()) {
             xml.start("member")
                     .elem("Domain", domain)
-                    .elem("Status", "active")
+                    .elem("Status", status)
                     .end("member");
         }
         xml.end("Domains");

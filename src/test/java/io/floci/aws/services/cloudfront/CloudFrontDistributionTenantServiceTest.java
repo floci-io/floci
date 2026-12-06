@@ -6,12 +6,22 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.acm.model.Certificate;
+import io.floci.aws.services.acm.model.CertificateStatus;
+import io.floci.aws.services.acm.model.DomainValidation;
+import io.floci.aws.services.acm.model.HttpRedirect;
 import io.floci.aws.services.cloudfront.model.ConnectionGroup;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
 import io.floci.aws.services.cloudfront.model.Invalidation;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateDetails;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecord;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import io.floci.aws.testing.ParallelLocks;
@@ -19,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,7 +46,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -60,6 +74,66 @@ class CloudFrontDistributionTenantServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
         return new CloudFrontService(storageFactory, config(), regionResolver, null, null,
                 new CloudFrontKeyValueStoreService(storageFactory, regionResolver), waf);
+    }
+
+    /** The service with ACM and Route 53 mocked, so a test sets a managed certificate's status and the DNS. */
+    private CloudFrontService service(AcmService acm, Route53Service route53) {
+        StorageFactory storageFactory = storageFactory();
+        RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
+        return new CloudFrontService(storageFactory, config(), regionResolver, null, null,
+                new CloudFrontKeyValueStoreService(storageFactory, regionResolver), null, acm, route53);
+    }
+
+    /**
+     * ACM answering each managed certificate CloudFront requests with {@code status}, held in {@code certificates}
+     * by ARN, where a test can change it, and DescribeCertificate reading it from there.
+     */
+    private static AcmService acm(Map<String, Certificate> certificates, CertificateStatus status) {
+        AcmService acm = mock(AcmService.class);
+        when(acm.requestCloudFrontManagedCertificate(anyString(), any(), anyString(), anyString()))
+                .thenAnswer(invocation -> {
+                    List<String> domains = new ArrayList<>(List.of(invocation.getArgument(0, String.class)));
+                    domains.addAll(invocation.getArgument(1));
+                    Certificate certificate = new Certificate();
+                    certificate.setArn("arn:aws:acm:" + invocation.getArgument(3) + ":" + ACCOUNT + ":certificate/"
+                            + (certificates.size() + 1));
+                    certificate.setDomainName(domains.getFirst());
+                    certificate.setSubjectAlternativeNames(domains);
+                    certificate.setStatus(status);
+                    certificate.setDomainValidationOptions(domains.stream()
+                            .map(domain -> new DomainValidation(domain, domain, "PENDING_VALIDATION", "HTTP", null,
+                                    null, new HttpRedirect("http://" + domain + "/token.txt",
+                                    "https://validation.example/" + domain + "/token.txt")))
+                            .toList());
+                    certificates.put(certificate.getArn(), certificate);
+                    return certificate;
+                });
+        when(acm.describeCertificate(anyString(), anyString())).thenAnswer(invocation -> {
+            Certificate certificate = certificates.get(invocation.getArgument(0, String.class));
+            if (certificate == null) {
+                throw new AwsException("ResourceNotFoundException", "Certificate not found", 400);
+            }
+            return certificate;
+        });
+        return acm;
+    }
+
+    private static ResourceRecordSet record(String name, String type, String value) {
+        ResourceRecordSet set = new ResourceRecordSet();
+        set.setName(name);
+        set.setType(type);
+        set.setRecords(List.of(new ResourceRecord(value)));
+        return set;
+    }
+
+    private static ManagedCertificateRequest selfHosted(String primaryDomainName) {
+        return new ManagedCertificateRequest("self-hosted", primaryDomainName, null);
+    }
+
+    private static DistributionTenant create(CloudFrontService service, String distributionId, String name,
+                                             ManagedCertificateRequest request, String... domains) {
+        return service.createDistributionTenant(distributionId, name, List.of(domains), Map.of(), null, null, null,
+                null, request);
     }
 
     private WafV2Service waf() {
@@ -637,6 +711,176 @@ class CloudFrontDistributionTenantServiceTest {
                 () -> service.createInvalidationForDistributionTenant("dt_" + "A".repeat(27), refusedBatch)));
         assertEquals("EntityNotFound", errorCode(
                 () -> service.createInvalidationForDistributionTenant("dt_" + "A".repeat(27), invalidation("/*"))));
+    }
+
+    @Test
+    void aManagedCertificateCoversTheTenantsDomainsWithThePrimaryFirstAndNoWildcard() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        AcmService acm = acm(certificates, CertificateStatus.ISSUED);
+        CloudFrontService service = service(acm, mock(Route53Service.class));
+        String distributionId = tenantOnly(service);
+
+        DistributionTenant tenant = create(service, distributionId, "shop",
+                new ManagedCertificateRequest("self-hosted", "B.example.com", "disabled"),
+                "a.example.com", "*.wild.example.com", "b.example.com");
+
+        verify(acm).requestCloudFrontManagedCertificate("b.example.com", List.of("a.example.com"), "DISABLED",
+                "us-east-1");
+        ManagedCertificateDetails details = service.getManagedCertificateDetails(tenant.getId());
+        assertEquals(tenant.getManagedCertificateArn(), details.certificateArn());
+        assertTrue(details.certificateArn().startsWith("arn:aws:acm:us-east-1:"));
+        assertEquals("issued", details.certificateStatus());
+        assertEquals("self-hosted", details.validationTokenHost());
+        assertEquals(List.of("b.example.com", "a.example.com"),
+                details.validationTokenDetails().stream().map(ManagedCertificateDetails.ValidationTokenDetail::domain)
+                        .toList());
+        assertEquals("http://b.example.com/token.txt", details.validationTokenDetails().getFirst().redirectFrom());
+        assertFalse(service.readDistributionTenant(tenant.getId()).awaitsManagedCertificate());
+        assertEquals(tenant.getManagedCertificateArn(),
+                service.getManagedCertificateDetails(tenant.getArn()).certificateArn());
+        assertEquals(tenant.getManagedCertificateArn(), service.getManagedCertificateDetails("shop").certificateArn());
+    }
+
+    @Test
+    void aPendingCertificateLeavesItsDomainsInactiveAndOpenToAnotherTenantUntilItIsIssued() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        CloudFrontService service = service(acm(certificates, CertificateStatus.PENDING_VALIDATION),
+                mock(Route53Service.class));
+        String distributionId = tenantOnly(service);
+        DistributionTenant first = create(service, distributionId, "first", selfHosted(null), "shop.example.com");
+
+        DistributionTenant second = create(service, distributionId, "second", selfHosted(null), "shop.example.com");
+        assertEquals("CNAMEAlreadyExists", errorCode(() -> service.createDistribution(
+                distribution("direct", "shop.example.com"), Map.of())));
+        assertTrue(first.awaitsManagedCertificate());
+        assertEquals("pending-validation", service.getManagedCertificateDetails(first.getId()).certificateStatus());
+        String pendingEtag = first.getEtag();
+
+        certificates.get(first.getManagedCertificateArn()).setStatus(CertificateStatus.ISSUED);
+        String listedStatus = service.listDistributionTenants(null, 100, distributionId, null).getFirst()
+                .getManagedCertificateStatus();
+        DistributionTenant issued = service.readDistributionTenant(first.getId());
+
+        assertNotEquals(second.getId(), first.getId());
+        assertFalse(issued.awaitsManagedCertificate());
+        assertEquals("issued", issued.getManagedCertificateStatus());
+        assertNotEquals(pendingEtag, issued.getEtag());
+        assertEquals("issued", listedStatus);
+        assertEquals("CNAMEAlreadyExists",
+                errorCode(() -> create(service, distributionId, "third", "shop.example.com")));
+    }
+
+    @Test
+    void aCloudFrontHostedRequestNeedsEachDomainPointingAtTheConnectionGroup() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        AcmService acm = acm(certificates, CertificateStatus.ISSUED);
+        Route53Service route53 = mock(Route53Service.class);
+        CloudFrontService service = service(acm, route53);
+        String distributionId = tenantOnly(service);
+        String endpoint = service.ensureDefaultConnectionGroup().getRoutingEndpoint();
+        ManagedCertificateRequest cloudFront = new ManagedCertificateRequest("cloudfront", null, null);
+        String unverified = "The provided Domain Name is not valid. Could not verify Domain Name ownership. "
+                + "It may not be pointing to a valid CloudFront resource.";
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> create(service, distributionId, "nodns", cloudFront, "shop.example.com"));
+        when(route53.publicRecordSets("shop.example.com", "CNAME"))
+                .thenReturn(List.of(record("shop.example.com", "CNAME", "elsewhere.example.net")));
+        assertEquals(unverified, errorMessage(() -> create(service, distributionId, "other", cloudFront,
+                "shop.example.com")));
+        verify(acm, never()).requestCloudFrontManagedCertificate(anyString(), any(), anyString(), anyString());
+        assertEquals(List.of(), names(service.listDistributionTenants(null, 100, distributionId, null)));
+
+        when(route53.publicRecordSets("shop.example.com", "CNAME"))
+                .thenReturn(List.of(record("shop.example.com", "CNAME", endpoint.toUpperCase() + ".")));
+        when(route53.publicRecordSets("_cf-challenge.api.example.com", "TXT"))
+                .thenReturn(List.of(record("_cf-challenge.api.example.com", "TXT", "\"" + endpoint + "\"")));
+        when(route53.publicRecordSets("_www.example.com", "TXT"))
+                .thenReturn(List.of(record("_www.example.com", "TXT", "\"" + endpoint + "\"")));
+        when(route53.isPublicZoneApex("example.com")).thenReturn(true);
+        when(route53.publicRecordSets("_.example.com", "TXT"))
+                .thenReturn(List.of(record("_.example.com", "TXT", "\"" + endpoint + "\"")));
+        DistributionTenant tenant = create(service, distributionId, "pointed", cloudFront,
+                "shop.example.com", "api.example.com", "www.example.com", "example.com");
+
+        assertEquals("InvalidArgument", refused.getErrorCode());
+        assertEquals(unverified, refused.getMessage());
+        assertEquals("cloudfront", service.getManagedCertificateDetails(tenant.getId()).validationTokenHost());
+        verify(acm).requestCloudFrontManagedCertificate(eq("shop.example.com"),
+                eq(List.of("api.example.com", "www.example.com", "example.com")), anyString(), anyString());
+    }
+
+    @Test
+    void aMalformedManagedCertificateRequestIsRefusedBeforeAnythingIsCreated() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        CloudFrontService service = service(acm(certificates, CertificateStatus.ISSUED), mock(Route53Service.class));
+        String distributionId = tenantOnly(service);
+
+        for (ManagedCertificateRequest request : List.of(
+                new ManagedCertificateRequest(null, null, null),
+                new ManagedCertificateRequest("aws", null, null),
+                new ManagedCertificateRequest("self-hosted", null, "on"),
+                new ManagedCertificateRequest("self-hosted", "other.example.com", null),
+                new ManagedCertificateRequest("self-hosted", "*.example.com", null))) {
+            assertEquals("InvalidArgument",
+                    errorCode(() -> create(service, distributionId, "shop", request, "shop.example.com")));
+        }
+        assertEquals("InvalidArgument", errorCode(() -> create(service, distributionId, "wild",
+                selfHosted(null), "*.example.com")));
+        assertEquals(List.of(), names(service.listDistributionTenants(null, 100, distributionId, null)));
+        assertTrue(certificates.isEmpty());
+    }
+
+    @Test
+    void managedCertificateDetailsAreEmptyWithoutARequestAndNotFoundForAnUnknownTenant() {
+        CloudFrontService service = service(acm(new HashMap<>(), CertificateStatus.ISSUED),
+                mock(Route53Service.class));
+        DistributionTenant tenant = create(service, tenantOnly(service), "plain", "plain.example.com");
+
+        ManagedCertificateDetails details = service.getManagedCertificateDetails(tenant.getId());
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.getManagedCertificateDetails("dt_" + "A".repeat(27)));
+
+        assertNull(details.certificateArn());
+        assertNull(details.certificateStatus());
+        assertNull(details.validationTokenHost());
+        assertEquals(List.of(), details.validationTokenDetails());
+        assertEquals("EntityNotFound", unknown.getErrorCode());
+        assertEquals("The specified distribution tenant doesn't exist.", unknown.getMessage());
+    }
+
+    @Test
+    void aCertificateDeletedFromAcmLeavesTheStatusTheTenantLastRecorded() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        CloudFrontService service = service(acm(certificates, CertificateStatus.ISSUED), mock(Route53Service.class));
+        DistributionTenant tenant = create(service, tenantOnly(service), "shop", selfHosted(null), "shop.example.com");
+        String etag = tenant.getEtag();
+
+        certificates.clear();
+        ManagedCertificateDetails details = service.getManagedCertificateDetails(tenant.getId());
+
+        assertEquals(tenant.getManagedCertificateArn(), details.certificateArn());
+        assertEquals("issued", details.certificateStatus());
+        assertEquals(List.of(), details.validationTokenDetails());
+        assertEquals(etag, service.readDistributionTenant(tenant.getId()).getEtag());
+    }
+
+    @Test
+    void anUpdateWithARequestGetsACertificateForTheDomainsAsTheUpdateLeavesThem() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        AcmService acm = acm(certificates, CertificateStatus.ISSUED);
+        CloudFrontService service = service(acm, mock(Route53Service.class));
+        DistributionTenant tenant = create(service, tenantOnly(service), "shop", "shop.example.com");
+        String etag = tenant.getEtag();
+
+        DistributionTenant updated = service.updateDistributionTenant(tenant.getId(), etag, null,
+                List.of("shop.example.com", "www.shop.example.com"), null, null, null, null, selfHosted(null));
+
+        verify(acm).requestCloudFrontManagedCertificate("shop.example.com", List.of("www.shop.example.com"),
+                "ENABLED", "us-east-1");
+        assertNotNull(updated.getManagedCertificateArn());
+        assertNotEquals(etag, updated.getEtag());
+        assertEquals("issued", service.getManagedCertificateDetails(tenant.getId()).certificateStatus());
     }
 
     @Test

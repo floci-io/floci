@@ -1,6 +1,8 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.acm.AcmClient;
+import software.amazon.awssdk.services.acm.model.CertificateDetail;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
@@ -15,6 +17,8 @@ import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantRes
 import software.amazon.awssdk.services.cloudfront.model.InvalidArgumentException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
+import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateDetails;
+import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateRequest;
 import software.amazon.awssdk.services.cloudfront.model.NoSuchDistributionException;
 import software.amazon.awssdk.services.cloudfront.model.Origin;
 import software.amazon.awssdk.services.cloudfront.model.Origins;
@@ -22,6 +26,8 @@ import software.amazon.awssdk.services.cloudfront.model.Parameter;
 import software.amazon.awssdk.services.cloudfront.model.PreconditionFailedException;
 import software.amazon.awssdk.services.cloudfront.model.ResourceNotDisabledException;
 import software.amazon.awssdk.services.cloudfront.model.S3OriginConfig;
+import software.amazon.awssdk.services.cloudfront.model.ValidationTokenDetail;
+import software.amazon.awssdk.services.cloudfront.model.ValidationTokenHost;
 import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
 import software.amazon.awssdk.services.wafv2.Wafv2Client;
 import software.amazon.awssdk.services.wafv2.model.AllowAction;
@@ -178,6 +184,53 @@ class CloudFrontDistributionTenantTest {
                 disableAndDeleteDistribution(cloudFront, distributionId);
                 waf.deleteWebACL(request -> request.name(aclName).scope(Scope.CLOUDFRONT).id(acl.id())
                         .lockToken(acl.lockToken()));
+            }
+        }
+    }
+
+    @Test
+    void requestsAManagedCertificateForATenantWithTheAwsSdk() {
+        String unique = TestFixtures.uniqueName();
+        String domain = "managed-" + unique + ".example.com";
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
+             AcmClient acm = TestFixtures.acmClient()) {
+            String distributionId = cloudFront.createDistribution(request -> request
+                            .distributionConfig(tenantOnlyConfig("managed-" + unique)))
+                    .distribution().id();
+            String tenantId = null;
+            String certificateArn = null;
+            try {
+                tenantId = cloudFront.createDistributionTenant(request -> request
+                                .distributionId(distributionId)
+                                .name("compat-managed-" + unique)
+                                .domains(DomainItem.builder().domain(domain).build())
+                                .managedCertificateRequest(ManagedCertificateRequest.builder()
+                                        .validationTokenHost(ValidationTokenHost.SELF_HOSTED).build()))
+                        .distributionTenant().id();
+                String id = tenantId;
+                ManagedCertificateDetails details = cloudFront.getManagedCertificateDetails(request -> request
+                        .identifier(id)).managedCertificateDetails();
+                certificateArn = details.certificateArn();
+                CertificateDetail certificate = acm.describeCertificate(request -> request
+                        .certificateArn(details.certificateArn())).certificate();
+
+                assertNotNull(details.certificateStatus());
+                assertEquals(ValidationTokenHost.SELF_HOSTED, details.validationTokenHost());
+                assertEquals(List.of(domain),
+                        details.validationTokenDetails().stream().map(ValidationTokenDetail::domain).toList());
+                assertTrue(details.validationTokenDetails().get(0).redirectFrom()
+                        .startsWith("http://" + domain + "/.well-known/pki-validation/"));
+                assertEquals("CLOUDFRONT", certificate.managedByAsString());
+                assertEquals("HTTP", certificate.domainValidationOptions().get(0).validationMethodAsString());
+                assertEquals(details.validationTokenDetails().get(0).redirectTo(),
+                        certificate.domainValidationOptions().get(0).httpRedirect().redirectTo());
+            } finally {
+                disableAndDelete(cloudFront, tenantId);
+                disableAndDeleteDistribution(cloudFront, distributionId);
+                if (certificateArn != null) {
+                    String arn = certificateArn;
+                    acm.deleteCertificate(request -> request.certificateArn(arn));
+                }
             }
         }
     }
