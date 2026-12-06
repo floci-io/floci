@@ -136,8 +136,6 @@ AWS::Redshift::Cluster	prior entity found by reusesPriorEntity; moves to the eng
 AWS::Redshift::ClusterParameterGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Redshift::ClusterSecurityGroup	update not yet on the engine's changes (#6606)
 AWS::Redshift::ClusterSubnetGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::RedshiftServerless::Namespace	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
-AWS::RedshiftServerless::Workgroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Route53::HealthCheck	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSet	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSetGroup	update not yet on the engine's changes (#6606)
