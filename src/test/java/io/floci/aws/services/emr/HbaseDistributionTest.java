@@ -42,4 +42,24 @@ class HbaseDistributionTest {
         assertEquals(EmrHbase.HOME, HbaseDistribution.HBASE.home());
         assertEquals(EmrHbase.ZOOKEEPER_HOME, HbaseDistribution.ZOOKEEPER.home());
     }
+
+    @Test
+    void hbaseOnTheReleasesHadoopGoesWithoutTheHadoopModulesItsBuildBundlesButKeepsTheirShadedLibraries() {
+        String lib = "hbase-2.6.4-hadoop3/lib/";
+        for (String jar : List.of("hadoop-annotations-3.4.2.jar", "hadoop-auth-3.4.2.jar", "hadoop-common-3.4.2.jar",
+                "hadoop-distcp-3.4.2.jar", "hadoop-hdfs-3.4.2.jar", "hadoop-hdfs-3.4.2-tests.jar",
+                "hadoop-hdfs-client-3.4.2.jar", "hadoop-mapreduce-client-core-3.4.2.jar",
+                "hadoop-minicluster-3.4.2.jar", "hadoop-minikdc-3.4.2.jar", "hadoop-registry-3.4.2.jar",
+                "hadoop-yarn-server-tests-3.4.2-tests.jar")) {
+            assertNull(HbaseDistribution.HBASE_ON_RELEASE_HADOOP.kept(lib + jar), jar);
+            assertEquals("hbase/lib/" + jar, HbaseDistribution.HBASE.kept(lib + jar));
+        }
+        for (String jar : List.of("hadoop-shaded-guava-1.4.0.jar", "hadoop-shaded-protobuf_3_25-1.4.0.jar",
+                "hbase-hadoop-compat-2.6.4-hadoop3.jar", "zookeeper-3.8.4.jar")) {
+            assertEquals("hbase/lib/" + jar, HbaseDistribution.HBASE_ON_RELEASE_HADOOP.kept(lib + jar), jar);
+        }
+        assertEquals("hbase/bin/hbase",
+                HbaseDistribution.HBASE_ON_RELEASE_HADOOP.kept("hbase-2.6.4-hadoop3/bin/hbase"));
+        assertEquals(EmrHbase.HOME, HbaseDistribution.HBASE_ON_RELEASE_HADOOP.home());
+    }
 }

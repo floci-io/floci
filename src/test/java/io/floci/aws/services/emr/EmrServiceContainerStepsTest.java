@@ -71,6 +71,10 @@ class EmrServiceContainerStepsTest {
     private static final String INSTALL = "s3://bucket/bootstrap/install.sh";
     private static final String PIG = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Pig\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
+    // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
+    private static final String HBASE_ON_S3 = """
+            [{"Classification": "hbase", "Properties": {"hbase.emr.storageMode": "s3"}},
+             {"Classification": "hbase-site", "Properties": {"hbase.rootdir": "s3://tables/hbase/"}}]""";
     private static final String ERROR_CODE_PAGES = "https://docs.aws.amazon.com/emr/latest/ManagementGuide/";
     // The id of the image a bootstrap kept, which the cluster's steps run in.
     private static final String IMAGE = "sha256:" + "2".repeat(64);
@@ -1437,6 +1441,62 @@ class EmrServiceContainerStepsTest {
                 "<property><name>hbase.regionserver.handler.count</name><value>60</value></property>"));
         assertEquals("logger.zk.level = WARN", environment.get(EmrHbase.LOG4J2_VARIABLE));
         assertEquals("1g", environment.get("HBASE_HEAPSIZE"));
+    }
+
+    @Test
+    void aClusterWithHbaseOnS3RunsItThereAndItsStepsReachFlocisS3WhereTheirEnvironmentSays() {
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrService withHbase = withIam.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase-s3", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        withHbase.runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+
+        // Its daemons reach S3 as the cluster's instance profile's role.
+        assertEquals(List.of(true), withIam.releaseImages.hbase);
+        assertEquals(new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(), Map.of(),
+                Map.of(), true, "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2"),
+                withIam.clusterStorage.yarns.get(0).hbase());
+        // Its step's hbase finds its root folder there, and Floci's S3 where the step's environment says it reaches it.
+        String site = runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE);
+        assertTrue(site.contains("<property><name>hbase.rootdir</name><value>s3://tables/hbase/</value></property>"));
+        assertTrue(site.contains(
+                "<property><name>fs.s3a.endpoint</name><value>${env.AWS_ENDPOINT_URL}</value></property>"));
+        assertTrue(site.contains(
+                "<property><name>fs.s3a.endpoint.region</name><value>${env.AWS_REGION}</value></property>"));
+    }
+
+    @Test
+    void aClusterWithHbaseOnS3OnAnEarlierReleaseRunsNoneAndItsHostSaysWhy() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrCluster requested = cluster("hbase-s3", true, sparkStep("ls", "CONTINUE"));
+        requested.setReleaseLabel("emr-6.14.0");
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3);
+        String id = withHbase.runJobFlow(requested, REGION).getId();
+
+        fixture.runStepThread();
+
+        // Nothing of it: its image has no HBase, and its nodes run none.
+        assertEquals(List.of(false), fixture.releaseImages.hbase);
+        assertNull(fixture.clusterStorage.yarns.get(0).hbase());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING",
+                EmrHbase.MASTER_UI_PORT, String.format(EmrClusterHostRoutes.NOT_RUN, id, "HBase",
+                        String.format(EmrHbase.RELEASE_HADOOP_REFUSED, "emr-6.14.0")))), withHbase.hbaseCluster(id));
     }
 
     @Test

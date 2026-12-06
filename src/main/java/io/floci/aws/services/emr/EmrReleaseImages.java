@@ -148,12 +148,15 @@ public class EmrReleaseImages implements ReleaseImages {
         List<Copy> copies = copies(releaseLabel, withHive, withPig);
         PigDistribution pig = withPig && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
         HbaseDistribution hbase = withHbase && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
+        boolean hbaseOnReleaseHadoop = EmrHbase.onReleaseHadoop(releaseLabel);
+        String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop);
         String engine = engineImage != null ? containerBuilder.resolveImage(engineImage) : null;
         Copy cli = engine != null ? engineCli(queryEngine) : null;
-        // What is copied, the Pig written after it, by its checksum, HBase and ZooKeeper, by theirs, with Floci's
-        // hbase, and the engine's CLI with its command.
+        // What is copied, the Pig written after it, by its checksum, HBase and ZooKeeper, by theirs, with the Hadoop
+        // jars HBase goes without and Floci's hbase, and the engine's CLI with its command.
         String content = copies + (pig != null ? "\n" + pig.identity() : "")
-                + (hbase != null ? "\n" + hbase.identity() + "\n" + EmrHbase.COMMAND : "")
+                + (hbase != null ? "\n" + hbase.identity() + "\n"
+                        + (hbaseOnReleaseHadoop ? HbaseDistribution.HADOOP_JARS + "\n" : "") + hbaseCommand : "")
                 + (engine != null ? "\n" + cli + "\n" + queryEngine.command() : "");
         String spark = containerBuilder.resolveImage(sparkImage);
         String hive = containerBuilder.resolveImage(hiveImage);
@@ -219,12 +222,13 @@ public class EmrReleaseImages implements ReleaseImages {
                 }
                 if (hbaseArchive != null) {
                     RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.HBASE.folder(),
-                            HbaseDistribution.HBASE.home(), out -> HbaseDistribution.writeHbase(hbaseArchive, out));
+                            HbaseDistribution.HBASE.home(),
+                            out -> HbaseDistribution.writeHbase(hbaseArchive, out, hbaseOnReleaseHadoop));
                     RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.ZOOKEEPER.folder(),
                             HbaseDistribution.ZOOKEEPER.home(),
                             out -> HbaseDistribution.writeZookeeper(zookeeperArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrHbase.COMMAND_FOLDER, EmrHbase.COMMAND_NAME,
-                            EmrHbase.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                            hbaseCommand.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (engineId != null) {
                     String cliSource = docker.createContainerCmd(engineId).withLabels(labels).exec().getId();
