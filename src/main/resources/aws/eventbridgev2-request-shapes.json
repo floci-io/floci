@@ -9,6 +9,7 @@
     "DescribeEventSource": "DescribeEventSourceRequest",
     "ListEventSources": "ListEventSourcesRequest",
     "ListTagsForResource": "ListTagsForResourceRequest",
+    "PutEvents": "PutEventsRequest",
     "RevokeResource": "RevokeResourceRequest",
     "RotateWebhookCredentials": "RotateWebhookCredentialsRequest",
     "TagResource": "TagResourceRequest",
@@ -67,6 +68,21 @@
       "max": 1600,
       "pattern": "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*"
     },
+    "DeduplicationConfiguration": {
+      "type": "structure",
+      "required": [
+        "DeduplicationType"
+      ],
+      "members": {
+        "DeduplicationType": "DeduplicationType"
+      }
+    },
+    "DeduplicationType": {
+      "type": "string",
+      "enum": [
+        "CONTENT_BASED"
+      ]
+    },
     "DeleteEventSourceRequest": {
       "type": "structure",
       "required": [
@@ -91,11 +107,36 @@
       "max": 512,
       "pattern": "[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]*(?![\\s\\S]).*"
     },
+    "DetailType": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
     "EventBusArn": {
       "type": "string",
       "min": 1,
       "max": 1011,
       "pattern": "arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*(-[a-z0-9]+)*:([0-9]{12}):event-busv2\\/[A-Za-z0-9][\\.\\-_A-Za-z0-9]{0,255}\\/[a-z0-9]{25}"
+    },
+    "EventDeduplicationId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\s\\S]*[^\\u0009-\\u000D\\u001C-\\u0020\\u1680\\u2000-\\u2006\\u2008-\\u200A\\u2028\\u2029\\u205F\\u3000][\\s\\S]*"
+    },
+    "EventDetail": {
+      "type": "string",
+      "sensitive": true
+    },
+    "EventGroupId": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "EventResource": {
+      "type": "string",
+      "min": 0,
+      "max": 2048
     },
     "EventSourceArn": {
       "type": "string",
@@ -203,6 +244,51 @@
       "max": 3753,
       "sensitive": true
     },
+    "PutEventsRequest": {
+      "type": "structure",
+      "required": [
+        "EventBusArn",
+        "Entries"
+      ],
+      "members": {
+        "Entries": "PutEventsRequestEntryList",
+        "DeduplicationConfiguration": "DeduplicationConfiguration",
+        "EventBusArn": "EventBusArn"
+      }
+    },
+    "PutEventsRequestEntry": {
+      "type": "structure",
+      "required": [
+        "Source",
+        "DetailType"
+      ],
+      "members": {
+        "DetailType": "DetailType",
+        "Resources": "PutEventsResourceList",
+        "Detail": "EventDetail",
+        "Source": "Source",
+        "SystemMetadata": "PutEventsSystemMetadata"
+      }
+    },
+    "PutEventsRequestEntryList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "PutEventsRequestEntry"
+    },
+    "PutEventsResourceList": {
+      "type": "list",
+      "min": 0,
+      "max": 100,
+      "member": "EventResource"
+    },
+    "PutEventsSystemMetadata": {
+      "type": "structure",
+      "members": {
+        "EventGroupId": "EventGroupId",
+        "DeduplicationId": "EventDeduplicationId"
+      }
+    },
     "RevocableResourceArn": {
       "type": "string",
       "min": 1,
@@ -234,6 +320,11 @@
         "EventSourceArn": "WebhookEventSourceArn",
         "ClientToken": "ClientToken"
       }
+    },
+    "Source": {
+      "type": "string",
+      "min": 1,
+      "max": 256
     },
     "TagKey": {
       "type": "string",

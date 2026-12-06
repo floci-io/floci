@@ -313,6 +313,30 @@ class EventBridgeV2IntegrationTest {
         }
     }
 
+    @Test
+    void sdkPutEventsWordsEveryEntryViolationAsAwsDoes() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("violations-" + suffix())).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> client.putEvents(
+                    request -> request.eventBusArn(bus).entries(
+                            entry -> entry.source("a").detailType("t").detail("{}")
+                                    .systemMetadata(m -> m.deduplicationId("")),
+                            entry -> entry.detailType("t").detail("{}"))));
+
+            assertEquals(400, e.statusCode());
+            assertEquals("3 validation errors detected: "
+                    + "Value '' at 'entries.1.member.systemMetadata.deduplicationId' failed to satisfy constraint: "
+                    + "Member must have length greater than or equal to 1; "
+                    + "Value '' at 'entries.1.member.systemMetadata.deduplicationId' failed to satisfy constraint: "
+                    + "Member must satisfy regular expression pattern: "
+                    + "[\\s\\S]*[^\\u0009-\\u000D\\u001C-\\u0020\\u1680\\u2000-\\u2006\\u2008-\\u200A"
+                    + "\\u2028\\u2029\\u205F\\u3000][\\s\\S]*; "
+                    + "Value null at 'entries.2.member.source' failed to satisfy constraint: "
+                    + "Member must not be null", e.awsErrorDetails().errorMessage());
+        }
+    }
+
     /** The CBOR tag of a top-level member's value; -1 for none. */
     private static int tagOf(byte[] body, String member) throws Exception {
         try (CBORParser parser = (CBORParser) CBOR_MAPPER.createParser(body)) {

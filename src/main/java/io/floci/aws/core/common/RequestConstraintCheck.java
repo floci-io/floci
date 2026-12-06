@@ -108,18 +108,27 @@ public final class RequestConstraintCheck {
         public static final ViolationOrder STANDARD = new ViolationOrder(false, false);
     }
 
+    /** The text a structure is quoted as inside the violation of the list that holds it. */
+    @FunctionalInterface
+    public interface StructureText {
+        String text(String shapeName, JsonNode value);
+    }
+
     private final JsonNode model;
     private final Map<String, Pattern> patterns;
     private final Messages messages;
     private final ViolationOrder order;
+    private final StructureText structureText;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
     /** {@link #canWord}'s answer for each operation, which the model never changes. */
     private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
-    private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order) {
+    private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order,
+                                   StructureText structureText) {
         this.model = model;
         this.messages = messages;
         this.order = order;
+        this.structureText = structureText;
         this.patterns = VendoredShapes.patterns(model.path("shapes"));
     }
 
@@ -130,8 +139,14 @@ public final class RequestConstraintCheck {
 
     public static RequestConstraintCheck load(String name, String description, Messages messages,
                                               ViolationOrder order) {
+        return load(name, description, messages, order, null);
+    }
+
+    /** As above, quoting a list of structures with {@code structureText}, as EventBridge V2 does. */
+    public static RequestConstraintCheck load(String name, String description, Messages messages,
+                                              ViolationOrder order, StructureText structureText) {
         return VendoredResources.read(name, description,
-                input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order));
+                input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText));
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages) {
@@ -139,7 +154,12 @@ public final class RequestConstraintCheck {
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order) {
-        return new RequestConstraintCheck(model, messages, order);
+        return of(model, messages, order, null);
+    }
+
+    public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
+                                            StructureText structureText) {
+        return new RequestConstraintCheck(model, messages, order, structureText);
     }
 
     /**
@@ -301,6 +321,7 @@ public final class RequestConstraintCheck {
      * structures words each element's members at {@code list.N.member.field}, counting from 1, as AWS's JSON services
      * word a member of a filter list, and its own size without quoting it, as {@link
      * SmithyValidationErrors#sizeOutOfRange} does.
+     * With a {@link StructureText}, a list of structures is quoted instead, and a null element is one violation.
      *
      * @throws IllegalArgumentException when the model holds no input for {@code operation}
      * @throws IllegalStateException when the operation's input holds a shape this walk cannot word yet
@@ -496,7 +517,7 @@ public final class RequestConstraintCheck {
         }
         String memberName = JsonNodes.asText(shape.path("member"));
         if ("structure".equals(JsonNodes.asText(model.path("shapes").path(memberName).path("type")))) {
-            collectStructures(shape, memberName, value, path, errorPath, found);
+            collectStructures(shape, memberName, value, path, errorPath, form, found);
             return;
         }
         String listText = elementsText(value);
@@ -515,7 +536,11 @@ public final class RequestConstraintCheck {
 
     /** A list of structures: its size, unquoted, then each element's members at {@code path.N.member}. */
     private void collectStructures(JsonNode shape, String memberName, JsonNode value, String path, String errorPath,
-                                   List<String> found) {
+                                   SmithyValidationErrors.Violations form, List<String> found) {
+        if (structureText != null) {
+            collectQuotedStructures(shape, memberName, value, path, errorPath, form, found);
+            return;
+        }
         String size = SmithyValidationErrors.sizeOutOfRange(path, value.size(),
                 JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE));
         if (size != null) {
@@ -527,6 +552,30 @@ public final class RequestConstraintCheck {
                 found.add(SmithyValidationErrors.notNull(itemPath));
             } else {
                 collectStructure(memberName, value.get(i), itemPath, errorPath + "[]", found);
+            }
+        }
+    }
+
+    private void collectQuotedStructures(JsonNode shape, String memberName, JsonNode value, String path,
+                                         String errorPath, SmithyValidationErrors.Violations form,
+                                         List<String> found) {
+        List<String> texts = new ArrayList<>();
+        boolean nullElement = false;
+        for (JsonNode item : value) {
+            nullElement |= item.isNull();
+            texts.add(item.isNull() ? "null" : structureText.text(memberName, item));
+        }
+        String listText = texts.toString();
+        String size = sizeViolation(shape, value.size());
+        if (size != null) {
+            found.add(form.constraint(path, listText, size));
+        }
+        if (nullElement) {
+            found.add(form.constraint(path, listText, "Member must satisfy constraint: [Member must not be null]"));
+        }
+        for (int i = 0; i < value.size(); i++) {
+            if (!value.get(i).isNull()) {
+                collectStructure(memberName, value.get(i), path + "." + (i + 1) + ".member", errorPath + "[]", found);
             }
         }
     }

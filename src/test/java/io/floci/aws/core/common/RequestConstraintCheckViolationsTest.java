@@ -68,6 +68,10 @@ class RequestConstraintCheckViolationsTest {
             RequestConstraintCheck.standardMessages("InvalidInputException"),
             new RequestConstraintCheck.ViolationOrder(false, true));
 
+    private static final RequestConstraintCheck QUOTED = RequestConstraintCheck.of(json(MODEL),
+            RequestConstraintCheck.standardMessages("InvalidInputException"),
+            RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value);
+
     private static final String REQUIRED_OK = "\"Name\": \"abc\", \"Inner\": {\"Leaf\": \"abc\"}";
 
     @Test
@@ -388,6 +392,41 @@ class RequestConstraintCheckViolationsTest {
                 "Value at 'few' failed to satisfy constraint: Member must have length greater than or equal to 1"),
                 CHECK.violations("Listed", json("{\"Few\": []}")));
         assertEquals(List.of(), CHECK.violations("Listed", json("{\"Few\": [" + inner + "]}")));
+    }
+
+    @Test
+    void quotedListOfStructuresQuotesItsSize() {
+        String inner = "{\"Leaf\":\"abc\"}";
+        String quoted = "Inner" + inner;
+
+        assertEquals(List.of("Value '[" + quoted + ", " + quoted + ", " + quoted + "]' at 'few' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 2"),
+                QUOTED.violations("Listed", json("{\"Few\": [" + inner + ", " + inner + ", " + inner + "]}")));
+        assertEquals(List.of("Value '[]' at 'few' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1"),
+                QUOTED.violations("Listed", json("{\"Few\": []}")));
+        assertEquals(List.of(), QUOTED.violations("Listed", json("{\"Few\": [" + inner + "]}")));
+    }
+
+    @Test
+    void quotedListOfStructuresWithANullElementIsOneViolation() {
+        assertEquals(List.of("Value '[Inner{\"Leaf\":\"abc\"}, null]' at 'few' failed to satisfy constraint: "
+                        + "Member must satisfy constraint: [Member must not be null]"),
+                QUOTED.violations("Listed", json("{\"Few\": [{\"Leaf\": \"abc\"}, null]}")));
+    }
+
+    @Test
+    void quotedListOfStructuresReportsSizeThenNullThenMembersAtTheirOriginalPosition() {
+        String text = "[Inner{\"Leaf\":\"A1\"}, null, Inner{\"Leaf\":\"abc\"}]";
+
+        assertEquals(List.of(
+                "Value '" + text + "' at 'few' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value '" + text + "' at 'few' failed to satisfy constraint: "
+                        + "Member must satisfy constraint: [Member must not be null]",
+                "Value 'A1' at 'few.1.member.leaf' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-z]+"),
+                QUOTED.violations("Listed", json("{\"Few\": [{\"Leaf\": \"A1\"}, null, {\"Leaf\": \"abc\"}]}")));
     }
 
     @Test
