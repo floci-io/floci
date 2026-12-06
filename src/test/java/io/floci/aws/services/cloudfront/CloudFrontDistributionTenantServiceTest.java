@@ -12,7 +12,9 @@ import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.HttpRedirect;
+import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.ConnectionGroup;
+import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
@@ -223,7 +225,7 @@ class CloudFrontDistributionTenantServiceTest {
     void aTenantDomainIsServedByItsDistributionWithTheTenantsParametersInTheOrigins() {
         CloudFrontService service = service();
         Distribution parent = service.createDistribution(parameterized("{{customer}}.example-bucket.s3.us-east-1"
-                + ".amazonaws.com", "/{{theme}}/{{undefined}}"), Map.of());
+                + ".amazonaws.com", "/{{theme}}/{{edition}}"), Map.of());
         DistributionTenant acme = service.createDistributionTenant(parent.getId(), "acme", List.of("acme.example.com"),
                 Map.of(), null, Map.of("customer", "acme"), null, null);
         service.createDistributionTenant(parent.getId(), "globex", List.of("globex.example.com"), Map.of(), null,
@@ -239,10 +241,10 @@ class CloudFrontDistributionTenantServiceTest {
         assertTrue(acmeView.getConfig().isEnabled());
         assertEquals("acme.example-bucket.s3.us-east-1.amazonaws.com",
                 acmeView.getConfig().getOrigins().getFirst().getDomainName());
-        assertEquals("/basic/{{undefined}}", acmeView.getConfig().getOrigins().getFirst().getOriginPath());
+        assertEquals("/basic/{{edition}}", acmeView.getConfig().getOrigins().getFirst().getOriginPath());
         assertEquals("globex.example-bucket.s3.us-east-1.amazonaws.com",
                 globexView.getConfig().getOrigins().getFirst().getDomainName());
-        assertEquals("/dark/{{undefined}}", globexView.getConfig().getOrigins().getFirst().getOriginPath());
+        assertEquals("/dark/{{edition}}", globexView.getConfig().getOrigins().getFirst().getOriginPath());
         Distribution stored = service.getDistribution(parent.getId());
         assertEquals("-", stored.getDomainName());
         assertEquals("{{customer}}.example-bucket.s3.us-east-1.amazonaws.com",
@@ -280,27 +282,23 @@ class CloudFrontDistributionTenantServiceTest {
     }
 
     @Test
-    void aDisabledConnectionGroupStopsServingAndATenantOfADistributionThatLeftTenantOnlyIsNotServed() {
+    void aDisabledConnectionGroupStopsServingOnlyTheTenantsItCarries() {
         CloudFrontService service = service();
         Distribution parent = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
         ConnectionGroup group = service.createConnectionGroup("edge", null, true, true, null, null);
         service.createDistributionTenant(parent.getId(), "edge", List.of("edge.example.com"), Map.of(), null, Map.of(),
                 group.getId(), null);
-        create(service, parent.getId(), "left", "left.example.com");
+        create(service, parent.getId(), "default", "default.example.com");
 
         boolean enabledBefore = service.findByHost("edge.example.com").getConfig().isEnabled();
         service.updateConnectionGroup(group.getId(), service.getConnectionGroup(group.getId()).getEtag(), null, false,
                 null, null);
         Distribution disabledGroup = service.findByHost("edge.example.com");
-        Distribution direct = service.getDistribution(parent.getId());
-        direct.getConfig().setConnectionMode("direct");
-        String ownName = service.updateDistribution(parent.getId(), direct.getEtag(), direct).getDomainName();
 
         assertTrue(enabledBefore);
         assertEquals(group.getRoutingEndpoint(), disabledGroup.getDomainName());
         assertFalse(disabledGroup.getConfig().isEnabled());
-        assertNull(service.findByHost("left.example.com"));
-        assertEquals(parent.getId(), service.findByHost(ownName).getId());
+        assertTrue(service.findByHost("default.example.com").getConfig().isEnabled());
     }
 
     @Test
@@ -341,30 +339,183 @@ class CloudFrontDistributionTenantServiceTest {
     }
 
     @Test
-    void aDistributionReportsTheDashDomainNameOnlyWhileItIsTenantOnly() {
+    void aDistributionKeepsTheConnectionModeItWasCreatedInAndOnlyATenantOnlyOneReportsTheDashDomainName() {
         CloudFrontService service = service();
         Distribution direct = service.createDistribution(distribution("direct"), Map.of());
-        String directName = direct.getDomainName();
+        Distribution tenantOnly = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        String directEtag = direct.getEtag();
+        String tenantOnlyEtag = tenantOnly.getEtag();
 
-        Distribution toTenantOnly = service.getDistribution(direct.getId());
-        toTenantOnly.getConfig().setConnectionMode("tenant-only");
-        String tenantOnlyName = service.updateDistribution(direct.getId(), toTenantOnly.getEtag(), toTenantOnly)
-                .getDomainName();
-        Distribution backToDirect = service.getDistribution(direct.getId());
-        backToDirect.getConfig().setConnectionMode("direct");
-        String mintedName = service.updateDistribution(direct.getId(), backToDirect.getEtag(), backToDirect)
-                .getDomainName();
+        // Each update is a new request body, as on the wire; the stored distribution is never edited in place.
+        AwsException intoTenantOnly = assertThrows(AwsException.class,
+                () -> service.updateDistribution(direct.getId(), directEtag, distribution("tenant-only")));
+        Distribution toDirect = parameterized("origin.example.com", "");
+        toDirect.getConfig().setConnectionMode("direct");
+        AwsException outOfTenantOnly = assertThrows(AwsException.class,
+                () -> service.updateDistribution(tenantOnly.getId(), tenantOnlyEtag, toDirect));
+        Distribution omitted = distribution(null);
+        omitted.getConfig().setComment("an omitted mode reads as direct");
+        Distribution updated = service.updateDistribution(direct.getId(), directEtag, omitted);
 
-        assertEquals("-", service.createDistribution(distribution("tenant-only"), Map.of()).getDomainName());
-        assertEquals("-", tenantOnlyName);
-        assertTrue(directName.startsWith(direct.getId().toLowerCase() + "."), directName);
-        assertTrue(mintedName.startsWith(direct.getId().toLowerCase() + "."), mintedName);
-        assertEquals(direct.getId(), service.findByHost(mintedName).getId());
+        for (AwsException refusal : List.of(intoTenantOnly, outOfTenantOnly)) {
+            assertEquals("IllegalUpdate", refusal.getErrorCode());
+            assertEquals("You can't update the ConnectionMode field for this distribution.", refusal.getMessage());
+            assertEquals(400, refusal.getHttpStatus());
+        }
+        assertEquals("tenant-only", service.getDistribution(tenantOnly.getId()).getConfig().getConnectionMode());
+        assertEquals(tenantOnlyEtag, service.getDistribution(tenantOnly.getId()).getEtag());
+        assertEquals("-", service.getDistribution(tenantOnly.getId()).getDomainName());
+        assertTrue(direct.getDomainName().startsWith(direct.getId().toLowerCase() + "."), direct.getDomainName());
+        assertEquals(direct.getDomainName(), updated.getDomainName());
+        assertNotEquals(directEtag, updated.getEtag());
+    }
+
+    @Test
+    void aTenantOnlyDistributionRefusesForwardedValuesAndAnOriginFieldWithMoreThanTwoOrUndefinedParameters() {
+        CloudFrontService service = service();
+        DefaultCacheBehavior legacyDefault = new DefaultCacheBehavior();
+        legacyDefault.setTargetOriginId("origin1");
+        legacyDefault.setForwardedValues(Map.of("QueryString", false));
+        Distribution forwarded = parameterized("origin.example.com", "");
+        forwarded.getConfig().setDefaultCacheBehavior(legacyDefault);
+        CacheBehavior legacy = new CacheBehavior();
+        legacy.setPathPattern("/legacy/*");
+        legacy.setTargetOriginId("origin1");
+        legacy.setForwardedValues(Map.of("QueryString", false));
+        Distribution forwardedOnBehavior = parameterized("origin.example.com", "");
+        forwardedOnBehavior.getConfig().setCacheBehaviors(List.of(legacy));
+        Distribution threeInDomain = parameterized("{{customer}}-{{theme}}-{{edition}}.example.com", "");
+        Distribution undefined = parameterized("origin.example.com", "/{{tenantPath}}");
+        Distribution twoInPath = service.createDistribution(parameterized("origin.example.com",
+                "/{{theme}}/{{edition}}"), Map.of());
+        Distribution widened = parameterized("origin.example.com", "/{{customer}}/{{theme}}/{{edition}}");
+
+        List<AwsException> forwardedValues = List.of(
+                assertThrows(AwsException.class, () -> service.createDistribution(forwarded, Map.of())),
+                assertThrows(AwsException.class, () -> service.createDistribution(forwardedOnBehavior, Map.of())));
+        List<AwsException> tooMany = List.of(
+                assertThrows(AwsException.class, () -> service.createDistribution(threeInDomain, Map.of())),
+                assertThrows(AwsException.class,
+                        () -> service.updateDistribution(twoInPath.getId(), twoInPath.getEtag(), widened)));
+        AwsException notDefined = assertThrows(AwsException.class,
+                () -> service.createDistribution(undefined, Map.of()));
+
+        assertRefusals(forwardedValues, "You can't specify the ForwardedValues field for a multi-tenant distribution.");
+        assertRefusals(tooMany, "Your request exceeds the maximum number of parameters per field. Specify fewer "
+                + "parameters and try again.");
+        assertRefusals(List.of(notDefined), "A parameter in the DistributionConfig doesn't exist in the "
+                + "ParameterDefinitions list. Remove the parameter and try again.");
+        assertEquals("/{{theme}}/{{edition}}",
+                service.getDistribution(twoInPath.getId()).getConfig().getOrigins().getFirst().getOriginPath());
+        assertEquals(twoInPath.getEtag(), service.getDistribution(twoInPath.getId()).getEtag());
+        assertEquals(1, service.listDistributions(null, 100).size());
+    }
+
+    @Test
+    void aRequiredParameterDefinitionWithADefaultValueIsNotAValidSchema() {
+        CloudFrontService service = service();
+        Distribution both = parameterized("origin.example.com", "");
+        both.getConfig().setTenantConfig(CloudFrontTenantFixtures.tenantConfig(
+                CloudFrontTenantFixtures.parameter("customer", true, "acme")));
+
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createDistribution(both, Map.of()));
+
+        assertRefusals(List.of(refusal), "One or more parameter definition schemas aren't valid. Review the "
+                + "parameters for the multi-tenant distribution and try again.");
+        assertEquals(0, service.listDistributions(null, 100).size());
+    }
+
+    @Test
+    void aDirectDistributionRefusesATemplatedOriginPathAndThenATenantConfig() {
+        CloudFrontService service = service();
+        Distribution templated = parameterized("origin.example.com", "/{{theme}}");
+        templated.getConfig().setConnectionMode("direct");
+        Distribution withTenantConfig = parameterized("origin.example.com", "/fixed");
+        withTenantConfig.getConfig().setConnectionMode("direct");
+        Distribution withoutMode = parameterized("origin.example.com", "/fixed");
+        withoutMode.getConfig().setConnectionMode(null);
+
+        AwsException path = assertThrows(AwsException.class, () -> service.createDistribution(templated, Map.of()));
+        AwsException direct = assertThrows(AwsException.class,
+                () -> service.createDistribution(withTenantConfig, Map.of()));
+        AwsException omitted = assertThrows(AwsException.class,
+                () -> service.createDistribution(withoutMode, Map.of()));
+
+        assertRefusals(List.of(path), "The parameter originPath contains one or more parameters that are not valid.");
+        assertRefusals(List.of(direct, omitted), "The parameter TenantConfig cannot be set for a direct distribution.");
+        assertEquals(0, service.listDistributions(null, 100).size());
+    }
+
+    @Test
+    void aDisabledDistributionTakesNoNewTenantBeforeItsParametersAreLookedAtButKeepsTheOnesItHas() {
+        CloudFrontService service = service();
+        Distribution disabled = withRequiredCustomer(parameterized("origin.example.com", "/{{customer}}"));
+        disabled.getConfig().setEnabled(false);
+        String disabledId = service.createDistribution(disabled, Map.of()).getId();
+        Distribution enabled = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        DistributionTenant elsewhere = create(service, enabled.getId(), "elsewhere", "elsewhere.example.com");
+
+        AwsException bare = assertThrows(AwsException.class, () -> service.createDistributionTenant(disabledId,
+                "bare", List.of("bare.example.com"), Map.of(), null, Map.of(), null, null));
+        AwsException given = assertThrows(AwsException.class, () -> service.createDistributionTenant(disabledId,
+                "given", List.of("given.example.com"), Map.of(), null, Map.of("customer", "acme"), null, null));
+        AwsException moved = assertThrows(AwsException.class, () -> service.updateDistributionTenant(
+                elsewhere.getId(), elsewhere.getEtag(), disabledId, null, null, Map.of("customer", "acme"), null,
+                null));
+        Distribution enabling = withRequiredCustomer(parameterized("origin.example.com", "/{{customer}}"));
+        service.updateDistribution(disabledId, service.getDistribution(disabledId).getEtag(), enabling);
+        DistributionTenant accepted = service.createDistributionTenant(disabledId, "given",
+                List.of("given.example.com"), Map.of(), null, Map.of("customer", "acme"), null, null);
+        Distribution disabling = parameterized("origin.example.com", "");
+        disabling.getConfig().setEnabled(false);
+        service.updateDistribution(enabled.getId(), service.getDistribution(enabled.getId()).getEtag(), disabling);
+        // Naming the tenant's own distribution, as a stack's update does, is no move onto a disabled one.
+        DistributionTenant inPlace = service.updateDistributionTenant(elsewhere.getId(),
+                service.getDistributionTenant(elsewhere.getId()).getEtag(), enabled.getId(), null, null, null, null,
+                false);
+
+        for (AwsException refusal : List.of(bare, given, moved)) {
+            assertEquals("InvalidAssociation", refusal.getErrorCode());
+            assertEquals("The specified multi-tenant distribution is disabled.", refusal.getMessage());
+            assertEquals(409, refusal.getHttpStatus());
+        }
+        assertEquals(disabledId, accepted.getDistributionId());
+        assertEquals(enabled.getId(), inPlace.getDistributionId());
+        assertFalse(inPlace.getEnabled());
+    }
+
+    @Test
+    void aTenantGivesEveryParameterItsDistributionRequiresOnCreateAndUpdate() {
+        CloudFrontService service = service();
+        Distribution parent = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        Distribution required = service.createDistribution(withRequiredCustomer(parameterized("origin.example.com",
+                "/{{customer}}")), Map.of());
+        DistributionTenant optional = service.createDistributionTenant(parent.getId(), "optional",
+                List.of("optional.example.com"), Map.of(), null, Map.of("theme", "dark"), null, null);
+
+        AwsException bare = assertThrows(AwsException.class, () -> service.createDistributionTenant(required.getId(),
+                "bare", List.of("bare.example.com"), Map.of(), null, Map.of("theme", "dark"), null, null));
+        DistributionTenant given = service.createDistributionTenant(required.getId(), "given",
+                List.of("given.example.com"), Map.of(), null, Map.of("customer", "acme"), null, null);
+        AwsException dropped = assertThrows(AwsException.class, () -> service.updateDistributionTenant(given.getId(),
+                given.getEtag(), null, null, null, Map.of("theme", "dark"), null, null));
+        AwsException moved = assertThrows(AwsException.class, () -> service.updateDistributionTenant(
+                optional.getId(), optional.getEtag(), required.getId(), null, null, null, null, null));
+        DistributionTenant kept = service.updateDistributionTenant(given.getId(), given.getEtag(), null, null, null,
+                null, null, false);
+
+        assertRefusals(List.of(bare, dropped, moved), "A parameter referenced in the multi-tenant distribution "
+                + "configuration is missing. Specify the parameter and try again.");
+        assertEquals(List.of("given"), service.listDistributionTenants(null, 100, required.getId(), null)
+                .stream().map(DistributionTenant::getName).toList());
+        assertEquals(Map.of("customer", "acme"), kept.getParameters());
+        assertEquals(parent.getId(), service.getDistributionTenant(optional.getId()).getDistributionId());
     }
 
     /**
      * An enabled {@code tenant-only} distribution with one origin at {@code domainName} and {@code originPath}, whose
-     * {@code TenantConfig} defines {@code customer} (required) and {@code theme} (default {@code basic}).
+     * {@code TenantConfig} defines {@code customer} (optional, no default), {@code theme} (default {@code basic}) and
+     * {@code edition} (optional, no default).
      */
     private static Distribution parameterized(String domainName, String originPath) {
         Origin origin = new Origin();
@@ -373,12 +524,28 @@ class CloudFrontDistributionTenantServiceTest {
         origin.setOriginPath(originPath);
         origin.setCustomOriginConfig(Map.of("HTTPPort", 80, "HTTPSPort", 443, "OriginProtocolPolicy", "https-only"));
         Distribution dist = distribution("tenant-only");
-        dist.getConfig().setEnabled(true);
         dist.getConfig().setOrigins(List.of(origin));
         dist.getConfig().setTenantConfig(CloudFrontTenantFixtures.tenantConfig(
-                CloudFrontTenantFixtures.parameter("customer", true, null),
-                CloudFrontTenantFixtures.parameter("theme", false, "basic")));
+                CloudFrontTenantFixtures.parameter("customer", false, null),
+                CloudFrontTenantFixtures.parameter("theme", false, "basic"),
+                CloudFrontTenantFixtures.parameter("edition", false, null)));
         return dist;
+    }
+
+    /** {@code dist} with {@code customer} required, as a distribution whose tenants must each name one. */
+    private static Distribution withRequiredCustomer(Distribution dist) {
+        dist.getConfig().getTenantConfig().getParameterDefinitions().getFirst().getDefinition().getStringSchema()
+                .setRequired(true);
+        return dist;
+    }
+
+    /** Each refusal is the {@code InvalidArgument} 400 AWS answers with {@code message}. */
+    private static void assertRefusals(List<AwsException> refusals, String message) {
+        for (AwsException refusal : refusals) {
+            assertEquals("InvalidArgument", refusal.getErrorCode());
+            assertEquals(message, refusal.getMessage());
+            assertEquals(400, refusal.getHttpStatus());
+        }
     }
 
     private static final String ACCOUNT = "000000000000";
@@ -500,9 +667,11 @@ class CloudFrontDistributionTenantServiceTest {
         return config;
     }
 
+    /** An enabled distribution in {@code connectionMode}, as a tenant can only join an enabled one. */
     private static Distribution distribution(String connectionMode, String... aliases) {
         DistributionConfig config = new DistributionConfig();
         config.setCallerReference("tenant-test-" + System.nanoTime());
+        config.setEnabled(true);
         config.setConnectionMode(connectionMode);
         if (aliases.length > 0) {
             config.setAliases(List.of(aliases));

@@ -5,6 +5,7 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.acm.model.CertificateDetail;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.Aliases;
 import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
 import software.amazon.awssdk.services.cloudfront.model.DefaultCacheBehavior;
@@ -18,9 +19,12 @@ import software.amazon.awssdk.services.cloudfront.model.DomainConflict;
 import software.amazon.awssdk.services.cloudfront.model.DomainItem;
 import software.amazon.awssdk.services.cloudfront.model.EntityAlreadyExistsException;
 import software.amazon.awssdk.services.cloudfront.model.EntityNotFoundException;
+import software.amazon.awssdk.services.cloudfront.model.GetDistributionConfigResponse;
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantByDomainResponse;
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantResponse;
+import software.amazon.awssdk.services.cloudfront.model.IllegalUpdateException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidArgumentException;
+import software.amazon.awssdk.services.cloudfront.model.InvalidAssociationException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
 import software.amazon.awssdk.services.cloudfront.model.ListDomainConflictsResponse;
@@ -418,6 +422,72 @@ class CloudFrontDistributionTenantTest {
                 cloudFront.updateDistributionTenant(request -> request.id(acmeId).ifMatch(etag).enabled(false));
                 String disabled = viewerGet(acmeDomain);
                 assertTrue(disabled.startsWith("404 "), disabled);
+            } finally {
+                tearDown(teardown);
+            }
+        }
+    }
+
+    @Test
+    void holdsAMultiTenantDistributionToItsConfigRulesWithTheAwsSdk() {
+        String unique = TestFixtures.uniqueName();
+        Deque<Runnable> teardown = new ArrayDeque<>();
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient()) {
+            try {
+                InvalidArgumentException ipv6 = assertThrows(InvalidArgumentException.class,
+                        () -> cloudFront.createDistribution(request -> request.distributionConfig(
+                                tenantOnlyConfig(unique + "-ipv6").toBuilder().isIPV6Enabled(true).build())));
+                DistributionConfig undefinedParameter = parameterizedConfig(unique + "-undefined").toBuilder()
+                        .tenantConfig((TenantConfig) null).build();
+                InvalidArgumentException undefined = assertThrows(InvalidArgumentException.class,
+                        () -> cloudFront.createDistribution(request -> request.distributionConfig(undefinedParameter)));
+                Distribution distribution = cloudFront.createDistribution(request -> request
+                        .distributionConfig(parameterizedConfig(unique))).distribution();
+                teardown.push(() -> disableAndDeleteDistribution(cloudFront, distribution.id()));
+                GetDistributionConfigResponse stored = cloudFront.getDistributionConfig(request -> request
+                        .id(distribution.id()));
+                // Otherwise a valid direct config, so the mode change is the one thing refused.
+                DistributionConfig direct = stored.distributionConfig().toBuilder()
+                        .connectionMode("direct")
+                        .tenantConfig((TenantConfig) null)
+                        .origins(tenantOnlyConfig(unique).origins())
+                        .priceClass("PriceClass_All")
+                        .isIPV6Enabled(false)
+                        .aliases(Aliases.builder().quantity(0).build())
+                        .build();
+                IllegalUpdateException modeChange = assertThrows(IllegalUpdateException.class,
+                        () -> cloudFront.updateDistribution(request -> request.id(distribution.id())
+                                .ifMatch(stored.eTag()).distributionConfig(direct)));
+                InvalidArgumentException missing = assertThrows(InvalidArgumentException.class,
+                        () -> cloudFront.createDistributionTenant(request -> request
+                                .distributionId(distribution.id())
+                                .name("bare-" + unique)
+                                .domains(DomainItem.builder().domain("bare-" + unique + ".example.test").build())));
+                Distribution disabled = cloudFront.createDistribution(request -> request.distributionConfig(
+                        parameterizedConfig(unique + "-disabled").toBuilder().enabled(false).build())).distribution();
+                teardown.push(() -> disableAndDeleteDistribution(cloudFront, disabled.id()));
+                InvalidAssociationException toDisabled = assertThrows(InvalidAssociationException.class,
+                        () -> cloudFront.createDistributionTenant(request -> request
+                                .distributionId(disabled.id())
+                                .name("parked-" + unique)
+                                .domains(DomainItem.builder().domain("parked-" + unique + ".example.test").build())
+                                .parameters(Parameter.builder().name("customer").value("acme").build())));
+
+                assertEquals("You can't specify the IsIPV6Enabled field for a multi-tenant distribution.",
+                        ipv6.awsErrorDetails().errorMessage());
+                assertEquals("A parameter in the DistributionConfig doesn't exist in the ParameterDefinitions list. "
+                        + "Remove the parameter and try again.", undefined.awsErrorDetails().errorMessage());
+                assertEquals("You can't update the ConnectionMode field for this distribution.",
+                        modeChange.awsErrorDetails().errorMessage());
+                assertEquals("A parameter referenced in the multi-tenant distribution configuration is missing. "
+                        + "Specify the parameter and try again.", missing.awsErrorDetails().errorMessage());
+                assertEquals("The specified multi-tenant distribution is disabled.",
+                        toDisabled.awsErrorDetails().errorMessage());
+                assertNull(stored.distributionConfig().priceClass());
+                assertNull(stored.distributionConfig().isIPV6Enabled());
+                assertNull(stored.distributionConfig().aliases());
+                assertEquals(stored.eTag(), cloudFront.getDistributionConfig(request -> request
+                        .id(distribution.id())).eTag());
             } finally {
                 tearDown(teardown);
             }

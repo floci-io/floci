@@ -142,6 +142,7 @@ class CloudFrontCfnProvisionerTest {
     private ProvisionContext distributionCtx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null || node.isMissingNode() || node.isNull() ? "" : JsonNodes.asText(node);
@@ -246,6 +247,88 @@ class CloudFrontCfnProvisionerTest {
     }
 
     @Test
+    void copiesTheTenantConfigTheTemplateDeclares() throws Exception {
+        when(cloudFront.createDistribution(any(), any())).thenReturn(distribution("E1DIST", "-"));
+        StackResource r = resource(DISTRIBUTION);
+
+        provisioner.provision(r, json("""
+                {"DistributionConfig": {
+                   "ConnectionMode": "tenant-only",
+                   "Origins": [{"Id": "o1", "DomainName": "origin.example.com", "OriginPath": "/{{TenantPath}}",
+                                "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}],
+                   "DefaultCacheBehavior": {"TargetOriginId": "o1", "ViewerProtocolPolicy": "redirect-to-https"},
+                   "TenantConfig": {"ParameterDefinitions": [
+                     {"Name": "TenantPath", "Definition": {"StringSchema": {"Required": true, "Comment": "prefix"}}},
+                     {"Name": "Theme", "Definition": {"StringSchema": {"Required": false, "DefaultValue": "basic"}}}
+                   ]}
+                }}
+                """), distributionCtx(null));
+
+        ArgumentCaptor<Distribution> sent = ArgumentCaptor.forClass(Distribution.class);
+        verify(cloudFront).createDistribution(sent.capture(), any());
+        List<DistributionConfig.ParameterDefinition> definitions =
+                sent.getValue().getConfig().getTenantConfig().getParameterDefinitions();
+        assertEquals(List.of("TenantPath", "Theme"),
+                definitions.stream().map(DistributionConfig.ParameterDefinition::getName).toList());
+        DistributionConfig.StringSchema tenantPath = definitions.get(0).getDefinition().getStringSchema();
+        DistributionConfig.StringSchema theme = definitions.get(1).getDefinition().getStringSchema();
+        assertEquals(Boolean.TRUE, tenantPath.getRequired());
+        assertEquals("prefix", tenantPath.getComment());
+        assertNull(tenantPath.getDefaultValue());
+        assertEquals(Boolean.FALSE, theme.getRequired());
+        assertEquals("basic", theme.getDefaultValue());
+        assertNull(theme.getComment());
+    }
+
+    @Test
+    void copiesTheIpv6FlagAndEachBehaviorsForwardedValuesTheTemplateDeclares() throws Exception {
+        when(cloudFront.createDistribution(any(), any())).thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
+        StackResource r = resource(DISTRIBUTION);
+
+        provisioner.provision(r, json("""
+                {"DistributionConfig": {
+                   "IPV6Enabled": false,
+                   "Origins": [{"Id": "o1", "DomainName": "origin.example.com",
+                                "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}],
+                   "DefaultCacheBehavior": {"TargetOriginId": "o1", "ViewerProtocolPolicy": "redirect-to-https",
+                     "ForwardedValues": {"QueryString": true, "Headers": ["Host"],
+                       "Cookies": {"Forward": "whitelist", "WhitelistedNames": ["session"]}}},
+                   "CacheBehaviors": [{"PathPattern": "/api/*", "TargetOriginId": "o1",
+                     "ViewerProtocolPolicy": "https-only",
+                     "ForwardedValues": {"QueryString": false, "QueryStringCacheKeys": ["page"]}}]
+                }}
+                """), distributionCtx(null));
+
+        ArgumentCaptor<Distribution> sent = ArgumentCaptor.forClass(Distribution.class);
+        verify(cloudFront).createDistribution(sent.capture(), any());
+        DistributionConfig config = sent.getValue().getConfig();
+        assertFalse(config.isIPV6Enabled());
+        assertEquals(Map.of("QueryString", true, "CookiesForward", "whitelist", "CookieNames", List.of("session"),
+                "Headers", List.of("Host")), config.getDefaultCacheBehavior().getForwardedValues());
+        assertEquals(Map.of("QueryString", false, "QueryStringCacheKeys", List.of("page")),
+                config.getCacheBehaviors().getFirst().getForwardedValues());
+    }
+
+    @Test
+    void refusesIpv6EnabledOnATenantOnlyDistributionBeforeCreatingIt() throws Exception {
+        StackResource r = resource(DISTRIBUTION);
+
+        AwsException refusal = assertThrows(AwsException.class, () -> provisioner.provision(r, json("""
+                {"DistributionConfig": {
+                   "ConnectionMode": "tenant-only", "IPV6Enabled": true,
+                   "Origins": [{"Id": "o1", "DomainName": "origin.example.com",
+                                "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}],
+                   "DefaultCacheBehavior": {"TargetOriginId": "o1", "ViewerProtocolPolicy": "redirect-to-https"}
+                }}
+                """), distributionCtx(null)));
+
+        assertEquals("InvalidArgument", refusal.getErrorCode());
+        assertEquals("You can't specify the IsIPV6Enabled field for a multi-tenant distribution.",
+                refusal.getMessage());
+        verify(cloudFront, never()).createDistribution(any(), any());
+    }
+
+    @Test
     void leavesTheConnectionModeUnsetWhenTheTemplateOmitsIt() throws Exception {
         when(cloudFront.createDistribution(any(), any())).thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
         StackResource r = resource(DISTRIBUTION);
@@ -261,6 +344,9 @@ class CloudFrontCfnProvisionerTest {
         ArgumentCaptor<Distribution> sent = ArgumentCaptor.forClass(Distribution.class);
         verify(cloudFront).createDistribution(sent.capture(), any());
         assertNull(sent.getValue().getConfig().getConnectionMode());
+        assertNull(sent.getValue().getConfig().getTenantConfig());
+        assertTrue(sent.getValue().getConfig().isIPV6Enabled());
+        assertNull(sent.getValue().getConfig().getDefaultCacheBehavior().getForwardedValues());
     }
 
     /** A minimal DistributionConfig template carrying the given ViewerCertificate object, or none when null. */

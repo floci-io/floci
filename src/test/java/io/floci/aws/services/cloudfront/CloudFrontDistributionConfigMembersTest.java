@@ -17,6 +17,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.xml.HasXPath.hasXPath;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -486,6 +487,78 @@ class CloudFrontDistributionConfigMembersTest {
                 .statusCode(200)
                 .body(hasXPath("count(//*[local-name()='Origin']/*[local-name()='Id' and text()='"
                         + originId + "'])", equalTo("0")));
+    }
+
+    @Test
+    void aTenantOnlyDistributionLeavesOutThePriceClassIPv6FlagAndAliasesItHasNoneOf() {
+        String id = postDistribution(distributionConfigBody("origin-tenant-only-omissions-" + UUID.randomUUID(),
+                "<ConnectionMode>tenant-only</ConnectionMode>"));
+        String direct = postDistribution(distributionConfigBody("origin-direct-fields-" + UUID.randomUUID(), ""));
+
+        for (String path : List.of(API + id, API + id + "/config")) {
+            given().when().get(path).then()
+                    .statusCode(200)
+                    .body(hasXPath("count(//*[local-name()='PriceClass'])", equalTo("0")))
+                    .body(hasXPath("count(//*[local-name()='IsIPV6Enabled'])", equalTo("0")))
+                    .body(hasXPath("count(//*[local-name()='Aliases'])", equalTo("0")));
+        }
+        given().when().get(API + id).then()
+                .body(hasXPath("/*[local-name()='Distribution']/*[local-name()='DomainName']", equalTo("-")));
+        given().when().get(API + direct + "/config").then()
+                .statusCode(200)
+                .body(hasXPath("//*[local-name()='PriceClass']", equalTo("PriceClass_All")))
+                .body(hasXPath("//*[local-name()='IsIPV6Enabled']", equalTo("true")))
+                .body(hasXPath("//*[local-name()='Aliases']/*[local-name()='Quantity']", equalTo("0")));
+    }
+
+    @Test
+    void aTenantOnlyDistributionRefusesIsIPV6Enabled() {
+        String originId = "origin-tenant-only-ipv6-" + UUID.randomUUID();
+        given()
+                .contentType(ContentType.XML)
+                .body(distributionConfigBody(originId,
+                        "<IsIPV6Enabled>true</IsIPV6Enabled><ConnectionMode>tenant-only</ConnectionMode>"))
+        .when()
+            .post(DISTRIBUTIONS)
+        .then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Code']", equalTo("InvalidArgument")))
+            .body(hasXPath("//*[local-name()='Message']",
+                    equalTo("You can't specify the IsIPV6Enabled field for a multi-tenant distribution.")));
+        given().when().get(DISTRIBUTIONS).then()
+                .statusCode(200)
+                .body(hasXPath("count(//*[local-name()='Origin']/*[local-name()='Id' and text()='"
+                        + originId + "'])", equalTo("0")));
+    }
+
+    @Test
+    void changingTheConnectionModeOnUpdateIsAnIllegalUpdateThatLeavesTheDistributionAsItWas() {
+        String originId = "origin-connection-mode-change-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, "<ConnectionMode>tenant-only</ConnectionMode>"));
+        String etag = given().when().get(API + id + "/config").then()
+                .statusCode(200).extract().header("ETag");
+
+        given().contentType(ContentType.XML).header("If-Match", etag)
+                .body(distributionConfigBody(originId, "<ConnectionMode>direct</ConnectionMode>"))
+        .when()
+            .put(API + id + "/config")
+        .then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Code']", equalTo("IllegalUpdate")))
+            .body(hasXPath("//*[local-name()='Message']",
+                    equalTo("You can't update the ConnectionMode field for this distribution.")));
+
+        given().when().get(API + id + "/config").then()
+                .statusCode(200)
+                .header("ETag", etag)
+                .body(hasXPath("//*[local-name()='ConnectionMode']", equalTo("tenant-only")));
+        given().contentType(ContentType.XML).header("If-Match", etag)
+                .body(distributionConfigBody(originId, "<ConnectionMode>tenant-only</ConnectionMode>"))
+        .when()
+            .put(API + id + "/config")
+        .then()
+            .statusCode(200)
+            .header("ETag", not(equalTo(etag)));
     }
 
     private static String summaryConnectionMode(String id) {

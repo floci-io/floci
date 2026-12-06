@@ -81,7 +81,12 @@ The service model does not spell every outcome out, so these are Floci's reading
 
 - `DistributionId` must name an existing distribution (`EntityNotFound` otherwise) whose
   configuration has `ConnectionMode: tenant-only`. The model declares no code for a standard
-  distribution, so it is answered with `InvalidArgument`. A `ConnectionGroupId` that names no group
+  distribution, so it is answered with `InvalidArgument`. A disabled distribution takes no new
+  tenant until it is enabled: AWS answers `InvalidAssociation` 409 ("The specified multi-tenant
+  distribution is disabled."), before it looks at the tenant's parameters. The same holds for an
+  update that moves a tenant to another distribution. A tenant the distribution already has keeps it
+  and can still be updated, also by an update that names its own distribution, as a stack's update
+  does. A `ConnectionGroupId` that names no group
   is `EntityNotFound`; an omitted one is the account's default connection group, and the id comes
   back on the tenant.
 - `Name` is unique per account (`EntityAlreadyExists`), fixed after creation, and held to the
@@ -118,8 +123,10 @@ The service model does not spell every outcome out, so these are Floci's reading
   keeps the web ACL the tenant already has is not checked again, so it still goes through when that web ACL
   has since been deleted in WAFv2. A distribution's
   `TenantConfig.ParameterDefinitions` is limited to five entries, matching CloudFront's quota for
-  parameters per multi-tenant distribution. Definitions are stored and returned, but tenant
-  parameters are not checked against the distribution.
+  parameters per multi-tenant distribution. A tenant gives a value for each parameter its distribution
+  marks `Required`, or the create is `InvalidArgument` ("A parameter referenced in the multi-tenant
+  distribution configuration is missing. Specify the parameter and try again."). An update is checked
+  against the tenant as the update leaves it, including one that moves the tenant to another distribution.
 - A `ManagedCertificateRequest` on `CreateDistributionTenant` or `UpdateDistributionTenant` requests an
   ACM certificate in the partition's global region (`us-east-1` in `aws`), with `ManagedBy: CLOUDFRONT`
   and `HTTP` validation, for the tenant's domains as the request leaves them, `PrimaryDomainName`
@@ -147,17 +154,17 @@ The service model does not spell every outcome out, so these are Floci's reading
 - A viewer request whose `Host` is one of a tenant's domains is served by the tenant's distribution, its cache
   behaviors and its origins, with each `{{name}}` in an origin's domain name and origin path replaced by the
   tenant's parameter of that name, or by the default the distribution's `TenantConfig` defines when the tenant
-  leaves it out (a placeholder with neither stays as written). The stored distribution keeps its placeholders.
+  leaves it out (an optional parameter with neither stays as written). The stored distribution keeps its placeholders.
   A wildcard domain covers one label, and an exact domain wins over any wildcard, a distribution alias's as a
   tenant's. A disabled tenant, distribution or connection group answers 404. The API Reference has a disabled
   tenant "won't serve traffic"; it doesn't say what disabling a connection group does, and Floci treats it the
-  same way. A tenant whose distribution has left `tenant-only` isn't served. A domain stays inactive while the
+  same way. A domain stays inactive while the
   tenant's managed certificate is pending, and Floci, like CloudFront, doesn't respond to it: the request is not
   routed to the distribution. ACM issues the certificate after its validation wait without fetching the
   well-known validation path, so Floci doesn't answer that path either.
 - A `tenant-only` distribution reports `-` as its `DomainName`, as AWS does, and is not served by its own
-  `{id}.cloudfront.net` or local delivery host names: it is reached only through its tenants' domains. A
-  distribution that leaves the mode gets a domain name back. Neither is a request for a connection group's
+  `{id}.cloudfront.net` or local delivery host names: it is reached only through its tenants' domains. Nor is a
+  request for a connection group's
   `RoutingEndpoint` itself served; a tenant's domain points at it.
 - `VerifyDnsConfiguration` takes the tenant's id, name or ARN and reports each of its domains, or only
   the `Domain` named, by what Floci's public Route 53 hosted zones hold for it, read from the zone Floci's
@@ -657,12 +664,42 @@ These operations store what they are given and return it, so code that manages t
   `ListDistributions` and the create and update responses, and `AWS::CloudFront::Distribution`
   passes it through. It is held to `direct` and `tenant-only`; anything else is `InvalidArgument`
   400, the code this service answers a member outside its shape with. An omitted mode is reported
-  as omitted: no published sentence says which mode such a distribution reads back as. A
-  `tenant-only` distribution is otherwise treated like a standard one. The restrictions the
-  Developer Guide lists for multi-tenant distributions (only `sni-only`, no `SSLv3`, no IAM
-  certificate, no `Aliases` or `PriceClass`) are not enforced, because no error code is published
-  for them, and an omitted `ViewerCertificate` on a `tenant-only` distribution reads as the default
-  certificate, the same as on a standard one. AWS documents no default for that case.
+  as omitted, since no published sentence says which mode such a distribution reads back as, and
+  is otherwise treated as `direct`: AWS refuses a `TenantConfig` on a distribution with no mode
+  the same way as on a `direct` one. A distribution keeps the mode it was created in. An update
+  that changes it is `IllegalUpdate` 400 ("You can't update the ConnectionMode field for this
+  distribution."), and leaves the distribution and its ETag as they were.
+- A `tenant-only` distribution leaves `PriceClass`, `IsIPV6Enabled` and `Aliases` out of
+  `GetDistribution`, `GetDistributionConfig` and the create and update responses, as AWS does. A
+  cache behavior without a cache policy gets no `ForwardedValues` echoed there either, so the config
+  it reads back is one its update accepts.
+- A distribution's tenant settings are held to these rules, each `InvalidArgument` 400 with the
+  message AWS answers:
+    - On a `tenant-only` distribution, `ForwardedValues` on any cache behavior and
+      `IsIPV6Enabled: true` are refused, the message naming the field ("You can't specify the
+      ForwardedValues field for a multi-tenant distribution."). An explicit
+      `IsIPV6Enabled: false` is accepted, as no AWS answer records what it gets.
+    - An origin's domain name or origin path holds at most two `{{name}}` parameters ("Your
+      request exceeds the maximum number of parameters per field. Specify fewer parameters and try
+      again."), on create and on update.
+    - Each parameter is one the distribution's `TenantConfig` defines ("A parameter in the
+      DistributionConfig doesn't exist in the ParameterDefinitions list. Remove the parameter and
+      try again.").
+    - A parameter definition is not both `Required` and given a `DefaultValue` ("One or more
+      parameter definition schemas aren't valid. Review the parameters for the multi-tenant
+      distribution and try again.").
+    - A `direct` distribution, or one with no mode, refuses a `{{name}}` parameter in an origin
+      path first ("The parameter originPath contains one or more parameters that are not valid.").
+      It then refuses a `TenantConfig` ("The parameter TenantConfig cannot be set for a direct
+      distribution.").
+- `AWS::CloudFront::Distribution` passes `TenantConfig`, `IPV6Enabled` and each cache behavior's
+  `ForwardedValues` through, so a stack is held to the same rules. A conditional `TenantConfig`
+  is chosen before it is read, and one its condition leaves out is no `TenantConfig`. The other
+  restrictions the Developer Guide lists for multi-tenant distributions (only `sni-only`, no
+  `SSLv3`, no IAM certificate, no `Aliases` or `PriceClass` in the request) are not enforced,
+  because no AWS answer records their error. An omitted `ViewerCertificate` on a `tenant-only`
+  distribution reads as the default certificate, the same as on a standard one. AWS documents no
+  default for that case.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with
