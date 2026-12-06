@@ -143,6 +143,13 @@ The full catalog includes the virtual sizes of `c6g`, `c6gn`, `c7g`, `c8g`,
 these same entries. Catalog consumers also use their ARM64 architecture and
 CPU/memory capacity for launch validation and container resource limits.
 
+The virtual sizes of `c8gn`, medium through 48xlarge, come from AWS's
+[compute optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html)
+rather than that capture, with the interfaces of each network card from the
+[ENA queues table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ena-queues.html):
+`c8gn.48xlarge` has two network cards of 12 network interfaces each. Their fixture is
+`src/test/resources/ec2/c8gn-instance-types.csv`.
+
 `RunInstances` refuses an AMI whose architecture the instance type cannot run, as
 AWS does. An `x86_64` AMI on `m6g.large` answers `InvalidParameterValue` with
 `The architecture 'arm64' of the specified instance type does not match the
