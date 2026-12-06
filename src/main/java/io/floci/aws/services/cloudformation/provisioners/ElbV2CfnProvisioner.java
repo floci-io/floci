@@ -28,6 +28,7 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -354,6 +355,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("LoadBalancerName", lb.getLoadBalancerName());
         r.getAttributes().put("LoadBalancerFullName", loadBalancerFullName(lb.getLoadBalancerArn()));
         recordUsedSubnets(r, onSubnets);
+        Map<String, String> declaredAttributes = declaredAttributes(props, "LoadBalancerAttributes", ctx);
+        if (!declaredAttributes.isEmpty()) {
+            elbV2Service.modifyLoadBalancerAttributes(ctx.region(), lb.getLoadBalancerArn(), declaredAttributes);
+        }
     }
 
     private static List<String> subnetIds(LoadBalancer lb) {
@@ -482,6 +487,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
                 () -> restorePriorTargetGroup(r),
                 () -> {
+                    Map<String, String> declaredAttributes = declaredAttributes(props, "TargetGroupAttributes", ctx);
+                    if (!declaredAttributes.isEmpty()) {
+                        elbV2Service.modifyTargetGroupAttributes(ctx.region(), group.getTargetGroupArn(),
+                                declaredAttributes);
+                    }
                     if (ctx.reusesPriorEntity(group.getTargetGroupArn())
                             && (hcProtocol != null || hcPort != null || hcEnabled != null || hcPath != null
                             || hcInterval != null || hcTimeout != null || healthyThreshold != null
@@ -494,6 +504,30 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     reconcileTargets(r, group, targets, ctx);
                 });
         DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
+    }
+
+    /**
+     * A template's {@code LoadBalancerAttributes} or {@code TargetGroupAttributes}: key and value
+     * pairs that ModifyLoadBalancerAttributes and ModifyTargetGroupAttributes take. A member that
+     * an Fn::If drops with AWS::NoValue, or one without a key, is left out.
+     */
+    private static Map<String, String> declaredAttributes(JsonNode props, String property, ProvisionContext ctx) {
+        Map<String, String> attributes = new LinkedHashMap<>();
+        if (props == null || !props.has(property)) {
+            return attributes;
+        }
+        JsonNode declared = ctx.engine().resolveNodeOmittingNoValue(props.get(property));
+        if (declared == null || !declared.isArray()) {
+            return attributes;
+        }
+        for (JsonNode attribute : declared) {
+            String key = ctx.resolveOptional(attribute, "Key");
+            String value = ctx.resolveOptional(attribute, "Value");
+            if (key != null && value != null) {
+                attributes.put(key, value);
+            }
+        }
+        return attributes;
     }
 
     /**
