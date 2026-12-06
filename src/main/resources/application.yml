@@ -107,6 +107,7 @@ quarkus:
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
         - cloudformation/*.json
+        - cloudformation/*.tsv
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
@@ -857,6 +858,10 @@ floci:
       # ARN attribute, CREATE_COMPLETE, reported at warn with a resource status reason. Set
       # false to fail such a resource instead, which rolls the stack back.
       allow-stub-unsupported-resource-types: true
+      # Create a resource whose template sets a property Floci accepts and does not apply
+      # (cloudformation/writable-property-gaps.tsv), reported at warn with a resource status reason
+      # naming it. Set false to fail such a resource instead, which rolls the stack back.
+      allow-ignored-properties: true
     acm:
       enabled: true
       validation-wait-seconds: 0

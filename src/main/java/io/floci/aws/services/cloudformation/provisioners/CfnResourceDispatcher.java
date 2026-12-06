@@ -12,6 +12,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -74,6 +75,12 @@ public class CfnResourceDispatcher {
      * carrying a status reason saying nothing was created. With
      * {@code floci.services.cloudformation.allow-stub-unsupported-resource-types} off it comes back
      * {@code CREATE_FAILED} instead, with no physical id.
+     *
+     * <p>A resource whose properties set one that Floci accepts and does not apply, as
+     * {@link CfnIgnoredProperties} lists them, is provisioned without it, logged at warn and carrying
+     * a status reason that names it. With
+     * {@code floci.services.cloudformation.allow-ignored-properties} off it comes back
+     * {@code CREATE_FAILED} instead, before anything is provisioned.
      */
     public StackResource provision(String logicalId, String resourceType, JsonNode properties,
                                    CloudFormationTemplateEngine engine, String region, String accountId,
@@ -126,6 +133,22 @@ public class CfnResourceDispatcher {
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes,
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, true);
+    }
+
+    /**
+     * {@code inStack} is false for Cloud Control's {@code CreateResource}, which has no stack events to
+     * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
+     */
+    private StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                    CloudFormationTemplateEngine engine, String region, String accountId,
+                                    String stackName, String existingPhysicalId,
+                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                    JsonNode priorProperties, PropertyChanges changes,
+                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                    boolean inStack) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -135,6 +158,12 @@ public class CfnResourceDispatcher {
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
             if (owner != null) {
+                List<String> ignored = inStack ? CfnIgnoredProperties.setIn(resourceType, properties) : List.of();
+                if (!ignored.isEmpty() && !ignoredPropertiesAllowed()) {
+                    // Before the provisioner runs, so nothing is created for a resource the stack
+                    // then rolls back.
+                    throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
+                }
                 owner.provision(resource, properties,
                         new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId, progress,
                                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine));
@@ -146,6 +175,19 @@ public class CfnResourceDispatcher {
                 }
                 // The service is back on, so the real resource has every attribute it declares.
                 resource.getAttributes().remove(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR);
+                if (!ignored.isEmpty()) {
+                    // Warn and give a status reason, as for a stub: the resource reports success while
+                    // the properties named here had no effect.
+                    LOG.warnv("Resource {0} ({1}) sets properties Floci does not apply: {2}. Set "
+                                    + "floci.services.cloudformation.allow-ignored-properties=false to fail "
+                                    + "the resource instead.",
+                            logicalId, resourceType, String.join(", ", ignored));
+                    String reason = ignoredPropertiesMessage(resourceType, ignored)
+                            + (ignored.size() == 1 ? " It was accepted and has no effect."
+                                    : " They were accepted and have no effect.");
+                    resource.setStatusReason(resource.getStatusReason() == null ? reason
+                            : resource.getStatusReason() + " " + reason);
+                }
             } else if (registry.isServiceDisabled(resourceType) && existingPhysicalId != null
                     && !isStub(existingPhysicalId, resource.getAttributes())) {
                 // A real resource a stack created while the service was on. Stubbing it would
@@ -225,6 +267,20 @@ public class CfnResourceDispatcher {
         return config == null || config.services().cloudformation().allowStubUnsupportedResourceTypes();
     }
 
+    /**
+     * Whether a resource may be provisioned while it sets a property Floci accepts and does not apply.
+     * Absent configuration means the documented default, as for {@link #stubUnsupportedResourceTypesAllowed}.
+     */
+    private boolean ignoredPropertiesAllowed() {
+        return config == null || config.services().cloudformation().allowIgnoredProperties();
+    }
+
+    /** What Floci says about the properties of a resource it accepts and does not apply. */
+    private static String ignoredPropertiesMessage(String resourceType, List<String> ignored) {
+        return "Floci does not apply " + (ignored.size() == 1 ? "this property" : "these properties") + " of "
+                + resourceType + ": " + String.join(", ", ignored) + ".";
+    }
+
     /** What Floci says about a resource type it will not provision: unsupported, or its service is off. */
     private String unavailableResourceTypeMessage(String resourceType) {
         if (!registry.isServiceDisabled(resourceType)) {
@@ -256,7 +312,8 @@ public class CfnResourceDispatcher {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
                 "cloudcontrol", objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
-        return provision("resource", resourceType, properties, engine, region, accountId, "cloudcontrol");
+        return provision("resource", resourceType, properties, engine, region, accountId, "cloudcontrol",
+                null, Map.of(), event -> {}, null, null, null, null, false);
     }
 
     /**

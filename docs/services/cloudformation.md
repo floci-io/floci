@@ -302,6 +302,30 @@ Set `floci.services.cloudformation.allow-stub-unsupported-resource-types` to `fa
 resource instead: it reaches `CREATE_FAILED` and the stack rolls back. Use it in a pipeline that
 must not pass over a resource it never got.
 
+## Properties Floci does not apply
+
+A supported resource type can accept a property and not apply it, where AWS would: an
+`AWS::S3::Bucket`'s `AccelerateConfiguration`, an `AWS::Lambda::Function`'s `KmsKeyArn`. The stack
+still reaches `CREATE_COMPLETE`, so each resource that sets one is logged at `WARN` and carries a
+resource status reason naming them, which `DescribeStackEvents` returns on its `CREATE_COMPLETE` or
+`UPDATE_COMPLETE` event:
+
+```
+Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, LoggingConfiguration. They were accepted and have no effect.
+```
+
+The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`
+(see [Properties and `AWS::NoValue`](#properties-and-awsnovalue)), except those it records as rejected
+with a ValidationError, which already fail the resource with an error of their own. A property given
+as `AWS::NoValue` is not set, so it is not named.
+
+Set `floci.services.cloudformation.allow-ignored-properties` to `false`
+(`FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES=false`) to fail such a resource instead,
+before anything is created for it: it reaches `CREATE_FAILED` with the first sentence above as its
+reason, and the stack rolls back. Use it in a pipeline that must not pass over a setting that had no
+effect. Both apply to stacks; Cloud Control's `CreateResource` provisions the resource without naming
+or refusing them.
+
 ## SES Email Identities
 
 `AWS::SES::EmailIdentity` provisions an SES identity and supports in-place option updates and
@@ -932,7 +956,9 @@ A property, object member or list item given as `!Ref AWS::NoValue`, directly or
 nested stacks and custom resources included, so it behaves as if the template left it out.
 
 A resource type can accept a writable property from the registry schema and never read it. Those
-properties are listed with the reason in `src/test/resources/cloudformation/writable-property-gaps.tsv`.
+properties are listed with the reason in `src/main/resources/cloudformation/writable-property-gaps.tsv`,
+which Floci also reads to name them in a stack's events (see
+[Properties Floci does not apply](#properties-floci-does-not-apply)).
 `CfnSchemaCoverageTest` runs in CI against `src/test/resources/cloudformation/schema-surface.tsv`, the
 read-only attributes and writable properties of each supported type's registry schema. It fails when a
 writable property is neither read nor listed, and when a listed property has started to be read, so
@@ -1510,6 +1536,7 @@ provisioning outcomes rather than always returning `SUCCEEDED`.
 |---|---|---|
 | `FLOCI_SERVICES_CLOUDFORMATION_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_CLOUDFORMATION_DELETED_STACK_RETENTION_SECONDS` | `30` | How long a deleted stack stays describable by its stack id and listed as `DELETE_COMPLETE` (see [Deleted Stacks](#deleted-stacks)) |
+| `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES` | `true` | Create a resource that sets a property Floci does not apply, naming it in the resource's status reason; `false` fails the resource instead (see [Properties Floci does not apply](#properties-floci-does-not-apply)) |
 
 ## Examples
 
