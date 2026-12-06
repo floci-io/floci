@@ -992,6 +992,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             integReq.put("type", ctx.resolveOptional(integNode, "Type"));
             integReq.put("httpMethod", ctx.resolveOptional(integNode, "IntegrationHttpMethod"));
             integReq.put("uri", ctx.resolveOptional(integNode, "Uri"));
+            integReq.put("credentials", ctx.resolveOptional(integNode, "Credentials"));
             integReq.put("requestTemplates", resolveStringMap(integNode, "RequestTemplates", engine));
             integReq.put("requestParameters", resolveStringMap(integNode, "RequestParameters", engine));
             integReq.put("passthroughBehavior", ctx.resolveOptional(integNode, "PassthroughBehavior"));
