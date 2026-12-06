@@ -93,11 +93,6 @@ class PassedRoleMembersTest {
         public Optional<String> heldRoleArn(String roleName) {
             return NAMED.equals(roleName) ? Optional.of(HELD) : Optional.empty();
         }
-
-        @Override
-        public Optional<String> serviceCatalogConstraintType(String constraintId) {
-            return Optional.empty();
-        }
     };
 
     @Test
@@ -204,10 +199,16 @@ class PassedRoleMembersTest {
     }
 
     /**
-     * The role a request names at the member: the instance profile or task definition holding it where the member
-     * names one, by name where the member takes one, else by ARN.
+     * The role a request names at the member: a JSON document naming it where the member holds one, the instance
+     * profile or task definition holding it where the member names one, by name where the member takes one, else by
+     * ARN.
      */
     private static String value(Member member) {
+        if (!member.document().isEmpty()) {
+            // A JSON document naming the role at its first key.
+            PassedRoleMembers.DocumentKey key = member.document().getFirst();
+            return nest(key.steps(), StringNode.valueOf(key.byName() ? NAMED : ROLE)).toString();
+        }
         if (member.instanceProfile()) {
             return PROFILE;
         }
@@ -221,7 +222,8 @@ class PassedRoleMembersTest {
         if (member.pipeline() != null) {
             return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
         }
-        return new PassedRole(member.byName() && !member.instanceProfile() && !member.taskDefinition() ? HELD : ROLE,
+        boolean byName = member.document().isEmpty() ? member.byName() : member.document().getFirst().byName();
+        return new PassedRole(byName && !member.instanceProfile() && !member.taskDefinition() ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
     }
 
@@ -257,8 +259,14 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
-        JsonNode node = StringNode.valueOf(value);
-        List<Step> steps = member.steps();
+        // Each other member the member's condition names holds one of its values.
+        ObjectNode request = (ObjectNode) nest(member.steps(), StringNode.valueOf(value));
+        member.when().forEach((name, values) -> request.put(name, values.iterator().next()));
+        return request;
+    }
+
+    /** {@code node} at the end of {@code steps}: a list's first element, a map's value or one key's. */
+    private static JsonNode nest(List<Step> steps, JsonNode node) {
         for (int i = steps.size() - 1; i >= 0; i--) {
             Step step = steps.get(i);
             JsonNode inner = switch (step.into()) {
@@ -279,10 +287,7 @@ class PassedRoleMembersTest {
             outer.set(step.name(), inner);
             node = outer;
         }
-        // Each other member the member's condition names holds one of its values.
-        ObjectNode request = (ObjectNode) node;
-        member.when().forEach((name, values) -> request.put(name, values.iterator().next()));
-        return request;
+        return node;
     }
 
     /**

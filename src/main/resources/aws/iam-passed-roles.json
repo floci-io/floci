@@ -1170,7 +1170,9 @@
       {"member": "destinationConfiguration.s3Configuration.roleArn", "passedTo": "logs"},
       {"member": "executionRoleArn", "passedTo": "logs"}
     ]},
-    "logs:PutAccountPolicy": {"passedTo": ["logs"], "byHand": "the role a subscription filter policy's document names"},
+    "logs:PutAccountPolicy": {"passedTo": ["logs"], "roles": [
+      {"member": "policyDocument", "passedTo": "logs", "when": {"policyType": ["SUBSCRIPTION_FILTER_POLICY"]}, "document": {"RoleArn": false}}
+    ]},
     "logs:PutDestination": {"passedTo": ["logs"], "roles": [
       {"member": "roleArn", "passedTo": "logs"}
     ]},
@@ -1555,11 +1557,15 @@
     "secretsmanager:RotateSecret": {"passedTo": ["secretsmanager"], "roles": [
       {"member": "ExternalSecretRotationRoleArn", "passedTo": "secretsmanager"}
     ]},
-    "servicecatalog:CreateConstraint": {"passedTo": ["servicecatalog"], "byHand": "a launch constraint's role, from its parameters document"},
+    "servicecatalog:CreateConstraint": {"passedTo": ["servicecatalog"], "roles": [
+      {"member": "Parameters", "passedTo": "servicecatalog", "document": {"LocalRoleName": true, "RoleArn": false}}
+    ]},
     "servicecatalog:CreateServiceAction": {"passedTo": ["servicecatalog"], "roles": [
       {"member": "Definition{AssumeRole}", "passedTo": "servicecatalog"}
     ]},
-    "servicecatalog:UpdateConstraint": {"passedTo": ["servicecatalog"], "byHand": "a launch constraint's role, by the type the constraint holds"},
+    "servicecatalog:UpdateConstraint": {"passedTo": ["servicecatalog"], "roles": [
+      {"member": "Parameters", "passedTo": "servicecatalog", "document": {"LocalRoleName": true, "RoleArn": false}}
+    ]},
     "servicecatalog:UpdateProvisionedProductProperties": {"passedTo": ["servicecatalog"], "roles": [
       {"member": "ProvisionedProductProperties{LAUNCH_ROLE}", "passedTo": "servicecatalog"}
     ]},

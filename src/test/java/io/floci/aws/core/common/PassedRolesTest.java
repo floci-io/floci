@@ -52,8 +52,7 @@ class PassedRolesTest {
      * instance {@code i-arn} runs with that other profile, and the group {@code g} launches from
      * {@code lt-web} once a refresh names only a version, or from {@code arn-template} at the group's
      * version 2 once a refresh names that template alone. IAM holds the role {@code app-role} under the
-     * path {@code /app/}. Service Catalog holds a launch constraint {@code cons-launch} and a notification
-     * constraint {@code cons-notify}. The instance profile {@code 123456} holds the role {@code numbered-instance}.
+     * path {@code /app/}. The instance profile {@code 123456} holds the role {@code numbered-instance}.
      */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
@@ -115,16 +114,6 @@ class PassedRolesTest {
         @Override
         public Optional<String> heldRoleArn(String roleName) {
             return "app-role".equals(roleName) ? Optional.of(ROLES + "app/app-role") : Optional.empty();
-        }
-
-        @Override
-        public Optional<String> serviceCatalogConstraintType(String constraintId) {
-            return switch (constraintId) {
-                case "cons-launch" -> Optional.of("LAUNCH");
-                case "cons-lowercase" -> Optional.of("launch");
-                case "cons-notify" -> Optional.of("NOTIFICATION");
-                default -> Optional.empty();
-            };
         }
     };
 
@@ -601,25 +590,20 @@ class PassedRolesTest {
                 json(constraint("LAUNCH", "{\\\"LocalRoleName\\\":\\\"app-role\\\"}")), LOOKUPS));
         assertEquals(List.of(passed("gone", catalog)), PassedRoles.of("servicecatalog:CreateConstraint",
                 json(constraint("LAUNCH", "{\\\"LocalRoleName\\\":\\\"gone\\\"}")), LOOKUPS));
-        // Only a launch constraint names a launch role, and only in a JSON document.
-        assertEquals(List.of(), PassedRoles.of("servicecatalog:CreateConstraint",
-                json(constraint("NOTIFICATION", "{\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\"}")), LOOKUPS));
+        // The reference gives these keys for a launch constraint alone, so they are read whatever the type, in any
+        // case, and only from a JSON document.
+        for (String type : new String[] {"NOTIFICATION", "launch"}) {
+            assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:CreateConstraint",
+                    json(constraint(type, "{\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\"}")), LOOKUPS), type);
+        }
         assertEquals(List.of(), PassedRoles.of("servicecatalog:CreateConstraint",
                 json(constraint("LAUNCH", "RoleArn=" + ROLES + "launch")), LOOKUPS));
-        // Floci keeps a constraint's type as given, so a launch constraint is one in any case.
-        assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:CreateConstraint",
-                json(constraint("launch", "{\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\"}")), LOOKUPS));
 
-        // An update names no type, so it goes by the constraint's own.
-        String parameters = "\"Parameters\":\"{\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\"}\"";
-        assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:UpdateConstraint",
-                json("{\"Id\":\"cons-launch\"," + parameters + "}"), LOOKUPS));
-        assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:UpdateConstraint",
-                json("{\"Id\":\"cons-lowercase\"," + parameters + "}"), LOOKUPS));
-        assertEquals(List.of(), PassedRoles.of("servicecatalog:UpdateConstraint",
-                json("{\"Id\":\"cons-notify\"," + parameters + "}"), LOOKUPS));
-        assertEquals(List.of(), PassedRoles.of("servicecatalog:UpdateConstraint",
-                json("{\"Id\":\"cons-missing\"," + parameters + "}"), LOOKUPS));
+        // An update names no type, and its parameters say the same: both keys, by ARN and by name.
+        assertEquals(List.of(new PassedRole(ROLES + "app/app-role", catalog), passed("launch", catalog)),
+                PassedRoles.of("servicecatalog:UpdateConstraint", json("{\"Id\":\"cons-any\",\"Parameters\":\"{"
+                        + "\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\",\\\"LocalRoleName\\\":\\\"app-role\\\"}\"}"),
+                        LOOKUPS));
 
         for (String action : new String[] {"servicecatalog:CreateServiceAction", "servicecatalog:UpdateServiceAction"}) {
             assertEquals(List.of(passed("action", catalog)), PassedRoles.of(action,

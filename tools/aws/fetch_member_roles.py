@@ -28,6 +28,9 @@ reference cannot:
   by its description ("The family and revision (family:revision) or full ARN of the task definition to run") and the
   ECS developer guide's "you must add iam:PassRole permissions for each task execution role, task role, or task role
   override", with the services its roles go to as a member's whose role goes to a service (`trustedBy`).
+- A member holding a JSON document one of whose keys names a role (`document`): a CloudWatch Logs subscription
+  filter policy's "RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions to deliver ingested log
+  events to the destination stream", and a Service Catalog launch constraint's `RoleArn` and `LocalRoleName`.
 - A member naming a role only when another member of the request holds a value its entry lists (`when`), as
   SetTopicAttributes' `AttributeValue` does when its `AttributeName` is one of the delivery status roles the
   AttributeName entry lists ("HTTPSuccessFeedbackRoleArn – Indicates successful message delivery status").
@@ -74,6 +77,7 @@ EC2 = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/"
 ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
 ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
 FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
+LOGS = "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/"
 GLUE = "https://docs.aws.amazon.com/glue/latest/webapi/"
 GLUE_GUIDE = "https://docs.aws.amazon.com/glue/latest/dg/"
 IAM_GUIDE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/"
@@ -89,7 +93,7 @@ REDSHIFT_GUIDE = "https://docs.aws.amazon.com/redshift/latest/mgmt/"
 REDSHIFT_SERVERLESS = "https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/"
 SAGEMAKER = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
 SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
-SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/dg/"
+SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/"
 SNS = "https://docs.aws.amazon.com/sns/latest/api/"
 SNS_GUIDE = "https://docs.aws.amazon.com/sns/latest/dg/"
 SSM = "https://docs.aws.amazon.com/systems-manager/latest/APIReference/"
@@ -306,6 +310,17 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                    "says": r"The IAM role that defines the view must have the following permissions: .*? The "
                            r"iam:PassRole permission for AWS Glue and Lake Formation\."}},
     ),
+    "logs": (
+        {"operation": "PutAccountPolicy", "member": "policyDocument", "document": "RoleArn", "reads": "namesRole",
+         "when": {"member": "policyType", "value": "SUBSCRIPTION_FILTER_POLICY",
+                  "entry": "CWL-PutAccountPolicy-request-policyType"},
+         "page": LOGS + "API_PutAccountPolicy.html", "entry": "CWL-PutAccountPolicy-request-policyDocument",
+         "says": r"RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions to deliver ingested log "
+                 r"events to the destination stream\.",
+         "guide": {"page": LOGS + "API_PutAccountPolicy.html",
+                   "says": r"To perform a PutAccountPolicy subscription filter operation for any destination except a "
+                           r"Lambda function, you must also have the iam:PassRole permission\."}},
+    ),
     "pipes": tuple(
         {"type": "EcsTaskOverride", "member": member, "reads": "passesNone",
          "page": PIPES + "API_EcsTaskOverride.html", "entry": f"eventbridge-Type-EcsTaskOverride-{member}",
@@ -398,6 +413,17 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "page": SERVICE_CATALOG + "API_UpdateProvisionedProductProperties.html",
          "entry": "servicecatalog-UpdateProvisionedProductProperties-request-ProvisionedProductProperties",
          "says": r"The LAUNCH_ROLE key accepts role ARNs\."},
+        # A launch constraint's parameters name its launch role, by ARN or by a name the account holds; the syntax the
+        # entry gives for each type has these keys for a launch constraint alone.
+        *({"operation": operation, "member": "Parameters", "document": key, "reads": "namesRole",
+           "page": SERVICE_CATALOG + f"API_{operation}.html", "entry": f"servicecatalog-{operation}-request-Parameters",
+           "says": says}
+          for operation in ("CreateConstraint", "UpdateConstraint")
+          for key, says in (
+              ("RoleArn", r'Specify the RoleArn property as follows: \{ "RoleArn" : "arn:aws:iam::123456789012:'
+                          r'role/LaunchRole"\}'),
+              ("LocalRoleName", r"If you specify the LocalRoleName property, when an account uses the launch "
+                                r"constraint, the IAM role with that name in the account will be used\."))),
     ),
     "sns": (
         *({"operation": operation, "member": member, **reading, "reads": "namesRole",
@@ -477,6 +503,19 @@ def description(page: str, url: str, entry: str | None = None, term: str | None 
     return text(re.split(r"<p>\s*Type:", entry_markup(page, url, entry, term), maxsplit=1)[0])
 
 
+def listed_values(page: str, url: str, entry: str | None = None, term: str | None = None) -> list[str]:
+    """The values an entry lists: each name it gives with a dash, as SNS's AttributeName entry does, and those under its
+    "Valid Keys" or "Valid Values"."""
+    shown = text(entry_markup(page, url, entry, term))
+    values = re.findall(r"(?<![A-Za-z0-9<>])([A-Za-z][A-Za-z0-9_]*) –", shown)
+    match = re.search(r"Valid (?:Keys|Values):\s*(?P<values>[A-Za-z0-9_]+(?:\s*\|\s*[A-Za-z0-9_]+)*)", shown)
+    if match is not None:
+        values += re.split(r"\s*\|\s*", match.group("values"))
+    if not values:
+        raise ValueError(f"{url}'s entry {entry or term} lists no values: its layout changed")
+    return values
+
+
 def valid_keys(page: str, url: str, entry: str | None = None, term: str | None = None,
                listed: bool = False) -> list[str]:
     """The keys the entry lists as valid for its map: under "Valid Keys", or, for an entry that lists each in its
@@ -546,13 +585,23 @@ def read_member(declared: dict, fetch) -> dict:
         if "keysIn" in declared:
             found["keysPage"] = keys["page"]
     if "when" in declared:
-        # The member is read when another member of the request holds a value the entry lists, as SetTopicAttributes'
-        # AttributeValue is when its AttributeName is one the AttributeName entry describes.
+        # The member is read when another member of the request holds a value an entry lists: the declared one, as
+        # SetTopicAttributes' AttributeValue is when its AttributeName is one the AttributeName entry describes, or
+        # the other member's own (`entry` or `term`), as PutAccountPolicy's policyType entry lists its Valid Values.
         when = declared["when"]
-        if when["value"] not in valid_keys(fetch(url), url, declared.get("entry"), declared.get("term"), True):
-            raise ValueError(f"{url}'s entry {declared.get('entry') or declared.get('term')} does not list "
+        where = ({name: when[name] for name in ("entry", "term") if name in when}
+                 or {name: declared[name] for name in ("entry", "term") if name in declared})
+        if when["value"] not in listed_values(fetch(url), url, where.get("entry"), where.get("term")):
+            raise ValueError(f"{url}'s entry {where.get('entry') or where.get('term')} does not list "
                              f"{when['value']}")
         found["when"] = {when["member"]: when["value"]}
+    if "document" in declared:
+        # The member holds a JSON document whose key names the role, as PutAccountPolicy's policyDocument does by
+        # "RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions"; the sentence names the key.
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(declared["document"]) + r"(?![A-Za-z0-9_])",
+                     said.group(0)) is None:
+            raise ValueError(f"{url}'s sentence {said.group(0)!r} does not name the key {declared['document']}")
+        found["document"] = declared["document"]
     found.update({"page": url, "description": described, "sentence": said.group(0)})
     guide = declared.get("guide")
     if guide is not None:
@@ -603,6 +652,9 @@ def build(namespace: str, fetch) -> dict:
     if any(member.get("namesInstanceProfile") for member in members):
         built["_source"]["note"] += (" A member naming an instance profile the rule does not read, whose role is the one "
                                      "passed (namesInstanceProfile).")
+    if any("document" in member for member in members):
+        built["_source"]["note"] += (" A member holding a JSON document whose key, which its sentence names, names a "
+                                     "role (document).")
     if any("when" in member for member in members):
         built["_source"]["note"] += (" A member naming a role only when another member of the request holds the value "
                                      "its entry lists (when).")

@@ -3494,11 +3494,13 @@ when the caller may not pass the role.
   `DeliveryStatusIAMRole`. The table reads each as a key of the request's attributes map, every
   entry holding that key, or as `AttributeValue` when `AttributeName` names it, as the API reference
   lists each attribute.
-- Some operations are read by hand instead. A CloudWatch Logs subscription filter policy names its
-  `RoleArn` in its document. A Service
-  Catalog launch constraint names its role in its `Parameters` document, by `RoleArn` or by
-  `LocalRoleName`, which is checked on the ARN IAM holds the role under, and an update goes by the
-  type of the constraint it changes. The type is matched in any case, since Floci keeps it as given.
+- A CloudWatch Logs subscription filter policy names its `RoleArn` in its `policyDocument`, which the
+  table reads as a JSON document while `policyType` is `SUBSCRIPTION_FILTER_POLICY`: "To perform a
+  PutAccountPolicy subscription filter operation for any destination except a Lambda function, you
+  must also have the iam:PassRole permission." A Service Catalog constraint's `Parameters` document
+  names a launch role by `RoleArn`, or by `LocalRoleName`, which is checked on the ARN IAM holds the
+  role under. The API reference gives those keys for a launch constraint alone, so they are read
+  whatever type a create names, and an update, which names none, reads them the same way.
 - Not read: an operation whose request names no role (SSM `CreateDocument` and CloudWatch Logs
   `StartQuery`, for two); one whose role is a parameter of the runbook it runs (SSM
   `StartAutomationExecution`, Config `PutRemediationConfigurations`); one the Service Reference

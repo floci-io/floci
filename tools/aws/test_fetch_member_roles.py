@@ -257,6 +257,42 @@ def test_a_key_or_a_value_an_entry_lists_with_a_dash_is_read(monkeypatch):
         f.build("svc", pages.__getitem__)
 
 
+POLICY_PAGE = API + "API_PutPolicy.html"
+POLICY = api(
+    entry("svc-PutPolicy-request-policyDocument", "policyDocument",
+          "A subscription filter policy can include: RoleArn The ARN of an IAM role that delivers the events."),
+    '<dt id="svc-PutPolicy-request-policyType"><b><code class="code">policyType</code></b></dt><dd><p>The type.</p>'
+    "<p>Type: String</p><p>Valid Values: DATA_PROTECTION_POLICY | SUBSCRIPTION_FILTER_POLICY</p></dd>")
+
+
+def policy_declaration(**changes) -> dict:
+    return {"operation": "PutPolicy", "member": "policyDocument", "document": "RoleArn", "reads": "namesRole",
+            "when": {"member": "policyType", "value": "SUBSCRIPTION_FILTER_POLICY",
+                     "entry": "svc-PutPolicy-request-policyType"},
+            "page": POLICY_PAGE, "entry": "svc-PutPolicy-request-policyDocument",
+            "says": r"RoleArn The ARN of an IAM role that delivers the events\.", **changes}
+
+
+def test_a_key_of_a_document_is_read_beside_a_value_another_entry_lists(monkeypatch):
+    # A subscription filter policy's document names its role by RoleArn, for the policy type the policyType entry lists.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (policy_declaration(),)})
+    built = f.build("svc", {POLICY_PAGE: POLICY}.__getitem__)
+    (member,) = built["members"]
+    assert member["document"] == "RoleArn" and member["when"] == {"policyType": "SUBSCRIPTION_FILTER_POLICY"}
+    assert "(document)" in built["_source"]["note"]
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"document": "DestinationArn"}, "does not name the key DestinationArn"),
+    ({"when": {"member": "policyType", "value": "FIELD_INDEX_POLICY", "entry": "svc-PutPolicy-request-policyType"}},
+     "does not list FIELD_INDEX_POLICY"),
+])
+def test_a_document_key_its_sentence_does_not_name_or_a_value_not_listed_is_refused(monkeypatch, changes, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (policy_declaration(**changes),)})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", {POLICY_PAGE: POLICY}.__getitem__)
+
+
 def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
     with pytest.raises(ValueError, match="none of"):

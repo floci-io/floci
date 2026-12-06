@@ -9,7 +9,6 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
-import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -37,7 +36,7 @@ import java.util.regex.Pattern;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
-public class ServiceCatalogService implements PassedRoleLookup {
+public class ServiceCatalogService {
 
     static final String CONTROL_TOWER_PORTFOLIO_ID = "port-flocicontrol1";
     static final String CONTROL_TOWER_PORTFOLIO_NAME = "AWS Control Tower Account Factory Portfolio";
@@ -1073,12 +1072,6 @@ public class ServiceCatalogService implements PassedRoleLookup {
             throw new AwsException("InvalidParametersException", "Id is required", 400);
         }
         return require(associationStore, id, "constraint").deepCopy();
-    }
-
-    /** The constraint's type, which says whether an update of its parameters sets a launch role. */
-    @Override
-    public Optional<String> serviceCatalogConstraintType(String constraintId) {
-        return associationStore.get(constraintId).map(constraint -> JsonNodes.asText(constraint.path("Type"), ""));
     }
 
     public ObjectNode describeProvisionedProduct(String id, String name) {

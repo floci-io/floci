@@ -107,11 +107,6 @@ public class PassedRoleLookups {
                 }
                 return List.of();
             }
-
-            @Override
-            public Optional<String> serviceCatalogConstraintType(String constraintId) {
-                return firstFound(lookup -> lookup.serviceCatalogConstraintType(constraintId));
-            }
         };
     }
 
