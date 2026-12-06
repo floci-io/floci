@@ -28,6 +28,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
+import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.ssm.SsmService;
@@ -62,12 +63,12 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -138,16 +139,42 @@ public class CloudFormationService implements ResourceProvider {
     private final ConcurrentHashMap<String, CompletableFuture<Void>> runningExecutions = new ConcurrentHashMap<>();
     // A delete requested while its stack's execution runs, by stack id, with the resources it retains.
     private final ConcurrentHashMap<String, DeferredDelete> deferredDeletes = new ConcurrentHashMap<>();
+    private final WaitConditionSignals waitConditionSignals;
 
     /** A DeleteStack accepted while an execution runs: what it retains, and the token its statuses carry. */
     private record DeferredDelete(List<String> retain, String clientRequestToken) {}
-    private final ExecutorService executor = newOperationExecutor();
+    private final OperationExecutor executor = newOperationExecutor();
 
-    static ThreadPoolExecutor newOperationExecutor() {
-        return new ThreadPoolExecutor(
-                MAX_OPERATION_THREADS, MAX_OPERATION_THREADS, 0L, TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(MAX_QUEUED_OPERATIONS),
-                new ThreadPoolExecutor.AbortPolicy());
+    static OperationExecutor newOperationExecutor() {
+        return new OperationExecutor();
+    }
+
+    /**
+     * The pool stack operations run on. A wait condition holds its operation's thread for as long as it waits, up to
+     * 12 hours, so a thread that waits is not counted against the pool: the pool grows by a thread for each wait and
+     * shrinks again once the wait ends, and the other operations go on starting meanwhile.
+     */
+    static final class OperationExecutor extends ThreadPoolExecutor implements WaitConditionSignals.WaitListener {
+
+        OperationExecutor() {
+            super(MAX_OPERATION_THREADS, MAX_OPERATION_THREADS, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(MAX_QUEUED_OPERATIONS),
+                    new ThreadPoolExecutor.AbortPolicy());
+        }
+
+        // The maximum grows before the core and shrinks after it, so the core never exceeds it. A larger core starts
+        // a thread for a queued operation at once.
+        @Override
+        public synchronized void waitStarted() {
+            setMaximumPoolSize(getMaximumPoolSize() + 1);
+            setCorePoolSize(getCorePoolSize() + 1);
+        }
+
+        @Override
+        public synchronized void waitEnded() {
+            setCorePoolSize(getCorePoolSize() - 1);
+            setMaximumPoolSize(getMaximumPoolSize() - 1);
+        }
     }
 
     private final CfnResourceDispatcher dispatcher;
@@ -178,7 +205,7 @@ public class CloudFormationService implements ResourceProvider {
                                  RegionResolver regionResolver, Clock clock,
                                  StorageFactory storageFactory) {
         this(dispatcher, s3Service, ssmService, stackOutputRoles, dynamicReferences, objectMapper, config,
-                regionResolver, clock, storageFactory, null);
+                regionResolver, clock, storageFactory, null, new WaitConditionSignals());
     }
 
     @Inject
@@ -188,8 +215,11 @@ public class CloudFormationService implements ResourceProvider {
                                  ObjectMapper objectMapper, EmulatorConfig config,
                                  RegionResolver regionResolver, Clock clock,
                                  StorageFactory storageFactory,
-                                 CloudFormationEventPublisher eventPublisher) {
+                                 CloudFormationEventPublisher eventPublisher,
+                                 WaitConditionSignals waitConditionSignals) {
         this.dispatcher = dispatcher;
+        this.waitConditionSignals = waitConditionSignals;
+        waitConditionSignals.setWaitListener(executor);
         this.s3Service = s3Service;
         this.ssmService = ssmService;
         this.stackOutputRoles = stackOutputRoles;
@@ -2223,6 +2253,7 @@ public class CloudFormationService implements ResourceProvider {
                 if (!runningExecutions.remove(stackId, done)) {
                     return existing;
                 }
+                waitConditionSignals.clearCancellation(stackId);
                 DeferredDelete delete = deferredDeletes.remove(stackId);
                 if (delete != null && existing != null && stackId.equals(existing.getStackId())) {
                     // The delete's own token, not the execution's, from its first status on.
@@ -2366,6 +2397,9 @@ public class CloudFormationService implements ResourceProvider {
                 // The execution deletes the stack once it ends: a create stops before its next
                 // resource, an update finishes, and the delete then removes all that was built.
                 deferredDeletes.putIfAbsent(existing.getStackId(), new DeferredDelete(retain, clientRequestToken));
+                // A wait condition would hold the execution until its Timeout, up to 12 hours: it
+                // fails as cancelled instead, and the execution ends.
+                waitConditionSignals.cancel(existing.getStackId());
                 submitted[0] = running;
                 return existing;
             }
@@ -5592,8 +5626,14 @@ public class CloudFormationService implements ResourceProvider {
                     savedChildDeployment(childStack, region, accountId).toString());
         }
 
-        executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
-                childCreate, region, accountId, null);
+        // The child runs on this execution's thread, so a cancellation of the parent ends its waits too.
+        waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
+        try {
+            executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
+                    childCreate, region, accountId, null);
+        } finally {
+            waitConditionSignals.nestedStackEnded(childStack.getStackId());
+        }
 
         resource.setPhysicalId(childStack.getStackId());
         resource.getAttributes().put("Arn", childStack.getStackId());
@@ -6213,23 +6253,34 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
 
+        // A wait condition is placed only once nothing else is ready. AWS starts it alongside the
+        // resources that do not depend on it, so a resource that signals it, an instance whose
+        // UserData names the handle, is created while it waits; the stack here creates one resource
+        // at a time, and would otherwise wait out the Timeout before creating that resource. Of
+        // several ready wait conditions, one whose signaller is still to be placed goes last; see
+        // nextWaitCondition.
         Deque<String> queue = new ArrayDeque<>();
+        Deque<String> waitConditions = new ArrayDeque<>();
+        Consumer<String> ready = id -> (isWaitCondition(resources.get(id)) ? waitConditions : queue).add(id);
         for (String id : activeIds) {
             if (inDegree.get(id) == 0) {
-                queue.add(id);
+                ready.accept(id);
             }
         }
 
         List<String> sorted = new ArrayList<>();
-        while (!queue.isEmpty()) {
-            String current = queue.poll();
+        Set<String> placed = new HashSet<>();
+        while (!queue.isEmpty() || !waitConditions.isEmpty()) {
+            String current = !queue.isEmpty() ? queue.poll()
+                    : nextWaitCondition(waitConditions, resources, activeIds, placed, dependencies);
             sorted.add(current);
+            placed.add(current);
             for (var entry : dependencies.entrySet()) {
                 if (entry.getValue().contains(current)) {
                     int newDegree = inDegree.get(entry.getKey()) - 1;
                     inDegree.put(entry.getKey(), newDegree);
                     if (newDegree == 0) {
-                        queue.add(entry.getKey());
+                        ready.accept(entry.getKey());
                     }
                 }
             }
@@ -6240,7 +6291,6 @@ public class CloudFormationService implements ResourceProvider {
         // components that are cycles themselves are circular.
         Set<String> circular = new LinkedHashSet<>();
         if (sorted.size() < activeIds.size()) {
-            Set<String> placed = new HashSet<>(sorted);
             for (List<String> component : componentsDependenciesFirst(activeIds, placed, dependencies)) {
                 sorted.addAll(component);
                 String first = component.get(0);
@@ -6250,6 +6300,74 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return new CreationOrder(sorted, circular);
+    }
+
+    private static boolean isWaitCondition(JsonNode resourceDefinition) {
+        return WaitConditionCfnProvisioner.WAIT_CONDITION_TYPE.equals(
+                JsonNodes.asText(resourceDefinition.path("Type"), null));
+    }
+
+    /**
+     * Takes the ready wait condition to place next out of {@code ready}: the first whose handle no
+     * resource still to be placed may signal, or the first when every one has such a resource. A
+     * resource may signal a handle when it refers to the handle, directly or through another
+     * resource, without depending on the wait condition. Such a resource is still to be placed only
+     * because it depends on another wait condition, so that one goes first: AWS waits on both at
+     * once, and the signaller of the first is created once the second completes.
+     */
+    private static String nextWaitCondition(Deque<String> ready, JsonNode resources, Set<String> activeIds,
+                                            Set<String> placed, Map<String, Set<String>> dependencies) {
+        if (ready.size() > 1) {
+            Map<String, Set<String>> closures = new HashMap<>();
+            for (String wait : ready) {
+                if (!hasSignallerToPlace(wait, resources, activeIds, placed, dependencies, closures)) {
+                    ready.remove(wait);
+                    return wait;
+                }
+            }
+        }
+        return ready.poll();
+    }
+
+    private static boolean hasSignallerToPlace(String wait, JsonNode resources, Set<String> activeIds,
+                                               Set<String> placed, Map<String, Set<String>> dependencies,
+                                               Map<String, Set<String>> closures) {
+        Set<String> handles = new HashSet<>();
+        for (String dependency : dependencies.getOrDefault(wait, Set.of())) {
+            if (WaitConditionCfnProvisioner.HANDLE_TYPE.equals(
+                    JsonNodes.asText(resources.path(dependency).path("Type"), null))) {
+                handles.add(dependency);
+            }
+        }
+        for (String id : activeIds) {
+            if (placed.contains(id) || id.equals(wait) || isWaitCondition(resources.get(id))) {
+                continue;
+            }
+            Set<String> reached = dependencyClosure(id, dependencies, closures);
+            if (!reached.contains(wait) && reached.stream().anyMatch(handles::contains)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Every resource id depends on, directly or through others.
+    private static Set<String> dependencyClosure(String id, Map<String, Set<String>> dependencies,
+                                                 Map<String, Set<String>> closures) {
+        Set<String> known = closures.get(id);
+        if (known != null) {
+            return known;
+        }
+        Set<String> reached = new HashSet<>();
+        Deque<String> pending = new ArrayDeque<>(dependencies.getOrDefault(id, Set.of()));
+        while (!pending.isEmpty()) {
+            String dependency = pending.pop();
+            if (reached.add(dependency)) {
+                pending.addAll(dependencies.getOrDefault(dependency, Set.of()));
+            }
+        }
+        closures.put(id, reached);
+        return reached;
     }
 
     /**

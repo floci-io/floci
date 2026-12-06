@@ -209,6 +209,8 @@
     "PermissionModel",
     "StackSetName"
   ],
+  "AWS::CloudFormation::WaitCondition": [],
+  "AWS::CloudFormation::WaitConditionHandle": [],
   "AWS::CloudFront::CachePolicy": [],
   "AWS::CloudFront::ConnectionGroup": [
     "Name"

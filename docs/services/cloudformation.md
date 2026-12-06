@@ -282,7 +282,7 @@ cross-resource references.
 | Config | `ConfigRule` |
 | Amazon Bedrock | `ApplicationInferenceProfile` (Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt) |
 | Bedrock AgentCore | `Runtime` (Ref returns the AgentRuntimeId; CapacityProviderConfiguration, FilesystemConfigurations, LifecycleConfiguration, PlatformVersion and RequestHeaderConfiguration are accepted and not stored), `RuntimeEndpoint` (Ref returns the endpoint ARN), `Memory` (Ref returns the memory ARN; MemoryStrategies, IndexedKeys, NamespaceKeys and StreamDeliveryResources are accepted and not stored) |
-| CloudFormation | `CustomResource`, `Custom::DynamoDBReplica` (applied natively against DynamoDB, not via a provider Lambda), `StackSet`, `Stack` (nested stacks), `Custom::*` (Lambda-backed) |
+| CloudFormation | `CustomResource`, `Custom::DynamoDBReplica` (applied natively against DynamoDB, not via a provider Lambda), `StackSet`, `WaitCondition` (waits for its `Handle`'s signals, `Count` and `Timeout`; `Data` is available through GetAtt; without a `Handle` it completes at once, as Floci has no `SignalResource`), `WaitConditionHandle` (Ref returns the URL Floci serves for signals, which a container Floci launches can reach), `Stack` (nested stacks), `Custom::*` (Lambda-backed) |
 | CloudTrail | `Trail` |
 | CDK | `CDK::Metadata` (accepted; no-op) |
 <!-- floci:cfn-types:end -->
@@ -1221,6 +1221,53 @@ enabling TLS does not turn it into an AWS presigned S3 URL. The bundled Node.js 
 module for inline `ZipFile` code follows that URL's scheme and port and does not require TLS for
 this callback. The HTTPS/443 requirement applies to handlers with the hard-coded behavior above,
 not to every custom-resource handler.
+
+## Wait Conditions
+
+The physical id of an `AWS::CloudFormation::WaitConditionHandle`, and so its `Ref`, is the URL a
+signal is sent to. AWS presigns an Amazon S3 URL; Floci serves
+`http://<container-reachable-host>:<port>/_floci/cfn-waitcondition/<token>` itself, on the same base URL as a
+custom resource's `ResponseURL`, over https when TLS is on and the certificate names the host. With
+the embedded DNS server the host is `FLOCI_HOSTNAME` or `localhost.floci.io`, which also resolves to
+`127.0.0.1` on the host, so the user data of an EC2 instance and a script on the host can both reach
+it. A signal is the JSON the User Guide documents, sent with `PUT` and an empty or no `Content-Type`:
+
+```bash
+curl -X PUT -H 'Content-Type:' \
+  --data-binary '{"Status":"SUCCESS","UniqueId":"setup","Data":"done","Reason":"configured"}' \
+  "$HANDLE_URL"
+```
+
+An `AWS::CloudFormation::WaitCondition` whose `Handle` names that URL stays `CREATE_IN_PROGRESS`
+until the handle has `Count` success signals (1 by default), a failure signal, or `Timeout` seconds
+pass (at most 43200). A signal that repeats a `UniqueId` is a retransmission and counts once, and one
+without a `UniqueId`, or whose `Status` is neither `SUCCESS` nor `FAILURE`, counts for nothing. A
+handle keeps every signal from the moment it is created, so one sent before the wait condition starts
+counts. Floci stores the handles and their signals with the stacks, so under persistent storage a
+handle's URL goes on receiving signals after a restart. The resource fails with the reason AWS
+reports, and the stack rolls back:
+
+- `WaitCondition received failed message: '<Reason>' for uniqueId: <UniqueId>`
+- `WaitCondition timed out. Received 0 conditions when expecting 1`
+
+`Fn::GetAtt Data` returns the counted signals as a JSON object of `UniqueId` to `Data`, for example
+`{"setup":"done"}`, and works in an output. `Ref` returns the stack's ARN followed by the handle's
+logical id, `arn:aws:cloudformation:<region>:<account>:stack/<name>/<id>/<Handle>`, as on AWS.
+
+Floci creates a stack's resources one at a time. A wait condition starts only once no other resource
+is ready to create, so a resource that sends the signal is created first even without a `DependsOn`
+between them, as when AWS creates them side by side. Of two wait conditions ready at once, one whose
+handle is named by a resource still to be created, a signaller waiting on the other wait condition,
+waits second. A waiting stack does not hold back other stacks' operations. `DeleteStack` during the
+wait, of the stack or of a stack it is nested in, ends it with `Resource creation cancelled` and then
+deletes the stack.
+
+A stack update waits again only when the wait condition's `Handle` names a new handle, which is
+what AWS asks for each time; it waits on that handle and replaces `Data`. If a later resource then
+fails, the rollback puts the old handle and its `Data` back. Any other change keeps the wait
+condition and its `Data`, as AWS supports no update to it. A wait condition without a
+`Handle` is the form a `CreationPolicy` governs, released by `SignalResource`. Floci has no
+`SignalResource`, so it completes at once and its status reason says so.
 
 ## Nested stack tags
 
