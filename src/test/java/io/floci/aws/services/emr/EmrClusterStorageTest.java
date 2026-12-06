@@ -1066,15 +1066,15 @@ class EmrClusterStorageTest {
         Instant from = Instant.parse("2026-12-06T15:00:00Z");
         Instant to = Instant.parse("2026-12-06T15:05:00Z");
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
-        assertNull(storage.onClusterMetrics("j-1", from, to));
+        assertNull(storage.onClusterMetrics("j-1", from, to, true));
         verify(docker, never()).execCreateCmd(anyString());
 
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
-        assertNull(storage.onClusterMetrics("j-1", from, to));
+        assertNull(storage.onClusterMetrics("j-1", from, to, true));
 
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "");
-        assertThrows(IllegalStateException.class, () -> storage.onClusterMetrics("j-1", from, to));
+        assertThrows(IllegalStateException.class, () -> storage.onClusterMetrics("j-1", from, to, true));
     }
 
     /**
@@ -1085,7 +1085,7 @@ class EmrClusterStorageTest {
     @Test
     void theMetricsCommandAsksForTheWindowsApplicationsAndJobs() {
         String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:00:00Z"),
-                Instant.parse("2026-12-06T15:05:00Z"));
+                Instant.parse("2026-12-06T15:05:00Z"), true);
 
         assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
                 + "&startedTimeBegin=1796569200000&startedTimeEnd=1796569499999\""), command);
@@ -1098,6 +1098,24 @@ class EmrClusterStorageTest {
         assertTrue(command.contains("if [ \"$SECONDS\" -ge 40 ] || ! counters=$(curl -sf -m 5 \"http://"), command);
         assertTrue(command.contains("/ws/v1/history/mapreduce/jobs/$job/counters\"); then printf 'missed=counters\\n';"
                 + " break; fi; "), command);
+    }
+
+    /**
+     * Without the job counters, the command asks the ResourceManager and the NameNode as before, but not the JobHistory
+     * server, and says the counters were missed, so the metrics leave out what MapReduce jobs read and wrote.
+     */
+    @Test
+    void theMetricsCommandWithoutJobCountersAsksNoJobHistoryServerAndSaysTheyWereMissed() {
+        String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:04:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), false);
+
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&finishedTimeBegin=1796569440000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("name=FSNamesystem\")"), command);
+        assertFalse(command.contains(":19888"), command);
+        assertTrue(command.endsWith("printf 'missed=counters\\n'"), command);
+        assertNull(EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{\"totalMB\":4096}}\nmissed=counters\n").jobCounters());
     }
 
     @Test

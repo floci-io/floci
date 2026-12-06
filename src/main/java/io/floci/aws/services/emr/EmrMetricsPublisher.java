@@ -19,9 +19,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -32,9 +35,14 @@ import java.util.function.Function;
  * counted over those five minutes. A cluster whose primary node is not up, or does not answer, has none for them: "If a
  * cluster becomes unreachable, no metrics are reported until the cluster becomes available again." Those of a cluster
  * whose AutoTerminationPolicy ends it once idle at a one-minute granularity are published at the end of each minute,
- * from what auto-termination counts, which its own look at the node each minute finds. The five-minute read of each
- * cluster's node runs apart from the minute's tick, which a node slow to answer would otherwise hold up past the next
- * minute, and its metrics are published once it answers.
+ * from what auto-termination counts, which its own look at the node each minute finds. Those of a cluster whose
+ * ManagedScalingPolicy enables managed scaling ({@link EmrClusterMetrics#managedScaling}), "published at one-minute
+ * intervals", are read from its node for each minute, without the MapReduce jobs' counters they do not count, and
+ * left out of its five minutes; a minute whose read would wait on the last minute's, still not done, has none, so a
+ * node slow to answer is not asked again and again. The reads of each cluster's node run apart from the minute's tick,
+ * which a node slow to answer would otherwise hold up past the next minute, and their metrics are published once it
+ * answers; the minute reads run apart from the five-minute ones, a few at once, so neither a five-minute read nor
+ * another cluster's slow node holds a minute's up.
  *
  * <p>A tick that comes late, even into the next minute, still publishes the five minutes that ended before it, once.
  * Floci's reading where ticks stop for longer, as while the machine sleeps: only the last five minutes that ended are
@@ -49,34 +57,38 @@ public class EmrMetricsPublisher {
 
     private static final Logger LOG = Logger.getLogger(EmrMetricsPublisher.class);
     private static final long PERIOD_SECONDS = EmrClusterMetrics.PERIOD.toSeconds();
+    // The minute reads that run side by side, of different clusters, so a node slow to answer holds up only its own.
+    private static final int MINUTE_READS_AT_ONCE = 4;
 
     private final MinuteMetricsPublisher<EmrService.MetricTarget> publisher;
-    private final Executor nodeReads;
+    private final List<Executor> reads;
 
     @Inject
     public EmrMetricsPublisher(EmrService emrService, CloudWatchMetricsService metricsService,
                                Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config) {
-        this(emrService, metricsService, instanceTypes::defaultVcpus, Executors.newSingleThreadExecutor(task -> {
-            Thread thread = new Thread(task, EmrClusterMetrics.NAMESPACE + "-node-reads");
-            thread.setDaemon(true);
-            return thread;
-        }), isEnabled(config), config.services().cloudwatchmetrics().maxStoredDatapoints());
+        this(emrService, metricsService, instanceTypes::defaultVcpus,
+                Executors.newSingleThreadExecutor(readThreads("node-reads")),
+                Executors.newFixedThreadPool(MINUTE_READS_AT_ONCE, readThreads("minute-reads")), isEnabled(config),
+                config.services().cloudwatchmetrics().maxStoredDatapoints());
     }
 
     /**
-     * {@code vcpus} counts an instance type's vCPUs, for the capacity metrics in vCPUs, and {@code nodeReads} runs the
-     * five-minute reads of the clusters' primary nodes.
+     * {@code vcpus} counts an instance type's vCPUs, for the capacity metrics in vCPUs, {@code nodeReads} runs the
+     * five-minute reads of the clusters' primary nodes, and {@code minuteReads} the minute ones, apart, so five-minute
+     * reads, which may each take up to a minute, do not hold them up past their minute.
      */
     EmrMetricsPublisher(EmrService emrService, CloudWatchMetricsService metricsService,
-                        Function<String, Optional<Integer>> vcpus, Executor nodeReads, boolean enabled,
-                        int maxStoredDatapoints) {
-        this.nodeReads = nodeReads;
+                        Function<String, Optional<Integer>> vcpus, Executor nodeReads, Executor minuteReads,
+                        boolean enabled, int maxStoredDatapoints) {
+        this.reads = List.of(nodeReads, minuteReads);
         this.publisher = new MinuteMetricsPublisher<>(metricsService, EmrClusterMetrics.NAMESPACE, enabled,
                 maxStoredDatapoints) {
             // The start of the last five minutes published, none yet before the first tick, and of those due at this
             // tick, null where none are.
             private long lastPeriod = Long.MIN_VALUE;
             private Long periodDue;
+            // The clusters, by account and id, whose minute's read is waiting or running.
+            private final Set<String> minuteReading = ConcurrentHashMap.newKeySet();
 
             // Every minute is due, for the one-minute metrics; five minutes are due once they have ended since the last
             // published.
@@ -100,36 +112,59 @@ public class EmrMetricsPublisher {
                 return emrService.metricTargets(periodDue != null);
             }
 
-            // The one-minute metrics, the five minutes due being read from the cluster's node apart.
+            // Auto-termination's one-minute metrics, the five minutes due, and the minute where managed scaling
+            // resizes the cluster, being read from the cluster's node apart.
             @Override
             protected List<MetricDatum> collectDatums(EmrService.MetricTarget target, long timestampSeconds) {
                 if (periodDue != null) {
                     long period = periodDue;
-                    nodeReads.execute(() -> publishPeriod(target, period));
+                    nodeReads.execute(() -> publishRead(target, period, PERIOD_SECONDS, false));
+                }
+                String key = target.accountId() + "/" + target.cluster().getId();
+                if (target.managedScaling() && minuteReading.add(key)) {
+                    try {
+                        minuteReads.execute(() -> {
+                            try {
+                                publishRead(target, timestampSeconds, 60, true);
+                            } finally {
+                                minuteReading.remove(key);
+                            }
+                        });
+                    } catch (RuntimeException e) {
+                        minuteReading.remove(key);
+                        throw e;
+                    }
                 }
                 return EmrClusterMetrics.autoTermination(target.cluster(), target.region(), target.inUse(),
                         target.notebookExecutions(), timestampSeconds);
             }
 
-            // The cluster's metrics for the five minutes from period, its node's and its capacity; none where its node
-            // is not up or does not answer.
-            private void publishPeriod(EmrService.MetricTarget target, long period) {
+            // The cluster's metrics, its node's and its capacity, for the seconds from start: the minute's those its
+            // managed scaling publishes each minute where everyMinute, and otherwise the five minutes' others. None
+            // where its node is not up or does not answer.
+            private void publishRead(EmrService.MetricTarget target, long start, long seconds, boolean everyMinute) {
                 EmrCluster cluster = target.cluster();
                 try {
+                    // The minute's metrics count no MapReduce job's bytes, so its read asks for no job counters.
                     ClusterStorage.OnClusterMetrics onCluster = emrService.onClusterMetrics(target,
-                            Instant.ofEpochSecond(period), Instant.ofEpochSecond(period + PERIOD_SECONDS));
+                            Instant.ofEpochSecond(start), Instant.ofEpochSecond(start + seconds), !everyMinute);
                     if (onCluster == null) {
                         return;
                     }
-                    List<MetricDatum> datums = new ArrayList<>(EmrClusterMetrics.datums(cluster, target.working(),
-                            onCluster, period));
-                    datums.addAll(EmrClusterMetrics.capacity(cluster, target.region(), vcpus, period));
-                    metricsService.putVendedMetricData(target.accountId(), EmrClusterMetrics.NAMESPACE, datums,
+                    List<MetricDatum> datums = EmrClusterMetrics.datums(cluster, target.working(), onCluster, start);
+                    List<MetricDatum> capacity = EmrClusterMetrics.capacity(cluster, target.region(), vcpus, start);
+                    List<MetricDatum> published = new ArrayList<>(datums);
+                    if (target.managedScaling()) {
+                        published = EmrClusterMetrics.managedScaling(datums, capacity, everyMinute);
+                    } else {
+                        published.addAll(capacity);
+                    }
+                    metricsService.putVendedMetricData(target.accountId(), EmrClusterMetrics.NAMESPACE, published,
                             target.region(), resource(target));
                 } catch (RuntimeException e) {
-                    LOG.warnv(e, "Publishing the metrics of cluster {0} of account {1} for the five minutes from {2} "
-                            + "failed; it has none for them", cluster.getId(), target.accountId(),
-                            Instant.ofEpochSecond(period));
+                    LOG.warnv(e, "Publishing the metrics of cluster {0} of account {1} for the {2} from {3} failed; it "
+                            + "has none for that time", cluster.getId(), target.accountId(),
+                            everyMinute ? "minute" : "five minutes", Instant.ofEpochSecond(start));
                 }
             }
 
@@ -156,6 +191,15 @@ public class EmrMetricsPublisher {
         };
     }
 
+    // Daemon threads for the node reads, named for what they read.
+    private static ThreadFactory readThreads(String name) {
+        return task -> {
+            Thread thread = new Thread(task, EmrClusterMetrics.NAMESPACE + "-" + name);
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
+
     // The start of the last five minutes, from a multiple of five minutes, that ended by the end of the minute starting
     // at minuteSeconds.
     private static long periodStart(long minuteSeconds) {
@@ -175,15 +219,23 @@ public class EmrMetricsPublisher {
     // storage.
     void onStop(@Observes @Priority(1000) ShutdownEvent ignored) {
         publisher.stop();
-        if (nodeReads instanceof ExecutorService reads) {
-            reads.shutdownNow();
+        for (Executor executor : reads) {
+            if (executor instanceof ExecutorService service) {
+                service.shutdownNow();
+            }
+        }
+        for (Executor executor : reads) {
+            if (!(executor instanceof ExecutorService service)) {
+                continue;
+            }
             try {
-                if (!reads.awaitTermination(5, TimeUnit.SECONDS)) {
+                if (!service.awaitTermination(5, TimeUnit.SECONDS)) {
                     LOG.warnv("The {0} node reads did not finish within 5 seconds", EmrClusterMetrics.NAMESPACE);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 LOG.warnv(e, "Interrupted while stopping the {0} node reads", EmrClusterMetrics.NAMESPACE);
+                return;
             }
         }
     }

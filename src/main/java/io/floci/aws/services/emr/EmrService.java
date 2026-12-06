@@ -5218,16 +5218,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * the cluster as brought up to date, whether Floci has work of it in hand, a step running, or a notebook execution
      * or a session that has not ended ({@code working}), whether it is in use for its AutoTerminationPolicy, that or
      * what the last look at its primary node found ({@code inUse}), null where that look counts and its node has not
-     * answered one yet or did not answer the last, and the notebook executions running on it.
+     * answered one yet or did not answer the last, the notebook executions running on it, and whether its
+     * ManagedScalingPolicy enables managed scaling ({@code managedScaling}), which then has its capacity and usage
+     * metrics each minute.
      */
     record MetricTarget(String accountId, String region, EmrCluster cluster, boolean working, Boolean inUse,
-                        int notebookExecutions) {
+                        int notebookExecutions, boolean managedScaling) {
     }
 
     /**
      * The clusters, of every account, EMR reports CloudWatch metrics of, each brought up to date: those running or
-     * waiting, or only those of them whose AutoTerminationPolicy ends them once idle where not {@code all}. "Amazon EMR
-     * pulls metrics from a cluster", which one starting, bootstrapping or ending is not up to answer.
+     * waiting, or where not {@code all} only those of them with one-minute metrics, those whose AutoTerminationPolicy
+     * ends them once idle and those whose ManagedScalingPolicy enables managed scaling. "Amazon EMR pulls metrics from a
+     * cluster", which one starting, bootstrapping or ending is not up to answer.
      */
     List<MetricTarget> metricTargets(boolean all) {
         List<AccountAwareStorageBackend.AccountEntry<EmrCluster>> stored = call(() -> clusterStore
@@ -5236,14 +5239,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         for (AccountAwareStorageBackend.AccountEntry<EmrCluster> entry : stored) {
             String accountId = entry.accountId();
             String region = regionOf(entry.value());
-            if (EmrClusterLifecycle.isTerminated(entry.value().getState())
-                    || !all && entry.value().getAutoTerminationPolicy() == null) {
+            if (EmrClusterLifecycle.isTerminated(entry.value().getState()) || !all
+                    && entry.value().getAutoTerminationPolicy() == null
+                    && entry.value().getManagedScalingPolicy() == null) {
                 continue;
             }
             RequestScopes.callAs(accountId, region, () -> call(() -> findCluster(entry.key())
                     .filter(cluster -> EmrClusterLifecycle.RUNNING.equals(cluster.getState())
                             || EmrClusterLifecycle.WAITING.equals(cluster.getState()))
-                    .filter(cluster -> all || EmrClusterLifecycle.endsWhenIdle(cluster, region))
+                    .filter(cluster -> all || EmrClusterLifecycle.endsWhenIdle(cluster, region)
+                            || scalesManaged(cluster, region))
                     .map(cluster -> metricTarget(accountId, region, cluster))))
                     .ifPresent(targets::add);
         }
@@ -5264,7 +5269,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         Boolean inUse = steps || !work.isEmpty() ? Boolean.TRUE
                 : samplesOnClusterWork(cluster) && (!lastLooks.containsKey(key) || unansweredLooks.contains(key))
                 ? null : Boolean.FALSE;
-        return new MetricTarget(accountId, region, snapshotOf(cluster), working, inUse, notebookExecutions);
+        return new MetricTarget(accountId, region, snapshotOf(cluster), working, inUse, notebookExecutions,
+                scalesManaged(cluster, region));
     }
 
     // The work Floci has of the cluster in hand besides its steps, by id: what runs until it says it is done, and what
@@ -5384,16 +5390,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * What the target's primary node says of itself for its CloudWatch metrics, for the window from {@code from} to
-     * {@code to}, asked without holding the service, as Docker can take seconds to answer: {@link
-     * ClusterStorage.OnClusterMetrics#NONE} where Floci runs no node of it, and null where its node is not up. Throws
-     * where the node does not answer.
+     * {@code to}, its MapReduce jobs' counters only where {@code jobCounters}, asked without holding the service, as
+     * Docker can take seconds to answer: {@link ClusterStorage.OnClusterMetrics#NONE} where Floci runs no node of it,
+     * and null where its node is not up. Throws where the node does not answer.
      */
-    ClusterStorage.OnClusterMetrics onClusterMetrics(MetricTarget target, Instant from, Instant to) {
+    ClusterStorage.OnClusterMetrics onClusterMetrics(MetricTarget target, Instant from, Instant to,
+                                                     boolean jobCounters) {
         if (clusterStorage == null) {
             return ClusterStorage.OnClusterMetrics.NONE;
         }
         return RequestScopes.callAs(target.accountId(), target.region(),
-                () -> clusterStorage.onClusterMetrics(target.cluster().getId(), from, to));
+                () -> clusterStorage.onClusterMetrics(target.cluster().getId(), from, to, jobCounters));
     }
 
     /**
