@@ -8,6 +8,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.IntPredicate;
 import java.util.regex.Pattern;
 
 /**
@@ -455,7 +456,7 @@ final class TrinoSqlCompatibility {
     }
 
     private static String translateCast(String inner) {
-        int as = lastTopLevelAs(inner);
+        int as = lastTopLevel(inner, i -> asStartsAt(inner, i));
         if (as < 0) {
             return translateSyntax(inner);
         }
@@ -709,7 +710,7 @@ final class TrinoSqlCompatibility {
                     ? new ZonedValue("at_timezone(" + atTimezone.get(0) + ", 'UTC')", atTimezone.get(1))
                     : null;
         }
-        int at = lastTopLevelAtTimeZone(expression);
+        int at = lastTopLevel(expression, i -> atTimeZoneEnd(expression, i) > i);
         if (at < 0) {
             return null;
         }
@@ -747,30 +748,6 @@ final class TrinoSqlCompatibility {
         return inner;
     }
 
-    /** Index of the last {@code AT TIME ZONE} outside parentheses and literals in comment-free text, or -1. */
-    private static int lastTopLevelAtTimeZone(String expression) {
-        int depth = 0;
-        int found = -1;
-        int i = 0;
-        while (i < expression.length()) {
-            int skipped = skipLiteralOrComment(expression, i);
-            if (skipped > i) {
-                i = skipped;
-                continue;
-            }
-            char c = expression.charAt(i);
-            if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth--;
-            } else if (depth == 0 && atTimeZoneEnd(expression, i) > i) {
-                found = i;
-            }
-            i++;
-        }
-        return found;
-    }
-
     /** Index just past the {@code AT TIME ZONE} starting at {@code i}, or {@code i} when none starts there. */
     private static int atTimeZoneEnd(String expression, int i) {
         int end = i;
@@ -803,7 +780,7 @@ final class TrinoSqlCompatibility {
             if (skipped > i) {
                 i = skipped;
             } else if (c == '(' || c == '[') {
-                int close = c == '(' ? matchingParen(text, i) : matchingBracket(text, i);
+                int close = matchingClose(text, i, c, c == '(' ? ')' : ']');
                 if (close < 0) {
                     return false;
                 }
@@ -1034,6 +1011,14 @@ final class TrinoSqlCompatibility {
     }
 
     private static int matchingParen(String sql, int open) {
+        return matchingClose(sql, open, '(', ')');
+    }
+
+    /**
+     * Index of the {@code closer} that closes the {@code opener} at {@code open}, counting the pairs nested in
+     * between and passing over literals and comments, or -1.
+     */
+    private static int matchingClose(String sql, int open, char opener, char closer) {
         int depth = 0;
         int i = open;
         while (i < sql.length()) {
@@ -1043,9 +1028,9 @@ final class TrinoSqlCompatibility {
                 continue;
             }
             char c = sql.charAt(i);
-            if (c == '(') {
+            if (c == opener) {
                 depth++;
-            } else if (c == ')' && --depth == 0) {
+            } else if (c == closer && --depth == 0) {
                 return i;
             }
             i++;
@@ -1053,51 +1038,35 @@ final class TrinoSqlCompatibility {
         return -1;
     }
 
-    /** Index of the {@code ]} closing the {@code [} at {@code open}, outside literals and comments, or -1. */
-    private static int matchingBracket(String sql, int open) {
-        int depth = 0;
-        int i = open;
-        while (i < sql.length()) {
-            int skipped = skipLiteralOrComment(sql, i);
-            if (skipped > i) {
-                i = skipped;
-                continue;
-            }
-            char c = sql.charAt(i);
-            if (c == '[') {
-                depth++;
-            } else if (c == ']' && --depth == 0) {
-                return i;
-            }
-            i++;
-        }
-        return -1;
-    }
-
-    /** Index of the last {@code AS} keyword outside parentheses, literals and comments, or -1. */
-    private static int lastTopLevelAs(String inner) {
+    /** The last index outside parentheses, literals and comments at which {@code startsAt} holds, or -1. */
+    private static int lastTopLevel(String text, IntPredicate startsAt) {
         int depth = 0;
         int found = -1;
         int i = 0;
-        while (i < inner.length()) {
-            int skipped = skipLiteralOrComment(inner, i);
+        while (i < text.length()) {
+            int skipped = skipLiteralOrComment(text, i);
             if (skipped > i) {
                 i = skipped;
                 continue;
             }
-            char c = inner.charAt(i);
+            char c = text.charAt(i);
             if (c == '(') {
                 depth++;
             } else if (c == ')') {
                 depth--;
-            } else if (depth == 0 && inner.regionMatches(true, i, "AS", 0, 2)
-                    && (i == 0 || !isIdentifierChar(inner.charAt(i - 1)))
-                    && (i + 2 == inner.length() || !isIdentifierChar(inner.charAt(i + 2)))) {
+            } else if (depth == 0 && startsAt.test(i)) {
                 found = i;
             }
             i++;
         }
         return found;
+    }
+
+    /** Whether the keyword {@code AS} starts at {@code i}. */
+    private static boolean asStartsAt(String text, int i) {
+        return text.regionMatches(true, i, "AS", 0, 2)
+                && (i == 0 || !isIdentifierChar(text.charAt(i - 1)))
+                && (i + 2 == text.length() || !isIdentifierChar(text.charAt(i + 2)));
     }
 
     /** {@code text} with each comment outside literals and quoted identifiers turned into a space. */
