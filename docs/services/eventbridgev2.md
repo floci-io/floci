@@ -91,6 +91,10 @@ counted from the first time, is answered `SuccessCode` `DEDUPLICATED` with that 
 `DetailType`, `Detail` as sent and `Resources`. `Time` is not part of it. The hash is SHA-256 over an encoding
 of Floci's own, so it does not equal the hash AWS gives. The ids are kept in memory and are lost on restart.
 
+Sequence numbers are 20 digit strings, as on AWS. A new bus starts at `10000000000000003000`. Each `PutEvents`
+call that publishes an event moves the bus on by 1000, and its published entries count up by 1 from there.
+A webhook event and an AWS service event each take the next 1000 too.
+
 An entry without `Detail` fails alone with `ValidationError`. It is checked before deduplication.
 
 `PutEvents` is checked against the model constraints of the request, and violations are worded as AWS words them.

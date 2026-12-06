@@ -103,9 +103,10 @@ class EventBridgeV2WebhookIntegrationTest {
             List<ObjectNode> withMetadata = received(sqs, fixture.metadataQueue());
             assertEquals(3, withMetadata.size());
             assertEquals("{\"Data\":{\"n\":1,\"f\":100.0},\"Metadata\":{\"x-request-id\":\"r-1\"},"
-                    + system("1"), normalized(withMetadata.get(0)));
-            assertEquals("{\"Data\":{\"n\":2},\"Metadata\":{}," + system("2"), normalized(withMetadata.get(1)));
-            assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("3"),
+                    + system("10000000000000003000"), normalized(withMetadata.get(0)));
+            assertEquals("{\"Data\":{\"n\":2},\"Metadata\":{}," + system("10000000000000004000"),
+                    normalized(withMetadata.get(1)));
+            assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("10000000000000005000"),
                     normalized(withMetadata.get(2)));
 
             List<String> raw = rawBodies(sqs, fixture.rawQueue());
@@ -186,7 +187,8 @@ class EventBridgeV2WebhookIntegrationTest {
                 assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f]{64}"), system.toString());
                 assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
             }
-            assertEquals(List.of("1", "2", "3"), delivered.stream()
+            assertEquals(List.of("10000000000000003000", "10000000000000004000", "10000000000000005000"),
+                    delivered.stream()
                     .map(event -> event.get("SystemMetadata").get("aws:SequenceNumber").asString()).toList());
             fixture.cleanUp(events, sqs, endpoint);
         }
@@ -517,7 +519,7 @@ class EventBridgeV2WebhookIntegrationTest {
             bodies.add((ObjectNode) MAPPER.readTree(message.body()));
         }
         bodies.sort(Comparator.comparingLong(event -> Long.parseLong(
-                event.get("SystemMetadata").get("aws:SequenceNumber").asString())));
+                event.get("SystemMetadata").get("aws:SequenceNumber").asString().substring(1))));
         return bodies;
     }
 

@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -503,11 +504,11 @@ class EventBridgeV2ServiceTest {
         EventBusV2 before = snapshot(service.findEventBus(bus, REGION).orElseThrow(), EventBusV2.class);
         String event = "{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}";
-        assertEquals("1", service.putEvents(json(event), REGION).getFirst().sequenceNumber());
+        assertEquals("10000000000000003000", service.putEvents(json(event), REGION).getFirst().sequenceNumber());
 
         service.restoreEventBus(before, REGION);
 
-        assertEquals("2", service.putEvents(json(event), REGION).getFirst().sequenceNumber());
+        assertEquals("10000000000000004000", service.putEvents(json(event), REGION).getFirst().sequenceNumber());
     }
 
     @Test
@@ -737,8 +738,8 @@ class EventBridgeV2ServiceTest {
                 + "{\"Source\":\"other\",\"DetailType\":\"Order Placed\",\"Detail\":\"{\\\"total\\\":900}\"}]}"), REGION);
 
         assertEquals(3, results.size());
-        assertEquals(List.of("1", "2", "3"), results.stream().map(EventBridgeV2Service.PutEventsResult::sequenceNumber)
-                .toList());
+        assertEquals(List.of("10000000000000003000", "10000000000000003001", "10000000000000003002"),
+                numbersOf(results));
         ArgumentCaptor<SubscriberV2> delivered = ArgumentCaptor.forClass(SubscriberV2.class);
         ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
         verify(delivery, times(1)).deliver(delivered.capture(), events.capture());
@@ -755,7 +756,7 @@ class EventBridgeV2ServiceTest {
         assertEquals(750, data.path("detail").path("total").asInt());
         PublishedEvent published = events.getValue().getFirst();
         assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asString());
-        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asString());
+        assertEquals("10000000000000003000", published.systemMetadata().path("aws:SequenceNumber").asString());
     }
 
     @Test
@@ -880,7 +881,7 @@ class EventBridgeV2ServiceTest {
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
-        assertEquals("1", results.getFirst().sequenceNumber());
+        assertEquals("10000000000000003000", results.getFirst().sequenceNumber());
     }
 
     @Test
@@ -916,7 +917,8 @@ class EventBridgeV2ServiceTest {
         doAnswer(invocation -> {
             List<PublishedEvent> events = invocation.getArgument(1);
             for (PublishedEvent event : events) {
-                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asString()));
+                String number = event.systemMetadata().path("aws:SequenceNumber").asString();
+                delivered.add(Long.parseLong(number.substring(1)));
             }
             Thread.yield();
             return null;
@@ -944,8 +946,51 @@ class EventBridgeV2ServiceTest {
         }
         executor.shutdown();
 
-        List<Long> expected = LongStream.rangeClosed(1, threads * requestsPerThread * 2L).boxed().toList();
+        List<Long> expected = LongStream.rangeClosed(1, threads * requestsPerThread)
+                .flatMap(call -> LongStream.of(2000 + 1000 * call, 2001 + 1000 * call)).boxed().toList();
         assertEquals(expected, delivered);
+    }
+
+    @Test
+    void putEvents_newBus_startsAt3000AndMovesBy1000PerCall() {
+        String bus = busWithSubscriber("orders");
+        String entry = "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}";
+
+        List<EventBridgeV2Service.PutEventsResult> first = putEntries(bus, "", entry);
+        List<EventBridgeV2Service.PutEventsResult> second = putEntries(bus, "", entry, entry, entry);
+
+        assertEquals(List.of("10000000000000003000"), numbersOf(first));
+        assertEquals(List.of("10000000000000004000", "10000000000000004001", "10000000000000004002"),
+                numbersOf(second));
+    }
+
+    @Test
+    void putEvents_failedAndDeduplicatedEntries_takeNoNumberAndDoNotShiftTheLaterOnes() {
+        String bus = busWithSubscriber("orders");
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "", dedupEntry("g1", "d2"),
+                dedupEntry("g1", "d1"), "{\"Source\":\"a\",\"DetailType\":\"t\"}",
+                "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"[1]\"}", dedupEntry("g1", "d3"));
+
+        assertEquals(Arrays.asList("10000000000000004000", "10000000000000003000", null, null,
+                "10000000000000004001"), numbersOf(results));
+    }
+
+    @Test
+    void putEvents_callThatPublishesNothing_takesNoBlock() {
+        String bus = busWithSubscriber("orders");
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+
+        putEntries(bus, "", "{\"Source\":\"a\",\"DetailType\":\"t\"}");
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+        List<EventBridgeV2Service.PutEventsResult> next = putEntries(bus, "", dedupEntry("g1", "d2"));
+
+        assertEquals(List.of("10000000000000004000"), numbersOf(next));
+    }
+
+    private static List<String> numbersOf(List<EventBridgeV2Service.PutEventsResult> results) {
+        return results.stream().map(EventBridgeV2Service.PutEventsResult::sequenceNumber).toList();
     }
 
     @Test
@@ -963,7 +1008,7 @@ class EventBridgeV2ServiceTest {
         assertEquals(first.eventId(), second.eventId());
         assertEquals(first.sequenceNumber(), second.sequenceNumber());
         assertNull(second.errorCode());
-        assertEquals("2", next.sequenceNumber());
+        assertEquals("10000000000000004000", next.sequenceNumber());
         assertEquals(2, delivered(2).size());
     }
 
@@ -1177,8 +1222,8 @@ class EventBridgeV2ServiceTest {
             assertNull(results.get(i).sequenceNumber());
         }
         assertEquals("PUBLISHED", results.get(3).successCode());
-        assertEquals("1", results.get(0).sequenceNumber());
-        assertEquals("2", results.get(3).sequenceNumber());
+        assertEquals("10000000000000003000", results.get(0).sequenceNumber());
+        assertEquals("10000000000000003001", results.get(3).sequenceNumber());
         assertEquals(2, delivered(1).size());
     }
 
