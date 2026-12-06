@@ -707,24 +707,24 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 
 #### Routes inside instances
 
-With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, `true` by default), a running instance gets the routes of its subnet's route table (the table associated with the subnet, or the VPC's main table) whose target is an instance (`InstanceId`) or a network interface (`NetworkInterfaceId`), in its network namespace, as an EKS cluster's server container does ([EKS: VPC route table programming](eks.md#vpc-route-table-programming)):
+With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, `true` by default), a running instance gets the routes of its subnet's route table (the table associated with the subnet, or the VPC's main table) whose target is an instance (`InstanceId`), a network interface (`NetworkInterfaceId`) or a VPC peering connection (`VpcPeeringConnectionId`, see [Traffic between peered VPCs](#traffic-between-peered-vpcs)), in its network namespace, as an EKS cluster's server container does ([EKS: VPC route table programming](eks.md#vpc-route-table-programming)):
 
-- **When**: at launch, before user data runs; when the instance starts again or reboots; when Floci restarts; when an instance of the VPC, which a route may go through, starts, stops or terminates, or a network interface is attached or detached; and whenever `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable` or `DisassociateRouteTable` changes a table of its VPC. A route the table no longer has is removed.
+- **When**: at launch, before user data runs; when the instance starts again or reboots; when Floci restarts; when an instance of the VPC, which a route may go through, starts, stops or terminates, or a network interface is attached or detached; when a peering connection a route goes to is accepted or deleted; and whenever `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable` or `DisassociateRouteTable` changes a table of its VPC. A route the table no longer has is removed.
 - **How**: a short-lived container of the network helper image (`floci.network.security-group-enforcement.helper-image`) joins the instance's namespace, or its firewall helper's when security groups are enforced, with `CAP_NET_ADMIN`, and runs `ip route replace <destination> via <target address> proto 252`. Nothing is needed from the instance's image. Floci's routes carry protocol 252, so routes the guest sets itself are left alone.
 - **Through a target that can't take the traffic**: a route whose target instance is pending, stopping, stopped or terminated, or whose network interface is detached or gone, is programmed as a blackhole (`ip route replace <destination> blackhole proto 252`), as AWS keeps it: the traffic is dropped, not sent around a stopped firewall or NAT instance by another route. It goes through the instance's address again once it runs.
 - **Floci's own addresses**: a route whose destination covers an address the instance reaches Floci at (its metadata endpoint, its AWS endpoint, as the instance resolves their names) or its default gateway, or that is link-local, is never programmed: it would send the instance's metadata and AWS requests, role credentials among them, elsewhere. If one of those names doesn't resolve in the instance, Floci's routes through a gateway are removed and no route is set; its blackholes, which only drop traffic, are kept.
-- **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance or a network interface since Floci started are left alone.
-- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and VPC peering connections, transit gateways and prefix lists, which are kept as route table data only.
+- **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance, a network interface or a peering connection since Floci started are left alone.
+- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and transit gateways and prefix lists, which are kept as route table data only.
 
 ### VPC Peering Connections
 
 | Action | Description |
 |--------|-------------|
 | CreateVpcPeeringConnection | Creates a peering connection between the local VPC and a peer VPC, in status `pending-acceptance`. |
-| AcceptVpcPeeringConnection | Transitions a `pending-acceptance` connection to `active`. |
+| AcceptVpcPeeringConnection | Transitions a `pending-acceptance` connection to `active`, and gives it a router ([Traffic between peered VPCs](#traffic-between-peered-vpcs)). |
 | DescribeVpcPeeringConnections | Lists or returns stored peering connections. |
 | ModifyVpcPeeringConnectionOptions | Sets `allow_remote_vpc_dns_resolution` independently per side. |
-| DeleteVpcPeeringConnection | Deletes a peering connection from the local EC2 store. |
+| DeleteVpcPeeringConnection | Deletes a peering connection from the local EC2 store, and removes its router. |
 
 Real AWS never auto-accepts a connection, same-account or not: every `CreateVpcPeeringConnection`
 starts `pending-acceptance` and stays there until an explicit `AcceptVpcPeeringConnection`. The
@@ -749,6 +749,17 @@ A connection's storage entry lives under whichever account's request created it,
 RAM-shared IPAM resources. `AcceptVpcPeeringConnection` additionally enforces that the caller is the
 connection's accepter — reporting a connection it cannot see as absent, not as a permission error,
 matching how AWS itself responds.
+
+#### Traffic between peered VPCs
+
+With VPC networks (`floci.services.ec2.vpc-networks.enabled`) and `floci.services.ec2.vpc-route-programming` on, an `active` peering connection carries traffic between its two VPCs, across accounts and Regions alike, as every VPC is a network of one Docker daemon:
+
+- **The router**: accepting a connection starts a router for it, a container of the network helper image (`floci.network.security-group-enforcement.helper-image`) with `CAP_NET_ADMIN`, named after the connection and joined to both VPCs' Docker networks, at an address no instance of either VPC is given. Deleting the connection removes it. A restarted Floci adopts the routers of the connections still active, at the same addresses, and removes the others.
+- **Routes**: a route to the connection goes, in each instance and EKS cluster container of a subnet whose table has it ([Routes inside instances](#routes-inside-instances)), to the router's address on its VPC's network, through an IP-in-IP device (`flp` and the router's address in hex) that carries the container's own address. The router forwards only from one VPC's tunnel to the other's, and only between the two VPCs' CIDR blocks: no transitive peering, no edge-to-edge routing, and a VPC whose table has no route back gets no reply, as on AWS. Nothing is translated, so each side sees the other's own addresses.
+- **Without a router**: while a connection is pending, or once it is deleted, a route to it is a blackhole in an instance, and left out in an EKS cluster container.
+- **Why IP-in-IP**: Docker drops a frame bound for a container of another network, even one addressed to the router, and masquerades a VPC's traffic leaving its network, so a plain routed hop would neither arrive nor keep its source. Through the tunnels every packet on a VPC's network is between two addresses of that network, which Docker leaves alone. The Docker host needs the `ipip` kernel module, which Linux loads when the first tunnel is made.
+- **Not routed**: a connection whose VPCs' CIDR blocks overlap, or one of whose VPCs has a Docker network with another CIDR block than it declares (another network had it; Floci logs the substitution); a VPC's secondary CIDR blocks; IPv6. Instances under security group enforcement aren't supported yet: their firewall would check the tunnel's packets, which come from the router's address, against their security groups, so their routes to a connection are blackholes, and logged; traffic from the peer VPC toward them is dropped too.
+- **Not checked**: the router forwards a packet from the VPC's block whichever subnet sent it, so a guest that sets up its own tunnel to the router reaches the peer without its table's route, as a guest that sets a source address of another instance is not stopped either.
 
 ### Network ACLs
 

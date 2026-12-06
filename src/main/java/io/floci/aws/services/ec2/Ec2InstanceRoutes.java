@@ -19,9 +19,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /**
- * Gives each running EC2 instance the routes of its subnet's route table whose target is a running instance or a
- * network interface of one, programmed in the instance's network namespace, as EKS does for a cluster's server
- * container. A route through an instance that isn't running is left out, as AWS blackholes it.
+ * Gives each running EC2 instance the routes of its subnet's route table whose target is a running instance, a
+ * network interface of one, or an active VPC peering connection (through its {@link VpcPeeringRouters router}),
+ * programmed in the instance's network namespace, as EKS does for a cluster's server container. A route through an
+ * instance that isn't running, or to a connection without a router, is a blackhole, as AWS keeps it.
  *
  * <p>Each program reconciles: it reads the instance's routes as they are when it runs and brings the namespace to
  * them, deleting those of Floci's it no longer has, so programs need no record of what an earlier one did and converge
@@ -31,8 +32,8 @@ import java.util.function.BooleanSupplier;
  * when a route or an association of the VPC changes, or when an instance of it, which a route may go through, comes
  * up or goes.
  *
- * <p>Instances of a VPC none of whose tables has had a route to an instance or a network interface since Floci
- * started are left alone: their namespaces hold none of Floci's routes, so nothing runs for them.
+ * <p>Instances of a VPC none of whose tables has had a route to an instance, a network interface or a peering
+ * connection since Floci started are left alone: their namespaces hold none of Floci's routes, so nothing runs for them.
  */
 final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerManager.NamespaceListener {
 
@@ -54,6 +55,8 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** Instances whose queued program runs even with no route due: restored ones, which may hold Floci's routes. */
     private final Set<String> reconcile = ConcurrentHashMap.newKeySet();
+    /** The instances and destinations told their route to a peering connection is a blackhole under enforcement. */
+    private final Set<String> warnedUnderEnforcement = ConcurrentHashMap.newKeySet();
     /** Started by the first update, so a service that never has one starts no thread. */
     private ExecutorService updates;
     private boolean closed;
@@ -82,6 +85,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     public void namespaceGone(Instance instance) {
         if (instance.getState() != null && "terminated".equals(instance.getState().getName())) {
             locks.remove(instance.getInstanceId());
+            warnedUnderEnforcement.removeIf(key -> key.startsWith(instance.getInstanceId() + " "));
         }
         if (!enabled.getAsBoolean() || instance.getInstanceId() == null) {
             return;
@@ -113,6 +117,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /** Forgets the VPCs that had routes, as Floci's state is reset. */
     void clear() {
         routedVpcs.clear();
+        warnedUnderEnforcement.clear();
     }
 
     /** Waits until the updates queued so far have run; for tests. */
@@ -263,7 +268,23 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                 .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
                         || isRunning(instance.getOwnerId(), entry.targetInstanceId())
                         ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
+                .map(entry -> entry.tunnel() && ec2.isSecurityGroupEnforcementEnabled()
+                        ? unsupportedUnderEnforcement(instance, entry) : entry)
                 .toList();
+    }
+
+    /**
+     * A route to a peering connection as a blackhole, for an instance whose security group firewall would check the
+     * tunnel's packets, from its router's address, against its groups: not supported yet, so dropped, and logged once.
+     */
+    private VpcRoutes.Entry unsupportedUnderEnforcement(Instance instance, VpcRoutes.Entry entry) {
+        if (warnedUnderEnforcement.add(instance.getInstanceId() + " " + entry.destinationCidrBlock() + " "
+                + entry.gatewayIp())) {
+            LOG.warnv("The route {0} of EC2 instance {1} to a VPC peering connection (router {2}) is a blackhole: "
+                    + "peering doesn't route to instances under security group enforcement yet",
+                    entry.destinationCidrBlock(), instance.getInstanceId(), entry.gatewayIp());
+        }
+        return new VpcRoutes.Entry(entry.destinationCidrBlock(), null, null);
     }
 
     private boolean isRunning(String accountId, String instanceId) {

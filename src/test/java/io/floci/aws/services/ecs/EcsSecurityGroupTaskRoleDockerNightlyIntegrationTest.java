@@ -19,6 +19,7 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
@@ -138,11 +139,7 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
     @BeforeEach
     void requireLinuxDockerWithEnforcement() {
         Assumptions.assumeTrue(firewallManager.enabled());
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(dockerClient.infoCmd().exec().getOsType()));
-        } catch (RuntimeException e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(dockerClient);
     }
 
     @Test

@@ -151,8 +151,10 @@ if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGues
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
     pull alpine:3.21
 fi
-# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace.
-if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest; then
+# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
+# a VPC peering router runs the network helper too.
+if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
+        VpcPeeringDockerNightlyIntegrationTest; then
     [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
     pull alpine:3.21
 fi

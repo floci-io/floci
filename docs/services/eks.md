@@ -1209,14 +1209,15 @@ When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and
 - **Programmable route targets**:
   - **Instance targets** (`InstanceId`): Resolved to the EC2 container bridge IP or private IP address on the shared Docker network.
   - **Network interface targets** (`NetworkInterfaceId`): Resolved to the ENI private IP address.
+  - **VPC peering connection targets** (`VpcPeeringConnectionId`): Through the connection's router, over IP-in-IP, while the connection is active ([Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs)); left out otherwise.
 - **Ignored and out-of-scope targets**:
   - The default route (`0.0.0.0/0`) is never overridden, preserving the container's external network reachability and Docker bridge routing.
   - Internet gateways (`igw-*`) and NAT gateways (`nat-*`) are out of scope because Docker networking already handles outbound traffic.
-  - VPC peering connections (`pcx-*`) and prefix lists are recorded in route table metadata but not programmed into the container kernel routing table.
+  - Prefix lists are recorded in route table metadata but not programmed into the container kernel routing table.
   - A link-local route (`169.254.0.0/16`), or one whose destination covers an address the cluster container reaches Floci at (the Docker host, the service endpoint's host, as the container resolves them, and Floci's embedded DNS server when the container resolves through it) or its default gateway, is never programmed: it would send the container's metadata and AWS requests, credentials among them, through another instance, which a route table can never do on AWS. A name that doesn't resolve in the container fails closed: Floci's routes are deleted and none is set.
 - **Lifecycle and dynamic updates**:
   - Routes are programmed when a cluster starts or is restored after a restart.
-  - An event-driven listener updates active clusters dynamically whenever routes or associations change via `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable`, or `DisassociateRouteTable`.
+  - An event-driven listener updates active clusters dynamically whenever routes or associations change via `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable`, or `DisassociateRouteTable`, and when a peering connection a route goes to is accepted or deleted.
 - **Fault tolerance**:
   - Route programming reconciles: each run brings the container to the routes due then, deleting Floci's routes that no longer are. A destination the container already routes otherwise is left as is and logged.
   - Routes an earlier Floci version set (listed in the container's `/run/floci-vpc-routes.txt`) are deleted on the first run, and the list with them.
