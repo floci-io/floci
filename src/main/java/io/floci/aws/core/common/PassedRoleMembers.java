@@ -68,11 +68,13 @@ final class PassedRoleMembers {
      * definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
      * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
      * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
-     * source gives it.
+     * source gives it. A member with {@code when} names a role only while each other member of the request it gives
+     * holds one of its values, as SNS's {@code AttributeValue} does when its {@code AttributeName} is a delivery status
+     * role.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
                   boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
-                  Pipeline pipeline) {
+                  Pipeline pipeline, Map<String, Set<String>> when) {
     }
 
     /**
@@ -165,7 +167,7 @@ final class PassedRoleMembers {
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),
-                pipeline.isObject() ? pipeline(operation, pipeline) : null);
+                pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")));
     }
 
     private static Pipeline pipeline(String operation, JsonNode pipeline) {
@@ -189,6 +191,17 @@ final class PassedRoleMembers {
             found.add(steps);
         }
         return List.copyOf(found);
+    }
+
+    /** The values each other member of the request must hold for a member to name a role; none for no condition. */
+    private static Map<String, Set<String>> when(JsonNode node) {
+        Map<String, Set<String>> when = new LinkedHashMap<>();
+        node.properties().forEach(entry -> {
+            Set<String> values = new LinkedHashSet<>();
+            entry.getValue().forEach(value -> values.add(JsonNodes.asText(value)));
+            when.put(entry.getKey(), Set.copyOf(values));
+        });
+        return Map.copyOf(when);
     }
 
     private static Map<String, String> textMap(JsonNode node) {
@@ -225,13 +238,16 @@ final class PassedRoleMembers {
     /**
      * The form parameters the Query protocol sends a member as: a list's elements numbered under its name,
      * generically as {@code member.N}, under the name its shape gives them or bare, as {@link AwsQueryLists}
-     * reads them, and a map's values as {@code entry.N.value}. A step into one key of a map is not read from a
-     * form, whose keys and values are separate parameters.
+     * reads them, and a map's values as {@code entry.N.value}. A step into one key of a map is one of those values,
+     * the part of the parameter's name up to its entry captured as {@code key0}, {@code key1} and on, one for each such
+     * step in order, so that the entry's {@code key} parameter can be matched against the step's key. A step matching
+     * a list's elements by a field is not read from a form.
      */
     private static Pattern queryKeys(List<Step> steps) {
         StringBuilder regex = new StringBuilder();
+        int keys = 0;
         for (Step step : steps) {
-            if (step.into() == Into.KEY || step.into() == Into.MATCH) {
+            if (step.into() == Into.MATCH) {
                 return null;
             }
             if (step.name() != null) {
@@ -245,6 +261,8 @@ final class PassedRoleMembers {
                         .append("\\.\\d+");
             } else if (step.into() == Into.MAP) {
                 regex.append("\\.entry\\.\\d+\\.value");
+            } else if (step.into() == Into.KEY) {
+                regex.insert(0, "(?<key" + keys++ + ">").append("\\.entry\\.\\d+)\\.value");
             }
         }
         return Pattern.compile(regex.toString());

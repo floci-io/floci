@@ -89,6 +89,7 @@ on:
       - 'tools/aws/sources/redshift-serverless-roles.json'
       - 'tools/aws/sources/sagemaker-roles.json'
       - 'tools/aws/sources/servicecatalog-roles.json'
+      - 'tools/aws/sources/sns-roles.json'
       - 'tools/aws/sources/ssm-roles.json'
       - 'tools/aws/fetch_member_roles.py'
       - 'tools/aws/test_fetch_member_roles.py'

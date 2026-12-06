@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -127,10 +128,13 @@ class PassedRoleMembersTest {
         assertFalse(named.queryKeys().matcher("AssociatedRoles.Other.1.RoleArn").matches());
 
         assertTrue(member("Roles{}", null).queryKeys().matcher("Roles.entry.3.value").matches());
-        // One key of a map cannot be told apart in a form, whose keys and values are separate parameters.
+        // One key of a map is the value of an entry, whose key parameter is matched apart.
         Member key = member("Definition{AssumeRole}", "servicecatalog");
         assertEquals(new Step("Definition", Into.KEY, "AssumeRole"), key.steps().get(0));
-        assertNull(key.queryKeys());
+        Matcher entry = key.queryKeys().matcher("Definition.entry.3.value");
+        assertTrue(entry.matches());
+        assertEquals("Definition.entry.3", entry.group("key0"));
+        assertFalse(key.queryKeys().matcher("Definition.entry.3.key").matches());
     }
 
     /**
@@ -186,8 +190,8 @@ class PassedRoleMembersTest {
                         .filter(member -> member.queryKeys() != null)
                         .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
                                 () -> assertEquals(List.of(expected(member)),
-                                        PassedRoles.of(operation.getKey(), form(formKey(member) + "="
-                                                + URLEncoder.encode(value(member), StandardCharsets.UTF_8)), LOOKUPS)))));
+                                        PassedRoles.of(operation.getKey(), form(formOf(member, value(member))),
+                                                LOOKUPS)))));
     }
 
     @TestFactory
@@ -275,12 +279,20 @@ class PassedRoleMembersTest {
             outer.set(step.name(), inner);
             node = outer;
         }
-        return node;
+        // Each other member the member's condition names holds one of its values.
+        ObjectNode request = (ObjectNode) node;
+        member.when().forEach((name, values) -> request.put(name, values.iterator().next()));
+        return request;
     }
 
-    /** The member's form key, a list's first element in the generic form and a map's first value. */
-    private static String formKey(Member member) {
+    /**
+     * The form a Query request names {@code value} at the member in: its parameter, a list's first element in the
+     * generic form and a map's first value, with the key parameter of each map entry it takes one key of, and each
+     * other member the member's condition names holding one of its values.
+     */
+    private static String formOf(Member member, String value) {
         List<String> parts = new ArrayList<>();
+        List<String> parameters = new ArrayList<>();
         for (Step step : member.steps()) {
             if (step.name() != null) {
                 parts.add(step.name());
@@ -289,9 +301,17 @@ class PassedRoleMembersTest {
                 parts.add("member.1");
             } else if (step.into() == Into.MAP) {
                 parts.add("entry.1.value");
+            } else if (step.into() == Into.KEY) {
+                parts.add("entry.1");
+                parameters.add(String.join(".", parts) + ".key="
+                        + URLEncoder.encode(step.key(), StandardCharsets.UTF_8));
+                parts.add("value");
             }
         }
-        return String.join(".", parts);
+        parameters.addFirst(String.join(".", parts) + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
+        member.when().forEach((name, values) -> parameters.add(
+                name + "=" + URLEncoder.encode(values.iterator().next(), StandardCharsets.UTF_8)));
+        return String.join("&", parameters);
     }
 
     private static Member member(String path, String passedTo) {

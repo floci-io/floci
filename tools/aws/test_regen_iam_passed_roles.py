@@ -122,7 +122,7 @@ def test_an_ec2_request_s_members_go_by_their_capitalized_location_or_query_name
                                           "queryName": "IamFleetRoleArn"}),
         "Profile": structure(Arn={"shape": "String", "locationName": "arn"}),
     }, protocol="ec2")
-    assert r.role_members(m, "Op", vendored={("Profile", "Arn"): ""}) == {
+    assert r.role_members(m, "Op", vendored={("Profile", "Arn"): ("",)}) == {
         "SpotConfig.IamFleetRoleArn": False, "IamInstanceProfile.Arn": False}
     # The vendored role source finds a member by the path it is written under.
     assert r._walk(m, "Op", "IamInstanceProfile.Arn")[:2] == ("Profile", "Arn")
@@ -233,15 +233,15 @@ def test_a_member_path_with_a_map_key_exists_only_for_a_key_the_enum_lists():
 def test_a_member_a_vendored_source_says_names_a_role_is_read_by_the_structure_holding_it():
     # Service Catalog's "The LAUNCH_ROLE key accepts role ARNs", one key of a map, and Cognito's SnsCallerArn, "the ARN
     # of the IAM role ... that Amazon Cognito will use", a member the rule's names do not reach.
-    vendored = {("In", "Definition"): "AssumeRole", ("Holder", "SnsCallerArn"): ""}
+    vendored = {("In", "Definition"): ("AssumeRole",), ("Holder", "SnsCallerArn"): ("",)}
     assert r.role_members(DEFINITION, "Op", vendored=vendored) == {"Definition{AssumeRole}": False,
                                                                    "Holder.SnsCallerArn": False}
     # Held by another structure, the same member is not read.
-    assert r.role_members(DEFINITION, "Op", vendored={("Other", "SnsCallerArn"): ""}) == {}
+    assert r.role_members(DEFINITION, "Op", vendored={("Other", "SnsCallerArn"): ("",)}) == {}
 
 
-@pytest.mark.parametrize("vendored", [{("In", "Definition"): "Missing"}, {("In", "Holder"): ""},
-                                      {("Holder", "Name"): "AssumeRole"}])
+@pytest.mark.parametrize("vendored", [{("In", "Definition"): ("Missing",)}, {("In", "Holder"): ("",)},
+                                      {("Holder", "Name"): ("AssumeRole",)}])
 def test_a_vendored_role_member_that_is_no_string_or_misses_its_key_fails(vendored):
     with pytest.raises(ValueError, match="its vendored role source"):
         r.role_members(DEFINITION, "Op", vendored=vendored)
@@ -414,6 +414,53 @@ def test_a_member_naming_a_task_definition_goes_to_the_service_its_roles_trust(c
          "namesTaskDefinition": True}]})
     assert r.entry_for("svc:RunThing", ["svc", "tasks"], {"svc": m})["roles"] == [
         {"member": "definition", "passedTo": "tasks", "taskDefinition": True}]
+
+
+def test_a_member_read_beside_another_takes_every_value_its_entries_give(corrections, tmp_path):
+    # SNS's SetTopicAttributes: AttributeValue names a role when AttributeName is one of the delivery status roles, and
+    # CreateTopic's attributes map names one under each of those keys.
+    m = model({"SetThing": "SetIn", "CreateThing": "CreateIn"}, {
+        "SetIn": structure(AttributeName="String", AttributeValue="String"),
+        "CreateIn": structure(Attributes="Map"),
+        "Map": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}}}, protocol="query")
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        *({"operation": "SetThing", "member": "AttributeValue", "when": {"AttributeName": name}, "namesRole": True}
+          for name in ("SuccessRoleArn", "FailureRoleArn")),
+        *({"operation": "CreateThing", "member": "Attributes", "key": name, "namesRole": True}
+          for name in ("SuccessRoleArn", "FailureRoleArn"))]})
+    assert r.entry_for("svc:SetThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AttributeValue", "passedTo": "svc", "when": {"AttributeName": ["FailureRoleArn", "SuccessRoleArn"]}}]
+    assert r.entry_for("svc:CreateThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Attributes{FailureRoleArn}", "passedTo": "svc"}, {"member": "Attributes{SuccessRoleArn}", "passedTo": "svc"}]
+
+
+def test_a_member_read_beside_another_names_it_as_the_wire_does_and_reads_it_only_one_way(corrections, tmp_path):
+    m = model({"SetThing": "SetIn"}, {"SetIn": structure(AttributeName="String", AttributeValue="String")},
+              protocol="query")
+    m["shapes"]["SetIn"]["members"]["AttributeName"]["locationName"] = "Name"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    when = {"operation": "SetThing", "member": "AttributeValue", "when": {"AttributeName": "RoleArn"}, "namesRole": True}
+    role_document(corrections, tmp_path, {"members": [when]})
+    assert r.entry_for("svc:SetThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AttributeValue", "passedTo": "svc", "when": {"Name": ["RoleArn"]}}]
+    # Read whatever the request holds by one entry and beside another member by the next, or beside two members by
+    # two entries, it is not read as only the narrower of them.
+    for other in ({"operation": "SetThing", "member": "AttributeValue", "namesRole": True},
+                  {**when, "when": {"AttributeValue": "RoleArn"}}):
+        role_document(corrections, tmp_path, {"members": [when, other]})
+        with pytest.raises(ValueError, match="whatever the request holds|any of"):
+            r.entry_for("svc:SetThing", ["svc"], {"svc": m})
+
+
+def test_a_query_map_a_key_step_cannot_match_is_not_read_by_its_key():
+    # A flattened map, or one naming its key otherwise, is sent in pairs PassedRoles does not match by the key.
+    for spec in ({"flattened": True}, {"key": {"shape": "String", "locationName": "Name"}}):
+        m = model({"Op": "In"}, {"In": structure(Attributes="Map"),
+                                 "Map": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"},
+                                         **spec}}, protocol="query")
+        with pytest.raises(ValueError, match="its vendored role source"):
+            r.role_members(m, "Op", vendored={("In", "Attributes"): ("RoleArn",)})
 
 
 def role_document(corrections, tmp_path, document):
@@ -740,6 +787,8 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["svc:A"]["roles"][0].pop("passedTo"), "goes to no service"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(byName=False), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(instanceProfile=True, taskDefinition=True), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Name": ["b", "a"]}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={}), "unknown field"),
     (lambda d: d["operations"].update({"other:D": {"passedTo": [], "notRead": "x"}}), "namespace the file reads"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
@@ -779,7 +828,15 @@ def test_the_vendored_file_is_well_formed():
     assert document["operations"]["ec2:RunInstances"]["roles"] == [
         {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
         {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
-    assert document["operations"]["sns:CreateTopic"].get("byHand")
+    assert document["operations"]["logs:PutAccountPolicy"].get("byHand")
+    # SNS names a delivery status role as one key of its attributes map, or as the value beside the attribute's name.
+    assert {"member": "Attributes{SQSFailureFeedbackRoleArn}", "passedTo": "sns"} in document["operations"][
+        "sns:CreateTopic"]["roles"]
+    assert document["operations"]["sns:SetSubscriptionAttributes"]["roles"] == [
+        {"member": "AttributeValue", "passedTo": "sns", "when": {"AttributeName": ["SubscriptionRoleArn"]}}]
+    # An EKS access entry's principal is passed for the node types alone.
+    assert document["operations"]["eks:CreateAccessEntry"]["roles"] == [
+        {"member": "principalArn", "passedTo": "ec2", "when": {"type": ["EC2_LINUX", "EC2_WINDOWS"]}}]
     # A task's definition passes its roles to the service they trust.
     assert {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": True} in document["operations"][
         "ecs:RunTask"]["roles"]

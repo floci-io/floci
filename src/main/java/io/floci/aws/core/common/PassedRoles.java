@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -74,8 +75,9 @@ import java.util.regex.Pattern;
  * {@code computeConfig.nodeRoleArn} to {@code ec2.amazonaws.com}, as the vendored EKS role source gives them, and
  * an association's {@code roleArn} to {@code pods.eks.amazonaws.com}. The association's target role is not passed
  * but assumed with its role, as that source gives it. An access entry passes its principal to
- * {@code ec2.amazonaws.com} for the node types alone: "If you create an access entry with type EC2_LINUX or
- * EC2_WINDOWS, the IAM principal creating the access entry must have the iam:PassRole permission."
+ * {@code ec2.amazonaws.com} for the node types alone, read from the table while its {@code type} is one of them, as
+ * the same source gives it: "If you create an access entry with type EC2_LINUX or EC2_WINDOWS, the IAM principal
+ * creating the access entry must have the iam:PassRole permission."
  *
  * <p>An EMR cluster's service and automatic scaling roles, given by name or ARN, and the roles of the instance
  * profile its {@code JobFlowRole} names are read from the table, to the services the vendored EMR role source gives
@@ -125,6 +127,8 @@ import java.util.regex.Pattern;
  * {@code <ENDPOINT>FailureFeedbackRoleArn} for each kind of endpoint. So are a platform application's
  * {@code SuccessFeedbackRoleArn} and {@code FailureFeedbackRoleArn}, a Firehose subscription's
  * {@code SubscriptionRoleArn} and the SMS {@code DeliveryStatusIAMRole}; all go to {@code sns.amazonaws.com}.
+ * The table reads each as a key of the attributes map, or as {@code AttributeValue} beside the
+ * {@code AttributeName} naming it, as the vendored SNS role source gives them.
  * A CloudWatch Logs subscription filter policy names its role in its document: "To perform a
  * PutAccountPolicy subscription filter operation for any destination except a Lambda function, you must
  * also have the iam:PassRole permission."
@@ -150,20 +154,9 @@ final class PassedRoles {
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
     private static final String AUTOSCALING = ServicePrincipals.of("autoscaling");
     private static final String RDS = ServicePrincipals.of("rds");
-    private static final String SNS = ServicePrincipals.of("sns");
     private static final String LOGS = ServicePrincipals.of("logs");
     private static final String SERVICE_CATALOG = ServicePrincipals.of("servicecatalog");
 
-    /** The topic attributes that name a delivery status role, a success and a failure one per kind of endpoint. */
-    private static final Set<String> SNS_TOPIC_ROLES = Set.of(
-            "ApplicationSuccessFeedbackRoleArn", "ApplicationFailureFeedbackRoleArn",
-            "FirehoseSuccessFeedbackRoleArn", "FirehoseFailureFeedbackRoleArn",
-            "HTTPSuccessFeedbackRoleArn", "HTTPFailureFeedbackRoleArn",
-            "LambdaSuccessFeedbackRoleArn", "LambdaFailureFeedbackRoleArn",
-            "SQSSuccessFeedbackRoleArn", "SQSFailureFeedbackRoleArn");
-    private static final Set<String> SNS_SUBSCRIPTION_ROLES = Set.of("SubscriptionRoleArn");
-    private static final Set<String> SNS_PLATFORM_ROLES = Set.of("SuccessFeedbackRoleArn", "FailureFeedbackRoleArn");
-    private static final Set<String> SNS_SMS_ROLES = Set.of("DeliveryStatusIAMRole");
     private static final String SUBSCRIPTION_FILTER_POLICY = "SUBSCRIPTION_FILTER_POLICY";
     private static final String LAUNCH_CONSTRAINT = "LAUNCH";
 
@@ -253,7 +246,6 @@ final class PassedRoles {
      */
     static List<PassedRole> byHand(String action, ContainerRequestContext ctx, Lookups lookups) {
         return switch (action) {
-            case "eks:CreateAccessEntry" -> eksNodeAccessEntry(jsonBody(ctx));
             case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" -> {
                 Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
                 yield stackSetAdministrationRole(form.get("AdministrationRoleARN"), form.get("PermissionModel"),
@@ -264,13 +256,6 @@ final class PassedRoles {
                     autoScalingGroup(ctx, lookups);
             case "autoscaling:StartInstanceRefresh" -> instanceRefresh(ctx, lookups);
             case "rds:ModifyOptionGroup" -> optionGroupRoles(ctx);
-            case "sns:CreateTopic" -> snsAttributeRoles(ctx, "Attributes", SNS_TOPIC_ROLES);
-            case "sns:SetTopicAttributes" -> snsAttributeRole(ctx, SNS_TOPIC_ROLES);
-            case "sns:Subscribe" -> snsAttributeRoles(ctx, "Attributes", SNS_SUBSCRIPTION_ROLES);
-            case "sns:SetSubscriptionAttributes" -> snsAttributeRole(ctx, SNS_SUBSCRIPTION_ROLES);
-            case "sns:CreatePlatformApplication", "sns:SetPlatformApplicationAttributes" ->
-                    snsAttributeRoles(ctx, "Attributes", SNS_PLATFORM_ROLES);
-            case "sns:SetSMSAttributes" -> snsAttributeRoles(ctx, "attributes", SNS_SMS_ROLES);
             case "logs:PutAccountPolicy" -> subscriptionFilterPolicyRole(jsonBody(ctx));
             case "servicecatalog:CreateConstraint" -> launchConstraintRoles(jsonBody(ctx), lookups, false);
             case "servicecatalog:UpdateConstraint" -> launchConstraintRoles(jsonBody(ctx), lookups, true);
@@ -429,11 +414,18 @@ final class PassedRoles {
                         .map(text -> document(text, "OpenAPI definition")).toList()));
                 continue;
             }
+            if (!whenHolds(member, form, body)) {
+                continue;
+            }
             List<String> roles = new ArrayList<>();
             if (!form.isEmpty()) {
                 if (member.queryKeys() != null) {
+                    List<String> keys = member.steps().stream()
+                            .filter(step -> step.into() == PassedRoleMembers.Into.KEY)
+                            .map(PassedRoleMembers.Step::key).toList();
                     form.forEach((key, value) -> {
-                        if (member.queryKeys().matcher(key).matches()) {
+                        Matcher matcher = member.queryKeys().matcher(key);
+                        if (matcher.matches() && keyed(form, matcher, keys)) {
                             roles.add(value);
                         }
                     });
@@ -464,6 +456,36 @@ final class PassedRoles {
             roles = member.byName() ? heldOrNamedRoles(values, named) : values;
         }
         return passed(roles, member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /**
+     * Whether each map entry a form parameter's name passes through, captured as {@code key0}, {@code key1} and on,
+     * holds the key its step names: {@code Attributes.entry.2.value} is the topic's {@code SQSSuccessFeedbackRoleArn}
+     * only where {@code Attributes.entry.2.key} is that name.
+     */
+    private static boolean keyed(Map<String, String> form, Matcher matcher, List<String> keys) {
+        for (int index = 0; index < keys.size(); index++) {
+            if (!keys.get(index).equals(form.get(matcher.group("key" + index) + ".key"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether each other member of the request the member's {@code when} names holds one of the values it gives, read
+     * from the form or the JSON body, as SNS's {@code AttributeValue} names a role only beside an {@code AttributeName}
+     * that is a delivery status role. A member with no condition always holds.
+     */
+    private static boolean whenHolds(PassedRoleMembers.Member member, Map<String, String> form, JsonNode body) {
+        for (Map.Entry<String, Set<String>> condition : member.when().entrySet()) {
+            String held = !form.isEmpty() ? form.get(condition.getKey())
+                    : body == null ? null : JsonNodes.asText(body.path(condition.getKey()), null);
+            if (held == null || !condition.getValue().contains(held)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static void collect(JsonNode node, List<PassedRoleMembers.Step> steps, int index, List<String> found) {
@@ -628,56 +650,6 @@ final class PassedRoles {
         return arns;
     }
 
-    /**
-     * The roles among an SNS request's attributes {@code map}, read as the SNS handlers read the map: from a
-     * form, each {@code map.entry.N} from 1 up to the first with no key, the last value of a key named twice;
-     * from a JSON body, the {@code map} object.
-     */
-    private static List<PassedRole> snsAttributeRoles(ContainerRequestContext ctx, String map, Set<String> roleAttributes) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        Map<String, String> attributes = new LinkedHashMap<>();
-        if (!form.isEmpty()) {
-            for (int i = 1; form.get(map + ".entry." + i + ".key") != null; i++) {
-                attributes.put(form.get(map + ".entry." + i + ".key"), form.get(map + ".entry." + i + ".value"));
-            }
-        } else {
-            JsonNode body = jsonBody(ctx);
-            JsonNode values = body == null ? null : body.get(map);
-            if (values != null && values.isObject()) {
-                values.properties().forEach(entry -> attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null)));
-            }
-        }
-        List<String> roles = new ArrayList<>();
-        attributes.forEach((name, value) -> {
-            if (roleAttributes.contains(name)) {
-                roles.add(value);
-            }
-        });
-        return passed(roles, SNS);
-    }
-
-    /**
-     * The role an SNS {@code AttributeValue} names, when its {@code AttributeName} is one that names a role; a
-     * request with no value names none, and is left to SNS to answer.
-     */
-    private static List<PassedRole> snsAttributeRole(ContainerRequestContext ctx, Set<String> roleAttributes) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        String name;
-        String value;
-        if (!form.isEmpty()) {
-            name = form.get("AttributeName");
-            value = form.get("AttributeValue");
-        } else {
-            JsonNode body = jsonBody(ctx);
-            name = body == null ? null : JsonNodes.asText(body.path("AttributeName"), null);
-            value = body == null ? null : JsonNodes.asText(body.path("AttributeValue"), null);
-        }
-        if (name == null || value == null || !roleAttributes.contains(name)) {
-            return List.of();
-        }
-        return passed(List.of(value), SNS);
-    }
-
     /** The role a CloudWatch Logs subscription filter policy's document names; another policy names none. */
     private static List<PassedRole> subscriptionFilterPolicyRole(JsonNode body) {
         if (body == null || !SUBSCRIPTION_FILTER_POLICY.equals(JsonNodes.asText(body.path("policyType"), null))) {
@@ -729,13 +701,6 @@ final class PassedRoles {
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
             return null;
         }
-    }
-
-    /** An EKS access entry's principal, when its type is one whose nodes run as that role. */
-    private static List<PassedRole> eksNodeAccessEntry(JsonNode body) {
-        List<String> type = values(body, "type");
-        return type.contains("EC2_LINUX") || type.contains("EC2_WINDOWS")
-                ? passed(values(body, "principalArn"), EC2) : List.of();
     }
 
     /**
