@@ -98,17 +98,28 @@ public interface ClusterStorage {
     /**
      * Brings {@code clusterId}'s core and task nodes to what {@code yarn} says at that moment, when a step has started
      * them: a node that is new starts, and one that is no longer wanted is decommissioned and then goes, while the rest
-     * carry on. Clusters no step has started yet get theirs when one does.
+     * carry on. Clusters no step has started yet get theirs when one does. Whether the nodes are as {@code yarn} says:
+     * false where bringing them to it failed, so it is tried again, and true too where no step of this process has
+     * started them, as after a restart, as there are none to bring.
      */
-    void resize(String clusterId, Supplier<Yarn> yarn);
+    boolean resize(String clusterId, Supplier<Yarn> yarn);
+
+    /**
+     * Waits until the core and task nodes of {@code clusterId} being decommissioned at the call have gone, those
+     * {@link #resize} no longer wanted among them, or no longer will: a node a later resize wants again carries on, and
+     * a teardown or the cluster's end stops them.
+     */
+    void awaitNodesGone(String clusterId);
 
     /**
      * Brings the query engine's workers of {@code clusterId}, a cluster whose engine has nodes of its own
      * ({@link QueryEngine#ownNodes}), to its core and task nodes as they are at that moment, when a step has started
      * its engine: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the
-     * rest carry on. Clusters no step has started yet get theirs when one does.
+     * rest carry on. Clusters no step has started yet get theirs when one does. Whether its workers are as its nodes
+     * are, as {@link #resize} answers.
      */
-    default void resizeQueryEngine(String clusterId) {
+    default boolean resizeQueryEngine(String clusterId) {
+        return true;
     }
 
     /**

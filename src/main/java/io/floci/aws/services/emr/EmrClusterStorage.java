@@ -1065,13 +1065,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     @Override
-    public void resize(String clusterId, Supplier<Yarn> yarn) {
+    public boolean resize(String clusterId, Supplier<Yarn> yarn) {
         long teardown = teardowns.get();
         try {
             synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
                 NodeRequest known = nodeRequests.get(clusterId);
                 if (known == null) {
-                    return;
+                    return true;
                 }
                 // Read here too, so of two resizes the one that takes the lock last applies what the cluster says now.
                 NodeRequest request = known.resizedTo(yarn.get());
@@ -1083,14 +1083,38 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 if (run != null && readyEngines.contains(engineName(clusterId, run.queryEngine().engine()))) {
                     engineWorkers(clusterId, run.queryEngine().workers(request.yarn()), teardown);
                 }
+                return true;
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not resize the nodes of EMR cluster {0}: {1}", clusterId, e.getMessage());
+            return false;
         }
     }
 
     @Override
-    public void resizeQueryEngine(String clusterId) {
+    public void awaitNodesGone(String clusterId) {
+        Map<String, Draining> leaving = draining.get(clusterId);
+        if (leaving == null) {
+            return;
+        }
+        Set<String> names = Set.copyOf(leaving.keySet());
+        long teardown = teardowns.get();
+        try {
+            // Read at the decommissioning's own pace; with no thread decommissioning the cluster, none of them goes.
+            while (teardowns.get() == teardown && decommissioning.contains(clusterId)) {
+                Map<String, Draining> now = draining.get(clusterId);
+                if (now == null || names.stream().noneMatch(now::containsKey)) {
+                    return;
+                }
+                Thread.sleep(decommissionPoll.toMillis());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public boolean resizeQueryEngine(String clusterId) {
         long teardown = teardowns.get();
         try {
             synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
@@ -1101,10 +1125,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         && readyEngines.contains(engineName(clusterId, run.queryEngine().engine()))) {
                     engineWorkers(clusterId, run.queryEngine().workers(null), teardown);
                 }
+                return true;
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not resize the query engine workers of EMR cluster {0}: {1}", clusterId,
                     e.getMessage());
+            return false;
         }
     }
 

@@ -312,21 +312,18 @@ final class EmrManagedScaling {
             return unitsEach;
         }
 
-        // Its nodes requested, and running, as a resize by ModifyInstanceGroups or ModifyInstanceFleet sets them;
-        // true where they changed.
+        // The group's requested count or the fleet's target capacity, as a resize by ModifyInstanceGroups or
+        // ModifyInstanceFleet sets them, what runs following once the resize ends; true where they changed.
         boolean apply() {
             if (nodes == before) {
                 return false;
             }
             if (group != null) {
                 group.setRequestedInstanceCount(nodes);
-                group.setRunningInstanceCount(nodes);
             } else if (onDemand) {
                 fleet.setTargetOnDemandCapacity(nodes);
-                fleet.setProvisionedOnDemandCapacity(nodes);
             } else {
                 fleet.setTargetSpotCapacity(nodes);
-                fleet.setProvisionedSpotCapacity(nodes);
             }
             return true;
         }

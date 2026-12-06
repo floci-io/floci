@@ -135,6 +135,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // How long Floci waits for a cluster's Livy server to answer it, as a client outside the cluster reaches it; a
     // server that does not is starting, and the client is told to try again.
     private static final Duration LIVY_PROBE_TIMEOUT = Duration.ofSeconds(2);
+    // How long after Docker refused to bring a cluster's nodes to a resize Floci tries again, as EMR goes on trying a
+    // resize it cannot yet complete: "Your clusters will start or finish resizing as soon as Amazon EC2 capacity
+    // becomes available." The interval is Floci's own.
+    private static final Duration RESIZE_RETRY = Duration.ofSeconds(30);
     // AWS's answer to a change on a terminated cluster, for AddJobFlowSteps and ModifyInstanceFleet; Floci
     // gives it to AddInstanceGroups and AddInstanceFleet too, for one shutting down.
     private static final String JOB_FLOW_SHUT_DOWN =
@@ -252,6 +256,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // and the clusters whose added nodes' bootstraps are running, which the cluster's end stops.
     private final ConcurrentHashMap<String, Object> nodeBootstrapLocks = new ConcurrentHashMap<>();
     private final Set<String> nodesBootstrapping = ConcurrentHashMap.newKeySet();
+    // The last resize asked of each cluster whose nodes are following one, by account and cluster: only it ends the
+    // resizes of its instance groups and fleets, as an earlier one asking for the same sizes may have brought the nodes
+    // to others. Each resize takes the next number.
+    private final AtomicLong resizesAsked = new AtomicLong();
+    private final Map<String, Long> lastResizes = new ConcurrentHashMap<>();
     // Raised by each reset, so a step's thread from before it writes nothing back after the wipe.
     private long generation;
     // When the work on each cluster's primary node is next looked at, by account and id, while it waits with an
@@ -508,6 +517,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (cluster.isSessionEnabled() && !EmrClusterLifecycle.isTerminated(cluster.getState())) {
                 wakeAtStart.add(() -> settleSessionsAt(entry.accountId(), cluster.getId(), regionOf(cluster)));
             }
+            // A resize whose nodes a thread of the earlier process was bringing to its sizes is taken up again.
+            if (EmrClusterLifecycle.resizes(cluster)) {
+                wakeAtStart.add(() -> resumeResizeAt(entry.accountId(), cluster.getId(), regionOf(cluster),
+                        clock.instant()));
+            }
             // A waiting cluster with an AutoTerminationPolicy works out its end in its own account, as its sessions
             // are.
             boolean idleTimed = EmrClusterLifecycle.WAITING.equals(cluster.getState())
@@ -595,6 +609,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         clusterRuns.clear();
         livyServers.clear();
         livyEnds.clear();
+        lastResizes.clear();
         sessionServers.reset();
         if (bootstrapRunner != null) {
             bootstrapRunner.removeImages(Set.of());
@@ -1968,6 +1983,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             Map<String, EmrCluster> touched = new LinkedHashMap<>();
             List<EmrInstanceGroup> groups = new ArrayList<>();
+            List<EmrCluster> owners = new ArrayList<>();
             List<List<Integer>> terminations = new ArrayList<>();
             Map<String, Set<Integer>> endings = new HashMap<>();
             for (int position = 1; position <= modifications.size(); position++) {
@@ -2007,6 +2023,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 }
                 terminations.add(ending);
                 groups.add(group);
+                owners.add(cluster);
             }
             for (int i = 0; i < modifications.size(); i++) {
                 InstanceGroupModification mod = modifications.get(i);
@@ -2015,16 +2032,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 List<Integer> ended = terminations.get(i).stream()
                         .filter(ordinal -> !group.getTerminatedOrdinals().contains(ordinal)).toList();
                 if (!ended.isEmpty()) {
+                    // Of a group shrinking, the instances past those it asks for are leaving already: one of them
+                    // ended goes at once, but the group still asks for as many.
+                    List<Integer> listed = List.copyOf(runningOrdinals(owners.get(i), group).values());
+                    Set<Integer> asked = Set.copyOf(listed.subList(0,
+                            Math.min(group.getRequestedInstanceCount(), listed.size())));
+                    int askedEnded = (int) ended.stream().filter(asked::contains).count();
                     List<Integer> ordinals = new ArrayList<>(group.getTerminatedOrdinals());
                     ordinals.addAll(ended);
                     Collections.sort(ordinals);
                     group.setTerminatedOrdinals(ordinals);
-                    group.setRequestedInstanceCount(Math.max(0, group.getRequestedInstanceCount() - ended.size()));
+                    group.setRequestedInstanceCount(Math.max(0, group.getRequestedInstanceCount() - askedEnded));
                     group.setRunningInstanceCount(Math.max(0, group.getRunningInstanceCount() - ended.size()));
                 }
+                // Its instances stay as they are until the resize ends (see resizeNodes).
                 if (mod.instanceCount() != null) {
                     group.setRequestedInstanceCount(mod.instanceCount());
-                    group.setRunningInstanceCount(mod.instanceCount());
                 }
                 if (mod.shrinkPolicy() != null) {
                     group.setShrinkPolicy(mod.shrinkPolicy().toString());
@@ -2350,10 +2373,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 instanceTypes = new ArrayList<>(fleet.getInstanceTypes());
                 instanceTypes.addAll(instanceTypesLeftOut(modification.instanceTypes(), fleet.getInstanceTypes()));
             }
+            // Its capacity stays as it is until the resize ends (see resizeNodes).
             fleet.setTargetOnDemandCapacity(onDemand);
             fleet.setTargetSpotCapacity(spot);
-            fleet.setProvisionedOnDemandCapacity(onDemand);
-            fleet.setProvisionedSpotCapacity(spot);
             if (modification.resizeSpecifications() != null) {
                 fleet.setResizeSpecifications(modification.resizeSpecifications());
             }
@@ -4173,33 +4195,82 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // A resize reaches the nodes of a cluster a step has started them on, on another thread, as they take a while, and
     // the workers of a Trino with nodes of its own, which follow its nodes; on any other cluster the first step starts
-    // those it asks for then.
+    // those it asks for then. Each instance group and fleet it changes is RESIZING until its nodes have followed, or
+    // at once where none follow it.
     private void resizeNodes(EmrCluster cluster) {
+        String region = regionOf(cluster);
+        if (lifecycle.resizing(cluster, now(), region)) {
+            clusterStore.put(cluster.getId(), cluster);
+        }
+        Map<String, List<Integer>> sizes = EmrClusterLifecycle.sizes(cluster);
         boolean yarnNodes = runsYarn(cluster);
         if (cluster.isStorageCreated() && (yarnNodes || engineOwnNodes(cluster))) {
             String accountId = regionResolver.getAccountId();
-            String region = regionOf(cluster);
             Supplier<ClusterStorage.Yarn> yarn = yarnNodes ? currentYarn(cluster, accountId, region) : null;
             String clusterId = cluster.getId();
+            long resize = resizesAsked.incrementAndGet();
+            lastResizes.put(clusterKey(accountId, clusterId), resize);
             stepExecutor.execute(() -> {
-                // A node it adds runs the cluster's bootstrap actions before it starts; one that failed them ends it.
-                try {
-                    bootstrapAddedNodes(clusterId, accountId, region);
-                } catch (RuntimeException e) {
-                    LOG.warnv(e, "Could not bootstrap the nodes added to EMR cluster {0}: {1}", clusterId,
-                            e.getMessage());
-                    return;
-                }
-                if (!RequestScopes.callAs(accountId, region,
-                        () -> call(() -> clusterStore.get(clusterId).filter(EmrService::nodesMayStart).isPresent()))) {
-                    return;
-                }
-                if (yarn != null) {
-                    clusterStorage.resize(clusterId, yarn);
-                } else {
-                    clusterStorage.resizeQueryEngine(clusterId);
+                // One whose nodes could not follow it is tried again, unless a resize asked since takes it up.
+                if ((!nodesFollowed(clusterId, accountId, region, yarn)
+                        || !resized(clusterId, accountId, region, sizes, resize))
+                        && lastResize(accountId, clusterId, resize)) {
+                    resumeResizeAt(accountId, clusterId, region, clock.instant().plus(RESIZE_RETRY));
                 }
             });
+        } else if (lifecycle.resized(cluster, sizes, now(), region)) {
+            clusterStore.put(cluster.getId(), cluster);
+        }
+    }
+
+    // Brings the cluster's nodes to a resize: whether they have followed it, the nodes it adds bootstrapped and started
+    // and those it no longer wants gone, or have nothing more to follow as the cluster ends; false where Docker refused
+    // part of it, to be tried again.
+    private boolean nodesFollowed(String clusterId, String accountId, String region,
+                                  Supplier<ClusterStorage.Yarn> yarn) {
+        // A node it adds runs the cluster's bootstrap actions before it starts; one that failed them ends it.
+        try {
+            bootstrapAddedNodes(clusterId, accountId, region);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not bootstrap the nodes added to EMR cluster {0}: {1}", clusterId, e.getMessage());
+            return false;
+        }
+        if (!RequestScopes.callAs(accountId, region,
+                () -> call(() -> clusterStore.get(clusterId).filter(EmrService::nodesMayStart).isPresent()))) {
+            return true;
+        }
+        if (yarn == null) {
+            return clusterStorage.resizeQueryEngine(clusterId);
+        }
+        if (!clusterStorage.resize(clusterId, yarn)) {
+            return false;
+        }
+        // The instances of the nodes it no longer wants are terminated once those have gone.
+        clusterStorage.awaitNodesGone(clusterId);
+        return true;
+    }
+
+    // Ends the resizes of the cluster's instance groups and fleets that asked for {@code sizes}, its nodes having
+    // followed them, where {@code resize} is the last one asked of it; false where that could not be stored, to be
+    // tried again.
+    private boolean resized(String clusterId, String accountId, String region, Map<String, List<Integer>> sizes,
+                            long resize) {
+        try {
+            RequestScopes.runAs(accountId, region, () -> run(() -> {
+                if (!lastResize(accountId, clusterId, resize)) {
+                    return;
+                }
+                clusterStore.get(clusterId).ifPresent(cluster -> {
+                    if (lifecycle.resized(cluster, sizes, now(), region)) {
+                        clusterStore.put(clusterId, cluster);
+                    }
+                });
+                lastResizes.remove(clusterKey(accountId, clusterId), resize);
+            }));
+            return true;
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not end the resize of EMR cluster {0}: {1}", clusterId, e.getMessage());
+            return false;
         }
     }
 
@@ -5451,6 +5522,29 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             } catch (RuntimeException e) {
                 LOG.warnv(e, "EMR could not settle the sessions of cluster {0}", clusterId);
             }
+        });
+    }
+
+    // Whether {@code resize} is the last one asked of the cluster whose nodes are still to follow it.
+    private boolean lastResize(String accountId, String clusterId, long resize) {
+        return Long.valueOf(resize).equals(lastResizes.get(clusterKey(accountId, clusterId)));
+    }
+
+    // Takes up at {@code due} a resize a restart left unfinished, or one whose nodes could not follow it, as a resize
+    // asked then would be, where the cluster still resizes; one that cannot be taken up is tried again.
+    private void resumeResizeAt(String accountId, String clusterId, String region, Instant due) {
+        wakeups.at(due, () -> {
+            try {
+                RequestScopes.runAs(accountId, region, () -> {
+                    synchronized (this) {
+                        clusterStore.get(clusterId).filter(EmrClusterLifecycle::resizes).ifPresent(this::resizeNodes);
+                    }
+                });
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EMR could not take up the resize of cluster {0}, which it tries again", clusterId);
+                resumeResizeAt(accountId, clusterId, region, clock.instant().plus(RESIZE_RETRY));
+            }
+            wakeups.deliver(eventPublisher::publishQueued);
         });
     }
 

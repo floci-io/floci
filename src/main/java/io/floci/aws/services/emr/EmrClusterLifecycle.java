@@ -13,7 +13,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,6 +40,7 @@ final class EmrClusterLifecycle {
     static final String BOOTSTRAPPING = "BOOTSTRAPPING";
     static final String PROVISIONING = "PROVISIONING";
     static final String RUNNING = "RUNNING";
+    static final String RESIZING = "RESIZING";
     static final String WAITING = "WAITING";
     static final String TERMINATING = "TERMINATING";
     static final String TERMINATED = "TERMINATED";
@@ -664,6 +667,7 @@ final class EmrClusterLifecycle {
      */
     static void groupIn(EmrInstanceGroup group, String state) {
         group.setState(state);
+        group.setResizeStartDateTime(null);
         if (PROVISIONING.equals(state)) {
             group.setRunningInstanceCount(0);
         } else if (!TERMINATING.equals(state)) {
@@ -674,6 +678,7 @@ final class EmrClusterLifecycle {
     /** An instance fleet in {@code state}, its capacity provisioned as {@link #groupIn} has a group's instances run. */
     static void fleetIn(EmrInstanceFleet fleet, String state) {
         fleet.setState(state);
+        fleet.setResizeStartDateTime(null);
         if (PROVISIONING.equals(state)) {
             fleet.setProvisionedOnDemandCapacity(0);
             fleet.setProvisionedSpotCapacity(0);
@@ -683,19 +688,114 @@ final class EmrClusterLifecycle {
         }
     }
 
-    // The cluster's instance groups and fleets, but those that have ended, in the state its own puts them in.
+    // The cluster's instance groups and fleets, but those that have ended, in the state its own puts them in; one
+    // RESIZING stays so while its cluster runs or waits, until its resize ends.
     private static void instancesFollow(EmrCluster cluster) {
         String state = instancesState(cluster.getState());
         for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
-            if (!TERMINATED.equals(group.getState())) {
+            if (!TERMINATED.equals(group.getState()) && !stillResizing(group.getState(), state)) {
                 groupIn(group, state);
             }
         }
         for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
-            if (!TERMINATED.equals(fleet.getState())) {
+            if (!TERMINATED.equals(fleet.getState()) && !stillResizing(fleet.getState(), state)) {
                 fleetIn(fleet, state);
             }
         }
+    }
+
+    private static boolean stillResizing(String instancesState, String clusterInstancesState) {
+        return RESIZING.equals(instancesState) && RUNNING.equals(clusterInstancesState);
+    }
+
+    /**
+     * Starts the resize of each of the cluster's instance groups and fleets that runs and asks for other instances than
+     * it has, as a resize just asked: RESIZING from {@code at}, its instances as they are until {@link #resized} ends
+     * it, queuing the guide's event of the resize started. True where one started.
+     */
+    boolean resizing(EmrCluster cluster, Instant at, String region) {
+        boolean started = false;
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            if (resizeToStart(group)) {
+                group.setState(RESIZING);
+                group.setResizeStartDateTime(at);
+                events.queue(events.instanceGroupResizing(cluster, group, at), region);
+                started = true;
+            }
+        }
+        for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+            if (resizeToStart(fleet)) {
+                fleet.setState(RESIZING);
+                fleet.setResizeStartDateTime(at);
+                events.queue(events.instanceFleetResizing(cluster, fleet, at), region);
+                started = true;
+            }
+        }
+        return started;
+    }
+
+    /**
+     * Ends the resize of each of the cluster's instance groups and fleets that is RESIZING and asks for the instances
+     * {@code sizes} gave it ({@link #sizes}), as its instances are now those: RUNNING with them, queuing the guide's
+     * event of the resize done. One asked for others since resizes on until a resize of those ends. True where one
+     * ended.
+     */
+    boolean resized(EmrCluster cluster, Map<String, List<Integer>> sizes, Instant at, String region) {
+        boolean ended = false;
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            if (RESIZING.equals(group.getState()) && sizeOf(group).equals(sizes.get(group.getId()))) {
+                Instant started = group.getResizeStartDateTime() != null ? group.getResizeStartDateTime() : at;
+                groupIn(group, RUNNING);
+                events.queue(events.instanceGroupResized(cluster, group, started, at), region);
+                ended = true;
+            }
+        }
+        for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+            if (RESIZING.equals(fleet.getState()) && sizeOf(fleet).equals(sizes.get(fleet.getId()))) {
+                Instant started = fleet.getResizeStartDateTime() != null ? fleet.getResizeStartDateTime() : at;
+                fleetIn(fleet, RUNNING);
+                events.queue(events.instanceFleetResized(cluster, fleet, started, at), region);
+                ended = true;
+            }
+        }
+        return ended;
+    }
+
+    /**
+     * Whether a resize of one of the cluster's instance groups or fleets is under way: RESIZING, or running and asking
+     * for other instances than it has, as one asked just before a restart is until {@link #resizing} starts it.
+     */
+    static boolean resizes(EmrCluster cluster) {
+        return cluster.getInstanceGroups().stream()
+                .anyMatch(group -> RESIZING.equals(group.getState()) || resizeToStart(group))
+                || cluster.getInstanceFleets().stream()
+                .anyMatch(fleet -> RESIZING.equals(fleet.getState()) || resizeToStart(fleet));
+    }
+
+    private static boolean resizeToStart(EmrInstanceGroup group) {
+        return RUNNING.equals(group.getState()) && group.getRequestedInstanceCount() != group.getRunningInstanceCount();
+    }
+
+    private static boolean resizeToStart(EmrInstanceFleet fleet) {
+        return RUNNING.equals(fleet.getState())
+                && (fleet.getTargetOnDemandCapacity() != fleet.getProvisionedOnDemandCapacity()
+                || fleet.getTargetSpotCapacity() != fleet.getProvisionedSpotCapacity());
+    }
+
+    /** What each of the cluster's instance groups and fleets asks for, by id: a group's count, a fleet's targets. */
+    static Map<String, List<Integer>> sizes(EmrCluster cluster) {
+        Map<String, List<Integer>> sizes = new HashMap<>();
+        cluster.getInstanceGroups().forEach(group -> sizes.put(group.getId(), sizeOf(group)));
+        cluster.getInstanceFleets().forEach(fleet -> sizes.put(fleet.getId(), sizeOf(fleet)));
+        return sizes;
+    }
+
+    private static List<Integer> sizeOf(EmrInstanceGroup group) {
+        return List.of(group.getRequestedInstanceCount());
+    }
+
+    private static List<Integer> sizeOf(EmrInstanceFleet fleet) {
+        return List.of(fleet.getTargetOnDemandCapacity(), fleet.getTargetSpotCapacity());
     }
 
     private static void releaseInstanceCapacity(EmrCluster cluster) {
