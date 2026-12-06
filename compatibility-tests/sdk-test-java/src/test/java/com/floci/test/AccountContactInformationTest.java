@@ -1,7 +1,5 @@
 package com.floci.test;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.account.AccountClient;
@@ -10,13 +8,7 @@ import software.amazon.awssdk.services.account.model.GetContactInformationRespon
 import software.amazon.awssdk.services.account.model.PhoneNumberVerificationStatus;
 import software.amazon.awssdk.services.account.model.ValidationException;
 
-import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,8 +17,6 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 @DisplayName("AWS Account Management contact information")
 class AccountContactInformationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final HttpClient HTTP = HttpClient.newHttpClient();
 
     @Test
     void putAndGetContactInformationUseAwsSdk() {
@@ -92,14 +82,9 @@ class AccountContactInformationTest {
     }
 
     private static String passcodeTextedTo(String phoneNumber) throws Exception {
-        URI uri = TestFixtures.endpoint()
-                .resolve("/_aws/sns?phone=" + URLEncoder.encode(phoneNumber, StandardCharsets.UTF_8));
-        HttpResponse<String> response = HTTP.send(
-                HttpRequest.newBuilder().uri(uri).GET().timeout(Duration.ofSeconds(10)).build(),
-                HttpResponse.BodyHandlers.ofString());
-        JsonNode messages = JSON.readTree(response.body()).path("messages");
-        assertThat(messages.size()).as("SMS sent to %s", phoneNumber).isEqualTo(1);
-        String message = messages.get(0).path("Message").asText();
+        List<String> messages = TestFixtures.textedMessages(phoneNumber);
+        assertThat(messages).as("SMS sent to %s", phoneNumber).hasSize(1);
+        String message = messages.get(0);
         assertThat(message).matches("Your verification code is [0-9]{6}");
         return message.substring(message.length() - 6);
     }

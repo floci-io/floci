@@ -1,7 +1,6 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -13,9 +12,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.services.account.AccountRequests.account;
+import static io.floci.aws.services.account.AccountRequests.textedMessages;
 import static io.floci.aws.services.account.ContactInformationRequests.contactInformationRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactOf;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -160,8 +159,7 @@ class AccountContactInformationIntegrationTest {
         account(account, "/sendPhoneNumberVerification", "{}").statusCode(200)
                 .body("Status", equalTo("PENDING"));
         // The SMS is kept for the account whose contact it is, which the request's credentials name.
-        String message = given().header("Authorization", EnforcementFixtures.auth(account, "sns"))
-                .queryParam("phone", phoneNumber).get("/_aws/sns").then().statusCode(200)
+        String message = textedMessages(account, phoneNumber)
                 .body("messages", hasSize(1))
                 .body("messages[0].Region", equalTo("us-east-1"))
                 .body("messages[0].Message", matchesPattern("Your verification code is [0-9]{6}"))

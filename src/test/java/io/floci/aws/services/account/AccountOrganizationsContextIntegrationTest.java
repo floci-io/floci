@@ -2,7 +2,6 @@ package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,10 +17,10 @@ import java.time.Instant;
 
 import static io.floci.aws.services.account.AccountNameRequests.accountNameRequest;
 import static io.floci.aws.services.account.AccountRequests.account;
+import static io.floci.aws.services.account.AccountRequests.textedMessages;
 import static io.floci.aws.services.account.AlternateContactRequests.alternateContactRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactInformationRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactOf;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -76,8 +75,8 @@ class AccountOrganizationsContextIntegrationTest {
         account(delegatedAdministrator, "/sendPhoneNumberVerification", "{\"AccountId\":\"" + member + "\"}")
                 .statusCode(200).body("Status", equalTo("PENDING"));
         // The SMS is kept for the member account whose contact it is, not for the account that asked for it.
-        sms(delegatedAdministrator, phoneNumber).body("messages", hasSize(0));
-        String message = sms(member, phoneNumber).body("messages", hasSize(1))
+        textedMessages(delegatedAdministrator, phoneNumber).body("messages", hasSize(0));
+        String message = textedMessages(member, phoneNumber).body("messages", hasSize(1))
                 .extract().path("messages[0].Message");
         account(delegatedAdministrator, "/verifyPhoneNumber", "{\"AccountId\":\"" + member + "\",\"Otp\":\""
                 + message.substring(message.length() - 6) + "\"}")
@@ -204,11 +203,6 @@ class AccountOrganizationsContextIntegrationTest {
     private static void refused(ValidatableResponse response) {
         response.statusCode(403).body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("management account of the organization"));
-    }
-
-    private static ValidatableResponse sms(String accountId, String phoneNumber) {
-        return given().header("Authorization", EnforcementFixtures.auth(accountId, "sns"))
-                .queryParam("phone", phoneNumber).get("/_aws/sns").then().statusCode(200);
     }
 
     private static String alternateContact(String accountId) {
