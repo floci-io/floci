@@ -9,6 +9,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.Set;
+
 import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.createTable;
 import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.escaped;
 import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.executeStatement;
@@ -101,5 +103,26 @@ class DynamoDbPartiQLKeywordIntegrationTest {
             .body("__type", endsWith("ValidationException"))
             .body("message", equalTo("Validation failed in TransactStatements[0]: " + ROW_VALUE));
         getItem(table, "transaction").body("Item", nullValue());
+    }
+
+    @Test
+    void readsADoubleQuotedKeywordAsAName() {
+        String table = createTable(cleanup, "partiql-keyword-");
+        String where = "WHERE pk = 'p' AND sk = 'quoted' AND \"key\" = 1";
+
+        executeStatement(insert(table, "'sk': 'quoted', 'key': 1")).statusCode(200);
+        executeStatement("UPDATE \"" + table + "\" SET \"count\" = 1 WHERE pk = 'p' AND sk = 'quoted'")
+            .statusCode(200);
+
+        executeStatement("SELECT * FROM \"" + table + "\" " + where)
+            .statusCode(200)
+            .body("Items.size()", equalTo(1))
+            .body("Items[0].count.N", equalTo("1"))
+            .body("Items[0].key.N", equalTo("1"));
+        executeStatement("SELECT \"count\" FROM \"" + table + "\" " + where)
+            .statusCode(200)
+            .body("Items.size()", equalTo(1))
+            .body("Items[0].keySet()", equalTo(Set.of("count")))
+            .body("Items[0].count.N", equalTo("1"));
     }
 }
