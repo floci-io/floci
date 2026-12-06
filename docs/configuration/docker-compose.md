@@ -45,6 +45,23 @@ volumes:
   floci-data:
 ```
 
+### Persistent S3 on a remote VM
+
+A CI runner or developer workstation can share a persistent Floci instance over
+SSH. In the persistence example, publish the listener on the VM's loopback
+interface by changing the port mapping to `"127.0.0.1:4566:4566"`. From the
+client, open the tunnel:
+
+```bash
+ssh -N -L 127.0.0.1:4566:127.0.0.1:4566 user@vm
+```
+
+Set the client's endpoint to `http://127.0.0.1:4566` with test credentials.
+To check persistence, write an S3 object, run `docker compose restart floci` on
+the VM, then read the same object. Keep the listener private because Floci
+accepts unsigned requests. For a worked VM example, see the
+[Weeny Cloud deployment guide](https://weeny.cloud/recipes/floci).
+
 ### With ElastiCache and RDS
 
 ElastiCache and RDS proxy TCP connections to real Docker containers. Those containers' ports must be reachable from your host, so additional port ranges are exposed. The Docker socket is required for Floci to manage those containers:
