@@ -514,7 +514,14 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
+    rest_models(monkeypatch, {})
     return monkeypatch
+
+
+def rest_models(monkeypatch, scopes: dict[str, str]):
+    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
+    monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
 
 def write_models(root, models: dict[str, dict]):
@@ -2006,7 +2013,7 @@ def test_a_member_two_clients_locate_apart_is_read_under_each_client(monkeypatch
                      {"GetThing": {"ThingName": "uri:ThingName", "Marker": "querystring:marker"}})
     two = rest_model({"GetThing": {"ThingName": "String", "Marker": "String"}},
                      {"GetThing": {"ThingName": "uri:name", "Marker": "querystring:marker"}})
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc", "two": "svc"})
+    rest_models(monkeypatch, {"one": "svc", "two": "svc"})
     assert r.located_members({"one": one, "two": two}, "GetThing") == (
         {"Marker": "?marker"}, {"one": {"ThingName": "{ThingName}"}, "two": {"ThingName": "{name}"}})
 
@@ -2055,12 +2062,12 @@ def test_a_member_one_client_locates_and_another_carries_in_a_body_it_reads_is_l
     # A request of the client carrying it in its body is read from its body, not from a path it has no label in.
     one = rest_model({"GetThing": {"ThingName": "String"}}, {"GetThing": {"ThingName": "uri:ThingName"}})
     two = model({"GetThing": {"ThingName": "String"}})
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc"})
+    rest_models(monkeypatch, {"one": "svc"})
     assert r.located_members({"one": one, "two": two}, "GetThing") == ({}, {"one": {"ThingName": "{ThingName}"}})
     # A REST-XML body is not read, so a client carrying the member there leaves it shared.
     xml = {**two, "metadata": {**two.get("metadata", {}), "protocol": "rest-xml"}}
     assert r.located_members({"one": one, "two": xml}, "GetThing") == ({"ThingName": "{ThingName}"}, {})
-    monkeypatch.setattr(r, "REST_MODELS", {})
+    rest_models(monkeypatch, {})
     with pytest.raises(ValueError, match="one has no vendored routes"):
         r.located_members({"one": one, "two": two}, "GetThing")
 
@@ -2068,7 +2075,7 @@ def test_a_member_one_client_locates_and_another_carries_in_a_body_it_reads_is_l
 def test_a_member_located_apart_by_a_client_whose_routes_are_not_vendored_is_an_error(monkeypatch):
     one = rest_model({"GetThing": {"ThingName": "String"}}, {"GetThing": {"ThingName": "uri:ThingName"}})
     two = rest_model({"GetThing": {"ThingName": "String"}}, {"GetThing": {"ThingName": "querystring:thing"}})
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc"})
+    rest_models(monkeypatch, {"one": "svc"})
     with pytest.raises(ValueError, match="GetThing's ThingName is located apart by one, two, and two has no vendored"):
         r.located_members({"one": one, "two": two}, "GetThing")
 
@@ -2135,7 +2142,7 @@ def test_a_member_located_apart_names_a_client_whose_routes_are_vendored_and_an_
     write_models(tmp_path, {"svc": rest_model({"GetThing": {"ThingName": "String"}, "ListThings": {}},
                                               {"GetThing": {"ThingName": "uri:ThingName"}})})
     document = r.build(DOCUMENTS, "test", tmp_path, "botocore test")
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc"})
+    rest_models(monkeypatch, {"one": "svc"})
     entry = document["operations"]["svc:GetThing"]
     entry.update(locatedApart={"one": {"ThingName": "{name}"}}, unread=["Delete.Objects[].Key"])
     assert r.validate(with_apis_named(document)) == []
@@ -2156,8 +2163,9 @@ SPLIT[0]["Actions"].append({"Name": "DescribeThing", "Resources": [{"Name": "thi
 
 
 def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_own_actions(isolated):
-    isolated.setattr(r, "REST_MODELS", {"svc-v2": "svc"})
-    found = r.with_rest_operations(r.checked_actions(SPLIT), SPLIT, {"svc-v2": {"GetThing", "DescribeThing", "Gone"}})
+    rest_models(isolated, {"svc-v2": "svc"})
+    found = r.with_rest_operations(r.checked_actions(SPLIT), SPLIT, {"svc-v2": {"GetThing", "DescribeThing", "Gone"}},
+                                   {"svc-v2": "svc"})
     assert found["svc:GetThing"]["clients"] == ["svc", "svc-v2"]
     assert found["svc:DescribeThing"] == {"action": "svc:DescribeThing", "types": ["thing"], "clients": ["svc-v2"]}
     # An operation whose action the reference does not have is left out, not given no types.
@@ -2165,7 +2173,7 @@ def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_o
 
 
 def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_it(isolated, tmp_path):
-    isolated.setattr(r, "REST_MODELS", {"svc-v2": "svc"})
+    rest_models(isolated, {"svc-v2": "svc"})
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
@@ -2185,7 +2193,7 @@ def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_
 
 
 def test_verify_reports_a_rest_models_operation_whose_action_aws_no_longer_has(isolated, tmp_path):
-    isolated.setattr(r, "REST_MODELS", {"svc-v2": "svc"})
+    rest_models(isolated, {"svc-v2": "svc"})
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})

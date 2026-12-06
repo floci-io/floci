@@ -57,7 +57,14 @@ def corrections(monkeypatch):
                  "REQUEST_TAG_KEY_SOURCES"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
+    rest_models(monkeypatch, {})
     return monkeypatch
+
+
+def rest_models(monkeypatch, scopes: dict[str, str]):
+    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
+    monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
 
 # --------------------------------------------------------------------------- #
@@ -124,14 +131,14 @@ def test_an_operation_with_no_action_of_its_name_goes_by_the_other_actions_of_it
 
 def test_a_rest_operation_the_reference_does_not_list_needs_the_tagging_of_the_operations_needing_its_action(
         monkeypatch):
-    monkeypatch.setattr(r, "REST_MODELS", {"svc": "svc", "svcv2": "svc"})
     document = reference("svc", {"CreateLegacyThing": ["svc:CreateThing", "svc:PutThing", "other:DescribeThing",
                                                        "svc:AddTags"], "PutThing": []}, tagging={"AddTags": []})
     document["Actions"] += [{"Name": name, "ActionConditionKeys": keys,
                              "Annotations": {"Properties": {"IsTaggingOnly": False}}}
                             for name, keys in (("CreateThing", ["aws:RequestTag/${TagKey}"]), ("DescribeThing", []))]
     found = r.with_rest_operations(r.tag_on_create_operations([document]), [document], {
-        "svcv2": {"CreateLegacyThing", "CreateThing", "PutThing", "DescribeThing", "AddTags", "Unknown"}})
+        "svcv2": {"CreateLegacyThing", "CreateThing", "PutThing", "DescribeThing", "AddTags", "Unknown"}},
+        {"svc": "svc", "svcv2": "svc"})
     # The action of its name needs the legacy create's tagging action; the legacy create gains the client.
     assert found["svc:CreateThing"] == {"tagging": ["svc:AddTags"], "createAction": False, "requestTags": True,
                                         "clients": ["svcv2"]}
