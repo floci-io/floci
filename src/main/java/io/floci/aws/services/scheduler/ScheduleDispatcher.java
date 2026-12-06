@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser.Kind;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
@@ -14,11 +15,13 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -27,15 +30,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Fires EventBridge Scheduler targets when schedules are due.
  *
- * A single background thread ticks on a fixed interval, scans all persisted
- * schedules, and invokes the target of any schedule whose next fire time has
+ * A single background thread scans all persisted
+ * schedules and invokes the target of any schedule whose next fire time has
  * passed. When a schedule last fired is stored with the schedule
  * ({@link Schedule#getLastFiredAt}), so with persistence on a restart neither fires a one-time
  * schedule again nor fires an immediate catch-up for a rate or cron schedule.
@@ -75,8 +76,7 @@ public class ScheduleDispatcher implements Resettable {
     private final String baseUrl;
     private final RegionResolver regionResolver;
     private final long tickIntervalSeconds;
-    private final boolean enabled;
-    private final ScheduledExecutorService executor;
+    private final SweepWorker worker;
     private final ConcurrentHashMap<Occurrence, Delivery> pendingRetries = new ConcurrentHashMap<>();
 
     @Inject
@@ -85,47 +85,65 @@ public class ScheduleDispatcher implements Resettable {
                               SqsService sqsService,
                               EmulatorConfig config,
                               RegionResolver regionResolver) {
+        this(schedulerService, invoker, sqsService, config, regionResolver, null, Clock.systemUTC());
+    }
+
+    ScheduleDispatcher(SchedulerService schedulerService,
+                       ScheduleInvoker invoker,
+                       SqsService sqsService,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       ScheduledExecutorService executor,
+                       Clock clock) {
         this.schedulerService = schedulerService;
         this.invoker = invoker;
         this.sqsService = sqsService;
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
-        this.tickIntervalSeconds = config.services().scheduler().tickIntervalSeconds();
-        this.enabled = config.services().scheduler().enabled()
-                && config.services().scheduler().invocationEnabled();
-        this.executor = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "scheduler-dispatcher");
-            t.setDaemon(true);
-            return t;
-        });
+        EmulatorConfig.SchedulerServiceConfig scheduler = config.services().scheduler();
+        boolean enabled = scheduler.enabled() && scheduler.invocationEnabled();
+        this.tickIntervalSeconds = scheduler.tickIntervalSeconds();
+        if (executor == null) {
+            this.worker = new SweepWorker("scheduler-dispatcher", enabled, tickIntervalSeconds, false, this::dispatchDueSchedules);
+        } else {
+            this.worker = new SweepWorker("scheduler-dispatcher", tickIntervalSeconds, false, this::dispatchDueSchedules,
+                    enabled ? executor : null, clock);
+        }
     }
 
     void onStart(@Observes StartupEvent ignored) {
-        if (!enabled) {
+        if (!worker.active()) {
             LOG.info("Scheduler dispatcher disabled by configuration");
             return;
         }
-        executor.scheduleAtFixedRate(this::tickSafely, tickIntervalSeconds, tickIntervalSeconds, TimeUnit.SECONDS);
-        LOG.infov("Scheduler dispatcher started (tick every {0}s)", tickIntervalSeconds);
+        worker.start();
+        LOG.infov("Scheduler dispatcher started (delay between scans {0}s)", tickIntervalSeconds);
     }
 
-    void onStop(@Observes ShutdownEvent ignored) {
-        executor.shutdownNow();
+    void onStop(@Observes @Priority(1000) ShutdownEvent ignored) {
+        worker.stop();
     }
 
+    @Override
+    public void beforeReset() {
+        worker.pause();
+    }
+
+    @Override
     public void clear() {
         pendingRetries.clear();
     }
 
-    void tickSafely() {
-        try {
-            tick(Instant.now());
-        } catch (Throwable t) {
-            LOG.warnv("Scheduler dispatcher tick failed: {0}", t.getMessage());
-        }
+    @Override
+    public void afterReset() {
+        worker.resume();
     }
 
     void tick(Instant now) {
+        worker.tick(now);
+    }
+
+    private void dispatchDueSchedules(Instant now) {
         List<Schedule> schedules = schedulerService.listAllSchedules();
         // Retry only occurrences that failed on earlier ticks, and retry them after evaluation so a
         // schedule deleted on completion is not evaluated again from this tick's stale listing.

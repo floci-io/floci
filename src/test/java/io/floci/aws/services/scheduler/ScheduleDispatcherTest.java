@@ -10,12 +10,14 @@ import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,7 @@ class ScheduleDispatcherTest {
     private static final String TARGET_INPUT = "{\"hello\":\"world\"}";
     private static final String TARGET_REQUEST = "{\"MessageBody\":\"{\\\"hello\\\":\\\"world\\\"}\",\"QueueUrl\":\"http://localhost:4566/000000000000/test-queue\"}";
 
+    private final TestTime time = TestTime.startingAt(Instant.parse("2026-04-21T09:17:45Z"));
     private SchedulerService schedulerService;
     private ScheduleInvoker invoker;
     private SqsService sqsService;
@@ -56,7 +59,7 @@ class ScheduleDispatcherTest {
         when(config.baseUrl()).thenReturn("http://localhost:4566");
 
         dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), time.scheduler(), time.clock());
     }
 
     private Schedule newSchedule(String name, String expression, String state) {
@@ -105,6 +108,44 @@ class ScheduleDispatcherTest {
         assertNotNull(value, name);
         assertEquals("String", value.getDataType(), name);
         return value.getStringValue();
+    }
+
+    @Test
+    void dispatchesAtTheFirstTickAfterTheScheduleIsDue() {
+        Schedule schedule = newSchedule("timed", "at(2026-04-21T09:18:00)", "ENABLED");
+        when(schedulerService.listAllSchedules()).thenReturn(List.of(schedule));
+        dispatcher.onStart(null);
+
+        time.advance(Duration.ofSeconds(9));
+        verifyNoInteractions(schedulerService);
+        time.advance(Duration.ofSeconds(1));
+        verify(schedulerService).listAllSchedules();
+        verifyNoInteractions(invoker);
+
+        time.advance(Duration.ofSeconds(9));
+        verify(schedulerService).listAllSchedules();
+        verifyNoInteractions(invoker);
+        time.advance(Duration.ofSeconds(1));
+        verify(schedulerService, times(2)).listAllSchedules();
+        verify(invoker).invoke(eq(schedule), eq(Instant.parse("2026-04-21T09:18:00Z")), anyString(), eq(1));
+    }
+
+    @Test
+    void resetPausesScansAndClearsPendingRetries() {
+        Schedule schedule = failingSchedule("reset", "at(2026-04-21T09:17:50)", new RetryPolicy(3600, 1));
+        dispatcher.onStart(null);
+        time.advance(Duration.ofSeconds(10));
+        verify(invoker).invoke(eq(schedule), any(), anyString(), eq(1));
+
+        dispatcher.beforeReset();
+        time.advance(Duration.ofSeconds(60));
+        verify(schedulerService).listAllSchedules();
+        dispatcher.clear();
+        dispatcher.afterReset();
+
+        time.advance(Duration.ofSeconds(10));
+        verify(schedulerService, times(2)).listAllSchedules();
+        verify(invoker, never()).invoke(eq(schedule), any(), anyString(), eq(2));
     }
 
     @Test
