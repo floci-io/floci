@@ -2406,13 +2406,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     /**
      * What EMR's CloudWatch metrics read on the cluster's primary node, once the node is ready, for the window from
      * {@code from} to {@code to}: its ResourceManager's cluster metrics and the applications submitted and ended in the
-     * window, and the counters of the MapReduce jobs its JobHistory server finished in it, where it runs YARN; its
-     * NameNode's FSNamesystem where it runs HDFS. A node that is not running, or not ready, gives none; one Docker
-     * cannot tell the state of, or whose daemons do not answer, throws.
+     * window, and where {@code jobCounters} the counters of the MapReduce jobs its JobHistory server finished in it,
+     * where it runs YARN; its NameNode's FSNamesystem where it runs HDFS. A node that is not running, or not ready,
+     * gives none; one Docker cannot tell the state of, or whose daemons do not answer, throws.
      */
     @Override
-    public OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to) {
-        return askPrimary(clusterId, onClusterMetricsCommand(from, to), ON_CLUSTER_METRICS_SECONDS,
+    public OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to, boolean jobCounters) {
+        return askPrimary(clusterId, onClusterMetricsCommand(from, to, jobCounters), ON_CLUSTER_METRICS_SECONDS,
                 EmrClusterStorage::readOnClusterMetrics, null, "gave no metrics");
     }
 
@@ -2453,17 +2453,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
      * following, where the node runs YARN; the NameNode's FSNamesystem where it runs HDFS. The REST APIs' bounds,
      * {@code startedTimeEnd} and {@code finishedTimeEnd}, are taken as inclusive, so each window ends a millisecond
      * before the next begins. Job counters it could not read, as one fails or the read has taken
-     * {@value #JOB_COUNTERS_UNTIL_SECONDS} seconds, it says it missed ({@code missed=counters}) and reads no more.
+     * {@value #JOB_COUNTERS_UNTIL_SECONDS} seconds, it says it missed ({@code missed=counters}) and reads no more; and
+     * where not {@code jobCounters} it reads neither the jobs nor their counters, and says it missed those.
      */
-    static String onClusterMetricsCommand(Instant from, Instant to) {
+    static String onClusterMetricsCommand(Instant from, Instant to, boolean jobCounters) {
         long begin = from.toEpochMilli();
         long end = to.toEpochMilli() - 1;
         String started = "startedTimeBegin=" + begin + "&startedTimeEnd=" + end;
         String finished = "finishedTimeBegin=" + begin + "&finishedTimeEnd=" + end;
+        String applications = "; submitted=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + started
+                + "\") || exit 4; ended=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + finished + "\") || exit 4";
+        if (!jobCounters) {
+            return String.join("; ", primaryReads(applications), printLine("yarn", "yarn"),
+                    printLine("submitted", "submitted"), printLine("ended", "ended"), printLine("hdfs", "hdfs"),
+                    "printf 'missed=counters\\n'");
+        }
         return String.join("; ",
-                primaryReads("; submitted=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + started
-                        + "\") || exit 4; ended=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + finished
-                        + "\") || exit 4; jobs=$(curl -sf -m 5 \"" + JOB_HISTORY_JOBS + "?" + finished
+                primaryReads(applications + "; jobs=$(curl -sf -m 5 \"" + JOB_HISTORY_JOBS + "?" + finished
                         + "\") || exit 4"),
                 printLine("yarn", "yarn"), printLine("submitted", "submitted"), printLine("ended", "ended"),
                 printLine("jobs", "jobs"), printLine("hdfs", "hdfs"),

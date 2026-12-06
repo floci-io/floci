@@ -403,11 +403,12 @@ public interface ClusterStorage {
 
     /**
      * What EMR's CloudWatch metrics read on {@code clusterId}'s primary node, once the node is ready, for the window
-     * from {@code from}, inclusive, to {@code to}, exclusive; {@link OnClusterMetrics#NONE} where no node runs, and
-     * null where the node is not running or not ready, as EMR reports nothing of a cluster it cannot reach. Throws
-     * where its daemons do not answer, or Docker cannot tell whether it runs.
+     * from {@code from}, inclusive, to {@code to}, exclusive, the counters of its MapReduce jobs only where {@code
+     * jobCounters}, and otherwise as missed; {@link OnClusterMetrics#NONE} where no node runs, and null where the node
+     * is not running or not ready, as EMR reports nothing of a cluster it cannot reach. Throws where its daemons do not
+     * answer, or Docker cannot tell whether it runs.
      */
-    default OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to) {
+    default OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to, boolean jobCounters) {
         return OnClusterMetrics.NONE;
     }
 

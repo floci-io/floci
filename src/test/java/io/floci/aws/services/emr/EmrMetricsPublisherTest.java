@@ -16,10 +16,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.services.emr.EmrServiceFixture.group;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -41,7 +43,7 @@ class EmrMetricsPublisherTest {
     void setUp() {
         emr = mock(EmrService.class);
         cloudWatch = mock(CloudWatchMetricsService.class);
-        when(emr.onClusterMetrics(any(), any(), any())).thenReturn(ClusterStorage.OnClusterMetrics.NONE);
+        when(emr.onClusterMetrics(any(), any(), any(), anyBoolean())).thenReturn(ClusterStorage.OnClusterMetrics.NONE);
     }
 
     private static EmrService.MetricTarget target(String id) {
@@ -50,11 +52,12 @@ class EmrMetricsPublisherTest {
         cluster.setClusterArn("arn:aws:elasticmapreduce:" + REGION + ":" + ACCOUNT + ":cluster/" + id);
         cluster.setTags(Map.of("team", "data"));
         cluster.setState("WAITING");
-        return new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0);
+        return new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, false);
     }
 
     private EmrMetricsPublisher publisher() {
-        return new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(), Runnable::run, true, 0);
+        return new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(), Runnable::run, Runnable::run, true,
+                0);
     }
 
     /**
@@ -76,7 +79,7 @@ class EmrMetricsPublisherTest {
         publisher.publish(Instant.parse("2026-12-06T15:05:01Z"));
 
         Instant start = Instant.parse("2026-12-06T15:00:00Z");
-        verify(emr).onClusterMetrics(target, start, Instant.parse("2026-12-06T15:05:00Z"));
+        verify(emr).onClusterMetrics(target, start, Instant.parse("2026-12-06T15:05:00Z"), true);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<VendedResource> resource = ArgumentCaptor.forClass(VendedResource.class);
@@ -104,7 +107,7 @@ class EmrMetricsPublisherTest {
         publisher.publish(Instant.parse("2026-12-06T15:06:31Z"));
 
         verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:00:00Z"),
-                Instant.parse("2026-12-06T15:05:00Z"));
+                Instant.parse("2026-12-06T15:05:00Z"), true);
         verify(cloudWatch).putVendedMetricData(anyString(), anyString(), anyList(), anyString(), any());
     }
 
@@ -123,7 +126,7 @@ class EmrMetricsPublisherTest {
 
         publisher.publish(Instant.parse("2026-12-06T15:10:01Z"));
         verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:05:00Z"),
-                Instant.parse("2026-12-06T15:10:00Z"));
+                Instant.parse("2026-12-06T15:10:00Z"), true);
     }
 
     /**
@@ -135,7 +138,7 @@ class EmrMetricsPublisherTest {
         EmrCluster cluster = target("j-AUTO").cluster();
         cluster.setReleaseLabel("emr-7.5.0");
         cluster.setAutoTerminationPolicy("{}");
-        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, true, 1);
+        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, true, 1, false);
         when(emr.metricTargets(false)).thenReturn(List.of(target));
         when(emr.metricTargets(true)).thenReturn(List.of(target));
         EmrMetricsPublisher publisher = publisher();
@@ -150,7 +153,7 @@ class EmrMetricsPublisherTest {
         assertEquals(0, minute.getValue().getFirst().getValue());
         assertEquals(Instant.parse("2026-12-06T15:03:00Z").getEpochSecond(),
                 minute.getValue().getFirst().getTimestamp());
-        verify(emr, never()).onClusterMetrics(any(), any(), any());
+        verify(emr, never()).onClusterMetrics(any(), any(), any(), anyBoolean());
 
         publisher.publish(Instant.parse("2026-12-06T15:05:01Z"));
         @SuppressWarnings("unchecked")
@@ -162,7 +165,7 @@ class EmrMetricsPublisherTest {
         assertTrue(names.containsAll(List.of("AutoTerminationIsClusterIdle", "IsIdle", "TotalNodesRequested")),
                 names.toString());
         verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:00:00Z"),
-                Instant.parse("2026-12-06T15:05:00Z"));
+                Instant.parse("2026-12-06T15:05:00Z"), true);
     }
 
     /**
@@ -174,9 +177,10 @@ class EmrMetricsPublisherTest {
         EmrCluster cluster = target("j-AUTO").cluster();
         cluster.setReleaseLabel("emr-7.5.0");
         cluster.setAutoTerminationPolicy("{}");
-        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0);
+        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, false);
         when(emr.metricTargets(true)).thenReturn(List.of(target));
-        when(emr.onClusterMetrics(eq(target), any(), any())).thenThrow(new IllegalStateException("no answer"));
+        when(emr.onClusterMetrics(eq(target), any(), any(), anyBoolean()))
+                .thenThrow(new IllegalStateException("no answer"));
 
         publisher().publish(Instant.parse("2026-12-06T15:10:01Z"));
 
@@ -198,15 +202,15 @@ class EmrMetricsPublisherTest {
         EmrCluster cluster = target("j-AUTO").cluster();
         cluster.setReleaseLabel("emr-7.5.0");
         cluster.setAutoTerminationPolicy("{}");
-        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0);
+        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, false);
         when(emr.metricTargets(true)).thenReturn(List.of(target));
         List<Runnable> reads = new ArrayList<>();
         EmrMetricsPublisher publisher = new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(), reads::add,
-                true, 0);
+                Runnable::run, true, 0);
 
         publisher.publish(Instant.parse("2026-12-06T15:10:01Z"));
 
-        verify(emr, never()).onClusterMetrics(any(), any(), any());
+        verify(emr, never()).onClusterMetrics(any(), any(), any(), anyBoolean());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
         verify(cloudWatch).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), written.capture(),
@@ -218,10 +222,112 @@ class EmrMetricsPublisherTest {
         reads.getFirst().run();
 
         verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:05:00Z"),
-                Instant.parse("2026-12-06T15:10:00Z"));
+                Instant.parse("2026-12-06T15:10:00Z"), true);
         verify(cloudWatch, times(2)).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), written.capture(),
                 eq(REGION), any());
         assertTrue(written.getValue().stream().map(MetricDatum::getMetricName).toList().contains("IsIdle"));
+    }
+
+    /**
+     * A cluster managed scaling resizes has its capacity and usage metrics read from its node for each minute, and
+     * published stamped with it; at the end of five minutes, its others for them, without those.
+     */
+    @Test
+    void aClusterWithManagedScalingHasItsCapacityAndUsageMetricsEachMinute() {
+        EmrCluster cluster = target("j-SCALED").cluster();
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setInstanceCollectionType("INSTANCE_GROUP");
+        cluster.getInstanceGroups().add(group("CORE", 2));
+        cluster.setManagedScalingPolicy("{\"ComputeLimits\":{\"UnitType\":\"Instances\","
+                + "\"MinimumCapacityUnits\":1,\"MaximumCapacityUnits\":4}}");
+        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
+        when(emr.metricTargets(false)).thenReturn(List.of(target));
+        when(emr.metricTargets(true)).thenReturn(List.of(target));
+        EmrMetricsPublisher publisher = publisher();
+
+        publisher.publish(Instant.parse("2026-12-06T15:04:01Z"));
+
+        Instant minute = Instant.parse("2026-12-06T15:03:00Z");
+        verify(emr).onClusterMetrics(target, minute, Instant.parse("2026-12-06T15:04:00Z"), false);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
+        verify(cloudWatch).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), written.capture(),
+                eq(REGION), any());
+        assertEquals(List.of("IsIdle", "CoreNodesRunning", "TotalNodesRequested", "TotalNodesRunning",
+                "CoreNodesRequested"), written.getValue().stream().map(MetricDatum::getMetricName).toList());
+        assertEquals(minute.getEpochSecond(), written.getValue().getFirst().getTimestamp());
+
+        publisher.publish(Instant.parse("2026-12-06T15:05:01Z"));
+
+        verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:00:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), true);
+        verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:04:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), false);
+        verify(cloudWatch, times(3)).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), written.capture(),
+                eq(REGION), any());
+        List<List<MetricDatum>> later = written.getAllValues().subList(written.getAllValues().size() - 2,
+                written.getAllValues().size());
+        assertEquals(List.of("CoreNodesPending"), later.getFirst().stream().map(MetricDatum::getMetricName).toList());
+        assertEquals(Instant.parse("2026-12-06T15:00:00Z").getEpochSecond(),
+                later.getFirst().getFirst().getTimestamp());
+        assertEquals("IsIdle", later.getLast().getFirst().getMetricName());
+        assertEquals(Instant.parse("2026-12-06T15:04:00Z").getEpochSecond(),
+                later.getLast().getFirst().getTimestamp());
+    }
+
+    /**
+     * A minute whose read would wait on the last minute's, not yet done, has none, and once that one is done the next
+     * minute is read again.
+     */
+    @Test
+    void aMinuteWhoseReadWouldWaitOnTheLastOnesHasNone() {
+        EmrCluster cluster = target("j-SLOW").cluster();
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setManagedScalingPolicy("{}");
+        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
+        when(emr.metricTargets(false)).thenReturn(List.of(target));
+        List<Runnable> reads = new ArrayList<>();
+        EmrMetricsPublisher publisher = new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(),
+                Runnable::run, reads::add, true, 0);
+
+        publisher.publish(Instant.parse("2026-12-06T15:02:01Z"));
+        publisher.publish(Instant.parse("2026-12-06T15:03:01Z"));
+        assertEquals(1, reads.size());
+
+        reads.getFirst().run();
+        publisher.publish(Instant.parse("2026-12-06T15:04:01Z"));
+
+        assertEquals(2, reads.size());
+        reads.getLast().run();
+        verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:01:00Z"),
+                Instant.parse("2026-12-06T15:02:00Z"), false);
+        verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:03:00Z"),
+                Instant.parse("2026-12-06T15:04:00Z"), false);
+        verify(emr, times(2)).onClusterMetrics(any(), any(), any(), anyBoolean());
+    }
+
+    /**
+     * The minute reads run apart from the five-minute ones, so a five-minute read still waiting, as behind a node slow
+     * to answer, does not hold up the minute's; and the minute's asks for no job counters.
+     */
+    @Test
+    void aMinuteReadDoesNotWaitOnTheFiveMinuteReads() {
+        EmrCluster cluster = target("j-SCALED").cluster();
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setManagedScalingPolicy("{}");
+        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
+        when(emr.metricTargets(true)).thenReturn(List.of(target));
+        List<Runnable> fiveMinuteReads = new ArrayList<>();
+        EmrMetricsPublisher publisher = new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(),
+                fiveMinuteReads::add, Runnable::run, true, 0);
+
+        publisher.publish(Instant.parse("2026-12-06T15:10:01Z"));
+
+        assertEquals(1, fiveMinuteReads.size());
+        verify(emr).onClusterMetrics(target, Instant.parse("2026-12-06T15:09:00Z"),
+                Instant.parse("2026-12-06T15:10:00Z"), false);
+        verify(emr, times(1)).onClusterMetrics(any(), any(), any(), anyBoolean());
+        verify(cloudWatch).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), anyList(), eq(REGION), any());
     }
 
     /** "If a cluster becomes unreachable, no metrics are reported until the cluster becomes available again." */
@@ -230,7 +336,7 @@ class EmrMetricsPublisherTest {
         EmrService.MetricTarget down = target("j-DOWN");
         EmrService.MetricTarget up = target("j-UP");
         when(emr.metricTargets(true)).thenReturn(List.of(down, up));
-        when(emr.onClusterMetrics(eq(down), any(), any())).thenReturn(null);
+        when(emr.onClusterMetrics(eq(down), any(), any(), anyBoolean())).thenReturn(null);
 
         publisher().publish(Instant.parse("2026-12-06T15:10:01Z"));
 
@@ -247,7 +353,8 @@ class EmrMetricsPublisherTest {
         EmrService.MetricTarget unreachable = target("j-GONE");
         EmrService.MetricTarget reachable = target("j-HERE");
         when(emr.metricTargets(true)).thenReturn(List.of(unreachable, reachable));
-        when(emr.onClusterMetrics(eq(unreachable), any(), any())).thenThrow(new IllegalStateException("no answer"));
+        when(emr.onClusterMetrics(eq(unreachable), any(), any(), anyBoolean()))
+                .thenThrow(new IllegalStateException("no answer"));
 
         publisher().publish(Instant.parse("2026-12-06T15:10:01Z"));
 

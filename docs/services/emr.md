@@ -300,7 +300,8 @@ counts its instance type's vCPUs, as for the capacity metrics, a fleet's node th
 which Floci gives its instances, and a cluster with a type whose vCPUs are not known is not resized. Nodes are added to
 the first group or fleet the order allows and removed from the last. A cluster of instance groups whose task nodes are
 all On-Demand gets no Spot task group, where EMR "creates a task group using Spot Instances when needed". The
-`ScalingStrategy` and `UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them.
+`ScalingStrategy` and `UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them. The
+cluster's capacity and usage metrics are published each minute (see [CloudWatch metrics](#cloudwatch-metrics)).
 
 An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
 been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
@@ -1456,9 +1457,9 @@ be read, as one fails or reading them takes over 40 seconds, have no `S3Bytes*` 
 
 The cluster capacity metrics "are only available when managed scaling or auto-termination is enabled", and Floci
 publishes them in the same five minutes for a cluster with a `ManagedScalingPolicy`, or an `AutoTerminationPolicy` its
-release has. A cluster of instance fleets has them in units (`TotalUnitsRequested` and the rest), and one of instance
-groups in nodes (`TotalNodesRequested`), or in vCPUs (`TotalVCPURequested`) where its `ManagedScalingPolicy`'s
-`UnitType` is `VCPU`.
+release has, and each minute instead where its release has managed scaling, as below. A cluster of instance fleets
+has them in units (`TotalUnitsRequested` and the rest), and one of instance groups in nodes (`TotalNodesRequested`), or
+in vCPUs (`TotalVCPURequested`) where its `ManagedScalingPolicy`'s `UnitType` is `VCPU`.
 
 | Metric | Unit | Value |
 |---|---|---|
@@ -1466,6 +1467,18 @@ groups in nodes (`TotalNodesRequested`), or in vCPUs (`TotalVCPURequested`) wher
 | `TotalUnitsRunning`, `TotalNodesRunning`, `TotalVCPURunning` | `Count` | The capacity the core and task nodes have: the fleets' provisioned capacities, or the groups' running nodes, or their vCPUs |
 | `CoreUnitsRequested`, `CoreNodesRequested`, `CoreVCPURequested`, `CoreUnitsRunning`, `CoreVCPURunning` | `Count` | The same for the core nodes, where the cluster has a core fleet or group; in nodes, the running ones are `CoreNodesRunning` |
 | `TaskUnitsRequested`, `TaskNodesRequested`, `TaskVCPURequested`, `TaskUnitsRunning`, `TaskVCPURunning` | `Count` | The same for the task nodes, where the cluster has a task fleet or group; in nodes, the running ones are `TaskNodesRunning` |
+
+A cluster with a `ManagedScalingPolicy` its release has in its Region, other than one with Trino alone (see [Cluster
+lifecycle](#cluster-lifecycle)), has its capacity metrics, and the usage metrics the Management Guide's "Understanding
+managed scaling metrics" lists as "published at a higher resolution with data at a one-minute granularity when managed
+scaling is enabled", each minute: `AppsCompleted`, `AppsPending`, `AppsRunning`, `ContainerAllocated`,
+`ContainerPending`, `ContainerPendingRatio`, `HDFSUtilization`, `IsIdle`, `MemoryAvailableMB`, `MRActiveNodes` and
+`YARNMemoryAvailablePercentage`, and `CoreNodesRunning` and `TaskNodesRunning` where its capacity is in nodes, as they
+are then capacity metrics. Floci reads its primary node for each minute and publishes them at the minute's end, stamped
+with its start, `AppsCompleted` counting the applications that ended in it; its other metrics stay at five minutes, and
+none is published at both. A node that is not up, or does not answer, leaves that minute without them, and so does a
+minute whose read would wait on the last minute's, still not done. This holds with
+`FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED` off too, which stops only the resizing.
 
 A cluster whose `AutoTerminationPolicy` ends it once idle also has auto-termination's two metrics, "emit[ted] ... at a
 one-minute granularity when you enable auto-termination using an auto-termination policy". Floci publishes them at the
@@ -1490,7 +1503,10 @@ ended, and the first after Floci starts only five minutes ending in its minute. 
 task nodes, as managed scaling's "limit only applies to the core and task nodes". A cluster of instance groups with no
 `ManagedScalingPolicy` has its capacity in nodes. The vCPUs of an instance type are those EC2's `DescribeInstanceTypes`
 gives as its `DefaultVCpus`, and a cluster with an instance type Floci does not know has no capacity metrics in vCPUs.
-The notebook executions running on a cluster stand for its notebook kernels, as Floci runs no EMR Studio Workspace.
+The notebook executions running on a cluster stand for its notebook kernels, as Floci runs no EMR Studio Workspace. With
+managed scaling, `IsIdle` is published each minute, as the managed scaling metrics' list has it, though its own
+description says "This value is checked at five-minute intervals"; each minute has one datapoint per metric, where the
+guide speaks of "Additional statistical information ... associated with each one-minute data".
 
 ## EventBridge events
 

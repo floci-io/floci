@@ -28,8 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A cluster's {@code AWS/ElasticMapReduce} metrics, as a tick at the end of five minutes publishes them, through
  * CloudWatch's API: listed on the cluster's {@code JobFlowId}, in the five-minute period they stand for, and
- * auto-termination's in the minute. In the {@code immediate} mode no node runs, so only what Floci knows of the cluster
- * is published.
+ * auto-termination's, and managed scaling's capacity and usage metrics, in the minute. In the {@code immediate} mode no
+ * node runs, so only what Floci knows of the cluster is published.
  */
 @QuarkusTest
 class EmrCloudWatchMetricsIntegrationTest {
@@ -64,7 +64,8 @@ class EmrCloudWatchMetricsIntegrationTest {
             // does not publish.
             Instant end = Instant.now().truncatedTo(ChronoUnit.HOURS).minus(1, ChronoUnit.HOURS);
             Instant start = end.minus(5, ChronoUnit.MINUTES);
-            new EmrMetricsPublisher(emrService, metricsService, instanceTypes::defaultVcpus, Runnable::run, true, 0)
+            new EmrMetricsPublisher(emrService, metricsService, instanceTypes::defaultVcpus, Runnable::run,
+                    Runnable::run, true, 0)
                     .publish(end.plusSeconds(1));
 
             List<String> listed = cloudWatch.listMetrics(request -> request.namespace(NAMESPACE)
@@ -95,6 +96,46 @@ class EmrCloudWatchMetricsIntegrationTest {
             assertEquals(1.0, autoIdle.maximum());
             assertEquals(0.0,
                     onlyDatapoint(cloudWatch, clusterId, "TotalNotebookKernels", minute, end, 60).maximum());
+        } finally {
+            terminateClusterAndAwaitCleanup(clusterId, emrService);
+        }
+    }
+
+    /**
+     * A cluster managed scaling resizes has its capacity and usage metrics in the minute that ended, CoreNodesRunning
+     * among them, and its others in the five minutes, without those.
+     */
+    @Test
+    void aClusterWithManagedScalingHasItsCapacityAndUsageMetricsInTheMinute() {
+        String clusterId = emr("RunJobFlow", "{\"Name\":\"scaled-metrics\",\"ReleaseLabel\":\"emr-7.5.0\","
+                + "\"ManagedScalingPolicy\":{\"ComputeLimits\":{\"UnitType\":\"Instances\","
+                + "\"MinimumCapacityUnits\":1,\"MaximumCapacityUnits\":4}},"
+                + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":["
+                + "{\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1},"
+                + "{\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":2}]}}")
+                .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
+        try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            // Two hours back, which neither the application's own publisher nor the other test publishes.
+            Instant end = Instant.now().truncatedTo(ChronoUnit.HOURS).minus(2, ChronoUnit.HOURS);
+            Instant start = end.minus(5, ChronoUnit.MINUTES);
+            Instant minute = end.minus(1, ChronoUnit.MINUTES);
+            new EmrMetricsPublisher(emrService, metricsService, instanceTypes::defaultVcpus, Runnable::run,
+                    Runnable::run, true, 0)
+                    .publish(end.plusSeconds(1));
+
+            // One IsIdle in the five minutes, the minute's.
+            Datapoint idle = onlyDatapoint(cloudWatch, clusterId, "IsIdle", start, end, 60);
+            assertEquals(minute, idle.timestamp());
+            assertEquals(1.0, idle.maximum());
+            Datapoint requested = onlyDatapoint(cloudWatch, clusterId, "TotalNodesRequested", start, end, 60);
+            assertEquals(minute, requested.timestamp());
+            assertEquals(2.0, requested.maximum());
+            assertEquals(2.0, onlyDatapoint(cloudWatch, clusterId, "CoreNodesRunning", start, end, 60).maximum());
+            // The node counts that are no capacity metric stay in the five minutes.
+            Datapoint pending = onlyDatapoint(cloudWatch, clusterId, "CoreNodesPending", start, end);
+            assertEquals(start, pending.timestamp());
+            assertEquals(0.0, pending.maximum());
         } finally {
             terminateClusterAndAwaitCleanup(clusterId, emrService);
         }

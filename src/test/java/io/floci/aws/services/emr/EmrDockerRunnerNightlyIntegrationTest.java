@@ -168,7 +168,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
             await().atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(10)).untilAsserted(() -> {
                 for (long period = first; period <= last; period += 300) {
                     new EmrMetricsPublisher(emrService, metricsService, type -> Optional.empty(), Runnable::run,
-                            true, 0).publish(Instant.ofEpochSecond(period + 301));
+                            Runnable::run, true, 0).publish(Instant.ofEpochSecond(period + 301));
                 }
                 assertEquals(WORDS.length(), countedOver(cloudWatch, "S3BytesRead", first, last));
             });

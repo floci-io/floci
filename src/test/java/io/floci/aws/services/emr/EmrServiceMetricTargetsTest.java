@@ -84,6 +84,32 @@ class EmrServiceMetricTargetsTest {
                 .filter(target -> target.cluster().getId().equals(plain)).findFirst().orElseThrow().inUse());
     }
 
+    /**
+     * Those managed scaling resizes are targets between five-minute publications too, as their capacity and usage
+     * metrics are published each minute; not those with a policy their release does not have.
+     */
+    @Test
+    void clustersManagedScalingResizesAreTargetsForTheOneMinuteMetrics() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        String policy = "{\"ComputeLimits\":{\"UnitType\":\"Instances\",\"MinimumCapacityUnits\":1,"
+                + "\"MaximumCapacityUnits\":4}}";
+        EmrCluster withPolicy = cluster("scaled", true);
+        withPolicy.setManagedScalingPolicy(policy);
+        String scaled = fixture.service.runJobFlow(withPolicy, REGION).getId();
+        String plain = fixture.service.runJobFlow(cluster("plain", true), REGION).getId();
+        EmrCluster old = cluster("old", true);
+        old.setReleaseLabel("emr-6.0.0");
+        old.setManagedScalingPolicy(policy);
+        String unscaled = fixture.service.runJobFlow(old, REGION).getId();
+
+        List<EmrService.MetricTarget> eachMinute = fixture.service.metricTargets(false);
+        assertEquals(List.of(scaled), eachMinute.stream().map(target -> target.cluster().getId()).toList());
+        assertEquals(true, eachMinute.getFirst().managedScaling());
+        Map<String, Boolean> all = fixture.service.metricTargets(true).stream()
+                .collect(Collectors.toMap(target -> target.cluster().getId(), EmrService.MetricTarget::managedScaling));
+        assertEquals(Map.of(scaled, true, plain, false, unscaled, false), all);
+    }
+
     @Test
     void aStartingClusterIsNoTargetUntilItIsUp() {
         EmrServiceFixture fixture = new EmrServiceFixture(60, 0, 0);
@@ -108,8 +134,10 @@ class EmrServiceMetricTargetsTest {
         fixture.clusterStorage.onClusterMetrics.put(id, said);
         EmrService.MetricTarget target = fixture.service.metricTargets(true).getFirst();
 
-        assertSame(said, fixture.service.onClusterMetrics(target, FROM, TO));
-        assertEquals(List.of(id + " " + FROM + " " + TO), fixture.clusterStorage.metricsAsked);
+        assertSame(said, fixture.service.onClusterMetrics(target, FROM, TO, true));
+        assertSame(said, fixture.service.onClusterMetrics(target, FROM, TO, false));
+        assertEquals(List.of(id + " " + FROM + " " + TO + " true", id + " " + FROM + " " + TO + " false"),
+                fixture.clusterStorage.metricsAsked);
     }
 
     @Test
@@ -118,7 +146,7 @@ class EmrServiceMetricTargetsTest {
         fixture.service.runJobFlow(cluster("immediate", true), REGION);
 
         assertSame(ClusterStorage.OnClusterMetrics.NONE,
-                fixture.service.onClusterMetrics(fixture.service.metricTargets(true).getFirst(), FROM, TO));
+                fixture.service.onClusterMetrics(fixture.service.metricTargets(true).getFirst(), FROM, TO, true));
     }
 
     /** A cluster stored with no Region, as the API finds it in the default one, is published there. */

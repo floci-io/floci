@@ -10,6 +10,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -46,6 +47,15 @@ final class EmrClusterMetrics {
     private static final Set<String> GROUPS_ENDED = Set.of("TERMINATED", "ENDED");
     private static final String NODES = "Nodes";
     private static final String VCPU = "VCPU";
+    /**
+     * The usage metrics "published at a higher resolution with data at a one-minute granularity when managed scaling is
+     * enabled for a cluster", as the Management Guide's "Understanding managed scaling metrics" lists them.
+     */
+    private static final Set<String> MANAGED_SCALING_USAGE = Set.of("AppsCompleted", "AppsPending", "AppsRunning",
+            "ContainerAllocated", "ContainerPending", "ContainerPendingRatio", "HDFSUtilization", "IsIdle",
+            "MemoryAvailableMB", "MRActiveNodes", "YARNMemoryAvailablePercentage");
+    // The capacity metrics of nodes running, which the node counts give.
+    private static final List<String> NODES_RUNNING = List.of("CoreNodesRunning", "TaskNodesRunning");
 
     private EmrClusterMetrics() {
     }
@@ -135,6 +145,27 @@ final class EmrClusterMetrics {
         roleCapacity("Core", core, unit, datums);
         roleCapacity("Task", task, unit, datums);
         return datums.list;
+    }
+
+    /**
+     * Of a cluster's metrics and its {@link #capacity} ones, those its managed scaling publishes at a one-minute
+     * granularity where {@code everyMinute}, and otherwise the others, which stay at five minutes: the capacity
+     * metrics, "only available when managed scaling is enabled", CoreNodesRunning and TaskNodesRunning among them where
+     * the capacity is in nodes, and the usage metrics the guide lists, all "published at one-minute intervals".
+     */
+    static List<MetricDatum> managedScaling(List<MetricDatum> datums, List<MetricDatum> capacity,
+                                            boolean everyMinute) {
+        Set<String> eachMinute = new HashSet<>(MANAGED_SCALING_USAGE);
+        capacity.forEach(datum -> eachMinute.add(datum.getMetricName()));
+        if (eachMinute.contains("Total" + NODES + "Requested")) {
+            eachMinute.addAll(NODES_RUNNING);
+        }
+        List<MetricDatum> selected = new ArrayList<>();
+        for (List<MetricDatum> list : List.of(datums, capacity)) {
+            list.stream().filter(datum -> eachMinute.contains(datum.getMetricName()) == everyMinute)
+                    .forEach(selected::add);
+        }
+        return selected;
     }
 
     // The capacity of the core or the task nodes, where the cluster has them; their nodes running are those its

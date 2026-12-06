@@ -8,10 +8,12 @@ import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -313,6 +315,53 @@ class EmrClusterMetricsTest {
                 List.copyOf(byName(EmrClusterMetrics.autoTermination(cluster, REGION, false, 0, MINUTE)).keySet()));
         assertEquals(List.of(), EmrClusterMetrics.autoTermination(cluster, "ap-southeast-4", false, 0, MINUTE));
         assertEquals(List.of(), EmrClusterMetrics.capacity(cluster, "ap-southeast-4", VCPUS, PERIOD_START));
+    }
+
+    /**
+     * With managed scaling, its capacity metrics, CoreNodesRunning and TaskNodesRunning among them in nodes, and the
+     * usage metrics the guide lists are those of each minute, and the others stay at five minutes.
+     */
+    @Test
+    void managedScalingsCapacityAndUsageMetricsAreThoseOfEachMinute() {
+        EmrCluster cluster = cluster(group("MASTER", 1, 1), group("CORE", 2, 3), group("TASK", 1, 1));
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setManagedScalingPolicy("{\"ComputeLimits\":{\"UnitType\":\"Instances\","
+                + "\"MinimumCapacityUnits\":2,\"MaximumCapacityUnits\":10}}");
+        List<MetricDatum> datums = EmrClusterMetrics.datums(cluster, false, onCluster(YARN, HDFS), MINUTE);
+        List<MetricDatum> capacity = EmrClusterMetrics.capacity(cluster, REGION, VCPUS, MINUTE);
+
+        List<String> minute = names(EmrClusterMetrics.managedScaling(datums, capacity, true));
+        List<String> fiveMinutes = names(EmrClusterMetrics.managedScaling(datums, capacity, false));
+
+        assertEquals(Set.of("IsIdle", "CoreNodesRunning", "TaskNodesRunning", "ContainerAllocated",
+                "ContainerPending", "ContainerPendingRatio", "AppsCompleted", "AppsPending", "AppsRunning",
+                "MRActiveNodes", "MemoryAvailableMB", "YARNMemoryAvailablePercentage", "HDFSUtilization",
+                "TotalNodesRequested", "TotalNodesRunning", "CoreNodesRequested", "TaskNodesRequested"),
+                Set.copyOf(minute));
+        assertEquals(minute.size(), Set.copyOf(minute).size());
+        assertTrue(fiveMinutes.containsAll(List.of("CoreNodesPending", "TaskNodesPending", "ContainerReserved",
+                "AppsFailed", "AppsKilled", "AppsSubmitted", "MemoryTotalMB", "LiveDataNodes", "MissingBlocks")),
+                fiveMinutes.toString());
+        assertTrue(Collections.disjoint(minute, fiveMinutes));
+    }
+
+    /** In vCPUs, the nodes running are not capacity metrics, and stay at five minutes with the other node counts. */
+    @Test
+    void inVcpusTheNodesRunningStayAtFiveMinutes() {
+        EmrCluster cluster = cluster(group("CORE", 2, 2, "m5.xlarge"));
+        cluster.setManagedScalingPolicy("{\"ComputeLimits\":{\"UnitType\":\"VCPU\",\"MinimumCapacityUnits\":4,"
+                + "\"MaximumCapacityUnits\":64}}");
+        List<MetricDatum> datums = EmrClusterMetrics.datums(cluster, false, NO_NODE, MINUTE);
+        List<MetricDatum> capacity = EmrClusterMetrics.capacity(cluster, REGION, VCPUS, MINUTE);
+
+        assertEquals(List.of("IsIdle", "TotalVCPURequested", "TotalVCPURunning", "CoreVCPURequested",
+                "CoreVCPURunning"), names(EmrClusterMetrics.managedScaling(datums, capacity, true)));
+        assertEquals(List.of("CoreNodesRunning", "CoreNodesPending"),
+                names(EmrClusterMetrics.managedScaling(datums, capacity, false)));
+    }
+
+    private static List<String> names(List<MetricDatum> datums) {
+        return datums.stream().map(MetricDatum::getMetricName).toList();
     }
 
     private static EmrInstanceGroup group(String type, int running, int requested, String instanceType) {
