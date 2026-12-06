@@ -91,6 +91,8 @@ counted from the first time, is answered `SuccessCode` `DEDUPLICATED` with that 
 `DetailType`, `Detail` as sent and `Resources`. `Time` is not part of it. The hash is SHA-256 over an encoding
 of Floci's own, so it does not equal the hash AWS gives. The ids are kept in memory and are lost on restart.
 
+An entry without `Detail` fails alone with `ValidationError`. It is checked before deduplication.
+
 Patterns support exact values, `prefix`, `suffix`, `equals-ignore-case`, `anything-but`, `numeric`,
 `exists` and `$or`. As on AWS, a wildcard is rejected, as are two filters of one scope and patterns
 over 4,096 bytes in all, a field given a single value rather than a list, and a `numeric` matcher

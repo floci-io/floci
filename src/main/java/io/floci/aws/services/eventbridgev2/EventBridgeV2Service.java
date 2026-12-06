@@ -737,7 +737,8 @@ public class EventBridgeV2Service implements Resettable {
 
     /**
      * Accepts each entry as an event in the EventBridge envelope and delivers it to every running subscriber of the
-     * bus whose filters it matches. An entry whose {@code Detail} is not a JSON object is refused on its own.
+     * bus whose filters it matches. An entry without {@code Detail}, or with one that is not a JSON object, is
+     * refused on its own.
      */
     public List<PutEventsResult> putEvents(JsonNode request, String region) {
         String eventBusArn = requireText(request, "EventBusArn");
@@ -763,6 +764,11 @@ public class EventBridgeV2Service implements Resettable {
             Map<DeduplicationKey, PutEventsResult> publishedInCall = new LinkedHashMap<>();
             for (int i = 0; i < entries.size(); i++) {
                 JsonNode entry = entries.get(i);
+                if (!entry.hasNonNull("Detail")) {
+                    results.add(new PutEventsResult(null, null, null, "ValidationError",
+                            "PutEvents entry requires Detail"));
+                    continue;
+                }
                 JsonNode detail = detail(entry);
                 if (detail == null) {
                     results.add(new PutEventsResult(null, null, null, "MalformedDetail", "Detail is malformed."));
@@ -1067,7 +1073,7 @@ public class EventBridgeV2Service implements Resettable {
         ContentHashEncoder encoded = new ContentHashEncoder()
                 .text(JsonNodes.asText(entry.get("Source")))
                 .text(JsonNodes.asText(entry.get("DetailType")))
-                .text(entry.hasNonNull("Detail") ? JsonNodes.asText(entry.get("Detail")) : null);
+                .text(JsonNodes.asText(entry.get("Detail")));
         JsonNode resources = entry.get("Resources");
         if (resources == null || resources.isNull()) {
             encoded.count(-1);
@@ -1080,12 +1086,9 @@ public class EventBridgeV2Service implements Resettable {
         return encoded.sha256Hex();
     }
 
-    /** The entry's detail as a JSON object, an empty one when it gives none; null when it is not one. */
+    /** The entry's detail as a JSON object, or null when it is not one. */
     private static JsonNode detail(JsonNode entry) {
         JsonNode detail = entry.get("Detail");
-        if (detail == null || detail.isNull()) {
-            return JsonNodeFactory.instance.objectNode();
-        }
         try {
             JsonNode parsed = MAPPER.readTree(JsonNodes.asText(detail));
             return parsed != null && parsed.isObject() ? parsed : null;
