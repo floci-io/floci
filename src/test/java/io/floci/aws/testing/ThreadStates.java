@@ -1,7 +1,5 @@
 package io.floci.aws.testing;
 
-import org.awaitility.core.TerminalFailureException;
-
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.time.Duration;
@@ -115,14 +113,9 @@ public final class ThreadStates {
     /** Waits for a worker to block on a monitor held by the owner. The owner must keep the monitor held. */
     public static void awaitBlockedBehind(Supplier<Thread> waiter, Thread owner, Future<?> task, Duration timeout) {
         String ownerName = owner.getName();
-        String earlyExit = "worker finished before blocking behind " + ownerName;
         await("worker blocked behind " + ownerName)
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
-                .failFast(earlyExit, () -> switch (task.state()) {
-                    case RUNNING -> false;
-                    case SUCCESS, CANCELLED -> true;
-                    case FAILED -> throw new TerminalFailureException(earlyExit, task.exceptionNow());
-                })
+                .failFast("worker finished before blocking behind " + ownerName, task::isDone)
                 .until(() -> isBlockedBehind(waiter.get(), owner));
     }
 
