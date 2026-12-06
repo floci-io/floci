@@ -1,0 +1,1693 @@
+{
+  "formatVersion" : "v1.0",
+  "disclaimer" : "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+  "publicationDate" : "2026-12-05T01:37:16Z",
+  "offers" : {
+    "comprehend" : {
+      "offerCode" : "comprehend",
+      "versionIndexUrl" : "/offers/v1.0/aws/comprehend/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/comprehend/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/comprehend/current/region_index.json"
+    },
+    "AmazonMWAA" : {
+      "offerCode" : "AmazonMWAA",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMWAA/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMWAA/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMWAA/current/region_index.json"
+    },
+    "ContactLensAmazonConnect" : {
+      "offerCode" : "ContactLensAmazonConnect",
+      "versionIndexUrl" : "/offers/v1.0/aws/ContactLensAmazonConnect/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/ContactLensAmazonConnect/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/ContactLensAmazonConnect/current/region_index.json"
+    },
+    "AWSIoT" : {
+      "offerCode" : "AWSIoT",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoT/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoT/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoT/current/region_index.json"
+    },
+    "VMwareCloudOnAWS" : {
+      "offerCode" : "VMwareCloudOnAWS",
+      "versionIndexUrl" : "/offers/v1.0/aws/VMwareCloudOnAWS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/VMwareCloudOnAWS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/VMwareCloudOnAWS/current/region_index.json"
+    },
+    "AmazonMemoryDB" : {
+      "offerCode" : "AmazonMemoryDB",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMemoryDB/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMemoryDB/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMemoryDB/current/region_index.json"
+    },
+    "AWSEndUserMessaging3pFees" : {
+      "offerCode" : "AWSEndUserMessaging3pFees",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSEndUserMessaging3pFees/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSEndUserMessaging3pFees/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSEndUserMessaging3pFees/current/region_index.json"
+    },
+    "IngestionServiceSnowball" : {
+      "offerCode" : "IngestionServiceSnowball",
+      "versionIndexUrl" : "/offers/v1.0/aws/IngestionServiceSnowball/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/IngestionServiceSnowball/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/IngestionServiceSnowball/current/region_index.json"
+    },
+    "AmazonDetective" : {
+      "offerCode" : "AmazonDetective",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDetective/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDetective/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDetective/current/region_index.json"
+    },
+    "AWSElementalMediaPackage" : {
+      "offerCode" : "AWSElementalMediaPackage",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaPackage/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElementalMediaPackage/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaPackage/current/region_index.json"
+    },
+    "AWSElementalMediaStore" : {
+      "offerCode" : "AWSElementalMediaStore",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaStore/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElementalMediaStore/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaStore/current/region_index.json"
+    },
+    "auditmanager" : {
+      "offerCode" : "auditmanager",
+      "versionIndexUrl" : "/offers/v1.0/aws/auditmanager/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/auditmanager/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/auditmanager/current/region_index.json"
+    },
+    "AWSDatabaseMigrationSvc" : {
+      "offerCode" : "AWSDatabaseMigrationSvc",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDatabaseMigrationSvc/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDatabaseMigrationSvc/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDatabaseMigrationSvc/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AmazonGuardDuty" : {
+      "offerCode" : "AmazonGuardDuty",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonGuardDuty/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonGuardDuty/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonGuardDuty/current/region_index.json"
+    },
+    "AWSCloudWAN" : {
+      "offerCode" : "AWSCloudWAN",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCloudWAN/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCloudWAN/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCloudWAN/current/region_index.json"
+    },
+    "AWSEntityResolution" : {
+      "offerCode" : "AWSEntityResolution",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSEntityResolution/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSEntityResolution/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSEntityResolution/current/region_index.json"
+    },
+    "AWSFIS" : {
+      "offerCode" : "AWSFIS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSFIS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSFIS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSFIS/current/region_index.json"
+    },
+    "AWSGlobalAccelerator" : {
+      "offerCode" : "AWSGlobalAccelerator",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSGlobalAccelerator/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSGlobalAccelerator/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSGlobalAccelerator/current/region_index.json"
+    },
+    "AmazonApiGateway" : {
+      "offerCode" : "AmazonApiGateway",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonApiGateway/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonApiGateway/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonApiGateway/current/region_index.json"
+    },
+    "AmazonRoute53" : {
+      "offerCode" : "AmazonRoute53",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonRoute53/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonRoute53/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonRoute53/current/region_index.json"
+    },
+    "AWSBillingConductor" : {
+      "offerCode" : "AWSBillingConductor",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSBillingConductor/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSBillingConductor/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSBillingConductor/current/region_index.json"
+    },
+    "AmazonEKS" : {
+      "offerCode" : "AmazonEKS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEKS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEKS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEKS/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/region_index.json"
+    },
+    "AWSIoT1Click" : {
+      "offerCode" : "AWSIoT1Click",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoT1Click/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoT1Click/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoT1Click/current/region_index.json"
+    },
+    "AmazonManagedBlockchain" : {
+      "offerCode" : "AmazonManagedBlockchain",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonManagedBlockchain/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonManagedBlockchain/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonManagedBlockchain/current/region_index.json"
+    },
+    "SimSpaceWeaver" : {
+      "offerCode" : "SimSpaceWeaver",
+      "versionIndexUrl" : "/offers/v1.0/aws/SimSpaceWeaver/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/SimSpaceWeaver/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/SimSpaceWeaver/current/region_index.json"
+    },
+    "AmazonSWF" : {
+      "offerCode" : "AmazonSWF",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSWF/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSWF/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSWF/current/region_index.json"
+    },
+    "AmazonRDS" : {
+      "offerCode" : "AmazonRDS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonRDS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonRDS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonRDS/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AWSSecurityHub" : {
+      "offerCode" : "AWSSecurityHub",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSecurityHub/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSecurityHub/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSecurityHub/current/region_index.json"
+    },
+    "AmazonLookoutVision" : {
+      "offerCode" : "AmazonLookoutVision",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonLookoutVision/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonLookoutVision/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonLookoutVision/current/region_index.json"
+    },
+    "AWSDeviceFarm" : {
+      "offerCode" : "AWSDeviceFarm",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDeviceFarm/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDeviceFarm/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDeviceFarm/current/region_index.json"
+    },
+    "AWSConfig" : {
+      "offerCode" : "AWSConfig",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSConfig/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSConfig/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSConfig/current/region_index.json"
+    },
+    "AmazonA2I" : {
+      "offerCode" : "AmazonA2I",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonA2I/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonA2I/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonA2I/current/region_index.json"
+    },
+    "IngestionService" : {
+      "offerCode" : "IngestionService",
+      "versionIndexUrl" : "/offers/v1.0/aws/IngestionService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/IngestionService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/IngestionService/current/region_index.json"
+    },
+    "AWSResilienceHub" : {
+      "offerCode" : "AWSResilienceHub",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSResilienceHub/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSResilienceHub/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSResilienceHub/current/region_index.json"
+    },
+    "AWSMDC" : {
+      "offerCode" : "AWSMDC",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSMDC/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSMDC/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSMDC/current/region_index.json"
+    },
+    "AWSServiceCatalog" : {
+      "offerCode" : "AWSServiceCatalog",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSServiceCatalog/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSServiceCatalog/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSServiceCatalog/current/region_index.json"
+    },
+    "AmazonMacie" : {
+      "offerCode" : "AmazonMacie",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMacie/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMacie/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMacie/current/region_index.json"
+    },
+    "OpsWorks" : {
+      "offerCode" : "OpsWorks",
+      "versionIndexUrl" : "/offers/v1.0/aws/OpsWorks/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/OpsWorks/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/OpsWorks/current/region_index.json"
+    },
+    "AmazonSES" : {
+      "offerCode" : "AmazonSES",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSES/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSES/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSES/current/region_index.json"
+    },
+    "AmazonML" : {
+      "offerCode" : "AmazonML",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonML/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonML/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonML/current/region_index.json"
+    },
+    "AmazonChimeDialInAMCS" : {
+      "offerCode" : "AmazonChimeDialInAMCS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeDialInAMCS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeDialInAMCS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeDialInAMCS/current/region_index.json"
+    },
+    "ElasticMapReduce" : {
+      "offerCode" : "ElasticMapReduce",
+      "versionIndexUrl" : "/offers/v1.0/aws/ElasticMapReduce/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/ElasticMapReduce/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/ElasticMapReduce/current/region_index.json"
+    },
+    "AmazonHealthLake" : {
+      "offerCode" : "AmazonHealthLake",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonHealthLake/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonHealthLake/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonHealthLake/current/region_index.json"
+    },
+    "AmazonGameLift" : {
+      "offerCode" : "AmazonGameLift",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonGameLift/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonGameLift/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonGameLift/current/region_index.json"
+    },
+    "AmazonMQ" : {
+      "offerCode" : "AmazonMQ",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMQ/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMQ/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMQ/current/region_index.json"
+    },
+    "AmazonTextract" : {
+      "offerCode" : "AmazonTextract",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonTextract/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonTextract/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonTextract/current/region_index.json"
+    },
+    "AmazonCodeWhisperer" : {
+      "offerCode" : "AmazonCodeWhisperer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCodeWhisperer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCodeWhisperer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCodeWhisperer/current/region_index.json"
+    },
+    "AmazonPolly" : {
+      "offerCode" : "AmazonPolly",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonPolly/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonPolly/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonPolly/current/region_index.json"
+    },
+    "AmazonS3GlacierDeepArchive" : {
+      "offerCode" : "AmazonS3GlacierDeepArchive",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonS3GlacierDeepArchive/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonS3GlacierDeepArchive/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonS3GlacierDeepArchive/current/region_index.json"
+    },
+    "AWSDataExchange" : {
+      "offerCode" : "AWSDataExchange",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDataExchange/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDataExchange/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDataExchange/current/region_index.json"
+    },
+    "AWSOutposts" : {
+      "offerCode" : "AWSOutposts",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSOutposts/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSOutposts/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSOutposts/current/region_index.json"
+    },
+    "AmazonChimeDialin" : {
+      "offerCode" : "AmazonChimeDialin",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeDialin/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeDialin/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeDialin/current/region_index.json"
+    },
+    "AWSTransfer" : {
+      "offerCode" : "AWSTransfer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSTransfer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSTransfer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSTransfer/current/region_index.json"
+    },
+    "AmazonChime" : {
+      "offerCode" : "AmazonChime",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChime/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChime/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChime/current/region_index.json"
+    },
+    "AWSAppRunner" : {
+      "offerCode" : "AWSAppRunner",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAppRunner/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAppRunner/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAppRunner/current/region_index.json"
+    },
+    "AWSAppStudio" : {
+      "offerCode" : "AWSAppStudio",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAppStudio/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAppStudio/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAppStudio/current/region_index.json"
+    },
+    "AmazonQuickSight" : {
+      "offerCode" : "AmazonQuickSight",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonQuickSight/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonQuickSight/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonQuickSight/current/region_index.json"
+    },
+    "ContactCenterTelecommKR" : {
+      "offerCode" : "ContactCenterTelecommKR",
+      "versionIndexUrl" : "/offers/v1.0/aws/ContactCenterTelecommKR/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/ContactCenterTelecommKR/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/ContactCenterTelecommKR/current/region_index.json"
+    },
+    "AmazonInspector" : {
+      "offerCode" : "AmazonInspector",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonInspector/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonInspector/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonInspector/current/region_index.json"
+    },
+    "AmazonQLDB" : {
+      "offerCode" : "AmazonQLDB",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonQLDB/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonQLDB/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonQLDB/current/region_index.json"
+    },
+    "AWSCleanRooms" : {
+      "offerCode" : "AWSCleanRooms",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCleanRooms/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCleanRooms/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCleanRooms/current/region_index.json"
+    },
+    "AWSDirectConnect" : {
+      "offerCode" : "AWSDirectConnect",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDirectConnect/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDirectConnect/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDirectConnect/current/region_index.json"
+    },
+    "A4B" : {
+      "offerCode" : "A4B",
+      "versionIndexUrl" : "/offers/v1.0/aws/A4B/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/A4B/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/A4B/current/region_index.json"
+    },
+    "AmazonNeptune" : {
+      "offerCode" : "AmazonNeptune",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonNeptune/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonNeptune/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonNeptune/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AWSNetworkFirewall" : {
+      "offerCode" : "AWSNetworkFirewall",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSNetworkFirewall/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSNetworkFirewall/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSNetworkFirewall/current/region_index.json"
+    },
+    "AWSRoboMaker" : {
+      "offerCode" : "AWSRoboMaker",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSRoboMaker/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSRoboMaker/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSRoboMaker/current/region_index.json"
+    },
+    "AmazonInspectorV2" : {
+      "offerCode" : "AmazonInspectorV2",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonInspectorV2/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonInspectorV2/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonInspectorV2/current/region_index.json"
+    },
+    "AmazonMonitron" : {
+      "offerCode" : "AmazonMonitron",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMonitron/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMonitron/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMonitron/current/region_index.json"
+    },
+    "AmazonDataZone" : {
+      "offerCode" : "AmazonDataZone",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDataZone/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDataZone/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDataZone/current/region_index.json"
+    },
+    "AWSM2" : {
+      "offerCode" : "AWSM2",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSM2/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSM2/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSM2/current/region_index.json"
+    },
+    "AmazonOmics" : {
+      "offerCode" : "AmazonOmics",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonOmics/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonOmics/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonOmics/current/region_index.json"
+    },
+    "AmazonLex" : {
+      "offerCode" : "AmazonLex",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonLex/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonLex/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonLex/current/region_index.json"
+    },
+    "AWSComputeOptimizer" : {
+      "offerCode" : "AWSComputeOptimizer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSComputeOptimizer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSComputeOptimizer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSComputeOptimizer/current/region_index.json"
+    },
+    "AmazonChimeCallMe" : {
+      "offerCode" : "AmazonChimeCallMe",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeCallMe/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeCallMe/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeCallMe/current/region_index.json"
+    },
+    "AWSStorageGateway" : {
+      "offerCode" : "AWSStorageGateway",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSStorageGateway/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSStorageGateway/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSStorageGateway/current/region_index.json"
+    },
+    "AmazonKinesisVideo" : {
+      "offerCode" : "AmazonKinesisVideo",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonKinesisVideo/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonKinesisVideo/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonKinesisVideo/current/region_index.json"
+    },
+    "AmazonQ" : {
+      "offerCode" : "AmazonQ",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonQ/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonQ/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonQ/current/region_index.json"
+    },
+    "AWSXRay" : {
+      "offerCode" : "AWSXRay",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSXRay/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSXRay/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSXRay/current/region_index.json"
+    },
+    "AWSCloudMap" : {
+      "offerCode" : "AWSCloudMap",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCloudMap/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCloudMap/current/region_index.json"
+    },
+    "AmazonSecurityLake" : {
+      "offerCode" : "AmazonSecurityLake",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSecurityLake/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSecurityLake/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSecurityLake/current/region_index.json"
+    },
+    "AWSBudgets" : {
+      "offerCode" : "AWSBudgets",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSBudgets/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSBudgets/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSBudgets/current/region_index.json"
+    },
+    "AWSIAMAccessAnalyzer" : {
+      "offerCode" : "AWSIAMAccessAnalyzer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIAMAccessAnalyzer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIAMAccessAnalyzer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIAMAccessAnalyzer/current/region_index.json"
+    },
+    "AWSGreengrass" : {
+      "offerCode" : "AWSGreengrass",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSGreengrass/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSGreengrass/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSGreengrass/current/region_index.json"
+    },
+    "AWSR53AppRecoveryController" : {
+      "offerCode" : "AWSR53AppRecoveryController",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSR53AppRecoveryController/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSR53AppRecoveryController/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSR53AppRecoveryController/current/region_index.json"
+    },
+    "SnowballExtraDays" : {
+      "offerCode" : "SnowballExtraDays",
+      "versionIndexUrl" : "/offers/v1.0/aws/SnowballExtraDays/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/SnowballExtraDays/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/SnowballExtraDays/current/region_index.json"
+    },
+    "AWSCodePipeline" : {
+      "offerCode" : "AWSCodePipeline",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCodePipeline/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCodePipeline/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCodePipeline/current/region_index.json"
+    },
+    "AmazonLookoutMetrics" : {
+      "offerCode" : "AmazonLookoutMetrics",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonLookoutMetrics/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonLookoutMetrics/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonLookoutMetrics/current/region_index.json"
+    },
+    "AmazonWorkSpaces" : {
+      "offerCode" : "AmazonWorkSpaces",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpaces/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkSpaces/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpaces/current/region_index.json"
+    },
+    "AmazonWorkSpacesThinClient" : {
+      "offerCode" : "AmazonWorkSpacesThinClient",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpacesThinClient/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkSpacesThinClient/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpacesThinClient/current/region_index.json"
+    },
+    "AmazonWorkDocs" : {
+      "offerCode" : "AmazonWorkDocs",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkDocs/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkDocs/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkDocs/current/region_index.json"
+    },
+    "AWSElementalMediaLive" : {
+      "offerCode" : "AWSElementalMediaLive",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaLive/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElementalMediaLive/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaLive/current/region_index.json"
+    },
+    "AmazonKinesis" : {
+      "offerCode" : "AmazonKinesis",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonKinesis/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonKinesis/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonKinesis/current/region_index.json"
+    },
+    "ContactCenterTelecommZA" : {
+      "offerCode" : "ContactCenterTelecommZA",
+      "versionIndexUrl" : "/offers/v1.0/aws/ContactCenterTelecommZA/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/ContactCenterTelecommZA/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/ContactCenterTelecommZA/current/region_index.json"
+    },
+    "CodeBuild" : {
+      "offerCode" : "CodeBuild",
+      "versionIndexUrl" : "/offers/v1.0/aws/CodeBuild/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/CodeBuild/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/CodeBuild/current/region_index.json"
+    },
+    "AmazonHoneycode" : {
+      "offerCode" : "AmazonHoneycode",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonHoneycode/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonHoneycode/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonHoneycode/current/region_index.json"
+    },
+    "AWSDataSync" : {
+      "offerCode" : "AWSDataSync",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDataSync/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDataSync/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDataSync/current/region_index.json"
+    },
+    "AmazonEFS" : {
+      "offerCode" : "AmazonEFS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEFS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEFS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEFS/current/region_index.json"
+    },
+    "AWSCodeArtifact" : {
+      "offerCode" : "AWSCodeArtifact",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCodeArtifact/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCodeArtifact/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCodeArtifact/current/region_index.json"
+    },
+    "repostspace" : {
+      "offerCode" : "repostspace",
+      "versionIndexUrl" : "/offers/v1.0/aws/repostspace/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/repostspace/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/repostspace/current/region_index.json"
+    },
+    "AWSMediaConnect" : {
+      "offerCode" : "AWSMediaConnect",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSMediaConnect/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSMediaConnect/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSMediaConnect/current/region_index.json"
+    },
+    "comprehendmedical" : {
+      "offerCode" : "comprehendmedical",
+      "versionIndexUrl" : "/offers/v1.0/aws/comprehendmedical/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/comprehendmedical/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/comprehendmedical/current/region_index.json"
+    },
+    "AmazonChimeVoiceConnector" : {
+      "offerCode" : "AmazonChimeVoiceConnector",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeVoiceConnector/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeVoiceConnector/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeVoiceConnector/current/region_index.json"
+    },
+    "AmazonBedrockService" : {
+      "offerCode" : "AmazonBedrockService",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonBedrockService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonBedrockService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonBedrockService/current/region_index.json"
+    },
+    "AmazonCloudFront" : {
+      "offerCode" : "AmazonCloudFront",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCloudFront/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCloudFront/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCloudFront/current/region_index.json"
+    },
+    "AlexaTopSites" : {
+      "offerCode" : "AlexaTopSites",
+      "versionIndexUrl" : "/offers/v1.0/aws/AlexaTopSites/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AlexaTopSites/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AlexaTopSites/current/region_index.json"
+    },
+    "AWSSupportBusiness" : {
+      "offerCode" : "AWSSupportBusiness",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSupportBusiness/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSupportBusiness/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSupportBusiness/current/region_index.json"
+    },
+    "AmazonStates" : {
+      "offerCode" : "AmazonStates",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonStates/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonStates/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonStates/current/region_index.json"
+    },
+    "AWSElementalMediaTailor" : {
+      "offerCode" : "AWSElementalMediaTailor",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaTailor/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElementalMediaTailor/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaTailor/current/region_index.json"
+    },
+    "AWSCloudFormation" : {
+      "offerCode" : "AWSCloudFormation",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCloudFormation/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCloudFormation/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCloudFormation/current/region_index.json"
+    },
+    "AWSAppFabric" : {
+      "offerCode" : "AWSAppFabric",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAppFabric/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAppFabric/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAppFabric/current/region_index.json"
+    },
+    "AWSDeveloperSupport" : {
+      "offerCode" : "AWSDeveloperSupport",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDeveloperSupport/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDeveloperSupport/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDeveloperSupport/current/region_index.json"
+    },
+    "awswaf" : {
+      "offerCode" : "awswaf",
+      "versionIndexUrl" : "/offers/v1.0/aws/awswaf/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/awswaf/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/awswaf/current/region_index.json"
+    },
+    "AmazonCloudDirectory" : {
+      "offerCode" : "AmazonCloudDirectory",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCloudDirectory/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCloudDirectory/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCloudDirectory/current/region_index.json"
+    },
+    "AWSWisdom" : {
+      "offerCode" : "AWSWisdom",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSWisdom/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSWisdom/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSWisdom/current/region_index.json"
+    },
+    "mobileanalytics" : {
+      "offerCode" : "mobileanalytics",
+      "versionIndexUrl" : "/offers/v1.0/aws/mobileanalytics/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/mobileanalytics/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/mobileanalytics/current/region_index.json"
+    },
+    "AWSCertificateManager" : {
+      "offerCode" : "AWSCertificateManager",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCertificateManager/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCertificateManager/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCertificateManager/current/region_index.json"
+    },
+    "AmazonPersonalize" : {
+      "offerCode" : "AmazonPersonalize",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonPersonalize/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonPersonalize/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonPersonalize/current/region_index.json"
+    },
+    "AWSStorageGatewayDeepArchive" : {
+      "offerCode" : "AWSStorageGatewayDeepArchive",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSStorageGatewayDeepArchive/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSStorageGatewayDeepArchive/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSStorageGatewayDeepArchive/current/region_index.json"
+    },
+    "transcribe" : {
+      "offerCode" : "transcribe",
+      "versionIndexUrl" : "/offers/v1.0/aws/transcribe/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/transcribe/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/transcribe/current/region_index.json"
+    },
+    "AppFlow" : {
+      "offerCode" : "AppFlow",
+      "versionIndexUrl" : "/offers/v1.0/aws/AppFlow/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AppFlow/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AppFlow/current/region_index.json"
+    },
+    "AmazonPrometheus" : {
+      "offerCode" : "AmazonPrometheus",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonPrometheus/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonPrometheus/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonPrometheus/current/region_index.json"
+    },
+    "IoTDeviceDefender" : {
+      "offerCode" : "IoTDeviceDefender",
+      "versionIndexUrl" : "/offers/v1.0/aws/IoTDeviceDefender/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/IoTDeviceDefender/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/IoTDeviceDefender/current/region_index.json"
+    },
+    "AmazonRedshift" : {
+      "offerCode" : "AmazonRedshift",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonRedshift/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonRedshift/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonRedshift/current/region_index.json"
+    },
+    "AmazonCloudWatch" : {
+      "offerCode" : "AmazonCloudWatch",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCloudWatch/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCloudWatch/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCloudWatch/current/region_index.json"
+    },
+    "AmazonChimeFeatures" : {
+      "offerCode" : "AmazonChimeFeatures",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeFeatures/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeFeatures/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeFeatures/current/region_index.json"
+    },
+    "AWSPCS" : {
+      "offerCode" : "AWSPCS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSPCS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSPCS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSPCS/current/region_index.json"
+    },
+    "AmazonGameLiftStreams" : {
+      "offerCode" : "AmazonGameLiftStreams",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonGameLiftStreams/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonGameLiftStreams/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonGameLiftStreams/current/region_index.json"
+    },
+    "AmazonDeadline" : {
+      "offerCode" : "AmazonDeadline",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDeadline/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDeadline/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDeadline/current/region_index.json"
+    },
+    "AmazonETS" : {
+      "offerCode" : "AmazonETS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonETS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonETS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonETS/current/region_index.json"
+    },
+    "AWSWickr" : {
+      "offerCode" : "AWSWickr",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSWickr/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSWickr/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSWickr/current/region_index.json"
+    },
+    "AmazonTimestream" : {
+      "offerCode" : "AmazonTimestream",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonTimestream/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonTimestream/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonTimestream/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AmazonMCS" : {
+      "offerCode" : "AmazonMCS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMCS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMCS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMCS/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AmazonGrafana" : {
+      "offerCode" : "AmazonGrafana",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonGrafana/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonGrafana/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonGrafana/current/region_index.json"
+    },
+    "AmazonSageMaker" : {
+      "offerCode" : "AmazonSageMaker",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSageMaker/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSageMaker/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSageMaker/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSMachineLearningSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSMachineLearningSavingsPlans/current/region_index.json"
+    },
+    "AWSDirectoryService" : {
+      "offerCode" : "AWSDirectoryService",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDirectoryService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDirectoryService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDirectoryService/current/region_index.json"
+    },
+    "AmazonCognito" : {
+      "offerCode" : "AmazonCognito",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCognito/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCognito/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCognito/current/region_index.json"
+    },
+    "AmazonECS" : {
+      "offerCode" : "AmazonECS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonECS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonECS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonECS/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/region_index.json"
+    },
+    "AmazonECR" : {
+      "offerCode" : "AmazonECR",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonECR/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonECR/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonECR/current/region_index.json"
+    },
+    "AWSGlueElasticViews" : {
+      "offerCode" : "AWSGlueElasticViews",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSGlueElasticViews/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSGlueElasticViews/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSGlueElasticViews/current/region_index.json"
+    },
+    "AmazonDAX" : {
+      "offerCode" : "AmazonDAX",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDAX/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDAX/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDAX/current/region_index.json"
+    },
+    "AWSGlue" : {
+      "offerCode" : "AWSGlue",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSGlue/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSGlue/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSGlue/current/region_index.json"
+    },
+    "AmazonCognitoSync" : {
+      "offerCode" : "AmazonCognitoSync",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCognitoSync/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCognitoSync/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCognitoSync/current/region_index.json"
+    },
+    "AmazonKinesisAnalytics" : {
+      "offerCode" : "AmazonKinesisAnalytics",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonKinesisAnalytics/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonKinesisAnalytics/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonKinesisAnalytics/current/region_index.json"
+    },
+    "AmazonECRPublic" : {
+      "offerCode" : "AmazonECRPublic",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonECRPublic/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonECRPublic/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonECRPublic/current/region_index.json"
+    },
+    "AmazonKendra" : {
+      "offerCode" : "AmazonKendra",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonKendra/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonKendra/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonKendra/current/region_index.json"
+    },
+    "AmazonMSK" : {
+      "offerCode" : "AmazonMSK",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMSK/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMSK/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMSK/current/region_index.json"
+    },
+    "AmazonWorkMail" : {
+      "offerCode" : "AmazonWorkMail",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkMail/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkMail/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkMail/current/region_index.json"
+    },
+    "AWSQueueService" : {
+      "offerCode" : "AWSQueueService",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSQueueService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSQueueService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSQueueService/current/region_index.json"
+    },
+    "AmazonAppStream" : {
+      "offerCode" : "AmazonAppStream",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonAppStream/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonAppStream/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonAppStream/current/region_index.json"
+    },
+    "AmazonGlacier" : {
+      "offerCode" : "AmazonGlacier",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonGlacier/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonGlacier/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonGlacier/current/region_index.json"
+    },
+    "AmazonConnectCases" : {
+      "offerCode" : "AmazonConnectCases",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonConnectCases/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonConnectCases/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonConnectCases/current/region_index.json"
+    },
+    "CodeGuru" : {
+      "offerCode" : "CodeGuru",
+      "versionIndexUrl" : "/offers/v1.0/aws/CodeGuru/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/CodeGuru/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/CodeGuru/current/region_index.json"
+    },
+    "AWSSystemsManager" : {
+      "offerCode" : "AWSSystemsManager",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSystemsManager/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSystemsManager/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSystemsManager/current/region_index.json"
+    },
+    "AmazonEC2" : {
+      "offerCode" : "AmazonEC2",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEC2/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEC2/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEC2/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/region_index.json"
+    },
+    "AWSBackup" : {
+      "offerCode" : "AWSBackup",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSBackup/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSBackup/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSBackup/current/region_index.json"
+    },
+    "AmazonSNS" : {
+      "offerCode" : "AmazonSNS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSNS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSNS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSNS/current/region_index.json"
+    },
+    "AWSBCMPricingCalculator" : {
+      "offerCode" : "AWSBCMPricingCalculator",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSBCMPricingCalculator/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSBCMPricingCalculator/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSBCMPricingCalculator/current/region_index.json"
+    },
+    "datapipeline" : {
+      "offerCode" : "datapipeline",
+      "versionIndexUrl" : "/offers/v1.0/aws/datapipeline/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/datapipeline/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/datapipeline/current/region_index.json"
+    },
+    "CodeCatalyst" : {
+      "offerCode" : "CodeCatalyst",
+      "versionIndexUrl" : "/offers/v1.0/aws/CodeCatalyst/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/CodeCatalyst/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/CodeCatalyst/current/region_index.json"
+    },
+    "AmazonElastiCache" : {
+      "offerCode" : "AmazonElastiCache",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonElastiCache/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonElastiCache/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonElastiCache/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AWSCodeCommit" : {
+      "offerCode" : "AWSCodeCommit",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCodeCommit/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCodeCommit/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCodeCommit/current/region_index.json"
+    },
+    "AmazonFSx" : {
+      "offerCode" : "AmazonFSx",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonFSx/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonFSx/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonFSx/current/region_index.json"
+    },
+    "AmazonBraket" : {
+      "offerCode" : "AmazonBraket",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonBraket/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonBraket/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonBraket/current/region_index.json"
+    },
+    "AWSMigrationHubRefactorSpaces" : {
+      "offerCode" : "AWSMigrationHubRefactorSpaces",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSMigrationHubRefactorSpaces/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSMigrationHubRefactorSpaces/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSMigrationHubRefactorSpaces/current/region_index.json"
+    },
+    "CustomerProfiles" : {
+      "offerCode" : "CustomerProfiles",
+      "versionIndexUrl" : "/offers/v1.0/aws/CustomerProfiles/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/CustomerProfiles/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/CustomerProfiles/current/region_index.json"
+    },
+    "AlexaWebInfoService" : {
+      "offerCode" : "AlexaWebInfoService",
+      "versionIndexUrl" : "/offers/v1.0/aws/AlexaWebInfoService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AlexaWebInfoService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AlexaWebInfoService/current/region_index.json"
+    },
+    "AmazonLocationService" : {
+      "offerCode" : "AmazonLocationService",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonLocationService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonLocationService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonLocationService/current/region_index.json"
+    },
+    "AmazonDynamoDB" : {
+      "offerCode" : "AmazonDynamoDB",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDynamoDB/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDynamoDB/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDynamoDB/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AmazonEI" : {
+      "offerCode" : "AmazonEI",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEI/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEI/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEI/current/region_index.json"
+    },
+    "AmazonForecast" : {
+      "offerCode" : "AmazonForecast",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonForecast/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonForecast/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonForecast/current/region_index.json"
+    },
+    "AmazonChimeCallMeAMCS" : {
+      "offerCode" : "AmazonChimeCallMeAMCS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeCallMeAMCS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeCallMeAMCS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeCallMeAMCS/current/region_index.json"
+    },
+    "AmazonFraudDetector" : {
+      "offerCode" : "AmazonFraudDetector",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonFraudDetector/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonFraudDetector/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonFraudDetector/current/region_index.json"
+    },
+    "AWSB2Bi" : {
+      "offerCode" : "AWSB2Bi",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSB2Bi/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSB2Bi/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSB2Bi/current/region_index.json"
+    },
+    "AWSAppSync" : {
+      "offerCode" : "AWSAppSync",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAppSync/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAppSync/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAppSync/current/region_index.json"
+    },
+    "AWSIoTSiteWise" : {
+      "offerCode" : "AWSIoTSiteWise",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoTSiteWise/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoTSiteWise/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoTSiteWise/current/region_index.json"
+    },
+    "CloudHSM" : {
+      "offerCode" : "CloudHSM",
+      "versionIndexUrl" : "/offers/v1.0/aws/CloudHSM/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/CloudHSM/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/CloudHSM/current/region_index.json"
+    },
+    "IoTDeviceManagement" : {
+      "offerCode" : "IoTDeviceManagement",
+      "versionIndexUrl" : "/offers/v1.0/aws/IoTDeviceManagement/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/IoTDeviceManagement/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/IoTDeviceManagement/current/region_index.json"
+    },
+    "AmazonES" : {
+      "offerCode" : "AmazonES",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonES/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonES/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonES/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "awskms" : {
+      "offerCode" : "awskms",
+      "versionIndexUrl" : "/offers/v1.0/aws/awskms/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/awskms/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/awskms/current/region_index.json"
+    },
+    "AmazonWorkLink" : {
+      "offerCode" : "AmazonWorkLink",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkLink/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkLink/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkLink/current/region_index.json"
+    },
+    "AmazonWorkSpacesWeb" : {
+      "offerCode" : "AmazonWorkSpacesWeb",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpacesWeb/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkSpacesWeb/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpacesWeb/current/region_index.json"
+    },
+    "AWSApplicationMigrationSvc" : {
+      "offerCode" : "AWSApplicationMigrationSvc",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSApplicationMigrationSvc/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSApplicationMigrationSvc/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSApplicationMigrationSvc/current/region_index.json"
+    },
+    "AWSTelcoNetworkBuilder" : {
+      "offerCode" : "AWSTelcoNetworkBuilder",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSTelcoNetworkBuilder/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSTelcoNetworkBuilder/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSTelcoNetworkBuilder/current/region_index.json"
+    },
+    "AmazonEKSAnywhere" : {
+      "offerCode" : "AmazonEKSAnywhere",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEKSAnywhere/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEKSAnywhere/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEKSAnywhere/current/region_index.json"
+    },
+    "AmazonSimpleDB" : {
+      "offerCode" : "AmazonSimpleDB",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSimpleDB/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSimpleDB/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSimpleDB/current/region_index.json"
+    },
+    "AWSSecretsManager" : {
+      "offerCode" : "AWSSecretsManager",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSecretsManager/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSecretsManager/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSecretsManager/current/region_index.json"
+    },
+    "AmazonCloudSearch" : {
+      "offerCode" : "AmazonCloudSearch",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonCloudSearch/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonCloudSearch/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonCloudSearch/current/region_index.json"
+    },
+    "AWSElasticDisasterRecovery" : {
+      "offerCode" : "AWSElasticDisasterRecovery",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElasticDisasterRecovery/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElasticDisasterRecovery/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElasticDisasterRecovery/current/region_index.json"
+    },
+    "AWSIoTEvents" : {
+      "offerCode" : "AWSIoTEvents",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoTEvents/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoTEvents/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoTEvents/current/region_index.json"
+    },
+    "AWSAmplify" : {
+      "offerCode" : "AWSAmplify",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAmplify/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAmplify/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAmplify/current/region_index.json"
+    },
+    "AmazonIVSChat" : {
+      "offerCode" : "AmazonIVSChat",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonIVSChat/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonIVSChat/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonIVSChat/current/region_index.json"
+    },
+    "translate" : {
+      "offerCode" : "translate",
+      "versionIndexUrl" : "/offers/v1.0/aws/translate/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/translate/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/translate/current/region_index.json"
+    },
+    "AWSDeepRacer" : {
+      "offerCode" : "AWSDeepRacer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDeepRacer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDeepRacer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDeepRacer/current/region_index.json"
+    },
+    "AWSElementalMediaConvert" : {
+      "offerCode" : "AWSElementalMediaConvert",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaConvert/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElementalMediaConvert/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElementalMediaConvert/current/region_index.json"
+    },
+    "IoTTwinMaker" : {
+      "offerCode" : "IoTTwinMaker",
+      "versionIndexUrl" : "/offers/v1.0/aws/IoTTwinMaker/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/IoTTwinMaker/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/IoTTwinMaker/current/region_index.json"
+    },
+    "AWSIoTThingsGraph" : {
+      "offerCode" : "AWSIoTThingsGraph",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoTThingsGraph/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoTThingsGraph/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoTThingsGraph/current/region_index.json"
+    },
+    "AmazonAthena" : {
+      "offerCode" : "AmazonAthena",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonAthena/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonAthena/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonAthena/current/region_index.json"
+    },
+    "AWSELB" : {
+      "offerCode" : "AWSELB",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSELB/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSELB/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSELB/current/region_index.json"
+    },
+    "nimble" : {
+      "offerCode" : "nimble",
+      "versionIndexUrl" : "/offers/v1.0/aws/nimble/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/nimble/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/nimble/current/region_index.json"
+    },
+    "AWSSupportEnterprise" : {
+      "offerCode" : "AWSSupportEnterprise",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSupportEnterprise/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSupportEnterprise/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSupportEnterprise/current/region_index.json"
+    },
+    "AWSIoTFleetWise" : {
+      "offerCode" : "AWSIoTFleetWise",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoTFleetWise/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoTFleetWise/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoTFleetWise/current/region_index.json"
+    },
+    "AWSEvents" : {
+      "offerCode" : "AWSEvents",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSEvents/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSEvents/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSEvents/current/region_index.json"
+    },
+    "AWSLakeFormation" : {
+      "offerCode" : "AWSLakeFormation",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSLakeFormation/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSLakeFormation/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSLakeFormation/current/region_index.json"
+    },
+    "AWSIoTAnalytics" : {
+      "offerCode" : "AWSIoTAnalytics",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIoTAnalytics/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIoTAnalytics/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIoTAnalytics/current/region_index.json"
+    },
+    "AWSCostExplorer" : {
+      "offerCode" : "AWSCostExplorer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCostExplorer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCostExplorer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCostExplorer/current/region_index.json"
+    },
+    "AWSFMS" : {
+      "offerCode" : "AWSFMS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSFMS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSFMS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSFMS/current/region_index.json"
+    },
+    "AmazonMedicalImaging" : {
+      "offerCode" : "AmazonMedicalImaging",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonMedicalImaging/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonMedicalImaging/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonMedicalImaging/current/region_index.json"
+    },
+    "AWSCodeDeploy" : {
+      "offerCode" : "AWSCodeDeploy",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCodeDeploy/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCodeDeploy/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCodeDeploy/current/region_index.json"
+    },
+    "AWSCloudTrail" : {
+      "offerCode" : "AWSCloudTrail",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCloudTrail/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCloudTrail/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCloudTrail/current/region_index.json"
+    },
+    "AWSPrivate5G" : {
+      "offerCode" : "AWSPrivate5G",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSPrivate5G/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSPrivate5G/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSPrivate5G/current/region_index.json"
+    },
+    "AWSShield" : {
+      "offerCode" : "AWSShield",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSShield/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSShield/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSShield/current/region_index.json"
+    },
+    "AmazonChimeServices" : {
+      "offerCode" : "AmazonChimeServices",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeServices/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeServices/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeServices/current/region_index.json"
+    },
+    "AmazonS3" : {
+      "offerCode" : "AmazonS3",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonS3/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonS3/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonS3/current/region_index.json"
+    },
+    "AWSLambda" : {
+      "offerCode" : "AWSLambda",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSLambda/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSLambda/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSLambda/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan/current/region_index.json"
+    },
+    "AmazonSumerian" : {
+      "offerCode" : "AmazonSumerian",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonSumerian/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonSumerian/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonSumerian/current/region_index.json"
+    },
+    "PaymentCryptography" : {
+      "offerCode" : "PaymentCryptography",
+      "versionIndexUrl" : "/offers/v1.0/aws/PaymentCryptography/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/PaymentCryptography/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/PaymentCryptography/current/region_index.json"
+    },
+    "AmazonLightsail" : {
+      "offerCode" : "AmazonLightsail",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonLightsail/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonLightsail/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonLightsail/current/region_index.json"
+    },
+    "AmazonBedrock" : {
+      "offerCode" : "AmazonBedrock",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonBedrock/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonBedrock/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonBedrock/current/region_index.json"
+    },
+    "AmazonConnect" : {
+      "offerCode" : "AmazonConnect",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonConnect/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonConnect/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonConnect/current/region_index.json"
+    },
+    "AmazonConnectVoiceID" : {
+      "offerCode" : "AmazonConnectVoiceID",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonConnectVoiceID/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonConnectVoiceID/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonConnectVoiceID/current/region_index.json"
+    },
+    "AmazonVerifiedPermissions" : {
+      "offerCode" : "AmazonVerifiedPermissions",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonVerifiedPermissions/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonVerifiedPermissions/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonVerifiedPermissions/current/region_index.json"
+    },
+    "ContactCenterTelecomm" : {
+      "offerCode" : "ContactCenterTelecomm",
+      "versionIndexUrl" : "/offers/v1.0/aws/ContactCenterTelecomm/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/ContactCenterTelecomm/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/ContactCenterTelecomm/current/region_index.json"
+    },
+    "AmazonPinpoint" : {
+      "offerCode" : "AmazonPinpoint",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonPinpoint/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonPinpoint/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonPinpoint/current/region_index.json"
+    },
+    "AmazonIVS" : {
+      "offerCode" : "AmazonIVS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonIVS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonIVS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonIVS/current/region_index.json"
+    },
+    "AmazonDevOpsGuru" : {
+      "offerCode" : "AmazonDevOpsGuru",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDevOpsGuru/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDevOpsGuru/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDevOpsGuru/current/region_index.json"
+    },
+    "AmazonFinSpace" : {
+      "offerCode" : "AmazonFinSpace",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonFinSpace/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonFinSpace/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonFinSpace/current/region_index.json"
+    },
+    "AmazonVPC" : {
+      "offerCode" : "AmazonVPC",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonVPC/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonVPC/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonVPC/current/region_index.json"
+    },
+    "AWSGroundStation" : {
+      "offerCode" : "AWSGroundStation",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSGroundStation/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSGroundStation/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSGroundStation/current/region_index.json"
+    },
+    "AWSDataTransfer" : {
+      "offerCode" : "AWSDataTransfer",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDataTransfer/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDataTransfer/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDataTransfer/current/region_index.json"
+    },
+    "AmazonChimeBusinessCalling" : {
+      "offerCode" : "AmazonChimeBusinessCalling",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonChimeBusinessCalling/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonChimeBusinessCalling/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonChimeBusinessCalling/current/region_index.json"
+    },
+    "AWSSupplyChain" : {
+      "offerCode" : "AWSSupplyChain",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSupplyChain/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSupplyChain/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSupplyChain/current/region_index.json"
+    },
+    "AmazonWAM" : {
+      "offerCode" : "AmazonWAM",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWAM/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWAM/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWAM/current/region_index.json"
+    },
+    "AmazonLookoutEquipment" : {
+      "offerCode" : "AmazonLookoutEquipment",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonLookoutEquipment/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonLookoutEquipment/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonLookoutEquipment/current/region_index.json"
+    },
+    "AWSEnterpriseOnRamp" : {
+      "offerCode" : "AWSEnterpriseOnRamp",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSEnterpriseOnRamp/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSEnterpriseOnRamp/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSEnterpriseOnRamp/current/region_index.json"
+    },
+    "AmazonRekognition" : {
+      "offerCode" : "AmazonRekognition",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonRekognition/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonRekognition/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonRekognition/current/region_index.json"
+    },
+    "AmazonDocDB" : {
+      "offerCode" : "AmazonDocDB",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonDocDB/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonDocDB/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonDocDB/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AmazonKinesisFirehose" : {
+      "offerCode" : "AmazonKinesisFirehose",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonKinesisFirehose/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonKinesisFirehose/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonKinesisFirehose/current/region_index.json"
+    },
+    "AuroraDSQL" : {
+      "offerCode" : "AuroraDSQL",
+      "versionIndexUrl" : "/offers/v1.0/aws/AuroraDSQL/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AuroraDSQL/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AuroraDSQL/current/region_index.json",
+      "savingsPlanVersionIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/index.json",
+      "currentSavingsPlanIndexUrl" : "/savingsPlan/v1.0/aws/AWSDatabaseSavingsPlans/current/region_index.json"
+    },
+    "AmazonEVS" : {
+      "offerCode" : "AmazonEVS",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEVS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEVS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEVS/current/region_index.json"
+    },
+    "ACM" : {
+      "offerCode" : "ACM",
+      "versionIndexUrl" : "/offers/v1.0/aws/ACM/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/ACM/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/ACM/current/region_index.json"
+    },
+    "OracleDbAtAWS" : {
+      "offerCode" : "OracleDbAtAWS",
+      "versionIndexUrl" : "/offers/v1.0/aws/OracleDbAtAWS/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/OracleDbAtAWS/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/OracleDbAtAWS/current/region_index.json"
+    },
+    "SSMSAP" : {
+      "offerCode" : "SSMSAP",
+      "versionIndexUrl" : "/offers/v1.0/aws/SSMSAP/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/SSMSAP/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/SSMSAP/current/region_index.json"
+    },
+    "AWSManagedServices" : {
+      "offerCode" : "AWSManagedServices",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSManagedServices/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSManagedServices/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSManagedServices/current/region_index.json"
+    },
+    "AmazonBedrockAgentCore" : {
+      "offerCode" : "AmazonBedrockAgentCore",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonBedrockAgentCore/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonBedrockAgentCore/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonBedrockAgentCore/current/region_index.json"
+    },
+    "AmazonBedrockFoundationModels" : {
+      "offerCode" : "AmazonBedrockFoundationModels",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonBedrockFoundationModels/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonBedrockFoundationModels/current/region_index.json"
+    },
+    "AmazonEC2OCPULicenseFees" : {
+      "offerCode" : "AmazonEC2OCPULicenseFees",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEC2OCPULicenseFees/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEC2OCPULicenseFees/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEC2OCPULicenseFees/current/region_index.json"
+    },
+    "AWSRTBFabric" : {
+      "offerCode" : "AWSRTBFabric",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSRTBFabric/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSRTBFabric/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSRTBFabric/current/region_index.json"
+    },
+    "Kiro" : {
+      "offerCode" : "Kiro",
+      "versionIndexUrl" : "/offers/v1.0/aws/Kiro/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/Kiro/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/Kiro/current/region_index.json"
+    },
+    "CloudFrontPlans" : {
+      "offerCode" : "CloudFrontPlans",
+      "versionIndexUrl" : "/offers/v1.0/aws/CloudFrontPlans/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/CloudFrontPlans/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/CloudFrontPlans/current/region_index.json"
+    },
+    "AWSCountdown" : {
+      "offerCode" : "AWSCountdown",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSCountdown/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSCountdown/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSCountdown/current/region_index.json"
+    },
+    "AWSIncidentDetectionResponse" : {
+      "offerCode" : "AWSIncidentDetectionResponse",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSIncidentDetectionResponse/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSIncidentDetectionResponse/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSIncidentDetectionResponse/current/region_index.json"
+    },
+    "AWSTransform" : {
+      "offerCode" : "AWSTransform",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSTransform/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSTransform/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSTransform/current/region_index.json"
+    },
+    "NovaAct" : {
+      "offerCode" : "NovaAct",
+      "versionIndexUrl" : "/offers/v1.0/aws/NovaAct/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/NovaAct/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/NovaAct/current/region_index.json"
+    },
+    "DevOpsAgent" : {
+      "offerCode" : "DevOpsAgent",
+      "versionIndexUrl" : "/offers/v1.0/aws/DevOpsAgent/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/DevOpsAgent/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/DevOpsAgent/current/region_index.json"
+    },
+    "AmazonRDSOCPULicenseFees" : {
+      "offerCode" : "AmazonRDSOCPULicenseFees",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonRDSOCPULicenseFees/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonRDSOCPULicenseFees/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonRDSOCPULicenseFees/current/region_index.json"
+    },
+    "AWSSupportEssential" : {
+      "offerCode" : "AWSSupportEssential",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSupportEssential/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSupportEssential/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSupportEssential/current/region_index.json"
+    },
+    "AmazonWorkSpacesInstances" : {
+      "offerCode" : "AmazonWorkSpacesInstances",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpacesInstances/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonWorkSpacesInstances/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonWorkSpacesInstances/current/region_index.json"
+    },
+    "AWSSecurityIncidentResponse" : {
+      "offerCode" : "AWSSecurityIncidentResponse",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSSecurityIncidentResponse/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSSecurityIncidentResponse/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSSecurityIncidentResponse/current/region_index.json"
+    },
+    "AWSUnifiedOperations" : {
+      "offerCode" : "AWSUnifiedOperations",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSUnifiedOperations/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSUnifiedOperations/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSUnifiedOperations/current/region_index.json"
+    },
+    "AWSElementalInference" : {
+      "offerCode" : "AWSElementalInference",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSElementalInference/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSElementalInference/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSElementalInference/current/region_index.json"
+    },
+    "healthagent" : {
+      "offerCode" : "healthagent",
+      "versionIndexUrl" : "/offers/v1.0/aws/healthagent/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/healthagent/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/healthagent/current/region_index.json"
+    },
+    "SecAgent" : {
+      "offerCode" : "SecAgent",
+      "versionIndexUrl" : "/offers/v1.0/aws/SecAgent/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/SecAgent/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/SecAgent/current/region_index.json"
+    },
+    "researchstudio" : {
+      "offerCode" : "researchstudio",
+      "versionIndexUrl" : "/offers/v1.0/aws/researchstudio/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/researchstudio/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/researchstudio/current/region_index.json"
+    },
+    "AWSInterconnect" : {
+      "offerCode" : "AWSInterconnect",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSInterconnect/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSInterconnect/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSInterconnect/current/region_index.json"
+    },
+    "AmazonEVSLicensesIncluded" : {
+      "offerCode" : "AmazonEVSLicensesIncluded",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonEVSLicensesIncluded/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonEVSLicensesIncluded/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonEVSLicensesIncluded/current/region_index.json"
+    },
+    "AmazonQuickSuite" : {
+      "offerCode" : "AmazonQuickSuite",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonQuickSuite/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonQuickSuite/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonQuickSuite/current/region_index.json"
+    },
+    "AMSOperations" : {
+      "offerCode" : "AMSOperations",
+      "versionIndexUrl" : "/offers/v1.0/aws/AMSOperations/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AMSOperations/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AMSOperations/current/region_index.json"
+    },
+    "AWSDataTransferTerminal" : {
+      "offerCode" : "AWSDataTransferTerminal",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSDataTransferTerminal/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSDataTransferTerminal/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSDataTransferTerminal/current/region_index.json"
+    },
+    "AmazonKnowledgeBase" : {
+      "offerCode" : "AmazonKnowledgeBase",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonKnowledgeBase/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonKnowledgeBase/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonKnowledgeBase/current/region_index.json"
+    },
+    "awsagentregistry" : {
+      "offerCode" : "awsagentregistry",
+      "versionIndexUrl" : "/offers/v1.0/aws/awsagentregistry/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/awsagentregistry/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/awsagentregistry/current/region_index.json"
+    },
+    "AmazonConnectTalent" : {
+      "offerCode" : "AmazonConnectTalent",
+      "versionIndexUrl" : "/offers/v1.0/aws/AmazonConnectTalent/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AmazonConnectTalent/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AmazonConnectTalent/current/region_index.json"
+    },
+    "AWSNSM" : {
+      "offerCode" : "AWSNSM",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSNSM/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSNSM/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSNSM/current/region_index.json"
+    },
+    "AWSContinuumService" : {
+      "offerCode" : "AWSContinuumService",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSContinuumService/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSContinuumService/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSContinuumService/current/region_index.json"
+    },
+    "AWSAppMonetization" : {
+      "offerCode" : "AWSAppMonetization",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAppMonetization/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAppMonetization/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAppMonetization/current/region_index.json"
+    },
+    "AWSAmplifyGen3" : {
+      "offerCode" : "AWSAmplifyGen3",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSAmplifyGen3/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSAmplifyGen3/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSAmplifyGen3/current/region_index.json"
+    },
+    "AWSContext" : {
+      "offerCode" : "AWSContext",
+      "versionIndexUrl" : "/offers/v1.0/aws/AWSContext/index.json",
+      "currentVersionUrl" : "/offers/v1.0/aws/AWSContext/current/index.json",
+      "currentRegionIndexUrl" : "/offers/v1.0/aws/AWSContext/current/region_index.json"
+    }
+  }
+}

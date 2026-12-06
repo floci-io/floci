@@ -39,6 +39,8 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
+    /** The claim a JWT names its audiences in, RFC 7519's {@code aud}. */
+    private static final String AUDIENCE_CLAIM = "aud";
     /**
      * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
      * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
@@ -120,6 +122,17 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences) throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, acceptedAudiences, List.of(AUDIENCE_CLAIM));
+    }
+
+    /**
+     * As {@link #verify(String, RSAPublicKey, String, List)}, the token's audience read from the first of
+     * {@code audienceClaims} the token sets ({@link #audienceClaim}): AWS STS reads it from {@code azp} where a
+     * token sets both, as the generated {@code iam-authorized-actions.json} gives it.
+     */
+    public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                   List<String> acceptedAudiences, List<String> audienceClaims)
+            throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
         String[] parts = token == null ? new String[0] : token.split("\\.", -1);
@@ -148,7 +161,7 @@ public class WebIdentityTokenVerifier {
                     + "OIDC provider: " + issuer);
         }
 
-        List<String> audiences = readAudiences(claims);
+        List<String> audiences = readAudiences(claims, audienceClaim(claims, audienceClaims));
         if (audiences.stream().noneMatch(acceptedAudiences::contains)) {
             throw new InvalidTokenException("The web identity token audience does not include "
                     + String.join(" or ", acceptedAudiences));
@@ -286,9 +299,17 @@ public class WebIdentityTokenVerifier {
                 + " does not carry a single value");
     }
 
-    private List<String> readAudiences(JsonNode claims) {
+    /**
+     * The first of {@code audienceClaims} that {@code claims} sets, which the token's audience is read from, or null
+     * when it sets none of them.
+     */
+    private static String audienceClaim(JsonNode claims, List<String> audienceClaims) {
+        return audienceClaims.stream().filter(claims::hasNonNull).findFirst().orElse(null);
+    }
+
+    private List<String> readAudiences(JsonNode claims, String claim) {
         List<String> audiences = new ArrayList<>();
-        JsonNode aud = claims.get("aud");
+        JsonNode aud = claim == null ? null : claims.get(claim);
         if (aud == null) {
             return audiences;
         }

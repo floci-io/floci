@@ -8,6 +8,7 @@ import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +27,11 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Amazon S3 Tables federated into the Glue Data Catalog: once the account creates the {@code s3tablescatalog}
@@ -51,7 +57,7 @@ class GlueS3TablesCatalogIntegrationTest {
     @Inject
     S3TablesService s3Tables;
 
-    @Inject
+    @InjectSpy
     S3Service s3;
 
     @Inject
@@ -249,6 +255,65 @@ class GlueS3TablesCatalogIntegrationTest {
             RequestScopes.runAs(ACCOUNT, REGION, () -> {
                 s3Tables.deleteTable(bucket.getArn(), "warehouse", "stock_orders", REGION);
                 s3Tables.deleteNamespace(bucket.getArn(), "warehouse", REGION);
+            });
+        }
+    }
+
+    @Test
+    void unfilteredFederatedSearchOnlyReadsMetadataForTheReturnedPage() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            S3Table stock = s3Tables.createTable(bucket.getArn(), "sales", "stock", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+            s3Tables.updateTableMetadataLocation(bucket.getArn(), "sales", "stock", metadataLocation,
+                    stock.getVersionToken(), REGION);
+        });
+        try {
+            String request = "{\"CatalogId\":\"s3tablescatalog/" + bucket.getName() + "\",\"MaxResults\":1";
+            clearInvocations(s3);
+            String nextToken = glue("SearchTables", request + "}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("orders")))
+                    .extract().path("NextToken");
+            assertEquals("1", nextToken);
+            verify(s3, times(1)).openObjectStream(anyString(), anyString(), isNull());
+
+            glue("SearchTables", request + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("stock")))
+                    .body("NextToken", nullValue());
+            verify(s3, times(2)).openObjectStream(anyString(), anyString(), isNull());
+
+            clearInvocations(s3);
+            glue("SearchTables", request + ",\"SearchText\":\"id\"}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("orders")));
+            verify(s3, times(2)).openObjectStream(anyString(), anyString(), isNull());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.deleteTable(bucket.getArn(), "sales", "stock", REGION));
+        }
+    }
+
+    @Test
+    void unfilteredFederatedSearchPagesInDatabaseThenNameOrder() {
+        integrate();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3Tables.createNamespace(bucket.getArn(), List.of("alpha"), REGION);
+            s3Tables.createTable(bucket.getArn(), "alpha", "zebra", "ICEBERG", null, null, null,
+                    Map.of(), REGION);
+        });
+        try {
+            String request = "{\"CatalogId\":\"s3tablescatalog/" + bucket.getName() + "\",\"MaxResults\":1";
+            String nextToken = glue("SearchTables", request + "}").statusCode(200)
+                    .body("TableList.Name", equalTo(List.of("zebra")))
+                    .body("TableList[0].DatabaseName", equalTo("alpha"))
+                    .extract().path("NextToken");
+            assertEquals("1", nextToken);
+            glue("SearchTables", request + ",\"NextToken\":\"" + nextToken + "\"}")
+                    .statusCode(200).body("TableList.Name", equalTo(List.of("orders")))
+                    .body("TableList[0].DatabaseName", equalTo("sales"))
+                    .body("NextToken", nullValue());
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> {
+                s3Tables.deleteTable(bucket.getArn(), "alpha", "zebra", REGION);
+                s3Tables.deleteNamespace(bucket.getArn(), "alpha", REGION);
             });
         }
     }

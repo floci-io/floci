@@ -1131,7 +1131,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * A request that tags what it creates also needs the service's tagging action (see {@link TagOnCreate}),
+     * A request that tags what it creates also needs the service's tagging actions (see {@link TagOnCreate}), each
      * checked as the caller for each set of tags, under any spelling a handler might read: on the resource a
      * tag specification names, else on the resource a create makes, under a parent its action acts on or of the type
      * it is named after where it names others too, else on the resources the operation is checked on, with the set's tags as {@code aws:RequestTag/<key>} and
@@ -1143,19 +1143,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                              String operation, TagOnCreate.Tagging tagging,
                                              String credentialScope, List<String> resources,
                                              String region, String accountId, String akid) {
-        // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
-        List<String> created = RequestResources.created(operation, tagging.action(), ctx,
-                requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
-        List<String> made = created.isEmpty() ? resources : created;
-        for (TagOnCreate.TagSet set : tagging.checked()) {
-            Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, set, operation);
-            if (callerArns != null) {
-                callerArns.putPrincipalKeys(context);
-            }
-            List<String> tagged = TagOnCreate.resources(operation, set, requestPartition(), region, accountId, made);
-            if (abortIfDenied(ctx, caller, principal, tagging.action(), action, credentialScope, tagged,
-                    List.of(context), region, accountId, akid)) {
-                return true;
+        for (String tagAction : tagging.actions()) {
+            // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
+            List<String> created = RequestResources.created(operation, tagAction, ctx,
+                    requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+            List<String> made = created.isEmpty() ? resources : created;
+            for (TagOnCreate.TagSet set : tagging.checked()) {
+                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagAction, set, operation);
+                if (callerArns != null) {
+                    callerArns.putPrincipalKeys(context);
+                }
+                List<String> tagged = TagOnCreate.resources(tagging, operation, set, requestPartition(), region,
+                        accountId, made);
+                if (abortIfDenied(ctx, caller, principal, tagAction, action, credentialScope, tagged,
+                        List.of(context), region, accountId, akid)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1240,7 +1243,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resource = resources.get(resourceIndex);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
                     resolveResourcePolicies(credentialScope, operationAction, resource);
-            String resourceOwnerAccountId = resourcePolicies.isEmpty() ? null : resourcePolicies.getFirst().ownerAccountId();
+            String resourceOwnerAccountId = resourceOwner(credentialScope, resourcePolicies, resource, accountId);
             List<String> policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
@@ -1278,8 +1281,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 Map<String, List<String>> taggedContext = targetContext;
                 if ("ec2".equals(credentialScope) && !RequestResources.hasIndividualTargets(operationAction)
                         && AwsArnUtils.isArn(resource)) {
-                    taggedContext = conditionContextResolver.withEc2ResourceContext(
-                            credentialScope, operationAction, resource, region, accountId, targetContext);
+                    taggedContext = conditionContextResolver.withEc2ResourceContext(credentialScope, operationAction,
+                            resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
+                            targetContext);
                 }
                 taggedContext = IamConditionContextResolver.withResourceTags(taggedContext,
                         conditionContextResolver.resourceTags(action, resource));
@@ -1711,6 +1715,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The account that owns {@code resource}, as {@link ResourcePolicyProviders#ownerAccount} answers, except for
+     * another account's resource that supplies no policy and that the service of {@code namespace} acts on in that
+     * account (a RAM invitation sent to the caller, an SSM document another account owns): whether the caller may use
+     * it is then the handler's to answer after the check, as {@link StoredResourceArns#reachedInItsAccount} says, so
+     * the request is judged within the caller's account.
+     */
+    private String resourceOwner(String namespace, List<ResourcePolicyProvider.ResourcePolicy> policies,
+                                 String resource, String accountId) {
+        return policies.isEmpty() && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
+                ? null : ResourcePolicyProviders.ownerAccount(policies, resource);
+    }
+
+    /**
      * The decision on {@code action} on {@code resource} for {@code caller}, and the context it was made in: the
      * resource's own policy decides beside the caller's, both having to allow across accounts. Without a
      * {@code resourcePolicyDecision} of the caller's own, the policies are resolved here through
@@ -1730,8 +1747,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = resolveResourcePolicies(
                     resourcePolicyScope, action, resource);
-            effectiveOwnerAccountId = resourcePolicies.isEmpty()
-                    ? null : resourcePolicies.getFirst().ownerAccountId();
+            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, resourcePolicies, resource, accountId);
             policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -24,6 +25,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
@@ -667,6 +669,26 @@ class StsQueryHandlerTest {
                 any(), eq("000000000000"), eq("test-session"), eq("AROA-test:test-session"));
     }
 
+    /**
+     * A token's claims are the keys the generated table's Default mapping gives them: each key its claim, or the claim
+     * its row names when that claim has no value, and none where the token sets neither. The key reading the audience
+     * claims holds the one audience the token was accepted for; any other its claim's value as text, or each value of
+     * an array, {@code oaud} every audience the token lists even where the audience was read from {@code aud}.
+     */
+    @Test
+    void aWebIdentityTokensClaimsAreTheKeysTheGeneratedTableGivesThem() {
+        IamAuthorizedActions.WebIdentityClaims mapping = IamAuthorizedActions.webIdentityClaims();
+        JsonNode hybrid = JacksonConfig.jsonMapper().readTree("{\"sub\":\"s\",\"aud\":\"web\",\"azp\":\"android\","
+                + "\"amr\":[\"authenticated\",\"accounts.google.com\"],\"email\":\"a@example.test\"}");
+        assertEquals(Map.of("sub", List.of("s"), "aud", List.of("android"), "oaud", List.of("web"),
+                "amr", List.of("authenticated", "accounts.google.com"), "email", List.of("a@example.test")),
+                StsQueryHandler.claimKeys(hybrid, mapping, "android"));
+        JsonNode listed = JacksonConfig.jsonMapper().readTree("{\"sub\":7,\"aud\":[\"other\",\"sts.amazonaws.com\"]}");
+        assertEquals(Map.of("sub", List.of("7"), "aud", List.of("sts.amazonaws.com"),
+                "oaud", List.of("other", "sts.amazonaws.com")),
+                StsQueryHandler.claimKeys(listed, mapping, "sts.amazonaws.com"));
+    }
+
     @Test
     void roleArnMatchesValidatesPartitionsAndPaths() {
         IamRole role = new IamRole();
@@ -1133,7 +1155,8 @@ class StsQueryHandlerTest {
         when(iamService.findRole("000000000000", "web-role")).thenReturn(Optional.of(role));
         WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
         when(verifier.peekIssuer("jwt0")).thenReturn(Optional.of(issuer));
-        when(verifier.verify(eq("jwt0"), any(), eq(issuer), anyList()))
+        // The token's audience is read from the claims the generated table names, azp before aud.
+        when(verifier.verify(eq("jwt0"), any(), eq(issuer), anyList(), eq(List.of("azp", "aud"))))
                 .thenReturn(new WebIdentityToken(issuer, "system:serviceaccount:default:app",
                         List.of("sts.amazonaws.com"), Map.of("Project", "atlas"),
                         List.of("Project")));

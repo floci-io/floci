@@ -30,9 +30,9 @@ class CloudWatchWeightedSummaryTest {
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
             store, new InMemoryStorage<>(), new RegionResolver(REGION, "123456789012"));
     private final CloudWatchMetricsJsonHandler json = new CloudWatchMetricsJsonHandler(
-            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), MAPPER);
+            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), MAPPER, null, null);
     private final CloudWatchMetricsQueryHandler query = new CloudWatchMetricsQueryHandler(
-            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class));
+            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), null, null);
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

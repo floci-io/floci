@@ -10,6 +10,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -32,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * In Docker mode, uses the container's internal network IP directly.
  */
 @ApplicationScoped
-public class ElastiCacheMemcachedContainerManager {
+public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheMemcachedContainerManager.class);
     private static final int BACKEND_PORT = 11211;
@@ -212,6 +214,21 @@ public class ElastiCacheMemcachedContainerManager {
         Closeable logStream = handle.getLogStream() != null ? handle.getLogStream()
                 : (existing != null ? existing.getLogStream() : null);
         lifecycleManager.stopAndRemove(handle.getContainerId(), logStream);
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ElastiCache Memcached container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 20;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

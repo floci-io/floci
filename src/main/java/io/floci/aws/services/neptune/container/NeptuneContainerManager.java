@@ -11,6 +11,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,7 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * ({@code db-type=gremlin}) or Neo4j ({@code db-type=neo4j}, openCypher over Bolt).
  */
 @ApplicationScoped
-public class NeptuneContainerManager {
+public class NeptuneContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(NeptuneContainerManager.class);
     private static final int BACKEND_READY_DEADLINE_MS = 60_000;
@@ -299,6 +301,21 @@ public class NeptuneContainerManager {
     /** Whether shutdown has begun, after which no container starts. */
     public boolean isShuttingDown() {
         return shuttingDown;
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "Neptune container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 60;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     /**

@@ -25,7 +25,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `ListHostedZonesByVPC` | `GET /2013-04-01/hostedzonesbyvpc?vpcid=…&vpcregion=…`. Paginates with `maxitems` / `nexttoken`. |
 | `GetHostedZoneCount` | `GET /2013-04-01/hostedzonecount` |
 | `ChangeResourceRecordSets` | `POST /2013-04-01/hostedzone/{Id}/rrset` |
-| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset` |
+| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset`. Paginates with `maxitems` and resumes with `name` / `type` / `identifier`; a page cut inside one name and type answers with `NextRecordIdentifier`. A `type` given without a `name` is refused with `InvalidInput`. |
 | `GetChange` | `GET /2013-04-01/change/{Id}` |
 | `CreateHealthCheck` | `POST /2013-04-01/healthcheck` |
 | `GetHealthCheck` | `GET /2013-04-01/healthcheck/{HealthCheckId}` |

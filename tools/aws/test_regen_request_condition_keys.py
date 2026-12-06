@@ -61,6 +61,22 @@ def test_a_request_key_without_a_member_fails():
                         {"lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]})
 
 
+def test_an_operation_botocore_serves_without_credentials_is_read_for_no_key():
+    unsigned = {"authtype": "none", "auth": ["smithy.api#noAuth"]}
+    model = {"metadata": {"protocol": "query"}, "operations": {
+        "AssumeRole": {"input": {"shape": "AssumeRoleRequest"}},
+        # It carries a member of the key's name, and the other carries none: neither is read, nor refused.
+        "AssumeRoleWithWebIdentity": {"input": {"shape": "AssumeRoleWithWebIdentityRequest"}, **unsigned},
+        "AssumeRoleWithSAML": {"input": {"shape": "AssumeRoleWithSAMLRequest"}, **unsigned}}, "shapes": {
+        "AssumeRoleRequest": {"members": {"RoleSessionName": {"shape": "String"}}},
+        "AssumeRoleWithWebIdentityRequest": {"members": {"RoleSessionName": {"shape": "String"}}},
+        "AssumeRoleWithSAMLRequest": {"members": {"SAMLAssertion": {"shape": "String"}}},
+        "String": {"type": "string"}}}
+    assert request_members("sts", model, {action: ["sts:RoleSessionName"] for action in (
+        "sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML")}) == {
+        "sts:AssumeRole": {"sts:RoleSessionName": ["RoleSessionName"]}}
+
+
 def test_a_nested_member_of_a_query_request_fails():
     model = {"metadata": {"protocol": "query"},
              "operations": {"GetClusterCredentials": {"input": {"shape": "Input"}}}, "shapes": {
@@ -132,8 +148,11 @@ def test_the_vendored_table_covers_its_namespaces():
         "route53:ChangeResourceRecordSets"]
     assert document["memberShapes"]["route53:ChangeResourceRecordSets"][
         "ChangeBatch.Changes.Change.ResourceRecordSet.Name"] == "DNSName"
-    assert document["protocols"] == {"eks": "rest-json", "events": "json", "lambda": "rest-json",
-                                     "redshift": "query", "route53": "rest-xml", "sts": "query"}
+    assert document["members"]["cloudwatch:UpdateResourceMetricsConfiguration"] == {
+        "cloudwatch:ResourceArn": ["ResourceArn"]}
+    assert document["protocols"] == {"cloudwatch": "smithy-rpc-v2-cbor", "eks": "rest-json", "events": "json",
+                                     "lambda": "rest-json", "redshift": "query", "route53": "rest-xml",
+                                     "sts": "query"}
 
 
 @pytest.mark.parametrize("changed", [
@@ -216,11 +235,13 @@ def test_assume_role_reads_its_session_name_external_id_and_source_identity():
     assert document["members"]["sts:AssumeRole"] == {
         "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"],
         "sts:SourceIdentity": ["SourceIdentity"]}
-    # The IAM user guide names the member a source identity is passed in for AssumeRole alone: the federated
-    # operations take it from the assertion or the token.
-    assert document["members"]["sts:AssumeRoleWithWebIdentity"] == {"sts:RoleSessionName": ["RoleSessionName"]}
+    # The federated operations take the reference's keys, but botocore marks both served without credentials, so no
+    # identity-based policy is checked with their requests' members: AssumeRoleWithWebIdentity's RoleSessionName
+    # included.
     assert document["actions"]["sts:AssumeRoleWithSAML"] == ["sts:RoleSessionName", "sts:SourceIdentity"]
+    assert document["actions"]["sts:AssumeRoleWithWebIdentity"] == ["sts:RoleSessionName", "sts:SourceIdentity"]
     assert "sts:AssumeRoleWithSAML" not in document["members"]
+    assert "sts:AssumeRoleWithWebIdentity" not in document["members"]
     assert "sts:GetCallerIdentity" not in document["actions"]
 
 

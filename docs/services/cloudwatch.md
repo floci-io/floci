@@ -40,8 +40,9 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 | `DescribeMetricFilters` | List metric filters by log group and name prefix, or by metric name and namespace |
 | `DeleteMetricFilter` | Delete a metric filter |
 | `TestMetricFilter` | Run a filter pattern over sample messages and return the matches with their extracted values |
-| `PutResourcePolicy` | Create or update an account-level resource policy |
-| `DescribeResourcePolicies` | List account-level resource policies |
+| `PutResourcePolicy` | Create or update an account-level (`policyName`) or log-group-scoped (`resourceArn`) resource policy; a scoped policy gets a generated name and a `revisionId`, and `expectedRevisionId` is required to update an existing scoped policy and refused on its first create (`InvalidParameterException`); a scoped put for a log group that does not exist is `ResourceNotFoundException`, and deleting a log group deletes its scoped policy; each policy reports its `policyScope` |
+| `DescribeResourcePolicies` | List account-level resource policies, or log-group-scoped ones with `policyScope=RESOURCE`; `resourceArn` narrows the list to that log group and is an `InvalidParameterException` unless `policyScope` is `RESOURCE`, and an unknown `policyScope` is an `InvalidParameterException` |
+| `DeleteResourcePolicy` | Delete an account-level policy by `policyName`, or a scoped policy by `resourceArn` with its current `expectedRevisionId`. A superseded revision answers `OperationAbortedException`; an id Floci never issued answers `InvalidParameterException` (`Invalid ExpectedRevisionId`), as on `PutResourcePolicy` |
 | `PutDestination` | Create or update a cross-account subscription destination, with optional tags on creation |
 | `PutDestinationPolicy` | Create or update the access policy for a destination |
 | `PutAccountPolicy` | Create or update an account-level Logs policy |
@@ -91,7 +92,8 @@ One action is currently simplified:
 metric filters and subscription filters use: terms, quoted phrases, `?` alternatives, `-`
 exclusions, JSON and space-delimited patterns. An invalid pattern is refused with
 `InvalidParameterException`, and so is a request that names no log group by `logGroupName` or
-`logGroupIdentifier`.
+`logGroupIdentifier`. Use `logStreamNamePrefix` to match streams by name prefix. Supplying both
+`logStreamNamePrefix` and `logStreamNames` returns `InvalidParameterException`.
 
 ### Saved query definitions
 
@@ -482,6 +484,11 @@ with no Region; a metric stream by its `Name` or each of its `Names`, as
 `arn:aws:cloudwatch:<region>:<account>:metric-stream/<name>`; and a tag call on its `ResourceARN`.
 `PutMetricData`, `GetMetricData`, `GetMetricStatistics`, `ListMetrics`, `ListDashboards` and
 `ListMetricStreams` name no resource and are checked on `*`, as is a `DescribeAlarms` naming no alarm.
+A Query list is read as the handler reads it, every member it numbers in the order of the numbers,
+past a gap and in the bare `AlarmNames.N` spelling too, so each alarm, dashboard or stream a request
+acts on is checked, and each tag it passes is an `aws:RequestTag/<key>`.
+The resource metrics configuration operations carry the `ResourceArn` they name as
+`cloudwatch:ResourceArn`, over Query, JSON and CBOR (see [IAM](iam.md)).
 
 JSON `PutMetricData` accepts a gzip-compressed body (`Content-Encoding: gzip`), which the AWS
 CLI, boto3 and the other SDKs that call CloudWatch over JSON send by default for any body of
@@ -549,12 +556,21 @@ returns HTTP 404.
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |
 | `SetAlarmState` | Manually set alarm state |
 | `DescribeAlarmHistory` | List alarm state transitions and configuration changes (see [Alarm history](#alarm-history)) |
+| `DescribeAlarmContributors` | List the contributors in `ALARM` of a PromQL alarm (see [PromQL alarms](#promql-alarms)) |
 | `PutMetricStream` | Create or update a metric stream definition |
 | `GetMetricStream` | Read a metric stream definition |
 | `ListMetricStreams` | List metric streams |
 | `DeleteMetricStream` | Delete a metric stream |
 | `StartMetricStreams` | Move metric streams to `running` |
 | `StopMetricStreams` | Move metric streams to `stopped` |
+| `StartOTelEnrichment` | Start OTel enrichment in the Region (see [OTel enrichment](#otel-enrichment)) |
+| `GetOTelEnrichment` | Read the Region's OTel enrichment status and configuration |
+| `UpdateOTelEnrichment` | Replace the filters and tag setting of running OTel enrichment |
+| `StopOTelEnrichment` | Stop OTel enrichment in the Region |
+| `CreateResourceMetricsConfiguration` | Create the detailed monitoring configuration of a resource (see [Resource metrics configuration](#resource-metrics-configuration)) |
+| `GetResourceMetricsConfiguration` | Read a resource's detailed monitoring configuration |
+| `UpdateResourceMetricsConfiguration` | Replace the metric selections of a resource's configuration |
+| `DeleteResourceMetricsConfiguration` | Delete a resource's detailed monitoring configuration |
 | `PutDashboard` | Create a dashboard, or replace its body when the name is taken (tags apply on create only) |
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
@@ -656,7 +672,9 @@ A series carries the labels the user guide's "PromQL querying" page gives an OTL
 `__name__` for the metric name; `@resource.<attribute>` and `@resource.@schema_url`;
 `@instrumentation.@name`, `@instrumentation.@version`, `@instrumentation.@schema_url` and
 `@instrumentation.<attribute>`; each data point attribute under its bare key; and `@aws.account` and
-`@aws.region`, the account and Region it was ingested in. A selector can also name a data point
+`@aws.region`, the account and Region it was ingested in. A vended metric's series, which
+[OTel enrichment](#vended-metrics-in-promql) republishes, also carries its resource's tags as
+`@aws.tag.<key>`. A selector can also name a data point
 attribute as `@datapoint.<attribute>` and the metric name as `@datapoint.@name`. A label with an
 empty value is no label. A data point attribute whose key starts with `@` or `__` is not kept, as
 it would read as a scoped or reserved label. An attribute value that is not a string is rendered as
@@ -837,14 +855,14 @@ Tags supplied to `PutMetricAlarm` apply only when creating an alarm; use `TagRes
 `UntagResource` to change existing tags. `SetAlarmState` requires `StateReason` and rejects
 missing or unknown state values before changing the alarm.
 
-`PutMetricAlarm` refuses an `EvaluationInterval` on an alarm configured with `MetricName` or `Metrics`
-with `InvalidParameterCombination`: the API reference allows it only with `EvaluationCriteria`, which
-Floci does not model and accepts without keeping the interval. Over Query and through CloudFormation an
-integer outside 10 to 3600, of any size, is a `ValidationError`; a value that is not an integer is an
-`InvalidParameterValue` over Query, a `SerializationException` over JSON and CBOR (as is a number beyond
-32 bits) and a failed resource through CloudFormation. AWS documents none of these answers. An
-`AWS::CloudWatch::Alarm` fails the same way on create and on update, so a stack that sets the property
-cannot change that alarm until its template drops it.
+`PutMetricAlarm` takes an `EvaluationInterval` only with `EvaluationCriteria`, and refuses one on any
+other alarm with the `ValidationError` AWS answers, `EvaluationCriteria is required when
+EvaluationInterval is specified` (see [PromQL alarms](#promql-alarms)). An integer outside 10 to 3600,
+of any size, is a `ValidationError`; a value that is not an integer is an `InvalidParameterValue` over
+Query, a `SerializationException` over JSON and CBOR (as is a number beyond 32 bits) and a failed
+resource through CloudFormation, and so are `PendingPeriod` and `RecoveryPeriod`. AWS documents none of
+these answers. An `AWS::CloudWatch::Alarm` fails the same way on create and on update, so a stack that
+sets the property on an alarm without criteria cannot change that alarm until its template drops it.
 
 `StateTransitionedTimestamp` records when an alarm's `StateValue` last changed, while
 `StateUpdatedTimestamp` moves on every state update, including one that keeps the value.
@@ -853,6 +871,206 @@ Alarms stored before Floci recorded it report their last state update.
 `SetAlarmState` enforces the modeled maximum lengths of 1023 characters for
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
+
+### PromQL alarms {#promql-alarms}
+
+`PutMetricAlarm` with `EvaluationCriteria.PromQLCriteria` creates a PromQL alarm over the metrics
+ingested at the [OTLP endpoint](#promql), over Query, JSON, CBOR and CloudFormation
+(`AWS::CloudWatch::Alarm`). It needs an `EvaluationInterval` of 10, 20 or 30 seconds or a multiple of
+60, and refuses the members of an alarm on a metric (`MetricName`, `Namespace`, `Statistic`,
+`ExtendedStatistic`, `Dimensions`, `Period`, `Unit`, `EvaluationPeriods`, `DatapointsToAlarm`,
+`Threshold`, `ComparisonOperator`, `Metrics`, `ThresholdMetricId` and `EvaluationWindow`), with the
+`ValidationError`s AWS answers: `Unnecessary parameters provided for Alarm configured on PromQL
+Criteria: [metricName]`, naming each member it was given, and `EvaluationInterval must be 10, 20, 30 or
+a multiple of 60`. Criteria without an interval are refused with `EvaluationInterval is required when
+EvaluationCriteria is specified`, Floci's wording, as AWS's answer is not recorded. A new PromQL alarm
+is in `OK` with the reason `No time series evaluated to ALARM`, and `DescribeAlarms` returns its
+`EvaluationCriteria` and `EvaluationInterval` without the members of an alarm on a metric. The query
+itself is only checked when the alarm runs it. The quota of 15,000 PromQL alarms per Region is not
+enforced.
+
+The alarm evaluator, which runs every 10 seconds, runs the alarm's instant query once its
+`EvaluationInterval` has passed since it last did, as the account that owns the alarm. PromQL alarms
+run apart from the other alarms, on up to four threads, each account's one after the other on one of
+them. An account's turn starts no query after 10 seconds, its alarms run longest ago going first, so
+an account whose queries are slow holds a thread for about a turn and its query, and delays other
+accounts' PromQL alarms by about as long. A run is dropped when the
+alarm was stored again, deleted or evaluated while its query ran. Each series the
+query returns is a contributor, identified by its labels without `__name__`, as Prometheus labels an
+alert, and given a `ContributorId` of 16 hexadecimal digits derived from them. A contributor goes to
+`ALARM` once it has been returned for `PendingPeriod` seconds, and back to `OK` once it has been absent
+for `RecoveryPeriod` seconds, both 0 when not set; one that stops being returned before it reaches
+`ALARM` is dropped, as Prometheus drops a pending alert. The alarm is in `ALARM` while a contributor
+is, with the reason `N time series evaluated to ALARM`. At most 100 contributors are in `ALARM`, the
+reason reading `100+ time series evaluated to ALARM` beyond that and the others staying pending, and a
+query that returns more than 500 series is evaluated over the first 500 with `EvaluationState`
+`PARTIAL_DATA`. A query that fails, that does not return an instant vector, or whose series share
+their labels once `__name__` is dropped sets `EvaluationState` to `EVALUATION_ERROR`, with the failure
+as the state reason, a character in it that XML 1.0 cannot carry written as U+FFFD, and keeps the
+state and the contributors. An update keeps the state and the
+contributors. A PromQL alarm can be a composite alarm's child.
+
+`DescribeAlarmContributors` lists the contributors in `ALARM`, with an empty `StateReason`, as PromQL
+notifications carry none. Over Query, a character in a contributor's attributes that XML 1.0 cannot
+carry, such as a control character in a label, is written as U+FFFD, and so is one in the query
+`DescribeAlarms` returns. It answers `ResourceNotFoundException` (`No alarm for name <name> was
+found`) for a missing alarm, `ValidationError` (`Alarm <name> is not a multi time series alarm`) for an
+alarm that is neither a PromQL alarm nor one on a Metrics Insights query with `GROUP BY`, which has no
+contributors as Floci does not evaluate it, and `InvalidNextToken` for any `NextToken`, as every
+contributor comes back in one response.
+
+A contributor's change of state publishes to the SNS topics among the actions of its new state, with
+its `AlarmContributorId` and `AlarmContributorAttributes` and without `NewStateReason` or a `Trigger`,
+as the guide describes PromQL notifications at contributor level; the alarm's own change of state
+publishes nothing. While the alarm is in `ALARM`, its Application Auto Scaling step actions run when
+its query returns one series and ends in a comparison with a number (`avg(...) > 5`), with that
+series' value and the number as the threshold, as the guide asks of a PromQL alarm that triggers
+scaling. Floci runs no Lambda alarm actions and sends no EventBridge alarm events, for PromQL alarms
+as for the others.
+
+### OTel enrichment {#otel-enrichment}
+
+`StartOTelEnrichment`, `GetOTelEnrichment`, `UpdateOTelEnrichment` and `StopOTelEnrichment` keep one
+enrichment configuration per account and Region, as the user guide scopes it, over Query, JSON and
+CBOR. While it runs, the metrics Floci vends in that Region are republished for PromQL, as
+[Vended metrics in PromQL](#vended-metrics-in-promql) describes.
+
+Resource tag enrichment is the default (`EnableTagEnrichment` omitted or `true`), and it reads tags
+through [resource tags for telemetry](observabilityadmin.md), which must run in the same Region first.
+Without it `StartOTelEnrichment` answers `ValidationError` (400) with `Before calling this operation, you
+must enable resource tags on telemetry for your account.`, the API reference's own sentence, as AWS
+documents the prerequisite but no message for it. `EnableTagEnrichment` `false` needs nothing.
+`UpdateOTelEnrichment` does not check the prerequisite, which AWS documents for the start only, and
+stopping resource tags for telemetry leaves running enrichment as it is.
+
+A start while enrichment runs changes nothing and answers the running configuration. An update
+replaces `IncludeFilters` and `ExcludeFilters` as a pair, so a list it leaves out is cleared, and keeps
+the stored `EnableTagEnrichment` when it leaves that out; while enrichment is stopped it answers
+`ResourceNotFoundException` (404) `OTel enrichment is not enabled for this account`, as AWS does. A
+stop drops the configuration, and a stop while stopped changes nothing. While stopped,
+`GetOTelEnrichment` answers `Status` `Stopped` alone; while running it adds the filters, `CreatedAt`,
+`UpdatedAt` and `EnableTagEnrichment`, an empty filter list being left out.
+
+CloudFormation's `AWS::CloudWatch::OTelEnrichment` starts enrichment when it is created and stops it
+when it is deleted. The resource has no tag setting, so enrichment starts with resource tag enrichment,
+and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
+same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
+place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
+fails puts the previous filters back, without the checks a new request gets, since they were accepted
+when written. The resource is one per account and Region: `Ref` and
+`AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
+runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
+The resource schema's model validation comes first and fails with `InvalidRequest`: more than 100
+selectors in a list (`Model validation failed (#/IncludeFilters: expected maximum item count: 100,
+found: 101)`), more than 100 `MetricNames`, and a selector or a metric name given twice in one list
+(`array items are not unique`).
+
+A selector's `Namespace` must be 1 to 255 characters and not start with a colon, its `MetricNames`
+1 to 255 characters each, and each list holds at most 100 entries, refused with AWS's
+`1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy
+constraint: Member must satisfy regular expression pattern: [^:].*` form. More than 100 selectors
+across both lists is refused with `A maximum of 100 filters is allowed across IncludeFilters and
+ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. Two selectors
+for the same namespace in one list are refused with `ValidationError` (400) and `The service enforces a
+combined cap of 100 selectors across IncludeFilters and ExcludeFilters, and rejects more than one
+selector for the same namespace within a direction.`, the `AWS::CloudWatch::OTelEnrichment` schema's
+own sentence, as AWS quotes no message for it. Namespaces match exactly and case-sensitively, and one
+namespace may sit in both lists, where `ExcludeFilters` wins. A selector
+naming metrics without a `Namespace` is refused as a null namespace, over Query as over JSON and CBOR,
+rather than read as no selector. Over JSON, a filter list or `MetricNames` sent as a structure or a
+scalar is refused with `SerializationException` (`Start of structure or map found where not expected.`,
+`Expected list or null`), and `EnableTagEnrichment` sent as a string is read as the boolean it names
+(`"false"`, `"no"`, `"0"` and the like) or refused with `STRING_VALUE can not be converted to an
+Boolean`, as the JSON deserializers recorded elsewhere in Floci answer: CloudWatch's own wording is not
+recorded, and a malformed update changes nothing. Over Query, a
+character in a namespace or metric name that XML 1.0 cannot carry is written as U+FFFD, here and in
+`GetMetricStream`'s filters.
+
+### Vended metrics in PromQL {#vended-metrics-in-promql}
+
+While OTel enrichment runs in an account's Region, each datapoint Floci vends there is republished as an
+OpenTelemetry data point that PromQL reads, when the user guide's "Supported resources and metrics"
+page for OTel enrichment lists its metric for the resource it measures with exactly its dimension
+names, and the enrichment's filters keep it. The filters are read as the guide's "How filters are
+evaluated" says: `IncludeFilters` first, then the `ExcludeFilters` match set subtracted, an absent or
+empty list permissive, and names matched exactly and case-sensitively. The classic datapoint is stored
+as before: "The original classic CloudWatch metric is not modified and remains available through
+existing CloudWatch APIs." The page's tables are vendored as
+`src/main/resources/aws/cloudwatch-otel-enrichment.json` by
+`tools/aws/regen_cloudwatch_otel_enrichment.py` (`make cloudwatch-otel-enrichment-sync`), which refuses
+a reworded page, and `make cloudwatch-otel-enrichment-verify` compares the file with the live page.
+
+A republished series carries the labels the guide's "Querying vended AWS metrics with PromQL" table
+gives: the metric name, under the OpenTelemetry name the page gives where it renames one; the
+datapoint's dimensions as data point attributes; `@resource.cloud.resource_id`, the resource's ARN,
+where the page supports it; `@resource.cloud.provider` (`aws`), `@resource.cloud.region` and
+`@resource.cloud.account.id`; `@instrumentation.@name`, the namespace's scope from the page
+(`cloudwatch.aws/sqs`), with `@instrumentation.cloudwatch.solution` (`CloudWatchOTelEnrichment`) and
+`@instrumentation.cloudwatch.source`; `@aws.tag.<key>` for each of the resource's tags; and
+`@aws.account` and `@aws.region`. The guide gives `cloudwatch.source` only by example, `aws.ec2` for
+the scope `cloudwatch.aws/ec2`, so Floci writes `aws.<service>` for the scope
+`cloudwatch.aws/<service>`. Tags are added only with resource tag enrichment (`EnableTagEnrichment`),
+for a resource the page supports `tag.*` for, and while resource tags for telemetry run in the Region,
+as tags are read through them. A `tag.*` resource attribute sent to the OTLP endpoint stays
+`@resource.tag.<key>`.
+
+A metric the page types as a Sum is a delta sum whose value is the datapoint's sum, at the
+datapoint's timestamp. One typed as a Histogram is a delta explicit-bucket histogram of a single
+bucket holding the datapoint's sample count, with its sum, minimum and maximum, which PromQL reads as
+a native histogram (`histogram_count`, `histogram_sum`, `histogram_avg`). CloudWatch does not document
+how it turns a classic datapoint into a histogram, so this reading of its statistics is Floci's own.
+
+Of the metrics Floci vends, the page lists every AWS/SQS queue metric, with the queue's ARN and tags,
+and the `ACUUtilization` and `CPUUtilization` a paused Aurora Serverless v2 instance publishes by
+`DBInstanceIdentifier`. The others stay classic only: the page does not list
+`ServerlessDatabaseCapacity`, lists a cluster's `CPUUtilization` by `DBClusterIdentifier` and `Role`
+only, and the Redshift cluster metrics by `ClusterIdentifier` and `NodeID`, while Floci publishes
+them by the cluster's identifier alone.
+
+### Resource metrics configuration {#resource-metrics-configuration}
+
+`CreateResourceMetricsConfiguration`, `GetResourceMetricsConfiguration`,
+`UpdateResourceMetricsConfiguration` and `DeleteResourceMetricsConfiguration` keep the detailed
+monitoring configuration of one AWS resource, which "can have at most one
+ResourceMetricsConfiguration", keyed by the resource's ARN in the account's Region, over Query, JSON and
+CBOR. A replication group emits the metrics its configuration selects every 15 seconds once Floci emits
+ElastiCache's OpenTelemetry metrics, which is off by default: see
+[OpenTelemetry metrics](elasticache.md#opentelemetry-metrics) in the ElastiCache page.
+
+The one resource the guides document is an ElastiCache Valkey replication group, so an ARN of another
+type answers `ValidationError` (400) `Unsupported resource type`, and an ARN whose resource part names
+no type answers `ARN is missing resource type`, as AWS does, every operation alike. Over JSON the
+body's `__type` is `com.amazon.coral.validate#ValidationException`. The model is checked first, every
+violation listed in AWS's form: `ResourceArn` is 20 to 2048 characters matching
+`arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\d{12}:.+`, and `MetricSelections` holds exactly one
+selection whose `IncludeMetrics` lists 1 to 500 names of 1 to 255 characters each. So two selections
+are refused even for an ARN no configuration can take, with `1 validation error detected: Value
+'[ResourceMetricSelection(includeMetrics=[CPUUtilization]),
+ResourceMetricSelection(includeMetrics=[DiskReadOps])]' at 'metricSelections' failed to satisfy
+constraint: Member must have length less than or equal to 1`. AWS documents no refusal for an ARN
+that names no existing replication group, so Floci makes none.
+
+A create for an ARN that has a configuration answers `ConflictException` (409), and the other three
+operations answer `ResourceNotFoundException` (404) for one that has none. AWS quotes no message for
+either, so each message is its exception's documentation in the model. An update replaces the
+selections, and one without `MetricSelections` removes the filter, so that every detailed metric is
+collected and the configuration answers without `MetricSelections`. "When you delete a replication
+group, its resource metrics configuration is deleted automatically", and `DeleteReplicationGroup`
+does so in Floci.
+
+CloudFormation's `AWS::CloudWatch::ResourceMetricsConfiguration` creates the configuration of its
+`ResourceArn` and deletes it with the stack. `Ref` returns that ARN, and `CreatedAt` and `UpdatedAt`
+return the configuration's timestamps to the millisecond, as the API answers them. A change to
+`MetricSelections` updates the configuration in place, so a template that drops the list collects
+every detailed metric again. A change to `ResourceArn` replaces it: the new ARN's configuration is
+created, and the old one is deleted once the update completes. A stack update that fails puts the
+previous selections back. A create for an ARN that has a configuration fails with `AlreadyExists`, as
+CloudFormation's resource handler contract requires of a create, and leaves that configuration as it
+is. `CreatedAt` and `UpdatedAt` are read-only, so a template that sets either fails with `InvalidRequest`. A
+configuration already deleted with its replication group is taken as deleted. The resource schema's
+model validation also fails with `InvalidRequest` before anything is configured: a `MetricSelections`
+the template gives holds exactly one selection (`Model validation failed (#/MetricSelections: expected
+maximum item count: 1, found: 2)`), and its `IncludeMetrics` 1 to 500 names.
 
 ### Composite alarm evaluation
 
@@ -899,6 +1117,7 @@ not cancel actions that have already passed that check.
 Scaling action retries remain independent.
 Failures are logged per target without blocking other targets. Notifications include a
 single-metric `Trigger`; durable retries, FIFO topics, and metric-math payloads are not covered.
+PromQL alarms notify at contributor level instead (see [PromQL alarms](#promql-alarms)).
 
 ### Metric-math alarm definitions
 
@@ -910,7 +1129,7 @@ Updating an alarm replaces its metric definition, so changing between `Metrics` 
 metric does not retain the previous definition.
 
 This is management-plane support: the alarm evaluator currently evaluates only single-metric
-alarms, not metric-math expressions. `SetAlarmState` remains available for manual transitions.
+alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions.
 
 ### DescribeAlarms filters {#describealarms-filters}
 
@@ -929,7 +1148,7 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
 
 ### Alarm history {#alarm-history}
 
-`DescribeAlarmHistory` lists two kinds of items, newest first unless `ScanBy` is
+`DescribeAlarmHistory` lists three kinds of items, newest first unless `ScanBy` is
 `TimestampAscending`:
 
 - `StateUpdate` for every real state transition, whether it comes from `SetAlarmState`, the alarm
@@ -939,11 +1158,17 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
   when `EnableAlarmActions` or `DisableAlarmActions` changes its action setting, and when
   `DeleteAlarms` deletes one. An update lists the previous value of each changed field under
   `originalUpdatedFields`.
+- `AlarmContributorStateUpdate` for every change of state of a [PromQL alarm](#promql-alarms)'s
+  contributor, with its `AlarmContributorId` and `AlarmContributorAttributes`. Its summary
+  (`Contributor updated from OK to ALARM`) and its `HistoryData`, the old and new `stateValue`, are
+  Floci's, as AWS documents neither. An alarm keeps its newest 10,000 contributor items, Floci's
+  limit, so one whose contributors keep changing stays bounded within the 30 days.
 
 History survives the deletion of its alarm and is kept for 30 days. Without `AlarmTypes` only
-metric alarm history is listed; request `CompositeAlarm` to include composite alarms. `Action`,
-`AlarmContributorStateUpdate` and `AlarmContributorAction` are accepted filters, but Floci never
-records those items, so they match nothing. `MaxRecords` defaults to 50, and a `NextToken` issued
+metric alarm history is listed; request `CompositeAlarm` to include composite alarms. `Action` and
+`AlarmContributorAction` are accepted filters, but Floci never records those items, so they match
+nothing. `AlarmContributorId` lists one contributor's items and, like the contributor item types,
+needs `AlarmName`. `MaxRecords` defaults to 50, and a `NextToken` issued
 for the other `ScanBy` direction returns an empty page, as on AWS.
 
 The alarm snapshots in `ConfigurationUpdate` items use Floci's field names, such as `okActions`

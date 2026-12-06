@@ -5425,6 +5425,41 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records the identity provider the web identity session {@code sessionAccessKeyId} was opened
+     * through ({@link SessionCredential#getWebIdentityProvider}).
+     */
+    public void recordWebIdentityProvider(String sessionAccessKeyId, String provider) {
+        if (sessionAccessKeyId == null || provider == null) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setWebIdentityProvider(provider);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
+     * Where the session behind {@code accessKeyId} came from, for a record that describes it: the
+     * identity whose key minted it, for a {@code GetFederationToken} or {@code GetSessionToken}
+     * session, and the identity provider of a web identity session. Empty for a long-term key and
+     * for a session that has expired.
+     */
+    public Optional<SessionOrigin> findSessionOrigin(String accessKeyId) {
+        return currentSession(accessKeyId).map(session -> new SessionOrigin(session.getIssuerArn(),
+                issuedByRoot(session) ? AwsArnUtils.parse(session.getIssuerArn()).accountId()
+                        : issuingUser(session).map(IamUser::getUserId).orElse(null),
+                session.getWebIdentityProvider()));
+    }
+
+    /**
+     * A session's origin ({@link #findSessionOrigin}). {@code issuerArn} and {@code issuerId} are the
+     * root's or the user's ARN and ID, the root's ID being its account's, and null for a session no
+     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened.
+     */
+    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider) {
+    }
+
+    /**
      * The values the credentials {@code accessKeyId} carry under the global keys they are carried as, which a session
      * assumed from them carries on: a source identity "persists when a role is used to assume another role". A
      * long-term key carries none, there being no session behind it.
@@ -6569,8 +6604,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /**
      * The identity delegated credentials report, read off the approver ARN the request recorded:
-     * an IAM user answers as itself, with the {@code aws:username} only a user has, and an account
-     * root as the account. It is the same ARN GetDelegatedAccessToken answered as its
+     * an IAM user answers as itself, with the {@code aws:username} only a user has, an account
+     * root as the account, and a role as the role session that approved the request, with that
+     * session's {@code aws:userid}. It is the same ARN GetDelegatedAccessToken answered as its
      * {@code AssumedPrincipal}.
      */
     private Optional<CallerArns> delegatedApproverArns(SessionCredential session) {
@@ -6585,7 +6621,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         return delegatedApproverRole(approverArn)
                 .map(role -> new CallerArns(approverArn, role.getArn(), CallerArns.TYPE_ASSUMED_ROLE,
-                        null, null, role.getPermissionsBoundaryArn() != null, role.getTags()));
+                        delegatedApproverRoleUserId(role, approverArn), null,
+                        role.getPermissionsBoundaryArn() != null, role.getTags()));
     }
 
     /** The {@code aws:userid} of delegated credentials: the approver's, in the approver's shape. */
@@ -6593,7 +6630,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (isAccountRootArn(approverArn)) {
             return Optional.of(AwsArnUtils.accountOrDefault(approverArn, regionResolver.getAccountId()));
         }
-        return delegatedApproverUser(approverArn).map(IamUser::getUserId);
+        Optional<IamUser> user = delegatedApproverUser(approverArn);
+        if (user.isPresent()) {
+            return user.map(IamUser::getUserId);
+        }
+        return delegatedApproverRole(approverArn).map(role -> delegatedApproverRoleUserId(role, approverArn));
+    }
+
+    /**
+     * The {@code aws:userid} of a role that approved a delegation request: "role-id:caller-specified-role-name"
+     * for the role session that accepted it, whose name is the last segment of its assumed-role ARN, and
+     * the role's ID alone for an approver ARN that names the role itself, which carries no session name.
+     * The temporary delegation guide's example of a delegated action records it the same way, its
+     * {@code principalId} "AIDACKCEVSQ6C2EXAMPLE:Role-Session-Name" for the session
+     * "assumed-role/Role-Name/Role-Session-Name".
+     */
+    private static String delegatedApproverRoleUserId(IamRole role, String approverArn) {
+        String resource = AwsArnUtils.parse(approverArn).resource();
+        return resource.startsWith(ASSUMED_ROLE_PREFIX)
+                ? role.getRoleId() + ":" + resource.substring(resource.lastIndexOf('/') + 1)
+                : role.getRoleId();
     }
 
     /** The IAM user an approver ARN names, and only where it names one at all. */

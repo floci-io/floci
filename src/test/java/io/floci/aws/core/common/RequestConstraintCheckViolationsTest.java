@@ -7,7 +7,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The collecting walk: every violation at once, worded as Smithy words them. */
 class RequestConstraintCheckViolationsTest {
@@ -16,7 +18,8 @@ class RequestConstraintCheckViolationsTest {
 
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
-                            "Loop": "LoopInput", "Bounded": "BoundedInput"},
+                            "Loop": "LoopInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
+                            "Listed": "ListedInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
                             "members": {"Name": "Name", "Inner": "Inner", "Kind": "Kind", "Count": "Count",
@@ -40,6 +43,9 @@ class RequestConstraintCheckViolationsTest {
                "BlobbyInput": {"type": "structure", "members": {"Data": "Data"}},
                "Data": {"type": "blob"},
                "ListyInput": {"type": "structure", "members": {"Items": "Items"}},
+               "PagedInput": {"type": "structure", "members": {"Data": "Data", "Count": "Count"}},
+               "ListedInput": {"type": "structure", "members": {"Few": "Few"}},
+               "Few": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
                "Items": {"type": "list", "member": "Inner"},
                "MappyInput": {"type": "structure", "members": {"Marks": "Marks"}},
                "Marks": {"type": "map", "key": "Name", "value": "Inner"},
@@ -363,11 +369,49 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
-    void listOfStructuresIsRefused() {
-        IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> CHECK.violations("Listy", json("{}")));
+    void listOfStructuresWordsEachElementsMembersAtItsPositionCountingFromOne() {
+        assertEquals(List.of(
+                "Value 'A1' at 'items.2.member.leaf' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-z]+",
+                "Value null at 'items.3.member.leaf' failed to satisfy constraint: Member must not be null",
+                "Value null at 'items.4.member' failed to satisfy constraint: Member must not be null"),
+                CHECK.violations("Listy", json("{\"Items\": [{\"Leaf\": \"abc\"}, {\"Leaf\": \"A1\"}, {}, null]}")));
+    }
 
-        assertEquals("Listy's Items[] is a structure, which this check does not word yet", error.getMessage());
+    @Test
+    void listOfStructuresWordsItsSizeWithoutQuotingIt() {
+        String inner = "{\"Leaf\": \"abc\"}";
+
+        assertEquals(List.of("Value at 'few' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                CHECK.violations("Listed", json("{\"Few\": [" + inner + ", " + inner + ", " + inner + "]}")));
+        assertEquals(List.of(
+                "Value at 'few' failed to satisfy constraint: Member must have length greater than or equal to 1"),
+                CHECK.violations("Listed", json("{\"Few\": []}")));
+        assertEquals(List.of(), CHECK.violations("Listed", json("{\"Few\": [" + inner + "]}")));
+    }
+
+    @Test
+    void canWordSaysWhetherTheWholeInputCanBeWorded() {
+        assertTrue(CHECK.canWord("Listy"));
+        assertFalse(CHECK.canWord("Paged"));
+        assertFalse(CHECK.canWord("Missing"));
+    }
+
+    @Test
+    void oneMemberIsWordedBesideAShapeTheWholeWalkRefuses() {
+        assertEquals(List.of("Value '901' at 'count' failed to satisfy constraint: "
+                + "Member must have value less than or equal to 900"),
+                CHECK.violations("Paged", "Count", json("901")));
+        assertEquals(List.of(), CHECK.violations("Paged", "Count", json("5")));
+        assertEquals(List.of(), CHECK.violations("Paged", "Count", null));
+    }
+
+    @Test
+    void oneMemberTheInputDoesNotDeclareIsRefused() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> CHECK.violations("Paged", "Missing", json("1")));
+
+        assertEquals("No member Missing in the input of Paged", error.getMessage());
     }
 
     @Test

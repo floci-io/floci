@@ -7,6 +7,8 @@ import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConfigurationRecorderStatus;
+import io.floci.aws.services.configservice.model.ConformancePack;
+import io.floci.aws.services.configservice.model.ConformancePackInputParameter;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import io.floci.aws.services.configservice.model.RecordingGroup;
 import io.floci.aws.testing.StorageFactories;
@@ -63,6 +65,19 @@ class AwsConfigServicePersistenceTest {
         assertEquals("config-bucket",
                 reloaded.describeDeliveryChannels(REGION, null).getFirst().s3BucketName());
         assertEquals("prod", reloaded.listTagsForResource(REGION, rule.configRuleArn()).getFirst().get("Value"));
+    }
+
+    @Test
+    void aConformancePacksDeliveryBucketAndInputParametersSurviveRestart() {
+        ConformancePack pack = new ConformancePack("ops-pack", null, null, "s3://bucket/template.yaml", null,
+                "delivery-bucket", "packs/", List.of(new ConformancePackInputParameter("MaxAgeDays", "90")));
+        restartedService().putConformancePack(REGION, pack, null);
+
+        ConformancePack reloaded = restartedService().describeConformancePacks(REGION, null).getFirst();
+
+        assertEquals("delivery-bucket", reloaded.deliveryS3Bucket());
+        assertEquals("packs/", reloaded.deliveryS3KeyPrefix());
+        assertEquals(pack.conformancePackInputParameters(), reloaded.conformancePackInputParameters());
     }
 
     @Test

@@ -134,6 +134,7 @@ floci:
     # host-override: floci                   # Address containers use to reach Floci instead of the detected one (legacy: floci.services.lambda.docker-host-override)
     max-connections: 1024                    # Docker client connection pool for short calls
     streaming-max-connections: 3072          # Separate pool for streams; each live Lambda container holds 2, plus 1 per extension
+    connect-timeout: 30s                     # Duration opening a connection to the daemon may take, for every pool (e.g. 30s, 500ms)
     pool-gauge-interval-seconds: 60          # Log Docker pool use every N seconds while a pool is busy; 0 = off
     breaker-failure-threshold: 3             # Consecutive Docker call attempts (each retry counts) failing at the transport before Floci pings the daemon and fails calls fast if it is gone; 0 = off
     breaker-probe-interval-seconds: 5        # Seconds between pings while the daemon is unreachable
@@ -240,6 +241,7 @@ floci:
       default-image: "valkey/valkey:8"
       shell-less-backend: false               # true = image has no shell or CLI: flags as container arguments, snapshots via SAVE over RESP + Docker archive API
       shell-less-backend-dbfilename: dump.rdb # snapshot file the server loads at startup; a restore places the snapshot under it
+      otel-metrics-enabled: false             # true = emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
 
     rds:
       enabled: true
@@ -252,7 +254,7 @@ floci:
       # default-postgres-image: "registry.example.com/postgres:16-alpine"
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
 
     rds-data:
       enabled: true

@@ -3,13 +3,13 @@ package io.floci.aws.services.lambda.launcher;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
-import io.floci.aws.core.common.port.PortAllocator;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.PendingInvocation;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPortAllocator;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.testing.ParallelLocks;
@@ -174,7 +174,7 @@ class ProcessLauncherTest {
                 .anyMatch(dir -> Files.isExecutable(Path.of(dir, "curl"))), "the bootstrap needs curl");
         Vertx vertx = Vertx.vertx();
         try {
-            PortAllocator ports = mock(PortAllocator.class);
+            RuntimeApiPortAllocator ports = mock(RuntimeApiPortAllocator.class);
             when(ports.allocate()).thenReturn(freePort());
             RuntimeApiServer server = new RuntimeApiServerFactory(vertx, ports).create();
             when(runtimeApiServerFactory.create()).thenReturn(server);

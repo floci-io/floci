@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,8 +17,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -602,6 +605,30 @@ public class NetworkFirewallService {
             }
         }
         throw notFound();
+    }
+
+    /**
+     * The tags Network Firewall keeps on the firewall, firewall policy or rule group {@code arn} names, in the account
+     * and Region the ARN names, as {@link #listTagsForResource} lists them; none for an ARN naming nothing it keeps
+     * tags on. IAM reads them for an {@code aws:ResourceTag} condition, so the read leaves the stores as they are.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (AwsArnUtils.resourceIfArnFor(arn, "network-firewall")
+                .filter(resource -> TAGGABLE_RESOURCE.matcher(resource).matches()).isEmpty()) {
+            return Map.of();
+        }
+        String accountId = AwsArnUtils.parse(arn).accountId();
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            Optional<ObjectNode> stored = AccountAwareStorageBackend.readInAccount(store, accountId, arn);
+            if (stored.isPresent()) {
+                Map<String, String> tags = new LinkedHashMap<>();
+                for (JsonNode tag : tagHolder(stored.get()).path("Tags")) {
+                    tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"), ""));
+                }
+                return tags;
+            }
+        }
+        return Map.of();
     }
 
     private ObjectNode mutateTags(String arn, String region, Consumer<ArrayNode> change) {

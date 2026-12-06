@@ -117,6 +117,9 @@ quarkus:
         - META-INF/services/java.sql.Driver
         # OpenAPIParser discovers the Swagger 2.0 converter through ServiceLoader.
         - META-INF/services/io.swagger.v3.parser.core.extensions.SwaggerParserExtension
+        # TlsHostnameContributor.discover() finds the names services add to the server
+        # certificate through ServiceLoader, before CDI starts.
+        - META-INF/services/io.floci.aws.core.common.tls.TlsHostnameContributor
         - com/mysql/cj/util/TimeZoneMapping.properties
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
@@ -161,6 +164,7 @@ quarkus:
       - --initialize-at-run-time=com.github.dockerjava.transport.NamedPipeSocket$Kernel32
       - --initialize-at-run-time=io.floci.aws.services.acm.AcmService
       - --initialize-at-run-time=io.floci.aws.services.acm.CertificateGenerator
+      - --initialize-at-run-time=io.floci.aws.core.common.tls.TlsCertificateGenerator
       - --initialize-at-run-time=io.floci.aws.config.TlsConfigSource
       - --initialize-at-run-time=io.floci.aws.services.cognito.CognitoSrpHelper
       - --initialize-at-run-time=io.floci.aws.core.common.Totp
@@ -435,6 +439,10 @@ floci:
     # connection before failing, for both pools. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.connectionRequestTimeoutSeconds: a value set here WINS over the annotation.
     connection-request-timeout-seconds: 30
+    # FLOCI_DOCKER_CONNECT_TIMEOUT: how long opening a connection to the Docker daemon may take before
+    # the call fails, for every pool, as a duration (30s, 500ms, 1m). Keep in step with the @WithDefault
+    # on EmulatorConfig.DockerConfig.connectTimeout: a value set here WINS over the annotation.
+    connect-timeout: 30s
     # FLOCI_DOCKER_API_TIMEOUT_SECONDS: how long a Docker call waits for the daemon's response before
     # failing; long-lived streams (waits, followed logs, exec output, pulls) are exempt. It bounds the
     # whole call: a request that is safe to repeat is not retried past it. Keep in step with
@@ -656,6 +664,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      otel-metrics-enabled: false   # FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED - emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
     memorydb:
       enabled: true
       mock: false
@@ -698,7 +707,7 @@ floci:
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
       export-staging-bucket: floci-rds-export-staging  # Where snapshot exports stage rows and Parquet before writing to the export bucket
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000       # Max time a client has to complete the startup/auth handshake
       proxy-backend-connect-timeout-millis: 5000  # Max time to wait for the backend TCP connect
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
@@ -770,6 +779,12 @@ floci:
         # memory-mb: 2048                   # its coordinator's container's memory, 80% of which is Trino's heap
         # max-workers: 4                    # the most workers a cluster runs, one per core or task node; 0 = none
         # worker-memory-mb: 2048            # each worker's container's memory, 80% of which is Trino's heap
+      hbase:
+        enabled: false                      # true = run HBase, with ZooKeeper, on a docker cluster that installs HBase
+        # urls: https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz
+        # sha512: eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0
+        # zookeeper-urls: https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz
+        # zookeeper-sha512: d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143
       presto:
         enabled: false                      # true = run PrestoDB on a docker cluster that installs Presto
         # image: prestodb/presto:%s         # %s = the release's Presto version
@@ -888,9 +903,12 @@ floci:
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
+      vpc-route-programming: true  # program each instance's subnet routes to instances and ENIs into its namespace
       # Sweep EC2 containers left on the daemon by a previous run that died mid-launch or
       # mid-terminate (SIGKILL, OOM, docker kill), which no surviving record refers to.
       # Scoped to this deployment's own containers; stopped instances are never swept.
@@ -1124,6 +1142,8 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
+      aws-price-list-url: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json
     transcribe:
       enabled: true
     ce:
@@ -1237,6 +1257,8 @@ floci:
     macie2:
       enabled: true
     kinesisvideo:
+      enabled: true
+    observabilityadmin:
       enabled: true
     account:
       enabled: true

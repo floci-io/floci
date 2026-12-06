@@ -582,6 +582,20 @@ class RequestResourcesTest {
     }
 
     /**
+     * CloudWatch's Query handler reads each list through AwsQueryLists, every member in index order past a gap and in
+     * either spelling, so the alarms and dashboards a delete acts on are each checked, the one after a gap too.
+     */
+    @Test
+    void aCloudWatchFormsListIsReadPastAGapAsItsHandlerReadsIt() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:";
+        assertEquals(List.of(alarm + "a", alarm + "c", alarm + "b"), of("cloudwatch:DeleteAlarms",
+                form("Action=DeleteAlarms&AlarmNames.member.3=b&AlarmNames.member.1=a&AlarmNames.2=c")));
+        assertEquals(List.of("arn:aws:cloudwatch::000000000000:dashboard/a",
+                "arn:aws:cloudwatch::000000000000:dashboard/b"), of("cloudwatch:DeleteDashboards",
+                form("Action=DeleteDashboards&DashboardNames.member.1=a&DashboardNames.member.4=b")));
+    }
+
+    /**
      * A member is read as its handler reads it: a list only from a list, so a single name for one gives none, as
      * ECR's handler then lists every repository, a number, boolean or null as its text, and a structure as none.
      */
@@ -1523,7 +1537,8 @@ class RequestResourcesTest {
     void identifierInferenceDoesNotAuthorizeUnrelatedArnPatternMembers() {
         String prefix = "arn:aws:";
         assertEquals(List.of(prefix + "athena:us-east-1:000000000000:workgroup/team"), of("athena:StartSession",
-                json("{\"WorkGroup\":\"team\",\"ExecutionRole\":\"arn:aws:iam::000000000000:role/runner\"}")));
+                RequestResourceMembersTest.servedBy(json("{\"WorkGroup\":\"team\",\"ExecutionRole\":"
+                        + "\"arn:aws:iam::000000000000:role/runner\"}"), "athena")));
         assertEquals(List.of(prefix + "kinesisanalytics:us-east-1:000000000000:application/job"),
                 of("kinesisanalytics:UpdateApplication", json("{\"ApplicationName\":\"job\","
                         + "\"ServiceExecutionRoleUpdate\":\"arn:aws:iam::000000000000:role/runner\"}")));

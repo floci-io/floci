@@ -14,9 +14,17 @@ import regen_rest_routes as r
 
 def model(protocol: str, api_version: str, **operations: tuple[str, str]) -> dict:
     return {
-        "metadata": {"protocol": protocol, "apiVersion": api_version},
+        "metadata": {"protocol": protocol, "apiVersion": api_version, "endpointPrefix": "svc"},
         "operations": {name: {"http": {"method": method, "requestUri": uri}} for name, (method, uri) in operations.items()},
     }
+
+
+def signed(model_doc: dict, endpoint_prefix: str, signing_name: str | None = None) -> dict:
+    """The model with the endpoint prefix its metadata gives, and the signing name where it gives one."""
+    model_doc["metadata"]["endpointPrefix"] = endpoint_prefix
+    if signing_name is not None:
+        model_doc["metadata"]["signingName"] = signing_name
+    return model_doc
 
 
 def shaped(model_doc: dict, operation: str, required: dict[str, tuple[str, str]], deprecated: bool = False) -> dict:
@@ -36,13 +44,15 @@ def shaped(model_doc: dict, operation: str, required: dict[str, tuple[str, str]]
 
 def test_each_operation_keeps_its_method_and_request_uri_under_its_scope():
     doc = r.build({
-        "s3": model("rest-xml", "2006-03-01", GetObject=("GET", "/{Bucket}/{Key+}?x-id=GetObject"),
-                    DeleteBucketCors=("DELETE", "/{Bucket}?cors")),
-        "apigatewayv2": model("rest-json", "2018-11-29", GetApis=("GET", "/v2/apis")),
+        "s3": signed(model("rest-xml", "2006-03-01", GetObject=("GET", "/{Bucket}/{Key+}?x-id=GetObject"),
+                           DeleteBucketCors=("DELETE", "/{Bucket}?cors")), "s3"),
+        "apigatewayv2": signed(model("rest-json", "2018-11-29", GetApis=("GET", "/v2/apis")), "apigateway"),
+        "s3control": signed(model("rest-json", "2018-08-20", GetPublicAccessBlock=(
+            "GET", "/v20180820/configuration/publicAccessBlock")), "s3-control", "s3"),
     }, "botocore test")
 
     assert doc["_source"] == {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore test"}
-    assert list(doc["models"]) == ["apigatewayv2", "s3"]
+    assert list(doc["models"]) == ["apigatewayv2", "s3", "s3control"]
     assert doc["models"]["s3"] == {
         "credentialScope": "s3",
         "apiVersion": "2006-03-01",
@@ -51,8 +61,34 @@ def test_each_operation_keeps_its_method_and_request_uri_under_its_scope():
             "GetObject": {"method": "GET", "requestUri": "/{Bucket}/{Key+}?x-id=GetObject"},
         },
     }
-    # A model is authorized under the scope it signs with, which need not be its own name.
+    # A model is authorized under the scope its own metadata signs with, which need not be its own name: its endpoint
+    # prefix, or the signing name it gives instead, as S3 Control signs for s3 at the s3-control prefix.
     assert doc["models"]["apigatewayv2"]["credentialScope"] == "apigateway"
+    assert doc["models"]["s3control"]["credentialScope"] == "s3"
+
+
+def test_scopes_read_each_models_latest_api_version_signing_name_or_endpoint_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "MODELS", ("apigatewayv2", "s3control", "efs"))
+    versions = {
+        # The latest API version is the one read: the older one's metadata would give another scope.
+        "apigatewayv2": {"2017-01-01": signed(model("rest-json", "2017-01-01"), "apigateway-old"),
+                         "2018-11-29": signed(model("rest-json", "2018-11-29"), "apigateway", "apigateway")},
+        # A signing name is read over the endpoint prefix, as S3 Control signs for s3 at s3-control.
+        "s3control": {"2018-08-20": signed(model("rest-json", "2018-08-20"), "s3-control", "s3")},
+        # With no signing name, the endpoint prefix is the scope.
+        "efs": {"2015-02-01": signed(model("rest-json", "2015-02-01"), "elasticfilesystem")},
+    }
+    for name, by_version in versions.items():
+        for version, found in by_version.items():
+            directory = tmp_path / name / version
+            directory.mkdir(parents=True)
+            with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
+                json.dump(found, f)
+    r.scopes.cache_clear()
+    try:
+        assert r.scopes(tmp_path) == {"apigatewayv2": "apigateway", "s3control": "s3", "efs": "elasticfilesystem"}
+    finally:
+        r.scopes.cache_clear()
 
 
 def test_each_operation_is_rendered_on_a_line_of_its_own():
@@ -493,7 +529,7 @@ SERVED = page(
     operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
                     "glue:GetTable", "glue:GetTable", 21),
 )
-GLUE = {"credentialScope": "glue", "page": PAGE, "type": ICEBERG}
+GLUE = {"page": PAGE, "type": ICEBERG}
 
 
 def fetcher(pages: dict[str, str]):
@@ -535,6 +571,19 @@ def test_a_row_whose_iam_action_is_not_its_cloudtrail_event_is_refused():
     served = page(operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
                                   "glue:GetDatabases", "glue:GetDatabase", 8))
     with pytest.raises(SystemExit, match="is not its CloudTrail event"):
+        r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
+
+
+def test_a_documented_endpoint_is_authorized_under_the_one_namespace_its_rows_iam_actions_share():
+    # The page's rows give glue actions, so the endpoint is checked under glue.
+    documented = r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: "\n".join(DEFINITION_LINES)}))
+    assert documented["credentialScope"] == "glue"
+    # Rows giving actions of two namespaces name no one scope, and are refused.
+    served = page(operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog",
+                                  "glue:GetCatalog", 3),
+                  operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
+                                  "lakeformation:GetDatabase", "lakeformation:GetDatabase", 8))
+    with pytest.raises(SystemExit, match="IAM actions of more than one namespace"):
         r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
 
 

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
@@ -148,7 +148,8 @@
         "SigningAlgorithm": "jwtAlgorithmType",
         "Scope": "webIdentityTokenScopeType",
         "SubjectMode": "webIdentityTokenSubjectModeType",
-        "Tags": "tagListType"
+        "Tags": "tagListType",
+        "TokenType": "webIdentityTokenTypeType"
       }
     },
     "PolicyDescriptorType": {
@@ -351,6 +352,13 @@
       "enum": [
         "AWSIdentity",
         "OriginIdentity"
+      ]
+    },
+    "webIdentityTokenTypeType": {
+      "type": "string",
+      "enum": [
+        "AWSIdentity",
+        "JWT_SVID"
       ]
     }
   }

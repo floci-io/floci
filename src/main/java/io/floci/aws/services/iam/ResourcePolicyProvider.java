@@ -61,6 +61,20 @@ public interface ResourcePolicyProvider {
     }
 
     /**
+     * What a provider supplies for a resource whose policy is attached to it: {@code document}, with the resource as
+     * the {@code Resource} of each statement that names none ({@link #withResource}), owned by the account the ARN
+     * names; nothing when the resource has no policy ({@code document} null or blank), whose owner
+     * {@link ResourcePolicyProviders#ownerAccount} then reads from the ARN all the same.
+     */
+    static List<ResourcePolicy> attached(ObjectMapper objectMapper, String resourceArn, String document) {
+        if (document == null || document.isBlank()) {
+            return List.of();
+        }
+        return List.of(new ResourcePolicy(withResource(objectMapper, document, resourceArn),
+                AwsArnUtils.parse(resourceArn).accountId()));
+    }
+
+    /**
      * Returns the resource-based policies that apply to the specified resource,
      * or an empty list if none apply.
      *

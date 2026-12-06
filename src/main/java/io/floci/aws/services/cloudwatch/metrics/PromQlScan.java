@@ -131,7 +131,6 @@ final class PromQlScan implements AutoCloseable {
     private final Map<Long, long[]> samplesByWindow = new HashMap<>();
     private final long started;
     private final MessageDigest digest = sha256();
-    private final byte[] length = new byte[Integer.BYTES];
     private int sinceClock;
     private long heldSamples;
     private long heldBytes;
@@ -241,8 +240,8 @@ final class PromQlScan implements AutoCloseable {
      * Hands {@code selected} each sample from {@code from} to {@code to} of the series any of {@code selectors}, or
      * none given, selects, reading the stored requests one at a time.
      */
-    void run(Iterable<byte[]> requests, String account, String region, List<PromQlSelector> selectors, long from,
-             long to, SelectedPoint selected) {
+    void run(Iterable<OtlpMetricsService.StoredRequest> requests, String account, String region,
+             List<PromQlSelector> selectors, long from, long to, SelectedPoint selected) {
         PromQlSeries.forEachPoint(requests, account, region, (labels, millis, value, histogram) -> {
             work();
             if (millis < from || millis > to) {
@@ -412,18 +411,29 @@ final class PromQlScan implements AutoCloseable {
 
     /** The fingerprint of a label set: its names and values, each its UTF-8 bytes after their length. */
     Fingerprint fingerprint(SortedMap<String, String> labels) {
+        return fingerprint(labels, digest);
+    }
+
+    /** {@link #fingerprint} outside a scan, such as a PromQL alarm's to identify a contributor by its labels. */
+    static Fingerprint fingerprintOf(SortedMap<String, String> labels) {
+        return fingerprint(labels, sha256());
+    }
+
+    private static Fingerprint fingerprint(SortedMap<String, String> labels, MessageDigest digest) {
         for (Map.Entry<String, String> label : labels.entrySet()) {
-            update(label.getKey());
-            update(label.getValue());
+            update(digest, label.getKey());
+            update(digest, label.getValue());
         }
         ByteBuffer hash = ByteBuffer.wrap(digest.digest());
         return new Fingerprint(hash.getLong(), hash.getLong());
     }
 
-    private void update(String text) {
+    /** Adds {@code text} to {@code digest} after its length, so no two sequences of texts give the same bytes. */
+    private static void update(MessageDigest digest, String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer.wrap(length).putInt(bytes.length);
-        digest.update(length);
+        for (int shift = Integer.SIZE - Byte.SIZE; shift >= 0; shift -= Byte.SIZE) {
+            digest.update((byte) (bytes.length >>> shift));
+        }
         digest.update(bytes);
     }
 

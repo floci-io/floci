@@ -1198,7 +1198,7 @@ Floci validates that `serviceIpv4Cidr` falls within RFC 1918 private address ran
 
 ### VPC route table programming
 
-When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and `floci.services.eks.vpc-route-programming` is enabled (`true` by default), Floci inspects the VPC route tables and programs matching routes into the k3s cluster container via `ip route replace <dest> via <gw>`.
+When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and `floci.services.eks.vpc-route-programming` is enabled (`true` by default), Floci inspects the VPC route tables and programs matching routes into the k3s cluster container's network namespace, with the same script as an EC2 instance's ([Routes inside instances](ec2.md#routes-inside-instances)): from a short-lived container of the network helper image, with Floci's own routing protocol (`proto 252`).
 
 - **Association rules**:
   - If the cluster specifies `subnetIds`, Floci resolves the route table explicitly associated with each subnet. Subnets without an explicit association fall back to the VPC main route table. Route tables associated only with other subnets in the VPC are ignored.
@@ -1210,12 +1210,14 @@ When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and
   - The default route (`0.0.0.0/0`) is never overridden, preserving the container's external network reachability and Docker bridge routing.
   - Internet gateways (`igw-*`) and NAT gateways (`nat-*`) are out of scope because Docker networking already handles outbound traffic.
   - VPC peering connections (`pcx-*`) and prefix lists are recorded in route table metadata but not programmed into the container kernel routing table.
+  - A link-local route (`169.254.0.0/16`), or one whose destination covers an address the cluster container reaches Floci at (the Docker host, the service endpoint's host, as the container resolves them, and Floci's embedded DNS server when the container resolves through it) or its default gateway, is never programmed: it would send the container's metadata and AWS requests, credentials among them, through another instance, which a route table can never do on AWS. A name that doesn't resolve in the container fails closed: Floci's routes are deleted and none is set.
 - **Lifecycle and dynamic updates**:
   - Routes are programmed when a cluster starts or is restored after a restart.
   - An event-driven listener updates active clusters dynamically whenever routes or associations change via `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable`, or `DisassociateRouteTable`.
 - **Fault tolerance**:
-  - Route programming is idempotent.
-  - If routing commands fail inside the container (for example, if the `ip` tool is missing or returns a non-zero exit code), Floci logs a warning and the cluster proceeds to `ACTIVE` without failing creation.
+  - Route programming reconciles: each run brings the container to the routes due then, deleting Floci's routes that no longer are. A destination the container already routes otherwise is left as is and logged.
+  - Routes an earlier Floci version set (listed in the container's `/run/floci-vpc-routes.txt`) are deleted on the first run, and the list with them.
+  - If the routes can't be programmed, Floci logs a warning and the cluster proceeds to `ACTIVE` without failing creation.
 
 ### Pulling images from Floci ECR
 

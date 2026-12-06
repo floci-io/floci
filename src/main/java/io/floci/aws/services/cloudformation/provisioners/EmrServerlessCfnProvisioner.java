@@ -165,12 +165,7 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
         if (architecture != null && !EmrServerlessService.ARCHITECTURES.contains(architecture)) {
             throw CfnPropertyTypes.modelValidation("#/Architecture: " + architecture + " is not a valid enum value)");
         }
-        for (String readOnly : READ_ONLY) {
-            if (template.has(readOnly)) {
-                throw new AwsException("InvalidRequest",
-                        readOnly + " is a ReadOnly property which cannot be specified in the template", 400);
-            }
-        }
+        CfnExceptions.refuseReadOnly(template, READ_ONLY);
     }
 
     /**

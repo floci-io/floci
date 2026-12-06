@@ -661,9 +661,12 @@ public class KmsJsonHandler {
         int days = JsonNodes.asInt(request.path("PendingWindowInDays"), 30);
         service.scheduleKeyDeletion(keyId, days, region);
 
+        KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyId", service.describeKey(keyId, region).getArn());
-        response.put("DeletionDate", service.describeKey(keyId, region).getDeletionDate());
+        response.put("KeyId", key.getArn());
+        response.put("DeletionDate", key.getDeletionDate());
+        response.put("KeyState", key.getKeyState());
+        response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
     }
 

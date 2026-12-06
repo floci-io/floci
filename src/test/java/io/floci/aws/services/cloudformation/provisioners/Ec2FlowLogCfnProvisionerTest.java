@@ -109,7 +109,7 @@ class Ec2FlowLogCfnProvisionerTest {
     void flowLogSetsPhysicalIdAndIdAttribute() {
         when(flowLogs.createFlowLog(eq("us-east-1"), eq("vpc-123"), eq("VPC"), eq("ALL"),
                 eq("cloud-watch-logs"), eq("arn:aws:logs:us-east-1:000000000000:log-group:flows"), isNull(),
-                eq("arn:aws:iam::000000000000:role/flow-logs-role"), eq("${srcaddr}"), eq(60)))
+                eq("arn:aws:iam::000000000000:role/flow-logs-role"), eq("${srcaddr}"), eq(60), isNull(), isNull(), isNull()))
                 .thenReturn(flowLog("fl-0abc"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -130,12 +130,12 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void omittedAggregationIntervalDefaultsToTenMinutes() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0def"));
 
         provisioner.provision(resource(), mapper.createObjectNode().put("ResourceId", "vpc-9"), ctx());
 
-        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 600);
+        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 600, null, null, null);
     }
 
     @Test
@@ -153,7 +153,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         // A second flow log here outlives the stack: delete only knows the id recorded last.
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
         assertEquals("fl-0abc", r.getPhysicalId());
         assertEquals("fl-0abc", r.getAttributes().get("Id"));
     }
@@ -173,7 +173,178 @@ class Ec2FlowLogCfnProvisionerTest {
                 mapper.createObjectNode().put("ResourceId", "vpc-123").put("TrafficType", "REJECT"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
+    }
+
+    private FlowLog parquetLog() {
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setDestinationFileFormat("parquet");
+        existing.setHiveCompatiblePartitions(false);
+        existing.setPerHourPartition(false);
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+        return existing;
+    }
+
+    private ObjectNode withOptions(String fileFormat, Boolean hive, Boolean perHour) {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        ObjectNode options = props.putObject("DestinationOptions");
+        options.put("FileFormat", fileFormat);
+        options.put("HiveCompatiblePartitions", hive);
+        options.put("PerHourPartition", perHour);
+        return props;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FileFormat", "HiveCompatiblePartitions", "PerHourPartition"})
+    void changingDestinationOptionsReportsAnUnsupportedReplacement(String changed) {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        parquetLog();
+        ObjectNode props = withOptions("parquet", false, false);
+        ObjectNode options = (ObjectNode) props.get("DestinationOptions");
+        if ("FileFormat".equals(changed)) {
+            options.put(changed, "plain-text");
+        } else {
+            options.put(changed, true);
+        }
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Updating DestinationOptions requires resource replacement, which is not supported.",
+                e.getMessage());
+    }
+
+    /** A block an intrinsic selects whole has to be resolved before its members are read. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"Fn::Select\": [0, [{\"FileFormat\": \"parquet\", \"PerHourPartition\": true}]]}",
+        "{\"Fn::If\": [\"Unset\", {\"Ref\": \"AWS::NoValue\"}, {\"FileFormat\": \"parquet\", \"PerHourPartition\": true}]}"
+    })
+    void destinationOptionsSelectedWholeByAnIntrinsicAreRead(String options) {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.set("DestinationOptions", ProvisionContexts.json(options));
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+        provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null));
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(600), eq("parquet"), isNull(), eq(true));
+
+        StackResource reused = resource();
+        reused.setPhysicalId("fl-0abc");
+        FlowLog existing = parquetLog();
+        existing.setPerHourPartition(true);
+        provisioner.provision(reused, props, ProvisionContexts.standalone("fl-0abc", props));
+        assertEquals("fl-0abc", reused.getPhysicalId());
+    }
+
+    @Test
+    void destinationOptionsAnIntrinsicOmitsTakeTheDefaults() {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.set("DestinationOptions", ProvisionContexts.json(
+                "{\"Fn::If\": [\"Unset\", {\"FileFormat\": \"parquet\"}, {\"Ref\": \"AWS::NoValue\"}]}"));
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+        provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null));
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(600), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    void aDestinationOptionsIntrinsicThatYieldsAStringIsRefused() {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.set("DestinationOptions", ProvisionContexts.json("{\"Ref\": \"AWS::Region\"}"));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null)));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(flowLogs);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HiveCompatiblePartitions", "PerHourPartition"})
+    void aDestinationOptionThatIsNotABooleanIsRefused(String name) {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
+        props.putObject("DestinationOptions").put(name, "yes");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Value of property " + name + " must be a boolean.", e.getMessage());
+        verifyNoInteractions(flowLogs);
+    }
+
+    @Test
+    void aDestinationOptionsBlockThatIsNotAnObjectIsRefused() {
+        ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123").put("DestinationOptions", "parquet");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(flowLogs);
+    }
+
+    @Test
+    void droppingDestinationOptionsFromAParquetLogReportsAnUnsupportedReplacement() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        parquetLog();
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
+    }
+
+    @Test
+    void omittedOrDefaultDestinationOptionsOnALogCreatedWithoutThemIsANoOp() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setDestinationFileFormat("plain-text");
+        existing.setHiveCompatiblePartitions(false);
+        existing.setPerHourPartition(false);
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+
+        provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
+        provisioner.provision(r, withOptions("plain-text", false, false), ctx());
+
+        assertEquals("fl-0abc", r.getPhysicalId());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any());
+    }
+
+    @Test
+    void aLogStoredBeforeItsOptionsWereKeptReusesUnderAnyDestinationOptions() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+
+        provisioner.provision(r, withOptions("parquet", true, true), ctx());
+
+        assertEquals("fl-0abc", r.getPhysicalId());
+        verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), any(), any(), any());
+    }
+
+    @Test
+    void addingDestinationOptionsToANonS3LogStoredWithoutThemReportsAnUnsupportedReplacement() {
+        StackResource r = resource();
+        r.setPhysicalId("fl-0abc");
+        FlowLog existing = flowLog("fl-0abc");
+        existing.setResourceId("vpc-123");
+        existing.setLogDestinationType("cloud-watch-logs");
+        when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-0abc"))).thenReturn(List.of(existing));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                withOptions("parquet", null, null).put("LogDestinationType", "cloud-watch-logs"), ctx()));
+        assertEquals("Updating DestinationOptions requires resource replacement, which is not supported.",
+                e.getMessage());
+        provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123")
+                .put("LogDestinationType", "cloud-watch-logs"), ctx());
+        assertEquals("fl-0abc", r.getPhysicalId());
     }
 
     @Test
@@ -190,7 +361,7 @@ class Ec2FlowLogCfnProvisionerTest {
                         .put("DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/new-role"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -249,7 +420,7 @@ class Ec2FlowLogCfnProvisionerTest {
                 mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx()));
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -269,7 +440,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         assertEquals("fl-0abc", r.getPhysicalId());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -316,7 +487,7 @@ class Ec2FlowLogCfnProvisionerTest {
         StackResource r = resource();
         r.setPhysicalId("fl-gone");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-gone"))).thenReturn(List.of());
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(flowLog("fl-new"));
 
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
@@ -327,7 +498,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void createTagsTheNewFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
         props.putArray("Tags").addObject().put("Key", "team").put("Value", "core");
@@ -347,7 +518,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         // Tags are the one property an update changes in place, so the log is kept, not replaced.
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
         // Only the key the previous template owned goes; AWS keeps one added through EC2.
         verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("old", "gone"));
         verify(ec2).createTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("team", "core"));
@@ -422,7 +593,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void createRecordsTheTagKeysItWrote() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
@@ -451,7 +622,7 @@ class Ec2FlowLogCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
 
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -462,12 +633,12 @@ class Ec2FlowLogCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
 
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt());
+                any(), anyInt(), any(), any(), any());
     }
 
     @Test
     void aFailedTagWriteDeletesTheNewFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         doThrow(new AwsException("InternalError", "tag store down", 500))
                 .when(ec2).createTags(anyString(), any(), any());
@@ -526,7 +697,7 @@ class Ec2FlowLogCfnProvisionerTest {
         r.setPhysicalId("fl-gone");
         r.getAttributes().put(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-gone"))).thenReturn(List.of());
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
                 .thenReturn(flowLog("fl-new"));
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), updateCtx("fl-gone"));
         assertEquals("fl-new", r.getPhysicalId());

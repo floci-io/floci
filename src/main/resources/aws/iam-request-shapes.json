@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "AcceptDelegationRequest": "AcceptDelegationRequestRequest",
@@ -115,6 +115,11 @@
     "ListUserTags": "ListUserTagsRequest",
     "ListUsers": "ListUsersRequest",
     "ListVirtualMFADevices": "ListVirtualMFADevicesRequest",
+    "ListWorkloadIdentityProviderOutboundSigners": "ListWorkloadIdentityProviderOutboundSignersRequest",
+    "ListWorkloadIdentityProviderTags": "ListWorkloadIdentityProviderTagsRequest",
+    "ListWorkloadIdentityProviders": "ListWorkloadIdentityProvidersRequest",
+    "ListWorkloadIdentityTemplateTags": "ListWorkloadIdentityTemplateTagsRequest",
+    "ListWorkloadIdentityTemplates": "ListWorkloadIdentityTemplatesRequest",
     "PutAccountProperties": "PutAccountPropertiesRequest",
     "PutGroupPolicy": "PutGroupPolicyRequest",
     "PutRolePermissionsBoundary": "PutRolePermissionsBoundaryRequest",
@@ -1427,6 +1432,60 @@
         "MaxItems": "maxItemsType"
       }
     },
+    "ListWorkloadIdentityProviderOutboundSignersRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityProviderTagsRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityProvidersRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceScope": "workloadIdentityProviderScopeType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityTemplateTagsRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityTemplatesRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "ResourceScope": "WorkloadIdentityResourceScopeType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType",
+        "Filter": "workloadIdentityTemplateFilterType"
+      }
+    },
     "OpenIDConnectProviderUrlType": {
       "type": "string",
       "min": 1,
@@ -2092,6 +2151,13 @@
         "CertificateBody": "certificateBodyType"
       }
     },
+    "WorkloadIdentityResourceScopeType": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT",
+        "ORGANIZATION"
+      ]
+    },
     "aWSServiceNameType": {
       "type": "string",
       "min": 1,
@@ -2566,6 +2632,18 @@
       "type": "string",
       "min": 1,
       "pattern": "[\\w+=,.@-]+"
+    },
+    "workloadIdentityProviderScopeType": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT",
+        "ORGANIZATION"
+      ]
+    },
+    "workloadIdentityTemplateFilterType": {
+      "type": "string",
+      "min": 1,
+      "max": 256
     }
   }
 }

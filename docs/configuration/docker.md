@@ -109,6 +109,16 @@ floci:
 
 Environment variable: `FLOCI_DOCKER_CONNECTION_REQUEST_TIMEOUT_SECONDS`
 
+Opening a new connection to the daemon may take up to `connect-timeout`, 30 seconds by default, for every pool; a daemon that does not accept the connection in time fails the call. It bounds only the connect, so a stream that is already open is not affected. It is a duration, such as `30s`, `500ms` or `1m` (ISO-8601 like `PT30S` works too), and must be at least `1ms`, since httpclient5 reads 0 as no limit:
+
+```yaml
+floci:
+  docker:
+    connect-timeout: 30s
+```
+
+Environment variable: `FLOCI_DOCKER_CONNECT_TIMEOUT`
+
 A Docker call that gets no response within `api-timeout-seconds` fails, on Unix-socket and TCP hosts alike, so a hung daemon cannot block a request indefinitely. A request that is safe to repeat is retried after a transient connection error, but only within the same limit, counted from its first attempt: no retry starts once the limit would pass, so a silent daemon fails the call after about the limit. An attempt already running is not cut short, so a fast failure followed by a silent retry can take up to twice the limit. It defaults to 300 seconds (5 minutes) for both pools and must be at least 1, since httpclient5 reads 0 as no limit. Requests that follow a container for as long as it runs (container waits, exec and attach output, followed logs, streamed stats, daemon events, image pulls and builds) have no such limit, since they can stay silent while healthy:
 
 ```yaml
@@ -489,6 +499,7 @@ caller keeps its existing failure handling after retries are exhausted.
 | `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES` | `0` | Most container creates and starts sent to the daemon at once; `0` means twice the CPUs Floci sees, at least 4 |
 | `FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_<SERVICE>` | _(none)_ | Most containers one service runs at once, by its `io.floci.service` label; unset means unlimited |
 | `FLOCI_DOCKER_EVENTS_EXIT_DETECTION` | `false` | Watch Lambda containers' exits through one Docker events subscription instead of a wait stream per container |
+| `FLOCI_DOCKER_CONNECT_TIMEOUT` | `30s` | How long opening a connection to the daemon may take before the call fails, for every pool, as a duration (`30s`, `500ms`); at least `1ms` |
 | `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` | `3072` | Connection pool size for streams that last a container's lifetime or a long command's run. Each live Lambda container holds two (log stream and exit watcher) plus one per extension, and each CodeBuild phase, SSM command, ECS Exec session, EKS audit follower, user data script and EMR bootstrap action one |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__SERVER` | _(unset)_ | Registry hostname for credential entry 0 |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__USERNAME` | _(unset)_ | Username for credential entry 0 |

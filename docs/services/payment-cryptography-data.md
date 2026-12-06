@@ -97,6 +97,14 @@ client that talks to the control plane does not reach it by accident.
   over is a four-digit one and a longer PIN has no verification value. A PIN that does not
   verify fails the request with `VerificationFailedException`, because the answer of a
   verification has no verdict in it.
+- **The account field is the account number without its check digit.** The formats 0 and 3
+  bind the PIN to the twelve-digit account field: the twelve right-most digits of the
+  account number, which is the PAN without its check digit. A `PrimaryAccountNumber` of
+  twelve digits is the field itself there, and a longer one is a PAN whose check digit is
+  dropped to leave the field, so a caller that holds the field and one that holds the PAN
+  agree on the block and on the verification value. The format 4 binds the PIN to the whole
+  account number, so a twelve-digit account number is a PAN there, and its check digit is
+  the one the verification value leaves out.
 - **The PIN block formats this service makes are the three the model names beside the format 1.**
   The reference's model names four formats for the PIN data: the format 0, the format 1, the
   format 3 and the format 4. This service makes the format 0, the format 3 and the format 4, so

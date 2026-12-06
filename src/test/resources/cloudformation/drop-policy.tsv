@@ -24,11 +24,14 @@ AWS::ApiGatewayV2::Authorizer	Name	keep:required by AWS
 AWS::ApiGatewayV2::Integration	ApiId	create-only
 AWS::ApiGatewayV2::Integration	ConnectionId	clear
 AWS::ApiGatewayV2::Integration	ConnectionType	default:INTERNET
+AWS::ApiGatewayV2::Integration	ContentHandlingStrategy	clear	cleared on WebSocket APIs only; HTTP APIs ignore the member
 AWS::ApiGatewayV2::Integration	CredentialsArn	clear	only credentials previously declared by the stack are cleared
+AWS::ApiGatewayV2::Integration	Description	clear
 AWS::ApiGatewayV2::Integration	IntegrationMethod	clear
 AWS::ApiGatewayV2::Integration	IntegrationSubtype	clear
 AWS::ApiGatewayV2::Integration	IntegrationType	keep:required by AWS
 AWS::ApiGatewayV2::Integration	IntegrationUri	keep:management updates retain an omitted URI
+AWS::ApiGatewayV2::Integration	PassthroughBehavior	clear	cleared on WebSocket APIs only; HTTP APIs ignore the member
 AWS::ApiGatewayV2::Integration	PayloadFormatVersion	default:derived from IntegrationSubtype
 AWS::ApiGatewayV2::Integration	RequestParameters	clear
 AWS::ApiGatewayV2::Integration	RequestTemplates	clear
@@ -120,6 +123,10 @@ AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored 
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
 AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::ResourceMetricsConfiguration	MetricSelections	clear	an update without the selections removes the filter, so every detailed metric is collected
+AWS::CloudWatch::ResourceMetricsConfiguration	ResourceArn	create-only
 AWS::Cognito::UserPoolGroup	Description	clear
 AWS::Cognito::UserPoolGroup	GroupName	create-only	a drop gives the group a generated name, so the group is replaced
 AWS::Cognito::UserPoolGroup	Precedence	keep:the update skips a null, so the stored value stays

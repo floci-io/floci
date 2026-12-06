@@ -21,6 +21,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1808,8 +1809,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     private String createdBy() {
         String accessKeyId = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iamService.resolveCallerArn(accessKeyId)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, accessKeyId, regionResolver.getAccountId());
     }
 
     private Instant now() {

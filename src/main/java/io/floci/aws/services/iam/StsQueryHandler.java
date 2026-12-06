@@ -742,16 +742,17 @@ public class StsQueryHandler {
         // mints: the guide lists "incoming transitive session tags" among the tags a principal
         // carries, and where a base role's tags are passed on by STS "the trust policy must also
         // allow sts:TagSession", the refusal naming that action as this one does.
-        String tagging = IamConditionContextResolver.taggingAction("sts:AssumeRole");
-        if (tagging == null || (requestTags(params).isEmpty() && inheritedTags.isEmpty())) {
+        if (requestTags(params).isEmpty() && inheritedTags.isEmpty()) {
             return null;
         }
-        for (Map<String, List<String>> context : trustContexts) {
-            if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
-                    callerAccount, context)) {
-                return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
-                        + " is not authorized to perform: " + tagging + " on resource: " + roleArn,
-                        AwsNamespaces.STS, 403);
+        for (String tagging : IamConditionContextResolver.taggingActions("sts:AssumeRole")) {
+            for (Map<String, List<String>> context : trustContexts) {
+                if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
+                        callerAccount, context)) {
+                    return AwsQueryResponse.error("AccessDenied", "User: " + callerArn
+                            + " is not authorized to perform: " + tagging + " on resource: " + roleArn,
+                            AwsNamespaces.STS, 403);
+                }
             }
         }
         return null;
@@ -780,8 +781,7 @@ public class StsQueryHandler {
         String accountId = regionResolver.getAccountId();
         String accessKeyId = callerAccessKeyId();
         String sessionToken = callerSessionToken(params);
-        String arn = iamService.resolveCallerArn(accessKeyId)
-                .orElse(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        String arn = CallerIdentityArn.of(iamService, regionResolver, accessKeyId, accountId);
         String userId = iamService.resolveCallerUserId(accessKeyId, sessionToken).orElse(accountId);
         String result = new XmlBuilder()
                 .elem("UserId", userId)
@@ -935,6 +935,8 @@ public class StsQueryHandler {
         String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
         recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
                 sourceIdentity);
+        iamService.recordWebIdentityProvider(accessKeyId,
+                webIdentityProvider(verified, provider, sessionRoleArn, accountId));
 
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
@@ -949,6 +951,29 @@ public class StsQueryHandler {
                 .elem(SOURCE_IDENTITY, sourceIdentity)
                 .build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS, result)).build();
+    }
+
+    /**
+     * The identity provider a web identity session's requests are recorded with, in CloudTrail's
+     * {@code webIdFederationData.federatedProvider}: "the principal name of the identity provider (for
+     * example, www.amazon.com for Login with Amazon or accounts.google.com for Google)", which for a
+     * role that trusts an IAM OIDC identity provider is that provider's ARN, as the CloudTrail
+     * userIdentity reference's example of such a session records it and as its {@code identityProvider}
+     * names one: "if the role trusts an IAM OIDC identity provider, this is the ARN of that provider.
+     * Otherwise, this is the issuer name of the web identity federation provider." A token Floci could
+     * not verify names the provider the response does.
+     */
+    private String webIdentityProvider(VerifiedWebIdentity verified, String provider, String roleArn,
+                                       String accountId) {
+        if (verified == null) {
+            return provider;
+        }
+        String issuerName = stripScheme(verified.issuer());
+        String oidcProviderArn = AwsArnUtils.Arn.global(
+                AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
+                "iam", accountId, "oidc-provider/" + issuerName).toString();
+        return iamService.findOpenIDConnectProvider(accountId, oidcProviderArn).isPresent()
+                ? oidcProviderArn : issuerName;
     }
 
     private Response validateIamRoleArn(String roleArn) {
@@ -987,6 +1012,40 @@ public class StsQueryHandler {
         static WebIdentityOutcome deny(Response denial) {
             return new WebIdentityOutcome(null, null, denial);
         }
+    }
+
+    /**
+     * The token's claims as the condition keys the generated {@code iam-authorized-actions.json} reads them as, the IAM
+     * User Guide's Default mapping, each named without the issuer's prefix: a key reads its claim, or the claim its row
+     * names when that claim has no value ("If no value is set for azp, the aud condition key maps to the aud claim"),
+     * and is absent where the token sets neither. The key reading the claims the token's audience is read from, in
+     * their order ({@link IamAuthorizedActions.ClaimKey#readsAudience}), holds the one audience the token was accepted
+     * for, whatever else the claim lists, as the Service Authorization Reference types the key String, where
+     * "multivalued context keys ... use an ArrayOf prefix". Any other key holds its claim's value, or each value of an
+     * array, whether or not the audience was read from that claim: {@code oaud} every audience the token's {@code aud}
+     * lists, and {@code amr}, which the guide says "is multivalued", each of its values.
+     */
+    static Map<String, List<String>> claimKeys(JsonNode payload, IamAuthorizedActions.WebIdentityClaims mapping,
+                                               String audience) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        for (IamAuthorizedActions.ClaimKey key : mapping.keys()) {
+            String claim = payload.hasNonNull(key.claim()) || key.otherwise() == null ? key.claim() : key.otherwise();
+            List<String> values = key.readsAudience(mapping.audience()) ? List.of(audience)
+                    : claimValues(payload.path(claim));
+            if (!values.isEmpty()) {
+                keys.put(key.key(), values);
+            }
+        }
+        return keys;
+    }
+
+    /** A claim's value, or each value of an array claim, as text; none for a claim missing, null or an object. */
+    private static List<String> claimValues(JsonNode claim) {
+        if (claim.isArray()) {
+            return claim.valueStream().filter(value -> value.isValueNode() && !value.isNull())
+                    .map(JsonNodes::asText).toList();
+        }
+        return claim.isValueNode() && !claim.isNull() ? List.of(JsonNodes.asText(claim)) : List.of();
     }
 
     /**
@@ -1038,9 +1097,10 @@ public class StsQueryHandler {
                     : WebIdentityOutcome.unverifiable();
         }
 
+        IamAuthorizedActions.WebIdentityClaims claimKeys = IamAuthorizedActions.webIdentityClaims();
         WebIdentityToken claims;
         try {
-            claims = tokenVerifier.verify(token, key.get(), issuer.get(), acceptedAudiences);
+            claims = tokenVerifier.verify(token, key.get(), issuer.get(), acceptedAudiences, claimKeys.audience());
         } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
             return WebIdentityOutcome.deny(AwsQueryResponse.error("ExpiredTokenException",
@@ -1057,15 +1117,12 @@ public class StsQueryHandler {
             return WebIdentityOutcome.deny(accessDenied(roleArn));
         }
 
-        // The audience the token was accepted for, which is the one value of the trust policy's aud key as it is of
-        // the response's Audience: the Service Authorization Reference types the key String, where "multivalued
-        // context keys ... use an ArrayOf prefix", and "AWS STS will use the value in the azp claim as the aud
-        // claim". verify() already required the audience list to hold one of the accepted audiences.
+        // The audience the token was accepted for, the response's Audience, read from the claim the generated table
+        // names first among those the token sets: "AWS STS will use the value in the azp claim as the aud claim".
+        // verify() already required it to be one of the accepted audiences.
         String audience = claims.audiences().stream().filter(acceptedAudiences::contains).findFirst()
                 .orElse(STS_AUDIENCE);
-        Map<String, List<String>> conditionClaims = Map.of(
-                "sub", List.of(claims.subject()),
-                "aud", List.of(audience));
+        Map<String, List<String>> conditionClaims = claimKeys(claims.claims(), claimKeys, audience);
 
         // The source identity the token sets, which the generated table says it carries in a claim of its own:
         // "include source identity in the https://aws.amazon.com/source_identity namespace in the token". The trust

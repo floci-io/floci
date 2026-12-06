@@ -8,6 +8,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.RegionResolver;
@@ -24,6 +25,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -59,7 +62,7 @@ import java.util.regex.Pattern;
  * {@link #ensureStarted()} manages the registry container.
  */
 @ApplicationScoped
-public class EcrRegistryManager {
+public class EcrRegistryManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(EcrRegistryManager.class);
     private static final int CONTAINER_INTERNAL_PORT = 5000;
@@ -525,6 +528,8 @@ public class EcrRegistryManager {
         if (existing.isPresent()) {
             if (!hasLoopbackBinding(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
+            } else if (!runsInit(existing.get())) {
+                LOG.infov("Recreating ECR backing registry {0} with an init process", adoptedName);
             } else if (!onAnotherNetwork(existing.get())) {
                 this.activeContainerName = adoptedName;
                 adoptExisting(existing.get());
@@ -573,6 +578,8 @@ public class EcrRegistryManager {
                 .withName(name)
                 .withEnv(env)
                 .withLoopbackPortBinding(CONTAINER_INTERNAL_PORT, port)
+                // The registry binary as PID 1 never reaps the commands execInRegistry leaves to it.
+                .withInit()
                 .withDockerNetwork(resolveRegistryDockerNetwork())
                 .withLogRotation()
                 .withPushedLogs()
@@ -911,6 +918,21 @@ public class EcrRegistryManager {
         return output.toString();
     }
 
+    @Override
+    public String shutdownHookName() {
+        return "ECR registry";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SHARED_CONTAINERS + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        shutdown();
+    }
+
     /** Stops the container if {@code keepRunningOnShutdown=false}. Called from EmulatorLifecycle hooks. */
     public synchronized void shutdown() {
         if (config.services().ecr().keepRunningOnShutdown()) {
@@ -1008,6 +1030,12 @@ public class EcrRegistryManager {
     private boolean onAnotherNetwork(Container survivor) {
         return containerDetector.isRunningInContainer() && ContainerNetworks.onAnotherNetwork(
                 survivor, containerBuilder.resolveDockerNetwork(resolveRegistryDockerNetwork()).orElse(null));
+    }
+
+    private boolean runsInit(Container container) {
+        HostConfig hostConfig = lifecycleManager.getDockerClient()
+                .inspectContainerCmd(container.getId()).exec().getHostConfig();
+        return hostConfig != null && Boolean.TRUE.equals(hostConfig.getInit());
     }
 
     private static boolean hasLoopbackBinding(Container container) {

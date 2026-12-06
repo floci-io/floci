@@ -352,6 +352,33 @@ public class XrayController {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    @POST
+    @Path("/TagResource")
+    public Response tagResource(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        xrayService.tagResource(readTree(body), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/UntagResource")
+    public Response untagResource(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        xrayService.untagResource(readTree(body), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/ListTagsForResource")
+    public Response listTagsForResource(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode tags = response.putArray("Tags");
+        xrayService.tagsForResource(readTree(body), region)
+                .forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
+        return Response.ok(response).build();
+    }
+
     private ObjectNode samplingRuleRecord(SamplingRule rule) {
         ObjectNode record = objectMapper.createObjectNode();
         ObjectNode ruleNode = record.putObject("SamplingRule");

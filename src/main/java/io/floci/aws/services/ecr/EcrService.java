@@ -1756,7 +1756,11 @@ public class EcrService implements ResourceProvider, Resettable {
     }
 
     private String registrySettingsKey(String region) {
-        return region + "::" + regionResolver.getAccountId();
+        return registrySettingsKey(region, regionResolver.getAccountId());
+    }
+
+    private static String registrySettingsKey(String region, String accountId) {
+        return region + "::" + accountId;
     }
 
     private AwsException registryPolicyNotFound() {
@@ -1890,6 +1894,36 @@ public class EcrService implements ResourceProvider, Resettable {
                 .filter(repo -> arn.equals(repo.getRepositoryArn()))
                 .map(Repository::getTags)
                 .orElse(Map.of());
+    }
+
+    /**
+     * The repository policy ECR holds on the repository {@code arn} names, read in the account and Region it names, as
+     * {@link #storedTags} reads its tags, whichever account asks; empty for another ARN, a repository ECR does not
+     * hold, or one with no policy.
+     */
+    public Optional<String> storedRepositoryPolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "ecr")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        if (!resource.startsWith(REPOSITORY_RESOURCE)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(repoStore, parsed.accountId(),
+                        key(parsed.region(), parsed.accountId(), resource.substring(REPOSITORY_RESOURCE.length())))
+                .filter(repo -> arn.equals(repo.getRepositoryArn()))
+                .map(Repository::getRepositoryPolicyText);
+    }
+
+    /**
+     * The registry policy of the private registry of {@code accountId} in {@code region}, whichever account asks,
+     * which governs replication into it and pull through cache; empty when it has none.
+     */
+    public Optional<String> storedRegistryPolicy(String accountId, String region) {
+        return AccountAwareStorageBackend.readInAccount(registrySettingsStore, accountId,
+                        registrySettingsKey(region, accountId))
+                .map(RegistrySettings::getPolicyText);
     }
 
     public Repository putLifecyclePolicy(String repoName, String registryId, String policyText, String region) {

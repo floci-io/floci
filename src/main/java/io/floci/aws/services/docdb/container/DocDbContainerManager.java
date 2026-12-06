@@ -13,6 +13,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -28,7 +30,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
-public class DocDbContainerManager {
+public class DocDbContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(DocDbContainerManager.class);
     private static final int MONGO_PORT = 27017;
@@ -224,6 +226,21 @@ public class DocDbContainerManager {
     /** Whether shutdown has begun, after which no container starts. */
     public boolean isShuttingDown() {
         return shuttingDown;
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "DocDB container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 50;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     /**

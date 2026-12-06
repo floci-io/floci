@@ -158,11 +158,15 @@ final class DynamoDbAttributeValueValidator {
         requireOneType(value);
     }
 
+    static List<String> typesOf(JsonNode value) {
+        return TYPES.stream().filter(value::has).toList();
+    }
+
     static String typeOf(JsonNode value) {
         if (!value.isObject()) {
             throw serializationEx("Unexpected value type in payload");
         }
-        List<String> types = TYPES.stream().filter(value::has).toList();
+        List<String> types = typesOf(value);
         if (types.isEmpty()) {
             throw validationEx("Supplied AttributeValue is empty, must contain exactly one of the supported datatypes");
         }

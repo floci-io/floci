@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
+import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
@@ -31,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -498,14 +500,21 @@ class AthenaServiceTest {
         return service.getQueryResults(REGION, id);
     }
 
-    private void awaitState(String id, QueryExecutionState expected) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            if (service.getQueryExecution(REGION, id).getStatus().getState() == expected) {
-                return;
-            }
-            Thread.sleep(10);
+    private void awaitState(String id, QueryExecutionState expectedTerminalState) {
+        QueryExecutionState actual = await("Athena query " + id + " to finish")
+                .pollInSameThread()
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .atMost(10, TimeUnit.SECONDS)
+                .until(() -> readQueryState(id),
+                        state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
+        assertEquals(expectedTerminalState, actual, "final state of query " + id);
+    }
+
+    private QueryExecutionState readQueryState(String id) {
+        QueryExecution execution = service.getQueryExecution(REGION, id);
+        // The worker holds this lock until it finishes writing the reason or completion time.
+        synchronized (execution) {
+            return execution.getStatus().getState();
         }
-        assertEquals(expected, service.getQueryExecution(REGION, id).getStatus().getState());
     }
 }

@@ -12,6 +12,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
+import jakarta.enterprise.event.Event;
 
 import java.util.Map;
 import java.util.Optional;
@@ -57,7 +58,7 @@ final class ElastiCacheServiceFixture {
         when(kmsService.describeKey(any(), any())).thenThrow(new AwsException("NotFoundException", "Key not found", 404));
         service = new ElastiCacheService(containerManager, proxyManager, mock(ValkeyClusterFormation.class),
                 storageFactory, config, mock(Ec2Service.class), new RegionResolver("us-east-1", "000000000000"),
-                kmsService, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
+                kmsService, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
 
     /** The container the group {@code groupId} gets. */

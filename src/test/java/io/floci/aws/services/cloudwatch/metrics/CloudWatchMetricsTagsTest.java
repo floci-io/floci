@@ -39,8 +39,8 @@ class CloudWatchMetricsTagsTest {
                 new InMemoryStorage<>(), new RegionResolver("us-east-1", "000000000000"));
         CloudWatchMetricStreamsService metricStreamsService = new CloudWatchMetricStreamsService(
                 new InMemoryStorage<>(), new RegionResolver("us-east-1", "000000000000"));
-        queryHandler = new CloudWatchMetricsQueryHandler(service, dashboardsService, metricStreamsService);
-        jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, objectMapper);
+        queryHandler = new CloudWatchMetricsQueryHandler(service, dashboardsService, metricStreamsService, null, null);
+        jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, objectMapper, null, null);
     }
 
     @Test

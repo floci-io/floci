@@ -90,9 +90,13 @@ runtimes reach `READY` immediately and hold metadata only. See
 A `DEFAULT` endpoint is created automatically with each runtime, and each runtime
 is associated with an auto-created, resolvable workload identity.
 
-Legacy `agent/<uuid>:<version>` runtime ARNs remain usable for invocation validation and tagging.
-Legacy `agentEndpoint/<uuid>` endpoint IDs resolve for tagging and CloudFormation updates and deletes.
-Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`.
+Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`,
+and requests take those forms alone, the ones AgentCore's ARN formats give: the
+`agent/<uuid>:<version>` and `agentEndpoint/<uuid>` ARNs Floci wrote before name no AWS
+resource, so the tag routes refuse them
+with `ValidationException` and, with runtime existence validation enabled, an invocation of an
+`agent/` ARN is `ResourceNotFoundException`. A CloudFormation stack that holds an
+`agentEndpoint/<uuid>` physical id still updates and deletes that endpoint.
 With runtime existence validation enabled, a harness runtime ARN is valid while its harness remains
 registered; unknown and deleted runtime ARNs return `ResourceNotFoundException`.
 
@@ -197,6 +201,10 @@ block is ever produced even when a request supplies `tools`.
 > above map to these paths directly and are the recommended way to configure the service.
 
 ## Behavior notes
+
+`TagResource`, `UntagResource` and `ListTagsForResource` take the ARN in their path as the
+model's `/tags/{resourceArn}` gives it, URL-encoded as the SDKs send it; an ARN whose `/` is not
+encoded is refused with `BadRequestException` ("Invalid resource ARN").
 
 `TagResource` requires a string-to-string `tags` map with at most 50 entries. Keys have
 1 to 128 characters and values 0 to 256, using the AgentCore tag character pattern.

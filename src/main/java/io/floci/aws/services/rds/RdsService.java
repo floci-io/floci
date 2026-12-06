@@ -25,6 +25,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.kms.KmsService;
@@ -244,6 +245,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int SERVERLESS_V2_MAX_AUTO_PAUSE_SECONDS = 86_400;
     /** Only Aurora Serverless v2 instances pause; a provisioned one keeps its whole cluster awake. */
     private static final String SERVERLESS_V2_INSTANCE_CLASS = "db.serverless";
+    /** A cluster and an instance, as the user guide's page of the metrics OTel enrichment supports names them. */
+    private static final String CLUSTER_RESOURCE_TYPE = "AWS::RDS::DBCluster";
+    private static final String INSTANCE_RESOURCE_TYPE = "AWS::RDS::DBInstance";
     private static final List<String> AUTO_PAUSE_EVENT_CATEGORIES = List.of("notification", "serverless");
     private static final Pattern DB_PROXY_NAME_PATTERN =
             Pattern.compile("[a-zA-Z](?:-?[a-zA-Z0-9]+)*");
@@ -6750,20 +6754,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (metricsService == null) {
             return;
         }
-        publishZeroCapacity(accountId, region, new Dimension("DBClusterIdentifier", clusterId), at);
+        DbCluster cluster = findClusterForScope(accountId, region, clusterId);
+        publishZeroCapacity(accountId, region, new Dimension("DBClusterIdentifier", clusterId), at,
+                cluster == null ? null : new VendedResource(CLUSTER_RESOURCE_TYPE, cluster.getDbClusterArn(),
+                        cluster.getTags()));
         for (DbInstance member : members) {
             publishZeroCapacity(accountId, region,
-                    new Dimension("DBInstanceIdentifier", member.getDbInstanceIdentifier()), at);
+                    new Dimension("DBInstanceIdentifier", member.getDbInstanceIdentifier()), at,
+                    new VendedResource(INSTANCE_RESOURCE_TYPE, member.getDbInstanceArn(), member.getTags()));
         }
     }
 
-    private void publishZeroCapacity(String accountId, String region, Dimension dimension, Instant at) {
+    private void publishZeroCapacity(String accountId, String region, Dimension dimension, Instant at,
+                                     VendedResource resource) {
         for (String metricName : List.of("ServerlessDatabaseCapacity", "ACUUtilization", "CPUUtilization")) {
             MetricDatum datum = MetricDatum.of(metricName,
                     "ServerlessDatabaseCapacity".equals(metricName) ? "Count" : "Percent", 0.0, List.of(dimension),
                     at.getEpochSecond());
             metricsService.publishMetricForAccount(accountId, "AWS/RDS", datum, region,
-                    "rds-auto-pause:" + dimension.name() + "=" + dimension.value() + ":" + metricName + ":" + at);
+                    "rds-auto-pause:" + dimension.name() + "=" + dimension.value() + ":" + metricName + ":" + at,
+                    resource);
         }
     }
 

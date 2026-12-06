@@ -127,43 +127,47 @@ public class WalStorage<K, V> implements StorageBackend<K, V> {
         }
     }
 
-    /** A batch is one length-delimited CBOR map, applied only after the entire frame decodes. */
+    /**
+     * A batch of puts only is one length-delimited CBOR map ({@code 0x03}), a batch of deletes only one
+     * length-delimited CBOR key array ({@code 0x04}); replay applies either only after the entire frame
+     * decodes. The log has no record that holds puts and deletes together, and two records would not be
+     * atomic on reload, so a batch with both throws {@link UnsupportedOperationException} without
+     * changing any entries.
+     */
     @Override
-    public void putAllAtomically(Map<K, V> entries) {
-        Map<K, V> replacements = Map.copyOf(entries);
-        if (replacements.isEmpty()) {
-            return;
+    public void apply(StorageBatch<K, V> batch) {
+        // Encoded in Map.copyOf / Set.copyOf order, as these records have always been.
+        Map<K, V> replacements = Map.copyOf(batch.puts());
+        Set<K> deletions = Set.copyOf(batch.deletes());
+        if (!replacements.isEmpty() && !deletions.isEmpty()) {
+            throw new UnsupportedOperationException(
+                    "The WAL has no record for puts and deletes in one atomic batch");
         }
-        byte[] payload;
-        try {
-            payload = walMapper.writeValueAsBytes(replacements);
-        } catch (JacksonException exception) {
-            throw new UncheckedIOException("Failed to encode atomic WAL batch", JacksonExceptions.asIOException(exception));
+        if (!replacements.isEmpty()) {
+            byte[] payload;
+            try {
+                payload = walMapper.writeValueAsBytes(replacements);
+            } catch (JacksonException exception) {
+                throw new UncheckedIOException("Failed to encode atomic WAL batch", JacksonExceptions.asIOException(exception));
+            }
+            commitBatch(OP_BATCH, payload, replacements, Set.of());
+        } else if (!deletions.isEmpty()) {
+            byte[] payload;
+            try {
+                payload = walMapper.writeValueAsBytes(deletions);
+            } catch (JacksonException exception) {
+                throw new UncheckedIOException("Failed to encode atomic WAL deletions", JacksonExceptions.asIOException(exception));
+            }
+            commitBatch(OP_DELETE_BATCH, payload, Map.of(), deletions);
         }
-        commitBatch(OP_BATCH, payload, replacements, Set.of());
-    }
-
-    @Override
-    public void deleteAllAtomically(Set<K> keys) {
-        Set<K> deletions = Set.copyOf(keys);
-        if (deletions.isEmpty()) {
-            return;
-        }
-        byte[] payload;
-        try {
-            payload = walMapper.writeValueAsBytes(deletions);
-        } catch (JacksonException exception) {
-            throw new UncheckedIOException("Failed to encode atomic WAL deletions", JacksonExceptions.asIOException(exception));
-        }
-        commitBatch(OP_DELETE_BATCH, payload, Map.of(), deletions);
     }
 
     private void commitBatch(byte operation, byte[] payload, Map<K, V> replacements, Set<K> deletions) {
         compactionLock.writeLock().lock();
         try {
             ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-            candidate.putAll(replacements);
             candidate.keySet().removeAll(deletions);
+            candidate.putAll(replacements);
             ByteBuffer record = ByteBuffer.allocate(1 + Integer.BYTES + payload.length);
             record.put(operation).putInt(payload.length).put(payload).flip();
             commitRecord(record);

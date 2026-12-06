@@ -38,7 +38,9 @@ class CostSynthesizer {
             quantity = 0.0;
             quantityUnit = line.usageUnit() == null ? "USD" : line.usageUnit();
         } else {
-            cost = line.quantity() * lookupRate(line);
+            // A line with no usage costs nothing at any rate, so its rate is not looked up: with AWS's price list
+            // files on, that would read a Region's file for a service nothing used.
+            cost = line.quantity() == 0 ? 0.0 : line.quantity() * lookupRate(line);
             quantity = line.quantity();
             quantityUnit = line.usageUnit();
         }
@@ -67,8 +69,8 @@ class CostSynthesizer {
 
     private double lookupRate(UsageLine line) {
         Map<String, Double> svc = rateCache.computeIfAbsent(
-                line.service() + "|" + line.region(),
-                key -> rates.ratesFor(line.service(), line.region()));
+                line.service() + "|" + line.region() + "|" + line.operation(),
+                key -> rates.ratesFor(line.service(), line.region(), line.operation()));
         return svc.getOrDefault(line.usageType(), 0.0);
     }
 

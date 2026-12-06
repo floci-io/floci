@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -19,8 +20,6 @@ import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
-import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,6 +58,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     private static final String S3_EVENT_SOURCE = ServicePrincipals.of("s3");
     /** What a trail's ARN resource starts with, its name following. */
     private static final String TRAIL_RESOURCE = "trail/";
+    /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
+    private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -1154,41 +1155,168 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return buildUserIdentity(accessKeyId);
     }
 
+    /**
+     * The caller as CloudTrail's {@code userIdentity} element describes one
+     * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html):
+     * {@code Root} for the account's own credentials, with the account as {@code principalId} and no
+     * {@code userName} unless the account has an alias, since "the userName field can't contain Root";
+     * {@code IAMUser} for a user's key and for the credentials a user's {@code GetSessionToken}
+     * issued; {@code AssumedRole} for a role session, with the role in
+     * {@code sessionContext.sessionIssuer}; {@code FederatedUser} for a federation token, with the root
+     * or the user that requested it as its {@code sessionIssuer}. Credentials that are temporary carry
+     * a {@code sessionContext}: "If the request was made with temporary security credentials,
+     * sessionContext provides information about the session created for those credentials."
+     */
     private ObjectNode buildUserIdentity(String accessKeyId) {
         ObjectNode identity = mapper.createObjectNode();
         String accountId = regionResolver.getAccountId();
 
-        if (accessKeyId == null || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            identity.put("type", "IAMUser");
-            identity.put("principalId", "AIDA" + repeat('A', 17));
-            identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "root"));
-            identity.put("accountId", accountId);
-            identity.put("accessKeyId", accessKeyId == null ? "" : accessKeyId);
+        if (accessKeyId == null) {
+            principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
+                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, "");
             identity.put("userName", "root");
             return identity;
         }
+        if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId) || AccountResolver.isAccountId(accessKeyId)) {
+            return rootIdentity(identity, AccountResolver.isAccountId(accessKeyId) ? accessKeyId : accountId,
+                    accessKeyId);
+        }
 
-        AccessKey key = iamService.findAccessKey(accessKeyId).orElse(null);
-        if (key != null) {
-            IamUser user = iamService.findUser(key.getUserName()).orElse(null);
-            if (user != null) {
-                identity.put("type", "IAMUser");
-                identity.put("principalId", user.getUserId());
-                identity.put("arn", user.getArn());
-                identity.put("accountId", accountId);
-                identity.put("accessKeyId", accessKeyId);
-                identity.put("userName", user.getUserName());
-                return identity;
+        IamService.CallerArns caller = iamService.resolveCallerArns(accessKeyId).orElse(null);
+        if (caller != null && caller.principalType() != null) {
+            String callerAccount = AwsArnUtils.accountOrDefault(caller.callerArn(), accountId);
+            IamService.SessionOrigin origin = caller.tokenIssueTime() == null
+                    ? null : iamService.findSessionOrigin(accessKeyId).orElse(null);
+            switch (caller.principalType()) {
+                case IamService.CallerArns.TYPE_ACCOUNT -> {
+                    rootIdentity(identity, callerAccount, accessKeyId);
+                    sessionContext(identity, caller, null);
+                    return identity;
+                }
+                case IamService.CallerArns.TYPE_USER -> {
+                    principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
+                    identity.put("userName", caller.userName());
+                    sessionContext(identity, caller, null);
+                    return identity;
+                }
+                case IamService.CallerArns.TYPE_ASSUMED_ROLE -> {
+                    principal(identity, "AssumedRole", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
+                    ObjectNode issuer = mapper.createObjectNode();
+                    issuer.put("type", "Role");
+                    String userId = caller.userId() == null ? "" : caller.userId();
+                    issuer.put("principalId", userId.contains(":") ? userId.substring(0, userId.indexOf(':')) : userId);
+                    issuer.put("arn", caller.principalArn());
+                    issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
+                    issuer.put("userName", caller.principalArn().substring(caller.principalArn().lastIndexOf('/') + 1));
+                    ObjectNode sessionContext = sessionContext(identity, caller, issuer);
+                    if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
+                        ObjectNode federation = sessionContext.putObject("webIdFederationData");
+                        federation.put("federatedProvider", origin.webIdentityProvider());
+                        federation.putObject("attributes");
+                    }
+                    return identity;
+                }
+                case IamService.CallerArns.TYPE_FEDERATED_USER -> {
+                    principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
+                    sessionContext(identity, caller, origin == null ? null : federationIssuer(origin));
+                    return identity;
+                }
+                default -> {
+                    // Another kind of principal is described as a key Floci cannot name, below.
+                }
             }
         }
 
-        identity.put("type", "IAMUser");
-        identity.put("principalId", "AIDA" + repeat('A', 17));
-        identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"));
-        identity.put("accountId", accountId);
-        identity.put("accessKeyId", accessKeyId);
+        principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
+                regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"), accountId, accessKeyId);
         identity.put("userName", "anonymous");
         return identity;
+    }
+
+    /** The fields every {@code userIdentity} type carries, in the order CloudTrail writes them. */
+    private static void principal(ObjectNode identity, String type, String principalId, String arn,
+                                  String accountId, String accessKeyId) {
+        identity.put("type", type);
+        identity.put("principalId", principalId);
+        identity.put("arn", arn);
+        identity.put("accountId", accountId);
+        identity.put("accessKeyId", accessKeyId);
+    }
+
+    /**
+     * The account's root. "If the userIdentity type is Root, and you set an alias for your account,
+     * the userName field contains your account alias"; without one there is no {@code userName}.
+     */
+    private ObjectNode rootIdentity(ObjectNode identity, String accountId, String accessKeyId) {
+        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, "root"),
+                accountId, accessKeyId);
+        accountAlias(accountId).ifPresent(alias -> identity.put("userName", alias));
+        return identity;
+    }
+
+    /** The alias of {@code accountId}, which IAM holds for the account a request is made in. */
+    private Optional<String> accountAlias(String accountId) {
+        return accountId.equals(regionResolver.getAccountId()) ? iamService.getAccountAlias() : Optional.empty();
+    }
+
+    /**
+     * The {@code sessionIssuer} of a federation token: "If they obtained credentials with root or IAM
+     * user credentials to call AWS STS GetFederationToken, the element provides information about the
+     * root account or IAM user", whose {@code userName} is the user's name, or the root's account
+     * alias where it has one.
+     */
+    private ObjectNode federationIssuer(IamService.SessionOrigin origin) {
+        if (origin.issuerArn() == null) {
+            return null;
+        }
+        String issuerAccount = AwsArnUtils.accountOrDefault(origin.issuerArn(), regionResolver.getAccountId());
+        boolean root = "root".equals(AwsArnUtils.parse(origin.issuerArn()).resource());
+        ObjectNode issuer = mapper.createObjectNode();
+        issuer.put("type", root ? "Root" : "IAMUser");
+        if (origin.issuerId() != null) {
+            issuer.put("principalId", origin.issuerId());
+        }
+        issuer.put("arn", origin.issuerArn());
+        issuer.put("accountId", issuerAccount);
+        if (root) {
+            accountAlias(issuerAccount).ifPresent(alias -> issuer.put("userName", alias));
+        } else {
+            issuer.put("userName", origin.issuerArn().substring(origin.issuerArn().lastIndexOf('/') + 1));
+        }
+        return issuer;
+    }
+
+    /**
+     * The {@code sessionContext} of a caller signing with temporary credentials, and nothing for one
+     * signing with a long-term key: the {@code sessionIssuer} when there is one, the session's
+     * {@code attributes}, and the source identity it was minted with, which "in service API events
+     * ... is found in the sessionContext block". {@code mfaAuthenticated} is "true if the root user or
+     * IAM user who used their credentials for the request also authenticated with an MFA device;
+     * otherwise, false".
+     */
+    private ObjectNode sessionContext(ObjectNode identity, IamService.CallerArns caller, ObjectNode issuer) {
+        if (caller.tokenIssueTime() == null && issuer == null) {
+            return null;
+        }
+        ObjectNode sessionContext = identity.putObject("sessionContext");
+        if (issuer != null) {
+            sessionContext.set("sessionIssuer", issuer);
+        }
+        ObjectNode attributes = sessionContext.putObject("attributes");
+        if (caller.tokenIssueTime() != null) {
+            attributes.put("creationDate", DateTimeFormatter.ISO_INSTANT.format(
+                    caller.tokenIssueTime().truncatedTo(ChronoUnit.SECONDS)));
+        }
+        attributes.put("mfaAuthenticated",
+                String.valueOf(caller.sessionMfa() != null && caller.sessionMfa().present()));
+        String sourceIdentity = caller.carriedKeys().get(SOURCE_IDENTITY_KEY);
+        if (sourceIdentity != null) {
+            sessionContext.put("sourceIdentity", sourceIdentity);
+        }
+        return sessionContext;
     }
 
     private static String repeat(char c, int n) {

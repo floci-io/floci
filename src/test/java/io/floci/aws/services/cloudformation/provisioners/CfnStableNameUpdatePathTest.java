@@ -334,6 +334,8 @@ class CfnStableNameUpdatePathTest {
         when(ecr.putImageTagMutability(anyString(), isNull(), eq("IMMUTABLE"), anyString()))
                 .thenReturn(existingRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
+        when(ecr.describeRepositories(anyList(), isNull(), anyString())).thenReturn(List.of(describedRepository()));
 
         ObjectNode createProps = mapper.createObjectNode().put("ImageTagMutability", "MUTABLE");
         createProps.set("LifecyclePolicy", mapper.createObjectNode().put("LifecyclePolicyText", """
@@ -365,7 +367,6 @@ class CfnStableNameUpdatePathTest {
         verify(ecr).tagResource(generatedName, null, Map.of("env", "prod"), "us-east-1");
         verify(ecr).deleteLifecyclePolicy(generatedName, null, "us-east-1");
         verify(ecr).deleteRepositoryPolicy(generatedName, null, "us-east-1");
-        verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
     }
 
     @Test
@@ -382,6 +383,8 @@ class CfnStableNameUpdatePathTest {
         when(ecr.putImageTagMutability(anyString(), isNull(), anyString(), anyString()))
                 .thenReturn(existingRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
+        when(ecr.describeRepositories(anyList(), isNull(), anyString())).thenReturn(List.of(describedRepository()));
 
         StackResource created = resource("AWS::ECR::Repository", "Repo");
         provisioner.provision(created, mapper.createObjectNode().put("ImageTagMutability", "IMMUTABLE"),
@@ -396,7 +399,12 @@ class CfnStableNameUpdatePathTest {
         assertEquals("arn:aws:ecr:us-east-1:000000000000:repository/existing",
                 updated.getAttributes().get("Arn"));
         verify(ecr).putImageTagMutability(generatedName, null, "MUTABLE", "us-east-1");
-        verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
+    }
+
+    private static Repository describedRepository() {
+        Repository repository = new Repository();
+        repository.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/described");
+        return repository;
     }
 
     @Test

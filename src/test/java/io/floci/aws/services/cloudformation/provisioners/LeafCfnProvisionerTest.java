@@ -300,6 +300,11 @@ class LeafCfnProvisionerTest {
             return repository;
         }
 
+        @BeforeEach
+        void priorRepository() {
+            when(ecr.describeRepositories(any(), any(), anyString())).thenReturn(List.of(repo("arn", "uri")));
+        }
+
         @Test
         void servesNothingWhileTheEcrServiceIsDisabled() {
             assertFalse(provisioner.serviceDisabled());

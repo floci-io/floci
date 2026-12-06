@@ -136,6 +136,30 @@ class AthenaTest {
     }
 
     @Test
+    @Order(6)
+    @DisplayName("listWorkGroups returns the summary members of a work group")
+    void listWorkGroupsReturnsSummaryMembers() {
+        String groupName = UUID.randomUUID().toString();
+        athena.createWorkGroup(
+                CreateWorkGroupRequest.builder()
+                        .name(groupName)
+                        .description("reporting queries")
+                        .build()
+        );
+
+        WorkGroupSummary summary = athena.listWorkGroupsPaginator(request -> {}).stream()
+                .flatMap(page -> page.workGroups().stream())
+                .filter(workGroup -> groupName.equals(workGroup.name()))
+                .findFirst()
+                .orElseThrow();
+
+        assertThat(summary.description()).isEqualTo("reporting queries");
+        assertThat(summary.creationTime()).isNotNull();
+        assertThat(summary.engineVersion().selectedEngineVersion()).isEqualTo("AUTO");
+        assertThat(summary.engineVersion().effectiveEngineVersion()).isEqualTo("Athena engine version 3");
+    }
+
+    @Test
     @Order(7)
     @DisplayName("getTableMetadata must unmarshal timestamps successfully")
     void getTableMetadataTimestampsCanBeUnmarshalledBySdk() {
@@ -391,5 +415,63 @@ class AthenaTest {
                 .isEqualTo("s3://after/results/");
         assertThat(workGroup.configuration().enforceWorkGroupConfiguration()).isFalse();
         assertThat(workGroup.configuration().publishCloudWatchMetricsEnabled()).isTrue();
+    }
+
+    @Test
+    @Order(12)
+    @DisplayName("a query in a work group that enforces its configuration writes its result there")
+    void aQueryWritesItsResultToTheLocationItsWorkGroupEnforces() throws InterruptedException {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = "sdk-enforced-" + suffix;
+        String bucket = "sdk-athena-wg-" + suffix;
+        try (S3Client s3 = TestFixtures.s3Client()) {
+            s3.createBucket(r -> r.bucket(bucket));
+            try {
+                athena.createWorkGroup(CreateWorkGroupRequest.builder()
+                        .name(groupName)
+                        .configuration(WorkGroupConfiguration.builder()
+                                .resultConfiguration(ResultConfiguration.builder()
+                                        .outputLocation("s3://" + bucket + "/enforced/")
+                                        .build())
+                                .enforceWorkGroupConfiguration(true)
+                                .build())
+                        .build());
+
+                String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                        .queryString("SELECT 1 AS value")
+                        .workGroup(groupName)
+                        .resultConfiguration(ResultConfiguration.builder()
+                                .outputLocation("s3://" + bucket + "/query/")
+                                .build())
+                        .build()).queryExecutionId();
+
+                QueryExecutionStatus status =
+                        TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+                assertThat(status.state())
+                        .as("Athena query did not succeed: %s", status.stateChangeReason())
+                        .isEqualTo(QueryExecutionState.SUCCEEDED);
+                QueryExecution execution = athena.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution();
+                assertThat(execution.workGroup()).isEqualTo(groupName);
+                assertThat(execution.resultConfiguration().outputLocation())
+                        .isEqualTo("s3://" + bucket + "/enforced/" + id + ".csv");
+                assertThat(s3.listObjectsV2(r -> r.bucket(bucket)).contents())
+                        .extracting(object -> object.key())
+                        .contains("enforced/" + id + ".csv")
+                        .noneMatch(key -> key.startsWith("query/"));
+                assertThat(athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet().rows()).hasSize(2);
+            } finally {
+                try {
+                    athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
+                } catch (Exception ignored) {
+                    // Best-effort test cleanup
+                }
+                try {
+                    TestFixtures.deleteBucketContents(s3, bucket);
+                    s3.deleteBucket(r -> r.bucket(bucket));
+                } catch (Exception ignored) {
+                    // Best-effort test cleanup
+                }
+            }
+        }
     }
 }

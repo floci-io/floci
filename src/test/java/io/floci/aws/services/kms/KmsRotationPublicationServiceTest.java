@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.StorageBatch;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.testing.StorageTestBackends;
 import org.junit.jupiter.api.Test;
@@ -93,12 +94,12 @@ class KmsRotationPublicationServiceTest {
             }
 
             @Override
-            public void putAllAtomically(Map<String, KmsKey> entries) {
-                if (reject[0] && entries.keySet().stream()
+            public void apply(StorageBatch<String, KmsKey> batch) {
+                if (reject[0] && batch.puts().keySet().stream()
                         .anyMatch(name -> name.startsWith(replicaRegion + "::"))) {
                     throw fault;
                 }
-                super.putAllAtomically(entries);
+                super.apply(batch);
             }
         };
         KmsService service = new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(),

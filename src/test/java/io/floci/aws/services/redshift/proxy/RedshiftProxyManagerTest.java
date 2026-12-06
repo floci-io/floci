@@ -13,20 +13,20 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
+import static io.floci.aws.testutil.FreePorts.assertPortAvailable;
+import static io.floci.aws.testutil.FreePorts.assertPortUnavailable;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -351,39 +351,5 @@ class RedshiftProxyManagerTest {
 
     private static List<String> iamRoleArns(RedshiftAuthProxy proxy) {
         return proxy.roleConfiguration().iamRoleArns();
-    }
-
-
-    private static void assertPortAvailable(int port) {
-        IOException last = null;
-        for (int attempt = 0; attempt < 50; attempt++) {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                return;
-            } catch (IOException e) {
-                last = e;
-            }
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("Interrupted waiting for port " + port, e);
-            }
-        }
-        fail("Proxy port " + port + " was not released", last);
-    }
-
-    private static void assertPortUnavailable(int port) {
-        assertThrows(IOException.class, () -> {
-            try (ServerSocket ignored = reusableSocket(port)) {
-                // active proxy owns this listener
-            }
-        });
-    }
-
-    private static ServerSocket reusableSocket(int port) throws IOException {
-        ServerSocket socket = new ServerSocket();
-        socket.setReuseAddress(true);
-        socket.bind(new InetSocketAddress(port));
-        return socket;
     }
 }

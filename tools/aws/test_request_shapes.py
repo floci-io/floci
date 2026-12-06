@@ -39,6 +39,7 @@ import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
 import regen_payment_cryptography_shapes
+import regen_pricing_shapes
 import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
@@ -474,6 +475,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_rekognition_shapes,
     regen_athena_shapes,
     regen_cur_shapes,
+    regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,

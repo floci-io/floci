@@ -21,8 +21,11 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+
+import java.util.Map;
 
 /**
  * The code signing configuration resource, all under /2020-04-22/code-signing-configs.
@@ -48,6 +51,7 @@ public class LambdaCodeSigningConfigFunctionsController {
 
     private static final int MAX_ITEMS_MIN = 1;
     private static final int MAX_ITEMS_MAX = 10000;
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final LambdaCodeSigningConfigService service;
     private final LambdaService lambdaService;
@@ -98,7 +102,7 @@ public class LambdaCodeSigningConfigFunctionsController {
     public Response createCodeSigningConfig(@Context HttpHeaders headers, ObjectNode body) {
         String region = regionResolver.resolveRegion(headers);
         CodeSigningConfig config = service.create(region, regionResolver.getAccountId(),
-                text(body, "Description"), allowedPublishers(body), policies(body));
+                text(body, "Description"), allowedPublishers(body), policies(body), tags(body));
         return Response.status(Response.Status.CREATED).entity(wrap(config)).build();
     }
 
@@ -177,6 +181,10 @@ public class LambdaCodeSigningConfigFunctionsController {
         }
         return objectMapper.convertValue(body.get("CodeSigningPolicies"),
                 CodeSigningConfig.CodeSigningPolicies.class);
+    }
+
+    private Map<String, String> tags(ObjectNode body) {
+        return body == null ? null : LambdaService.requestTags(objectMapper.convertValue(body, MAP_TYPE));
     }
 
     private int parseMaxItems(String maxItems) {

@@ -44,7 +44,7 @@ class AlarmEvaluatorTest {
     @SuppressWarnings("unchecked")
     private final Instance<AlarmActionHandler> handlers = mock(Instance.class);
     private final AlarmActionHandler handler = mock(AlarmActionHandler.class);
-    private final AlarmEvaluator evaluator = new AlarmEvaluator(metricsService, handlers);
+    private final AlarmEvaluator evaluator = new AlarmEvaluator(metricsService, handlers, null);
 
     private MetricAlarm alarm() {
         MetricAlarm alarm = new MetricAlarm();

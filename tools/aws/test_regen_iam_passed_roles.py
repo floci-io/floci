@@ -171,10 +171,34 @@ def test_an_xml_body_is_read_below_its_payload_by_the_names_its_members_are_seri
                                      {"type": "map", "key": {"shape": "String"}, "value": {"shape": "Target"}}])
 def test_an_xml_role_member_reached_through_a_map_or_a_flattened_list_fails(nesting):
     shapes = {"In": structure(Targets="Targets"), "Targets": nesting, "Target": structure(RoleArn="String")}
-    with pytest.raises(ValueError, match="map or a flattened list"):
+    with pytest.raises(ValueError, match="which PassedRoles does not read in an XML body"):
         r.role_members(model({"Op": "In"}, shapes, protocol="rest-xml"), "Op")
     # A JSON body nests them as the paths do.
     assert len(r.role_members(model({"Op": "In"}, shapes), "Op")) == 1
+
+
+def test_a_map_of_lists_is_written_one_step_after_another_and_read_back():
+    # AppConfig's CreateExtension: the RoleArn of each action of each action point.
+    shapes = {"In": structure(Actions="ActionsMap"),
+              "ActionsMap": {"type": "map", "key": {"shape": "Point"}, "value": {"shape": "ActionList"}},
+              "Point": {"type": "string", "enum": ["ON_DEPLOYMENT_START"]},
+              "ActionList": {"type": "list", "member": {"shape": "Action"}},
+              "Action": structure(Name="String", RoleArn="String")}
+    m = model({"Op": "In"}, shapes)
+    assert r.role_members(m, "Op") == {"Actions{}[].RoleArn": False}
+    assert r.member_exists(m, "Op", "Actions{}[].RoleArn")
+    assert r.member_exists(m, "Op", "Actions{ON_DEPLOYMENT_START}[].RoleArn")
+    assert not r.member_exists(m, "Op", "Actions{OTHER}[].RoleArn")
+    assert not r.member_exists(m, "Op", "Actions[]{}.RoleArn")
+    assert not r.member_exists(m, "Op", "Actions{}[][].RoleArn")
+
+
+def test_an_xml_role_member_reached_through_a_list_of_lists_fails():
+    shapes = {"In": structure(Grid="Grid"), "Grid": {"type": "list", "member": {"shape": "Row"}},
+              "Row": {"type": "list", "member": {"shape": "Target"}}, "Target": structure(RoleArn="String")}
+    with pytest.raises(ValueError, match="a list of lists"):
+        r.role_members(model({"Op": "In"}, shapes, protocol="rest-xml"), "Op")
+    assert r.role_members(model({"Op": "In"}, shapes), "Op") == {"Grid[][].RoleArn": False}
 
 
 def test_a_member_path_with_a_map_key_exists_only_for_a_key_the_enum_lists():
@@ -287,6 +311,28 @@ def test_a_vendored_role_no_operation_reads_is_reported(corrections, tmp_path):
         "ROLE_SOURCES gives svc's Compute.goneRoleArn, which no operation there reads a role from"]
 
 
+PROVIDER = {"svc": model({"CreateProvider": "In"}, {
+    "In": structure(permissions="Permissions", launch="Launch"),
+    "Permissions": structure(operatorRoleArn="String"), "Launch": structure(instanceProfileArn="String")})}
+
+
+def test_an_instance_profile_member_the_source_names_is_read_and_counts_as_read(corrections, tmp_path):
+    # AgentCore's CreateCapacityProvider: the rule reads the operator role by its name, the source names the instance
+    # profile member it does not, and each goes to the service its role trusts.
+    corrections.setattr(r, "load_models", lambda data, clients: PROVIDER)
+    role_document(corrections, tmp_path, {
+        "members": [
+            {"type": "Permissions", "member": "operatorRoleArn", "trustedBy": ["svc.amazonaws.com"]},
+            {"type": "Launch", "member": "instanceProfileArn", "trustedBy": ["other.amazonaws.com"],
+             "instanceProfile": True}],
+        "roleMembers": [{"model": "svc", "type": "Launch", "member": "instanceProfileArn"}]})
+    assert r.entry_for("svc:CreateProvider", ["other", "svc"], PROVIDER)["roles"] == [
+        {"member": "launch.instanceProfileArn", "passedTo": "other", "instanceProfile": True},
+        {"member": "permissions.operatorRoleArn", "passedTo": "svc"}]
+    covered = {"svc:CreateProvider": {"passedTo": ["other", "svc"], "clients": ["svc"]}}
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
 def role_document(corrections, tmp_path, document):
     path = tmp_path / "svc-roles.json"
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -343,6 +389,100 @@ def test_an_import_whose_body_is_an_openapi_definition_reads_its_extensions(corr
         "anyMethod": "x-any-method"}}]
     assert r.validate({"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
                        "operations": {"svc:ImportThing": entry}}) == []
+
+
+def pipeline_model() -> dict:
+    """An Observability Admin like model: a pipeline's create and update, each carrying its configuration in the body
+    of a type."""
+    return {"svc": model({"CreatePipeline": "CreateIn", "UpdatePipeline": "UpdateIn"}, {
+        "CreateIn": structure(Name="String", Configuration="PipelineConfiguration"),
+        "UpdateIn": structure(Configuration="PipelineConfiguration"),
+        "PipelineConfiguration": structure(Body="String")}, protocol="rest-json")}
+
+
+PIPELINE_SOURCE = {
+    "pipelines": [{"operation": "CreatePipeline", "member": "Configuration"}],
+    "configuration": {"type": "PipelineConfiguration", "member": "Body"},
+    "roleParameters": [
+        {"page": "logs", "under": "source", "parameter": "aws.sts_role_arn"},
+        {"page": "s3", "under": "source", "parameter": "aws.sts_role_arn"},
+        {"page": "extensions", "under": "extension", "parameter": "aws.secrets.<secret-name>.sts_role_arn"}],
+    "sources": [
+        {"useCase": "API pull", "sourceTypes": ["okta_sso"], "andSoOn": True, "trustedBy": ["pipes.svc.amazonaws.com"]},
+        {"useCase": "S3 delivery", "sourceTypes": ["s3"], "trustedBy": ["pipes.svc.amazonaws.com"]},
+        {"useCase": "Logs", "sourceTypes": ["cloudwatch_logs"], "trustedBy": ["logs.amazonaws.com"]},
+        {"useCase": "Metrics", "sourceTypes": ["cloudwatch_metrics"]}],
+    "also": {"text": "also allow logs.amazonaws.com", "passedToService": ["logs.amazonaws.com"],
+             "processor": "lookup", "routeKey": "when"}}
+PIPELINE = {"sourceRoles": ["aws.sts_role_arn"], "extensionRoles": ["aws.secrets{}.sts_role_arn"],
+            "sources": {"cloudwatch_logs": "logs", "okta_sso": "pipes.svc", "s3": "pipes.svc"},
+            "otherSources": "pipes.svc", "withoutRole": ["cloudwatch_metrics"],
+            "also": {"passedTo": "logs", "processor": "lookup", "routeKey": "when"}}
+
+
+def pipeline_file(entry: dict) -> dict:
+    return {"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
+            "operations": {"svc:CreatePipeline": entry}}
+
+
+def test_a_request_carrying_a_pipeline_configuration_reads_its_roles_by_its_source(corrections, tmp_path):
+    # Each parameter once, a step standing for any name read as each value of a map, and each source type's service
+    # with the one for the source types a use case stands for without naming them.
+    role_document(corrections, tmp_path, PIPELINE_SOURCE)
+    entry = r.entry_for("svc:CreatePipeline", ["logs", "pipes.svc"], pipeline_model())
+    assert entry == {"passedTo": ["logs", "pipes.svc"],
+                     "roles": [{"member": "Configuration.Body", "pipeline": PIPELINE}]}
+    assert r.validate(pipeline_file(entry)) == []
+    # An operation the source names no configuration for is read as any other, and here names no role.
+    with pytest.raises(ValueError, match="no request member names a role"):
+        r.entry_for("svc:UpdatePipeline", ["logs", "pipes.svc"], pipeline_model())
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda source: source["configuration"].update(member="Missing"), "does not have as the string"),
+    (lambda source: source["configuration"].update(type="Other"), "does not have as the string"),
+    (lambda source: source["roleParameters"].append({"page": "p", "under": "processor", "parameter": "role_arn"}),
+     "does not read"),
+    (lambda source: source["roleParameters"].append({"page": "p", "under": "source", "parameter": "aws.<name>"}),
+     "does not read"),
+    (lambda source: source["sources"][1].update(trustedBy=["lambda.amazonaws.com"]), "not one of"),
+    (lambda source: source["sources"].append({"useCase": "Custom", "sourceTypes": ["s3"],
+                                              "trustedBy": ["logs.amazonaws.com"]}), "is for pipes.svc and logs"),
+    (lambda source: source["sources"].append({"useCase": "Other", "sourceTypes": ["s3"]}),
+     "a source role in one use case and none in another"),
+    (lambda source: source["also"].update(passedToService=["lambda.amazonaws.com"]), "not one of"),
+])
+def test_a_pipeline_source_saying_what_the_request_or_the_reference_does_not_fails(corrections, tmp_path, change,
+                                                                                   message):
+    source = json.loads(json.dumps(PIPELINE_SOURCE))
+    change(source)
+    role_document(corrections, tmp_path, source)
+    with pytest.raises(ValueError, match=message):
+        r.entry_for("svc:CreatePipeline", ["logs", "pipes.svc"], pipeline_model())
+
+
+def test_a_vendored_pipeline_configuration_of_an_operation_passing_no_role_is_reported(corrections, tmp_path):
+    role_document(corrections, tmp_path, {**PIPELINE_SOURCE, "pipelines": [
+        {"operation": "CreatePipeline", "member": "Configuration"},
+        {"operation": "GonePipeline", "member": "Configuration"}]})
+    covered = {"svc:CreatePipeline": {"passedTo": ["logs", "pipes.svc"], "clients": ["svc"]}}
+    corrections.setattr(r, "load_models", lambda data, clients: pipeline_model())
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == [
+        "ROLE_SOURCES gives svc's GonePipeline a pipeline configuration, but the reference does not list it with "
+        "iam:PassRole"]
+
+
+def test_a_pipeline_configuration_naming_a_service_the_reference_does_not_or_one_service_is_malformed():
+    role = {"member": "Configuration.Body", "pipeline": json.loads(json.dumps(PIPELINE))}
+    role["pipeline"]["also"]["passedTo"] = "lambda"
+    assert r.validate(pipeline_file({"passedTo": ["logs", "pipes.svc"], "roles": [role]})) == [
+        "svc:CreatePipeline: its pipeline configuration passes a role to lambda, which the reference does not name"]
+    role = {"member": "Configuration.Body", "passedTo": "logs", "pipeline": PIPELINE}
+    assert r.validate(pipeline_file({"passedTo": ["logs", "pipes.svc"], "roles": [role]})) == [
+        "svc:CreatePipeline: the pipeline configuration at Configuration.Body goes to one service"]
+    role = {"member": "Configuration.Body", "pipeline": {**PIPELINE, "extensionRoles": ["aws.<name>"]}}
+    assert r.validate(pipeline_file({"passedTo": ["logs", "pipes.svc"], "roles": [role]})) == [
+        "svc:CreatePipeline: its pipeline configuration's extensionRoles are not member paths"]
 
 
 def test_several_services_need_a_member_service(corrections):
@@ -485,6 +625,12 @@ def test_the_vendored_file_is_well_formed():
     assert document["operations"]["budgets:CreateBudgetAction"]["roles"] == [
         {"member": "ExecutionRoleArn", "passedTo": "budgets"}]
     assert document["operations"]["ec2:RunInstances"].get("byHand")
+    # A dataset integration's role goes to the service its trust policy names; a pipeline's are read from its
+    # configuration.
+    assert document["operations"]["observabilityadmin:CreateDatasetIntegration"]["roles"] == [
+        {"member": "RoleArn", "passedTo": "logs"}]
+    assert document["operations"]["observabilityadmin:CreateTelemetryPipeline"]["roles"][0]["pipeline"]["sources"][
+        "cloudwatch_logs"] == "logs"
 
 
 # --------------------------------------------------------------------------- #

@@ -239,7 +239,17 @@ public class GlueCatalogService {
                                                 Integer maxResults, String nextToken, String region) {
         Federated federated = federated(catalogId, region)
                 .orElseThrow(() -> invalid("Catalog not found or unsupported: " + catalogId));
-        List<Table> tables = s3Tables.listTables(federated.bucket().getArn(), null, null, region).stream()
+        List<S3Table> s3TableList = s3Tables.listTables(federated.bucket().getArn(), null, null, region);
+        if ((searchText == null || searchText.isBlank()) && (filters == null || filters.isEmpty())
+                && (sortCriteria == null || sortCriteria.isEmpty())) {
+            List<S3Table> sorted = s3TableList.stream()
+                    .sorted(GlueService.defaultSearchOrder(S3Table::getNamespace, S3Table::getName))
+                    .toList();
+            GlueService.Page<S3Table> page = GlueService.paginate(sorted, maxResults, nextToken);
+            return new GlueService.Page<>(page.items().stream()
+                    .map(table -> table(federated.catalogId(), table.getNamespace(), table)).toList(), page.nextToken());
+        }
+        List<Table> tables = s3TableList.stream()
                 .map(table -> table(federated.catalogId(), table.getNamespace(), table)).toList();
         return GlueService.searchTables(tables, searchText, filters, sortCriteria, maxResults, nextToken);
     }

@@ -37,6 +37,7 @@ import io.floci.aws.services.codeartifact.CodeArtifactPypiController;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerController;
 import io.floci.aws.services.cognito.CognitoOAuthController;
 import io.floci.aws.services.cognito.CognitoWellKnownController;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityWellKnownController;
 import io.floci.aws.services.connect.ConnectController;
 import io.floci.aws.services.controlcatalog.ControlCatalogController;
 import io.floci.aws.services.controltower.ControlTowerControlController;
@@ -58,6 +59,7 @@ import io.floci.aws.services.iot.IotDataController;
 import io.floci.aws.services.iot.IotDomainConfigurationController;
 import io.floci.aws.services.iot.IotFleetIndexingController;
 import io.floci.aws.services.iot.IotLoggingController;
+import io.floci.aws.services.iot.IotPackageController;
 import io.floci.aws.services.kinesisvideo.KinesisVideoController;
 import io.floci.aws.services.lakeformation.LakeFormationController;
 import io.floci.aws.services.lambda.LambdaController;
@@ -73,6 +75,7 @@ import io.floci.aws.services.marketplace.MarketplaceReportingController;
 import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
+import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
 import io.floci.aws.services.opensearch.OpenSearchController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
@@ -602,6 +605,11 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "kinesisvideo", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("kinesisvideo"), Set.of(),
                         Set.of(KinesisVideoController.class)),
+                descriptor("observabilityadmin", "observabilityadmin",
+                        config.services().observabilityadmin().enabled(), true, "observabilityadmin",
+                        config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("observabilityadmin"), Set.of(),
+                        Set.of(ObservabilityAdminController.class)),
                 descriptor("account", "account", config.services().account().enabled(), true,
                         "account", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("account"), Set.of(), Set.of(AccountController.class)),
@@ -770,7 +778,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("iot", "execute-api", "iot-jobs-data"), Set.of(),
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
-                                IotLoggingController.class)),
+                                IotLoggingController.class, IotPackageController.class)),
                 descriptor("iotdata", "iotdata", config.services().iotdata().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -825,7 +833,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
-                        Set.of("AWSCognitoIdentityService."), Set.of("cognito-identity"), Set.of(), Set.of()),
+                        Set.of("AWSCognitoIdentityService."), Set.of("cognito-identity"), Set.of(),
+                        Set.of(CognitoIdentityWellKnownController.class)),
                 descriptor("globalaccelerator", "globalaccelerator",
                         config.services().globalaccelerator().enabled(), true,
                         "globalaccelerator", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,

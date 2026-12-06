@@ -8,7 +8,9 @@ import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -102,6 +104,74 @@ class AthenaCreateWorkGroupIntegrationTest {
             .body("WorkGroups.size()", equalTo(2))
             .body("WorkGroups.Name", contains("primary", "analytics-list"))
             .body("WorkGroups.State", contains("ENABLED", "ENABLED"));
+    }
+
+    @Test
+    void listWorkGroupsReturnsTheSummaryMembers() {
+        String authorization =
+                "AWS4-HMAC-SHA256 Credential=test/20260101/ap-southeast-4/athena/aws4_request";
+        given()
+            .header("X-Amz-Target", "AmazonAthena.CreateWorkGroup")
+            .header("Authorization", authorization)
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "Name": "summary-described",
+                  "Description": "reporting queries",
+                  "Configuration": {
+                    "EngineVersion": {
+                      "SelectedEngineVersion": "Athena engine version 3"
+                    }
+                  }
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "AmazonAthena.CreateWorkGroup")
+            .header("Authorization", authorization)
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "Name": "summary-plain"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "AmazonAthena.ListWorkGroups")
+            .header("Authorization", authorization)
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("WorkGroups.Name", contains("primary", "summary-described", "summary-plain"))
+            .body("WorkGroups[0].State", equalTo("ENABLED"))
+            .body("WorkGroups[0].Description", equalTo(""))
+            .body("WorkGroups[0].EngineVersion.SelectedEngineVersion", equalTo("AUTO"))
+            .body("WorkGroups[0].EngineVersion.EffectiveEngineVersion", equalTo("Athena engine version 3"))
+            .body("WorkGroups[1].keySet()",
+                    containsInAnyOrder("Name", "State", "Description", "CreationTime", "EngineVersion"))
+            .body("WorkGroups[1].State", equalTo("ENABLED"))
+            .body("WorkGroups[1].Description", equalTo("reporting queries"))
+            .body("WorkGroups[1].CreationTime", instanceOf(Number.class))
+            .body("WorkGroups[1].EngineVersion.keySet()",
+                    containsInAnyOrder("SelectedEngineVersion", "EffectiveEngineVersion"))
+            .body("WorkGroups[1].EngineVersion.SelectedEngineVersion", equalTo("Athena engine version 3"))
+            .body("WorkGroups[1].EngineVersion.EffectiveEngineVersion", equalTo("Athena engine version 3"))
+            .body("WorkGroups[2].keySet()",
+                    containsInAnyOrder("Name", "State", "Description", "CreationTime", "EngineVersion"))
+            .body("WorkGroups[2].Description", equalTo(""))
+            .body("WorkGroups[2].EngineVersion.SelectedEngineVersion", equalTo("AUTO"))
+            .body("WorkGroups[2].EngineVersion.EffectiveEngineVersion", equalTo("Athena engine version 3"));
     }
 
     @Test
