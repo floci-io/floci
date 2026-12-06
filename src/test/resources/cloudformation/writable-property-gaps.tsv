@@ -149,6 +149,7 @@ AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
 AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
+AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
 AWS::Config::ConfigRule	Compliance	accepted and ignored
 AWS::DSQL::Cluster	MetricGroups	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored

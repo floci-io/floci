@@ -49,6 +49,8 @@ AWS::BedrockAgentCore::RuntimeEndpoint	AgentRuntimeArn,AgentRuntimeEndpointArn,C
 AWS::CertificateManager::Certificate	CertificateArn	CertificateAuthorityArn,CertificateExport,CertificateTransparencyLoggingPreference,CertificateUsage,DomainName,DomainValidationOptions,KeyAlgorithm,RootHierarchyType,SubjectAlternativeNames,Tags,ValidationMethod
 AWS::CloudFormation::CustomResource	Id	ServiceTimeout,ServiceToken
 AWS::CloudFormation::StackSet	StackSetId	AdministrationRoleARN,AutoDeployment,CallAs,Capabilities,Description,ExecutionRoleName,ManagedExecution,OperationPreferences,Parameters,PermissionModel,StackInstancesGroup,StackSetName,Tags,TemplateBody,TemplateURL
+AWS::CloudFormation::WaitCondition	Data,Id	Count,Handle,Timeout
+AWS::CloudFormation::WaitConditionHandle	Id	
 AWS::CloudFront::CachePolicy	Id,LastModifiedTime	CachePolicyConfig
 AWS::CloudFront::ConnectionGroup	Arn,CreatedTime,ETag,Id,IsDefault,LastModifiedTime,RoutingEndpoint,Status	AnycastIpListId,Enabled,Ipv6Enabled,Name,Tags,ViewerFallback
 AWS::CloudFront::Distribution	DomainName,Id	DistributionConfig,Tags
@@ -75,7 +77,7 @@ AWS::Cognito::UserPool	Arn,ProviderName,ProviderURL,UserPoolId	AccountRecoverySe
 AWS::Cognito::UserPoolClient	ClientId,ClientSecret,Name	AccessTokenValidity,AllowedOAuthFlows,AllowedOAuthFlowsUserPoolClient,AllowedOAuthScopes,AnalyticsConfiguration,AuthSessionValidity,CallbackURLs,ClientName,DefaultRedirectURI,EnablePropagateAdditionalUserContextData,EnableTokenRevocation,ExplicitAuthFlows,GenerateSecret,IdTokenValidity,LogoutURLs,PreventUserExistenceErrors,ReadAttributes,RefreshTokenRotation,RefreshTokenValidity,SupportedIdentityProviders,TokenValidityUnits,UserPoolId,WriteAttributes
 AWS::Cognito::UserPoolDomain	CloudFrontDistribution	CustomDomainConfig,Domain,ManagedLoginVersion,Routing,UserPoolId
 AWS::Cognito::UserPoolGroup		Description,GroupName,Precedence,RoleArn,UserPoolId
-AWS::Cognito::UserPoolIdentityProvider		AttributeMapping,IdpIdentifiers,ProviderDetails,ProviderName,ProviderType,UserPoolId
+AWS::Cognito::UserPoolIdentityProvider		AcrMapping,AttributeMapping,IdpIdentifiers,ProviderDetails,ProviderName,ProviderType,UserPoolId
 AWS::Cognito::UserPoolResourceServer		Identifier,Name,Scopes,UserPoolId
 AWS::Cognito::UserPoolUser		ClientMetadata,DesiredDeliveryMediums,ForceAliasCreation,MessageAction,UserAttributes,UserPoolId,Username,ValidationData
 AWS::Cognito::UserPoolUserToGroupAttachment		GroupName,UserPoolId,Username

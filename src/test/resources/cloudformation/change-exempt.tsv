@@ -33,6 +33,8 @@ AWS::CDK::Metadata	update not yet on the engine's changes (#6606)
 AWS::CertificateManager::Certificate	update not yet on the engine's changes (#6606)
 AWS::CloudFormation::CustomResource	update not yet on the engine's changes (#6606)
 AWS::CloudFormation::StackSet	update not yet on the engine's changes (#6606)
+AWS::CloudFormation::WaitCondition	AWS supports no update to it; an update compares the prior Handle and waits again only on a new one
+AWS::CloudFormation::WaitConditionHandle	has no properties, so an update never changes it
 AWS::CloudFront::CachePolicy	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ConnectionGroup	update not yet on the engine's changes (#6606)
 AWS::CloudFront::Distribution	update not yet on the engine's changes (#6606)

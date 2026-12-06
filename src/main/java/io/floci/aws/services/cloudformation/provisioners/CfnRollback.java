@@ -262,6 +262,13 @@ public final class CfnRollback {
     public static final String ARCHIVE_UPDATE_SNAPSHOT_ATTR = "__FlociArchiveUpdateSnapshot";
 
     /**
+     * The physical id and the {@code Id} and {@code Data} attributes a wait condition or its handle had before an
+     * update gave it new ones, so a failed stack update can put them back. Written and spent by
+     * {@code WaitConditionCfnProvisioner}.
+     */
+    public static final String WAIT_CONDITION_UPDATE_SNAPSHOT_ATTR = "__FlociWaitConditionUpdateSnapshot";
+
+    /**
      * Holds the connection, endpoint, method, description and rate limit an EventBridge API
      * destination carried before an in-place update changed them, so a failed stack update can put
      * them back. Written by {@code EventsCfnProvisioner} before its update call and spent by its

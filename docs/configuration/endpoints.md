@@ -71,4 +71,4 @@ No S3 bucket can be named `_floci`, so this shadows no bucket. A virtual-hosted 
 
 ## Other endpoints under `/_floci`
 
-These are specific to Floci AWS and are not part of the shared contract: the [web console](../ui/index.md) at `/_floci/ui`, `/_floci/ecr/gc`, the EKS cluster webhooks under `/_floci/eks/`, the AppSync resolver callback, and the AWS Sign-In consent page. `GET /_floci/diagnose` and `GET /_floci/config` return `{}` for LocalStack compatibility.
+These are specific to Floci AWS and are not part of the shared contract: the [web console](../ui/index.md) at `/_floci/ui`, `/_floci/ecr/gc`, the EKS cluster webhooks under `/_floci/eks/`, the AppSync resolver callback, the AWS Sign-In consent page, and the CloudFormation wait condition handle URLs under `/_floci/cfn-waitcondition/`. `GET /_floci/diagnose` and `GET /_floci/config` return `{}` for LocalStack compatibility.

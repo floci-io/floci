@@ -50,6 +50,8 @@ AWS::CDK::Metadata	CdkMetadataCfnProvisioner
 AWS::CertificateManager::Certificate	AcmCfnProvisioner
 AWS::CloudFormation::CustomResource	CustomResourceCfnProvisioner
 AWS::CloudFormation::StackSet	StackSetCfnProvisioner
+AWS::CloudFormation::WaitCondition	WaitConditionCfnProvisioner
+AWS::CloudFormation::WaitConditionHandle	WaitConditionCfnProvisioner
 AWS::CloudFront::CachePolicy	CloudFrontCfnProvisioner
 AWS::CloudFront::ConnectionGroup	CloudFrontCfnProvisioner
 AWS::CloudFront::Distribution	CloudFrontCfnProvisioner
