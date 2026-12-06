@@ -78,14 +78,31 @@ public class StreamBatchFailures {
 
     /** {@code invokeCount} is 1 + the retries so far. An unset or {@code -1} limit never runs out. */
     static boolean retryAttemptsExhausted(EventSourceMapping esm, int invokeCount) {
-        Integer maximum = esm.getMaximumRetryAttempts();
-        return maximum != null && maximum >= 0 && invokeCount > maximum;
+        return retryAttemptsExhausted(esm.getMaximumRetryAttempts(), invokeCount);
+    }
+
+    /**
+     * {@code invokeCount} is 1 + the retries so far, against a {@code MaximumRetryAttempts} that never runs
+     * out when unset or {@code -1}. Shared with EventBridge Pipes, whose stream sources have the same setting.
+     */
+    public static boolean retryAttemptsExhausted(Integer maximumRetryAttempts, int invokeCount) {
+        return maximumRetryAttempts != null && maximumRetryAttempts >= 0 && invokeCount > maximumRetryAttempts;
     }
 
     /** An unset or {@code -1} limit never expires a batch. */
     static boolean maximumRecordAgeExceeded(EventSourceMapping esm, Instant oldestArrival, long nowMillis) {
-        Integer maximum = esm.getMaximumRecordAgeInSeconds();
-        return maximum != null && maximum > 0 && nowMillis - oldestArrival.toEpochMilli() >= maximum * 1_000L;
+        return maximumRecordAgeExceeded(esm.getMaximumRecordAgeInSeconds(), oldestArrival.toEpochMilli(), nowMillis);
+    }
+
+    /**
+     * Whether a batch whose oldest record arrived at {@code oldestArrivalMillis} is past a
+     * {@code MaximumRecordAgeInSeconds} that never expires a batch when unset or {@code -1}. Shared with
+     * EventBridge Pipes, whose stream sources have the same setting.
+     */
+    public static boolean maximumRecordAgeExceeded(Integer maximumRecordAgeInSeconds, long oldestArrivalMillis,
+                                                   long nowMillis) {
+        return maximumRecordAgeInSeconds != null && maximumRecordAgeInSeconds > 0
+                && nowMillis - oldestArrivalMillis >= maximumRecordAgeInSeconds * 1_000L;
     }
 
     /**

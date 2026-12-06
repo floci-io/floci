@@ -507,6 +507,14 @@ public class DynamoDbStreamService {
     }
 
     /**
+     * Whether a record written at {@code createdSeconds}, epoch seconds, is past the 24 hours a stream keeps a record at
+     * {@code now}: AWS has trimmed it by then, and so does Floci with retention on.
+     */
+    public static boolean pastRetention(long createdSeconds, Instant now) {
+        return createdSeconds < now.minus(RETENTION).getEpochSecond();
+    }
+
+    /**
      * Applies the passage of time to a stream: with retention on, records past 24 hours are trimmed and shards closed
      * longer ago are dropped; with a rollover, each open shard that has been open that long closes and a child takes
      * its keys. Done on every use of the stream rather than on a timer, so it costs nothing while idle. A closed shard
@@ -516,9 +524,8 @@ public class DynamoDbStreamService {
      */
     private void maintain(StreamState state, Instant now) {
         if (settings.retention()) {
-            long oldestKept = now.minus(RETENTION).getEpochSecond();
             for (Shard shard : state.shards) {
-                while (!shard.records.isEmpty() && shard.records.getFirst().getApproximateCreationDateTime() < oldestKept) {
+                while (!shard.records.isEmpty() && pastRetention(shard.records.getFirst().getApproximateCreationDateTime(), now)) {
                     state.trimFirst(shard);
                 }
             }
