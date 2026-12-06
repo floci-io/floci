@@ -369,6 +369,9 @@ public class AcmJsonHandler {
 
         node.put("Status", cert.getStatus().name());
         node.put("Type", cert.getType().name());
+        if (cert.getManagedBy() != null) {
+            node.put("ManagedBy", cert.getManagedBy());
+        }
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -420,6 +423,12 @@ public class AcmJsonHandler {
                     rrNode.put("Type", dv.resourceRecord().type());
                     rrNode.put("Value", dv.resourceRecord().value());
                     dvNode.set("ResourceRecord", rrNode);
+                }
+                if (dv.httpRedirect() != null) {
+                    ObjectNode redirect = objectMapper.createObjectNode();
+                    redirect.put("RedirectFrom", dv.httpRedirect().redirectFrom());
+                    redirect.put("RedirectTo", dv.httpRedirect().redirectTo());
+                    dvNode.set("HttpRedirect", redirect);
                 }
                 if (dv.validationEmails() != null && !dv.validationEmails().isEmpty()) {
                     ArrayNode emails = objectMapper.createArrayNode();
@@ -478,6 +487,9 @@ public class AcmJsonHandler {
 
         node.put("Status", cert.getStatus().name());
         node.put("Type", cert.getType().name());
+        if (cert.getManagedBy() != null) {
+            node.put("ManagedBy", cert.getManagedBy());
+        }
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -560,7 +572,7 @@ public class AcmJsonHandler {
     private ValidationMethod parseValidationMethod(String method) {
         if (method == null) return ValidationMethod.DNS;
         try {
-            return ValidationMethod.valueOf(method.toUpperCase());
+            return ValidationMethod.requestable(method.toUpperCase());
         } catch (IllegalArgumentException e) {
             throw new AwsException(
                 "ValidationException",
@@ -572,7 +584,10 @@ public class AcmJsonHandler {
     private CertificateOptions parseOptions(JsonNode optionsNode) {
         if (optionsNode.isMissingNode()) return null;
         String ctPref = JsonNodes.asText(optionsNode.path("CertificateTransparencyLoggingPreference"), "ENABLED");
-        return new CertificateOptions(ctPref, "DISABLED");
+        // The request is the one place Export can be set: "You cannot update the value of Export after the
+        // certificate is created" (CertificateOptions in the model).
+        String export = parseOptionValue(optionsNode, "Export");
+        return new CertificateOptions(ctPref, export == null ? "DISABLED" : export);
     }
 
     private List<CertificateStatus> parseCertificateStatuses(JsonNode node) {

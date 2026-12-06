@@ -109,10 +109,8 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         String apex = Route53Service.normalizeName(zone.name()).toLowerCase(Locale.ROOT);
         // A delegation ends this zone's authority. Serving the parent's negative answer below
         // that cut, or flattening an unsupported CNAME/routing policy, would hide real records.
-        boolean delegated = zone.records().stream().anyMatch(record -> "NS".equals(record.getType())
-                && !Route53Service.normalizeName(record.getName()).equalsIgnoreCase(apex)
-                && DomainNames.isWithin(normalized, Route53Service.normalizeName(record.getName())));
-        if (delegated || zone.matchingRecords().stream().anyMatch(record -> "CNAME".equals(record.getType()))) {
+        if (Route53Service.isDelegated(zone, name)
+                || zone.matchingRecords().stream().anyMatch(record -> "CNAME".equals(record.getType()))) {
             return Optional.of(DnsAnswer.refused());
         }
         ResourceRecordSet soaSet = zone.records().stream()

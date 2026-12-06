@@ -11,10 +11,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.acm.AcmClient;
+import software.amazon.awssdk.services.acm.model.CertificateDetail;
+import software.amazon.awssdk.services.acm.model.DomainValidation;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.CannotDeleteEntityWhileInUseException;
 import software.amazon.awssdk.services.cloudfront.model.Certificate;
+import software.amazon.awssdk.services.cloudfront.model.CertificateTransparencyLoggingPreference;
 import software.amazon.awssdk.services.cloudfront.model.CreateConnectionGroupResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
@@ -34,6 +38,9 @@ import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantRes
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
 import software.amazon.awssdk.services.cloudfront.model.ListDistributionTenantsResponse;
+import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateDetails;
+import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateRequest;
+import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateStatus;
 import software.amazon.awssdk.services.cloudfront.model.NoSuchDistributionException;
 import software.amazon.awssdk.services.cloudfront.model.Origin;
 import software.amazon.awssdk.services.cloudfront.model.Origins;
@@ -48,8 +55,16 @@ import software.amazon.awssdk.services.cloudfront.model.Tag;
 import software.amazon.awssdk.services.cloudfront.model.Tags;
 import software.amazon.awssdk.services.cloudfront.model.TenantConfig;
 import software.amazon.awssdk.services.cloudfront.model.UpdateDistributionTenantResponse;
+import software.amazon.awssdk.services.cloudfront.model.ValidationTokenDetail;
+import software.amazon.awssdk.services.cloudfront.model.ValidationTokenHost;
 import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
 import software.amazon.awssdk.services.cloudfront.model.WebAclCustomization;
+import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.Change;
+import software.amazon.awssdk.services.route53.model.ChangeAction;
+import software.amazon.awssdk.services.route53.model.RRType;
+import software.amazon.awssdk.services.route53.model.ResourceRecord;
+import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -445,6 +460,125 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
                 disableAndDeleteDistribution(client, distributionId);
             }
         }
+    }
+
+    @Test
+    void aSelfHostedManagedCertificateIsAnHttpValidatedAcmCertificateTheTenantReports() {
+        try (CloudFrontClient client = client();
+             AcmClient acm = AwsTestClients.create(AcmClient.builder(), "000000000000", Region.US_EAST_1, endpoint)) {
+            String distributionId = createDistribution(client, "tenant-only");
+            String stamp = stamp();
+            String www = "www.mc-" + stamp + ".example.com";
+            String shop = "shop.mc-" + stamp + ".example.com";
+            DistributionTenant tenant = client.createDistributionTenant(request -> request
+                    .distributionId(distributionId).name("managed-" + stamp)
+                    .domains(DomainItem.builder().domain(www).build(), DomainItem.builder().domain(shop).build())
+                    .managedCertificateRequest(ManagedCertificateRequest.builder()
+                            .validationTokenHost(ValidationTokenHost.SELF_HOSTED)
+                            .primaryDomainName(shop)
+                            .certificateTransparencyLoggingPreference(CertificateTransparencyLoggingPreference.DISABLED)
+                            .build()))
+                    .distributionTenant();
+            String tenantId = tenant.id();
+            List<String> certificates = new ArrayList<>();
+            try {
+                ManagedCertificateDetails details = client.getManagedCertificateDetails(request -> request
+                        .identifier(tenantId)).managedCertificateDetails();
+                certificates.add(details.certificateArn());
+                CertificateDetail certificate = acm.describeCertificate(request -> request
+                        .certificateArn(details.certificateArn())).certificate();
+                DomainValidation validation = certificate.domainValidationOptions().get(1);
+                ValidationTokenDetail token = details.validationTokenDetails().get(1);
+
+                assertEquals(ManagedCertificateStatus.ISSUED, details.certificateStatus());
+                assertEquals(ValidationTokenHost.SELF_HOSTED, details.validationTokenHost());
+                assertEquals(List.of(shop, www),
+                        details.validationTokenDetails().stream().map(ValidationTokenDetail::domain).toList());
+                assertEquals("CLOUDFRONT", certificate.managedByAsString());
+                assertEquals(shop, certificate.domainName());
+                assertEquals(List.of(shop, www), certificate.subjectAlternativeNames());
+                assertEquals("DISABLED", certificate.options().certificateTransparencyLoggingPreferenceAsString());
+                assertEquals("HTTP", validation.validationMethodAsString());
+                assertEquals(www, token.domain());
+                assertEquals(token.redirectFrom(), validation.httpRedirect().redirectFrom());
+                assertEquals(token.redirectTo(), validation.httpRedirect().redirectTo());
+                assertEquals("active", client.getDistributionTenant(request -> request.identifier(tenantId))
+                        .distributionTenant().domains().getFirst().statusAsString());
+                assertEquals(List.of(tenant.arn()), certificate.inUseBy());
+                assertAwsError("ResourceInUseException", 400,
+                        () -> acm.deleteCertificate(request -> request.certificateArn(details.certificateArn())));
+            } finally {
+                disableAndDelete(client, tenantId);
+                disableAndDeleteDistribution(client, distributionId);
+                certificates.forEach(arn -> acm.deleteCertificate(request -> request.certificateArn(arn)));
+            }
+        }
+    }
+
+    @Test
+    void aCloudFrontHostedManagedCertificateNeedsTheDomainsPointingAtTheConnectionGroup() {
+        try (CloudFrontClient client = client();
+             Route53Client route53 = AwsTestClients.create(Route53Client.builder(), "000000000000", Region.US_EAST_1,
+                     endpoint)) {
+            String distributionId = createDistribution(client, "tenant-only");
+            String stamp = stamp();
+            String zone = "mc-" + stamp + ".example.com";
+            String shop = "shop." + zone;
+            CreateConnectionGroupResponse group = client.createConnectionGroup(request -> request
+                    .name("cg-mc-" + stamp).enabled(false));
+            String groupId = group.connectionGroup().id();
+            String routingEndpoint = group.connectionGroup().routingEndpoint();
+            String zoneId = route53.createHostedZone(request -> request.name(zone).callerReference("mc-" + stamp))
+                    .hostedZone().id();
+            ManagedCertificateRequest cloudFront = ManagedCertificateRequest.builder()
+                    .validationTokenHost(ValidationTokenHost.CLOUDFRONT).build();
+            List<String> tenants = new ArrayList<>();
+            boolean pointed = false;
+            try {
+                AwsServiceException refused = assertAwsError("InvalidArgument", 400,
+                        () -> client.createDistributionTenant(request -> request
+                                .distributionId(distributionId).name("unpointed-" + stamp).connectionGroupId(groupId)
+                                .domains(DomainItem.builder().domain(shop).build())
+                                .managedCertificateRequest(cloudFront)));
+                pointAt(route53, zoneId, ChangeAction.CREATE, shop, zone, routingEndpoint);
+                pointed = true;
+                tenants.add(client.createDistributionTenant(request -> request
+                                .distributionId(distributionId).name("pointed-" + stamp).connectionGroupId(groupId)
+                                .domains(DomainItem.builder().domain(shop).build(),
+                                        DomainItem.builder().domain(zone).build())
+                                .managedCertificateRequest(cloudFront))
+                        .distributionTenant().id());
+
+                assertEquals("The provided Domain Name is not valid. Could not verify Domain Name ownership. It may "
+                        + "not be pointing to a valid CloudFront resource.", refused.awsErrorDetails().errorMessage());
+                assertEquals(ValidationTokenHost.CLOUDFRONT, client.getManagedCertificateDetails(request -> request
+                        .identifier(tenants.getFirst())).managedCertificateDetails().validationTokenHost());
+            } finally {
+                tenants.forEach(id -> disableAndDelete(client, id));
+                if (pointed) {
+                    pointAt(route53, zoneId, ChangeAction.DELETE, shop, zone, routingEndpoint);
+                }
+                route53.deleteHostedZone(request -> request.id(zoneId));
+                client.deleteConnectionGroup(request -> request.id(groupId).ifMatch(group.eTag()));
+                disableAndDeleteDistribution(client, distributionId);
+            }
+        }
+    }
+
+    /**
+     * Points {@code subdomain} at {@code target} with a CNAME record, and the zone apex with a TXT record at
+     * {@code _.<zone>}: two of the ways the CloudFront Developer Guide lists for a domain to point at CloudFront.
+     */
+    private static void pointAt(Route53Client route53, String zoneId, ChangeAction action, String subdomain,
+                                String zone, String target) {
+        route53.changeResourceRecordSets(request -> request.hostedZoneId(zoneId).changeBatch(batch -> batch.changes(
+                Change.builder().action(action).resourceRecordSet(ResourceRecordSet.builder()
+                        .name(subdomain).type(RRType.CNAME).ttl(60L)
+                        .resourceRecords(ResourceRecord.builder().value(target).build()).build()).build(),
+                Change.builder().action(action).resourceRecordSet(ResourceRecordSet.builder()
+                        .name("_." + zone).type(RRType.TXT).ttl(60L)
+                        .resourceRecords(ResourceRecord.builder().value("\"" + target + "\"").build()).build())
+                        .build())));
     }
 
     private String createDistribution(CloudFrontClient client, String connectionMode) {
