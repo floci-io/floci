@@ -213,7 +213,10 @@ class PassedRolesTest {
                 PassedRoles.of("scheduler:CreateSchedule", json(target), LOOKUPS));
         assertEquals(List.of(passed("schedule", "scheduler.amazonaws.com")),
                 PassedRoles.of("scheduler:UpdateSchedule", json(target), LOOKUPS));
-        String pipe = "{\"RoleArn\":\"" + ROLES + "pipe\"}";
+        // An ECS target's role overrides are the pipe's role's to pass, in the target call it makes.
+        String pipe = "{\"RoleArn\":\"" + ROLES + "pipe\",\"TargetParameters\":{\"EcsTaskParameters\":"
+                + "{\"Overrides\":{\"ExecutionRoleArn\":\"" + ROLES + "execution\",\"TaskRoleArn\":\"" + ROLES
+                + "task\"}}}}";
         assertEquals(List.of(passed("pipe", "pipes.amazonaws.com")), PassedRoles.of("pipes:CreatePipe", json(pipe), LOOKUPS));
         assertEquals(List.of(passed("pipe", "pipes.amazonaws.com")), PassedRoles.of("pipes:UpdatePipe", json(pipe), LOOKUPS));
         String build = "{\"buildRoleArn\":\"" + ROLES + "build\"}";
@@ -414,11 +417,13 @@ class PassedRolesTest {
     @Test
     void aRedshiftClusterPassesTheRolesItAssociatesToRedshift() {
         String redshift = "redshift.amazonaws.com";
-        // Every list form the Redshift handler reads; the default names a role the cluster holds and passes nothing.
+        // Every list form the Redshift handler reads; the default names a role the cluster holds and passes nothing,
+        // and a system-defined role is a database role, no IAM role.
         assertEquals(List.of(passed("copy", redshift), passed("unload", redshift), passed("spectrum", redshift)),
                 PassedRoles.of("redshift:CreateCluster", form("ClusterIdentifier=c&IamRoles.IamRoleArn.1=" + ROLES
                         + "copy&IamRoles.member.2=" + ROLES + "unload&IamRoles.5=" + ROLES + "spectrum"
-                        + "&DefaultIamRoleArn=" + ROLES + "copy&IamRolesExtra.1=" + ROLES + "other"), LOOKUPS));
+                        + "&DefaultIamRoleArn=" + ROLES + "copy&IamRolesExtra.1=" + ROLES + "other"
+                        + "&IdentityConfiguration.SystemRolesFederation.Roles.SystemRoleName.1=sys:dba"), LOOKUPS));
         assertEquals(List.of(passed("copy", redshift)), PassedRoles.of("redshift:RestoreFromClusterSnapshot",
                 form("ClusterIdentifier=c&SnapshotIdentifier=s&IamRoles.IamRoleArn.1=" + ROLES + "copy"), LOOKUPS));
         // Removing a role, or setting one the cluster holds as the default, passes nothing.
@@ -436,10 +441,12 @@ class PassedRolesTest {
             assertEquals(List.of(passed("copy", serverless), passed("unload", serverless)), PassedRoles.of(action,
                     json("{\"namespaceName\":\"n\",\"iamRoles\":[\"" + ROLES + "copy\",\"" + ROLES + "unload\"],"
                             + "\"defaultIamRoleArn\":\"" + ROLES + "copy\"}"), LOOKUPS), action);
-            // Floci keeps a default the namespace's roles do not hold, so that one is passed too.
-            assertEquals(List.of(passed("copy", serverless), passed("other", serverless)), PassedRoles.of(action,
+            // Floci keeps a default the namespace's roles do not hold, so that one is passed too, in the table's
+            // member order; a default they hold is passed once, and a system-defined role is no IAM role.
+            assertEquals(List.of(passed("other", serverless), passed("copy", serverless)), PassedRoles.of(action,
                     json("{\"namespaceName\":\"n\",\"iamRoles\":[\"" + ROLES + "copy\"],"
-                            + "\"defaultIamRoleArn\":\"" + ROLES + "other\"}"), LOOKUPS), action);
+                            + "\"defaultIamRoleArn\":\"" + ROLES + "other\",\"identityConfiguration\":"
+                            + "{\"systemRolesFederation\":{\"roles\":[\"sys:dba\"]}}}"), LOOKUPS), action);
             assertEquals(List.of(passed("other", serverless)), PassedRoles.of(action,
                     json("{\"namespaceName\":\"n\",\"defaultIamRoleArn\":\"" + ROLES + "other\"}"), LOOKUPS), action);
             assertEquals(List.of(), PassedRoles.of(action, json("{\"namespaceName\":\"n\"}"), LOOKUPS), action);
@@ -460,6 +467,10 @@ class PassedRolesTest {
         }
         assertEquals(List.of(passed("export", RDS)), PassedRoles.of("rds:StartExportTask",
                 form("ExportTaskIdentifier=e&IamRoleArn=" + ROLES + "export"), LOOKUPS));
+        // The API reference describes IamRoleArn as "The name of the IAM role to use for writing to the Amazon S3
+        // bucket", so a name is the role IAM holds under it.
+        assertEquals(List.of(new PassedRole(ROLES + "app/app-role", RDS)), PassedRoles.of("rds:StartExportTask",
+                form("ExportTaskIdentifier=e&IamRoleArn=app-role"), LOOKUPS));
         // The directory role is named without its path, so it is checked on the ARN IAM holds it under.
         assertEquals(List.of(new PassedRole(ROLES + "app/app-role", RDS), passed("monitoring", RDS)),
                 PassedRoles.of("rds:CreateDBInstance", form("DBInstanceIdentifier=d&DomainIAMRoleName=app-role"
@@ -467,8 +478,9 @@ class PassedRolesTest {
         assertEquals(List.of(passed("gone", RDS)), PassedRoles.of("rds:ModifyDBCluster",
                 form("DBClusterIdentifier=c&DomainIAMRoleName=gone"), LOOKUPS));
         // A cluster's associated roles at any index, in either list form; a restore of an instance takes no
-        // monitoring role, and a modify of a cluster no associated roles.
-        assertEquals(List.of(passed("monitoring", RDS), passed("s3", RDS), passed("lambda", RDS)),
+        // monitoring role, and a modify of a cluster no associated roles. The reference also lists rds-preview, the
+        // Database Preview environment's service, which a request Floci serves passes none to.
+        assertEquals(List.of(passed("s3", RDS), passed("lambda", RDS), passed("monitoring", RDS)),
                 PassedRoles.of("rds:RestoreDBClusterToPointInTime", form("DBClusterIdentifier=c&MonitoringRoleArn="
                         + ROLES + "monitoring&AssociatedRoles.DBClusterAssociatedRole.1.RoleArn=" + ROLES
                         + "s3&AssociatedRoles.member.3.RoleArn=" + ROLES + "lambda"), LOOKUPS));
@@ -514,9 +526,9 @@ class PassedRolesTest {
                  "FooSettings":{"ServiceAccessRoleArn":"%1$sunknown-structure"},
                  "KafkaSettings":{"ServiceAccessRoleArn":"%1$sno-role-member"},
                  "DynamoDbSettings":{"SecretsManagerAccessRoleArn":"%1$snot-its-member"}}""".formatted(ROLES);
-        // Only the role members the DMS model gives each settings structure the handler stores.
+        // Only the role members the DMS model gives each settings structure, in the table's member order.
         for (String action : new String[] {"dms:CreateEndpoint", "dms:ModifyEndpoint"}) {
-            assertEquals(List.of(passed("access", DMS), passed("s3", DMS), passed("secrets", DMS), passed("asm", DMS)),
+            assertEquals(List.of(passed("asm", DMS), passed("secrets", DMS), passed("s3", DMS), passed("access", DMS)),
                     PassedRoles.of(action, json(endpoint), LOOKUPS), action);
         }
         for (String action : new String[] {"dms:CreateReplicationInstance", "dms:ModifyReplicationInstance"}) {

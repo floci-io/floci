@@ -268,6 +268,23 @@ def test_a_vendored_role_source_gives_each_member_the_service_its_role_is_for(co
         {"member": "computeConfig.nodeRoleArn", "passedTo": "other"}, {"member": "roleArn", "passedTo": "svc"}]
 
 
+def test_a_preview_environment_s_service_takes_no_role_a_request_floci_serves_passes(corrections, tmp_path):
+    # RDS's "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the
+    # following endpoint. rds-preview.us-east-2.amazonaws.com": the reference lists rds-preview beside rds.
+    with pytest.raises(ValueError, match="can go to any of"):
+        r.entry_for("svc:CreateThing", ["svc", "svc-preview"], SIMPLE)
+    path = tmp_path / "svc-roles.json"
+    path.write_text(json.dumps({"members": [], "previews": [
+        {"endpoint": "svc-preview.us-east-2.amazonaws.com", "service": "svc-preview"}]}), encoding="utf-8")
+    corrections.setattr(r, "ROLE_SOURCES", {"svc": path})
+    r._role_document.cache_clear()
+    assert r.preview_services("svc") == {"svc-preview"}
+    # The operation still lists both, as the reference does.
+    assert r.entry_for("svc:CreateThing", ["svc", "svc-preview"], SIMPLE) == {
+        "passedTo": ["svc", "svc-preview"],
+        "roles": [{"member": "RoleArn", "passedTo": "svc"}, {"member": "Roles[]", "passedTo": "svc"}]}
+
+
 def test_a_vendored_role_for_a_service_the_reference_does_not_name_fails(corrections, tmp_path):
     role_source(corrections, tmp_path, [
         {"operation": "CreateCluster", "member": "roleArn", "rolePage": "cluster", "trustedBy": ["lambda.amazonaws.com"]},

@@ -133,6 +133,56 @@ def test_a_page_whose_wording_or_layout_changed_is_refused(declared, url, change
         f.build("svc", lambda u: changed[u])
 
 
+# An entry carrying no id, listed under its term, as the Redshift API reference's are.
+TERMED = ('<div id="main-col-body"><dl><dt><span class="term">\n <b>RemoveRoles.RoleArn.N</b>\n </span></dt>'
+          '<dd><p>Zero or more roles to disassociate. </p><p>Type: Array of strings</p></dd></dl></div>')
+
+
+def test_an_entry_carrying_no_id_is_found_by_the_term_it_is_listed_under(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"operation": "ModifyThing", "member": "RemoveRoles", "reads": "passesNone",
+         "page": API + "API_ModifyThing.html", "term": "RemoveRoles.RoleArn.N",
+         "says": r"Zero or more roles to disassociate\."},)})
+    (member,) = f.build("svc", lambda url: {API + "API_ModifyThing.html": TERMED}[url])["members"]
+    assert member == {"operation": "ModifyThing", "member": "RemoveRoles", "page": API + "API_ModifyThing.html",
+                      "description": "Zero or more roles to disassociate.",
+                      "sentence": "Zero or more roles to disassociate.", "passesNone": True}
+    renamed = TERMED.replace("RemoveRoles.RoleArn.N", "RemoveRoles.N")
+    with pytest.raises(ValueError, match="has no entry RemoveRoles.RoleArn.N"):
+        f.build("svc", lambda url: {API + "API_ModifyThing.html": renamed}[url])
+
+
+PREVIEW_PAGE = GUIDE + "preview.html"
+
+
+def preview(endpoint: str) -> dict[str, str]:
+    return {PREVIEW_PAGE: guide("Creating a thing in the preview environment", (
+        '<p>To create a thing in the Preview Environment using the API, use the following endpoint.</p>'
+        f'<pre class="programlisting"><code class="nohighlight">{endpoint}</code></pre>'))}
+
+
+def test_a_preview_environment_s_service_is_the_name_its_endpoint_gives_before_the_region(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": ()})
+    monkeypatch.setattr(f, "PREVIEWS", {"svc": {
+        "page": PREVIEW_PAGE, "says": r"To create a thing in the Preview Environment using the API, use the following "
+                                      r"endpoint\. (?P<endpoint>\S+)"}})
+    pages = preview("svc-preview.us-east-2.amazonaws.com")
+    built = f.build("svc", pages.__getitem__)
+    assert built["previews"] == [{
+        "page": PREVIEW_PAGE, "endpoint": "svc-preview.us-east-2.amazonaws.com", "service": "svc-preview",
+        "sentence": "To create a thing in the Preview Environment using the API, use the following endpoint. "
+                    "svc-preview.us-east-2.amazonaws.com"}]
+    assert built["members"] == [] and built["_source"]["pages"] == [PREVIEW_PAGE]
+    assert not f.stale(built, pages)
+    assert f.stale(built, preview("svc-beta.us-east-2.amazonaws.com"))
+    with pytest.raises(ValueError, match="not a service's endpoint in a Region"):
+        f.build("svc", preview("preview.example.com").__getitem__)
+
+
+def test_a_namespace_without_a_preview_environment_writes_none(declared):
+    assert "previews" not in f.build("svc", lambda url: PAGES[url])
+
+
 def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
     with pytest.raises(ValueError, match="none of"):
@@ -172,3 +222,7 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
             kind = declaration["reads"]
             assert (member.get(kind) is True) if kind != "trustedBy" else member["trustedBy"]
             assert member["page"] in vendored["_source"]["pages"]
+    # RDS's preview environment, "rds-preview.us-east-2.amazonaws.com", is the service rds-preview's.
+    vendored = json.loads(f.output("rds").read_text(encoding="utf-8"))
+    assert [(item["endpoint"], item["service"]) for item in vendored["previews"]] == [
+        ("rds-preview.us-east-2.amazonaws.com", "rds-preview")]

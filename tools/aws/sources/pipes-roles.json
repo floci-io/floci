@@ -1,0 +1,34 @@
+{
+  "_source": {
+    "namespace": "pipes",
+    "pages": [
+      "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/API_EcsTaskOverride.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "EcsTaskOverride",
+      "member": "ExecutionRoleArn",
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/API_EcsTaskOverride.html",
+      "description": "The Amazon Resource Name (ARN) of the task execution IAM role override for the task. For more information, see Amazon ECS task execution IAM role in the Amazon Elastic Container Service Developer Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the task execution IAM role override for the task.",
+      "guidePage": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html",
+      "guideSentence": "EventBridge Pipes uses the IAM role that you specify on the pipe for enrichment and target calls using the IAM principal pipes.amazonaws.com .",
+      "passesNone": true
+    },
+    {
+      "type": "EcsTaskOverride",
+      "member": "TaskRoleArn",
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/API_EcsTaskOverride.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that containers in this task can assume. All containers in this task are granted the permissions that are specified in this role. For more information, see IAM Role for Tasks in the Amazon Elastic Container Service Developer Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the IAM role that containers in this task can assume.",
+      "guidePage": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html",
+      "guideSentence": "EventBridge Pipes uses the IAM role that you specify on the pipe for enrichment and target calls using the IAM principal pipes.amazonaws.com .",
+      "passesNone": true
+    }
+  ]
+}

@@ -38,7 +38,23 @@ PAGES = {
         '<h2 id="auto-learn-slr">Service-linked role</h2><p>Other.</p>'),
     GUIDE + "security-iam-awsmanpol.html": "<title>AWS managed policies</title><p>No trust policy here.</p>",
     GUIDE + "create-node-role.html": "<title>Amazon EKS node IAM role</title>" + trust("ec2.amazonaws.com"),
+    **{API + f"API_{operation}.html": (
+        f'<dl><dt id="AmazonEKS-{operation}-request-targetRoleArn"><b><code class="code">targetRoleArn</code></b>'
+        '</dt><dd><p>The Amazon Resource Name (ARN) of the target IAM role to associate with the service account. '
+        'This role is assumed by using the EKS Pod Identity association role, then the credentials for this role are '
+        'injected into the Pod.</p><p>Type: String</p></dd></dl>')
+       for operation in ("CreatePodIdentityAssociation", "UpdatePodIdentityAssociation")},
+    GUIDE + "pod-id-assign-target-role.html": (
+        "<p>The EKS Pod Identity role must be in your EKS cluster&#8217;s account due to IAM PassRole requirements, "
+        "while the Target IAM Role can be in any AWS account. PassRole enables an AWS entity to delegate role "
+        "assumption to another service.</p>"),
 }
+TARGET_SENTENCE = ("This role is assumed by using the EKS Pod Identity association role, then the credentials for "
+                   "this role are injected into the Pod.")
+TARGET_DESCRIPTION = ("The Amazon Resource Name (ARN) of the target IAM role to associate with the service account. "
+                      + TARGET_SENTENCE)
+GUIDE_SENTENCE = ("The EKS Pod Identity role must be in your EKS cluster\u2019s account due to IAM PassRole "
+                  "requirements, while the Target IAM Role can be in any AWS account.")
 
 
 def test_each_member_gives_its_description_and_the_service_its_roles_page_trusts():
@@ -57,7 +73,11 @@ def test_each_member_gives_its_description_and_the_service_its_roles_page_trusts
          "sectionText": "This role grants EC2 instances running as Kubernetes nodes the necessary permissions. See "
                         "AWS managed policies and Amazon EKS node IAM role .",
          "rolePage": GUIDE + "create-node-role.html", "title": "Amazon EKS node IAM role",
-         "trustedBy": ["ec2.amazonaws.com"]}]
+         "trustedBy": ["ec2.amazonaws.com"]},
+        *({"operation": operation, "member": "targetRoleArn", "description": TARGET_DESCRIPTION,
+           "sentence": TARGET_SENTENCE, "guidePage": GUIDE + "pod-id-assign-target-role.html",
+           "guideSentence": GUIDE_SENTENCE, "passesNone": True}
+          for operation in ("CreatePodIdentityAssociation", "UpdatePodIdentityAssociation"))]
 
 
 def test_a_page_whose_layout_changed_is_refused():
@@ -70,6 +90,16 @@ def test_a_page_whose_layout_changed_is_refused():
     unsectioned = dict(PAGES, **{GUIDE + "auto-learn-iam.html": "<h2>Cluster IAM role</h2><p>Only.</p>"})
     with pytest.raises(ValueError, match="no section"):
         f.build(lambda url: unsectioned[url])
+
+
+def test_a_member_passing_no_role_in_other_words_is_refused():
+    reworded = dict(PAGES, **{API + "API_CreatePodIdentityAssociation.html": PAGES[
+        API + "API_CreatePodIdentityAssociation.html"].replace("This role is assumed", "This role is passed")})
+    with pytest.raises(ValueError, match="0 times, not once"):
+        f.build(lambda url: reworded[url])
+    unjoined = dict(PAGES, **{GUIDE + "pod-id-assign-target-role.html": "<p>Target roles chain.</p>"})
+    with pytest.raises(ValueError, match="pod-id-assign-target-role.html says"):
+        f.build(lambda url: unjoined[url])
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():

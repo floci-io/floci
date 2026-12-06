@@ -25,10 +25,26 @@ it:
     https://docs.aws.amazon.com/eks/latest/userguide/auto-learn-iam.html     (section "Node IAM role")
     https://docs.aws.amazon.com/eks/latest/userguide/create-node-role.html   ("Service": "ec2.amazonaws.com")
 
+A Pod Identity association's `targetRoleArn` names a role the request does not pass. The API reference says the
+association's role assumes it, and the user guide's page of target roles says only the association's role has to be
+passed:
+
+    This role is assumed by using the EKS Pod Identity association role, then the credentials for this role are
+    injected into the Pod.
+
+    https://docs.aws.amazon.com/eks/latest/APIReference/API_CreatePodIdentityAssociation.html
+
+    The EKS Pod Identity role must be in your EKS cluster's account due to IAM PassRole requirements, while the
+    Target IAM Role can be in any AWS account.
+
+    https://docs.aws.amazon.com/eks/latest/userguide/pod-id-assign-target-role.html
+
 This script copies each member's description as it stands, the guide's section that names its role where the
-description names the IAM reference, and the title and trust policy's service principals of the page of the role.
-Nothing in the output is written by hand; regen_iam_passed_roles.py reads it to choose, among the services the
-Service Reference passes an operation's roles to, the one each member's role is for.
+description names the IAM reference, and the title and trust policy's service principals of the page of the role;
+for a member naming no role the request passes, the sentence of its description saying so and the guide's sentence
+it joins. Nothing in the output is written by hand; regen_iam_passed_roles.py reads it to choose, among the services
+the Service Reference passes an operation's roles to, the one each member's role is for, and to leave out the member
+that passes none.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_eks_roles.py           # rewrite the vendored file from the pages
@@ -46,18 +62,29 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fetch_member_roles import sentence
+
 API_REFERENCE = "https://docs.aws.amazon.com/eks/latest/APIReference/"
 USER_GUIDE = "https://docs.aws.amazon.com/eks/latest/userguide/"
 AUTO_MODE_IAM_REFERENCE = USER_GUIDE + "auto-learn-iam.html"
+TARGET_ROLE_GUIDE = USER_GUIDE + "pod-id-assign-target-role.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/eks-roles.json"
 
 # The members that name a role, each by the API reference page and anchor describing it: a request member of an
 # operation (`operation`) or a member of a type a request holds (`type`). One whose description names the guide's IAM
-# reference for EKS Auto Mode is given the section of that page naming its role.
+# reference for EKS Auto Mode is given the section of that page naming its role. One naming a role the request does
+# not pass is given the sentence of its description saying so (`passesNone`) and the guide's sentence it joins.
 MEMBERS = (
     {"operation": "CreateCluster", "member": "roleArn"},
     {"type": "ComputeConfigRequest", "member": "nodeRoleArn", "section": "Node IAM role"},
+    *({"operation": operation, "member": "targetRoleArn",
+       "passesNone": r"This role is assumed by using the EKS Pod Identity association role, then the credentials for "
+                     r"this role are injected into the Pod\.",
+       "guide": {"page": TARGET_ROLE_GUIDE,
+                 "says": r"The EKS Pod Identity role must be in your EKS cluster.s account due to IAM PassRole "
+                         r"requirements, while the Target IAM Role can be in any AWS account\."}}
+      for operation in ("CreatePodIdentityAssociation", "UpdatePodIdentityAssociation")),
 )
 # A description naming the guide's IAM reference rather than linking a page.
 IAM_REFERENCE_RE = re.compile(r"\bsee the IAM Reference in the Amazon EKS User Guide\b")
@@ -151,14 +178,29 @@ def role_page(member: dict, description: str, links: list[str], fetch) -> tuple[
     return {**found, "rolePage": link, **role}, link
 
 
+def passes_none(member: dict, description: str, fetch) -> dict:
+    """The sentence of the member's description saying the request passes no role by it, and the guide's sentence it
+    joins."""
+    guide = member["guide"]
+    said = sentence(member["passesNone"], description, f"{api_page(member)}'s entry {anchor(member)}").group(0)
+    shown = text(fetch(guide["page"]))
+    return {"sentence": said, "guidePage": guide["page"],
+            "guideSentence": sentence(guide["says"], shown, guide["page"]).group(0), "passesNone": True}
+
+
 def build(fetch) -> dict:
     members = []
     pages = []
     for member in MEMBERS:
         description, links = read_description(fetch(api_page(member)), member)
+        named = {key: member[key] for key in ("operation", "type") if key in member}
+        if "passesNone" in member:
+            found = passes_none(member, description, fetch)
+            pages += [api_page(member), found["guidePage"]]
+            members.append({**named, "member": member["member"], "description": description, **found})
+            continue
         role, link = role_page(member, description, links, fetch)
         pages += [api_page(member)] + ([role["reference"]] if "reference" in role else []) + [link]
-        named = {key: member[key] for key in ("operation", "type") if key in member}
         members.append({**named, "member": member["member"], "description": description, **role})
     return {
         "_source": {
@@ -167,7 +209,9 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each member's description on its API reference page, copied as it stands; where it names the "
                     "EKS Auto Mode IAM reference, that page's section of its role; and the title of the user guide's "
-                    "page of the role and the service principals its trust policies name.",
+                    "page of the role and the service principals its trust policies name, or, for a member naming no "
+                    "role the request passes (passesNone), the sentence of its description saying so and the user "
+                    "guide's sentence it joins.",
         },
         "members": members,
     }

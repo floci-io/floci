@@ -290,17 +290,25 @@
       {"member": "ExecutionRoleArn", "passedTo": "resources.cloudformation"},
       {"member": "LoggingConfig.LogRoleArn", "passedTo": "resources.cloudformation"}
     ]},
-    "cloudformation:ContinueUpdateRollback": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
-    "cloudformation:CreateChangeSet": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
+    "cloudformation:ContinueUpdateRollback": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
+    "cloudformation:CreateChangeSet": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
     "cloudformation:CreateResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:CreateStack": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
+    "cloudformation:CreateStack": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
     "cloudformation:CreateStackSet": {"passedTo": ["cloudformation"], "byHand": "the administration role, named or the default one"},
     "cloudformation:DeleteResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:DeleteStack": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
+    "cloudformation:DeleteStack": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
     "cloudformation:GetResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
@@ -317,7 +325,9 @@
     "cloudformation:UpdateResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:UpdateStack": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
+    "cloudformation:UpdateStack": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
     "cloudformation:UpdateStackSet": {"passedTo": ["cloudformation"], "byHand": "the administration role, by the StackSet's permission model"},
     "cloudfront:CreateRealtimeLogConfig": {"passedTo": ["cloudfront"], "roles": [
       {"member": "EndPoints[].KinesisStreamConfig.RoleARN", "passedTo": "cloudfront"}
@@ -581,7 +591,29 @@
       {"member": "Settings.PostgreSqlSettings.S3AccessRoleArn", "passedTo": "dms"},
       {"member": "Settings.RedshiftSettings.S3AccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:CreateEndpoint": {"passedTo": ["dms"], "byHand": "the endpoint's role and the roles of the settings structures DMS stores"},
+    "dms:CreateEndpoint": {"passedTo": ["dms"], "roles": [
+      {"member": "DmsTransferSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "DocDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "DynamoDbSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ElasticsearchSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "GcpMySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "IBMDb2Settings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "KinesisSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "MicrosoftSQLServerSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MongoDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "NeptuneSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerOracleAsmAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "S3Settings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "SybaseSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"}
+    ]},
     "dms:CreateFleetAdvisorCollector": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
     ]},
@@ -591,7 +623,9 @@
       {"member": "SourceDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"},
       {"member": "TargetDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:CreateReplicationInstance": {"passedTo": ["dms"], "byHand": "the role of the Kerberos settings"},
+    "dms:CreateReplicationInstance": {"passedTo": ["dms"], "roles": [
+      {"member": "KerberosAuthenticationSettings.KeyCacheSecretIamArn", "passedTo": "dms"}
+    ]},
     "dms:CreateReplicationTask": {"passedTo": ["dms"], "notRead": "no member of the request names a role"},
     "dms:ModifyDataMigration": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
@@ -608,14 +642,38 @@
       {"member": "Settings.PostgreSqlSettings.S3AccessRoleArn", "passedTo": "dms"},
       {"member": "Settings.RedshiftSettings.S3AccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:ModifyEndpoint": {"passedTo": ["dms"], "byHand": "the endpoint's role and the roles of the settings structures DMS stores"},
+    "dms:ModifyEndpoint": {"passedTo": ["dms"], "roles": [
+      {"member": "DmsTransferSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "DocDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "DynamoDbSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ElasticsearchSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "GcpMySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "IBMDb2Settings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "KinesisSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "MicrosoftSQLServerSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MongoDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "NeptuneSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerOracleAsmAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "S3Settings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "SybaseSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"}
+    ]},
     "dms:ModifyInstanceProfile": {"passedTo": ["dms"], "notRead": "no member of the request names a role"},
     "dms:ModifyMigrationProject": {"passedTo": ["dms"], "roles": [
       {"member": "SchemaConversionApplicationAttributes.S3BucketRoleArn", "passedTo": "dms"},
       {"member": "SourceDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"},
       {"member": "TargetDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:ModifyReplicationInstance": {"passedTo": ["dms"], "byHand": "the role of the Kerberos settings"},
+    "dms:ModifyReplicationInstance": {"passedTo": ["dms"], "roles": [
+      {"member": "KerberosAuthenticationSettings.KeyCacheSecretIamArn", "passedTo": "dms"}
+    ]},
     "dms:ModifyReplicationTask": {"passedTo": ["dms"], "notRead": "no member of the request names a role"},
     "dms:StartReplicationTaskAssessmentRun": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
@@ -692,7 +750,9 @@
     "eks:CreateNodegroup": {"passedTo": ["eks"], "roles": [
       {"member": "nodeRole", "passedTo": "eks"}
     ]},
-    "eks:CreatePodIdentityAssociation": {"passedTo": ["pods.eks"], "byHand": "the association's role, not its target role"},
+    "eks:CreatePodIdentityAssociation": {"passedTo": ["pods.eks"], "roles": [
+      {"member": "roleArn", "passedTo": "pods.eks"}
+    ]},
     "eks:RegisterCluster": {"passedTo": ["eks"], "roles": [
       {"member": "connectorConfig.roleArn", "passedTo": "eks"}
     ]},
@@ -706,7 +766,9 @@
     "eks:UpdateClusterConfig": {"passedTo": ["ec2", "eks"], "roles": [
       {"member": "computeConfig.nodeRoleArn", "passedTo": "ec2"}
     ]},
-    "eks:UpdatePodIdentityAssociation": {"passedTo": ["pods.eks"], "byHand": "the association's role, not its target role"},
+    "eks:UpdatePodIdentityAssociation": {"passedTo": ["pods.eks"], "roles": [
+      {"member": "roleArn", "passedTo": "pods.eks"}
+    ]},
     "elasticfilesystem:CreateReplicationConfiguration": {"passedTo": ["elasticfilesystem"], "roles": [
       {"member": "Destinations[].RoleArn", "passedTo": "elasticfilesystem"}
     ]},
@@ -763,7 +825,9 @@
     "events:PutRule": {"passedTo": ["events"], "roles": [
       {"member": "RoleArn", "passedTo": "events"}
     ]},
-    "events:PutTargets": {"passedTo": ["events"], "byHand": "each target's role"},
+    "events:PutTargets": {"passedTo": ["events"], "roles": [
+      {"member": "Targets[].RoleArn", "passedTo": "events"}
+    ]},
     "events:UpdateEndpoint": {"passedTo": ["events"], "roles": [
       {"member": "RoleArn", "passedTo": "events"}
     ]},
@@ -943,7 +1007,9 @@
       {"member": "Role", "passedTo": "malware-protection-plan.guardduty"},
       {"member": "role", "passedTo": "malware-protection-plan.guardduty"}
     ]},
-    "iam:AddRoleToInstanceProfile": {"passedTo": ["ec2"], "byHand": "the role it adds, on the ARN IAM holds it under"},
+    "iam:AddRoleToInstanceProfile": {"passedTo": ["ec2"], "roles": [
+      {"member": "RoleName", "passedTo": "ec2", "byName": true}
+    ]},
     "kafka:CreateChannel": {"passedTo": ["kafka"], "roles": [
       {"member": "IcebergDestinationConfiguration.ServiceExecutionRoleArn", "passedTo": "kafka"},
       {"member": "IcebergDestinationConfiguration.serviceExecutionRoleArn", "passedTo": "kafka"},
@@ -1020,8 +1086,12 @@
     "lambda:CreateNetworkConnector": {"passedTo": ["lambda"], "roles": [
       {"member": "OperatorRole", "passedTo": "lambda"}
     ]},
-    "lambda:CreateWebFunction": {"passedTo": ["lambda"], "byHand": "the execution role"},
-    "lambda:CreateWebFunctionRevision": {"passedTo": ["lambda"], "byHand": "the execution role"},
+    "lambda:CreateWebFunction": {"passedTo": ["lambda"], "roles": [
+      {"member": "revisionConfig.serviceConfig.executionRoleArn", "passedTo": "lambda"}
+    ]},
+    "lambda:CreateWebFunctionRevision": {"passedTo": ["lambda"], "roles": [
+      {"member": "serviceConfig.executionRoleArn", "passedTo": "lambda"}
+    ]},
     "lambda:RunMicrovm": {"passedTo": ["lambda"], "roles": [
       {"member": "executionRoleArn", "passedTo": "lambda"}
     ]},
@@ -1091,56 +1161,118 @@
     "observabilityadmin:CreateTelemetryPipeline": {"passedTo": ["logs", "telemetry-pipelines.observabilityadmin"], "roles": [
       {"member": "Configuration.Body", "pipeline": {"sourceRoles": ["aws.sts_role_arn"], "extensionRoles": ["aws.secrets{}.sts_role_arn"], "sources": {"cloudwatch_logs": "logs", "microsoft_office365": "telemetry-pipelines.observabilityadmin", "okta_sso": "telemetry-pipelines.observabilityadmin", "palo_alto_ngfw": "telemetry-pipelines.observabilityadmin", "s3": "telemetry-pipelines.observabilityadmin"}, "otherSources": "telemetry-pipelines.observabilityadmin", "withoutRole": ["cloudwatch_metrics"], "also": {"passedTo": "logs", "processor": "lookup", "routeKey": "when"}}}
     ]},
-    "observabilityadmin:UpdateDatasetIntegration": {"passedTo": ["logs", "test.logs"], "roles": [
+    "observabilityadmin:UpdateDatasetIntegration": {"passedTo": ["logs"], "roles": [
       {"member": "RoleArn", "passedTo": "logs"}
     ]},
     "observabilityadmin:UpdateTelemetryPipeline": {"passedTo": ["logs", "telemetry-pipelines.observabilityadmin"], "roles": [
       {"member": "Configuration.Body", "pipeline": {"sourceRoles": ["aws.sts_role_arn"], "extensionRoles": ["aws.secrets{}.sts_role_arn"], "sources": {"cloudwatch_logs": "logs", "microsoft_office365": "telemetry-pipelines.observabilityadmin", "okta_sso": "telemetry-pipelines.observabilityadmin", "palo_alto_ngfw": "telemetry-pipelines.observabilityadmin", "s3": "telemetry-pipelines.observabilityadmin"}, "otherSources": "telemetry-pipelines.observabilityadmin", "withoutRole": ["cloudwatch_metrics"], "also": {"passedTo": "logs", "processor": "lookup", "routeKey": "when"}}}
     ]},
-    "pipes:CreatePipe": {"passedTo": ["pipes"], "byHand": "the pipe's role"},
-    "pipes:UpdatePipe": {"passedTo": ["pipes"], "byHand": "the pipe's role"},
-    "rds:AddRoleToDBCluster": {"passedTo": ["rds"], "byHand": "the role it adds"},
-    "rds:AddRoleToDBInstance": {"passedTo": ["rds", "rds-preview"], "byHand": "the role it adds"},
+    "pipes:CreatePipe": {"passedTo": ["pipes"], "roles": [
+      {"member": "RoleArn", "passedTo": "pipes"}
+    ]},
+    "pipes:UpdatePipe": {"passedTo": ["pipes"], "roles": [
+      {"member": "RoleArn", "passedTo": "pipes"}
+    ]},
+    "rds:AddRoleToDBCluster": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:AddRoleToDBInstance": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
     "rds:CreateBlueGreenDeployment": {"passedTo": ["rds"], "notRead": "no member of the request names a role"},
-    "rds:CreateDBCluster": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory, monitoring and associated roles"},
-    "rds:CreateDBInstance": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:CreateDBInstanceReadReplica": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:CreateDBProxy": {"passedTo": ["rds"], "byHand": "the proxy's role"},
-    "rds:ModifyDBCluster": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:ModifyDBInstance": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:ModifyDBProxy": {"passedTo": ["rds"], "byHand": "the proxy's role"},
+    "rds:CreateDBCluster": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:CreateDBInstance": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:CreateDBInstanceReadReplica": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:CreateDBProxy": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyDBCluster": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyDBInstance": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyDBProxy": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
     "rds:ModifyOptionGroup": {"passedTo": ["rds"], "byHand": "the role each option takes in its IAM_ROLE_ARN setting"},
-    "rds:RemoveRoleFromDBCluster": {"passedTo": ["rds"], "byHand": "the role it removes"},
-    "rds:RemoveRoleFromDBInstance": {"passedTo": ["rds"], "byHand": "the role it removes"},
+    "rds:RemoveRoleFromDBCluster": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:RemoveRoleFromDBInstance": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
     "rds:RestoreDBClusterFromS3": {"passedTo": ["rds"], "roles": [
       {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
       {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
       {"member": "S3IngestionRoleArn", "passedTo": "rds"}
     ]},
-    "rds:RestoreDBClusterFromSnapshot": {"passedTo": ["rds"], "byHand": "the directory, monitoring and associated roles"},
-    "rds:RestoreDBClusterToPointInTime": {"passedTo": ["rds"], "byHand": "the directory, monitoring and associated roles"},
-    "rds:RestoreDBInstanceFromDBSnapshot": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory role"},
+    "rds:RestoreDBClusterFromSnapshot": {"passedTo": ["rds"], "roles": [
+      {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:RestoreDBClusterToPointInTime": {"passedTo": ["rds"], "roles": [
+      {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:RestoreDBInstanceFromDBSnapshot": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true}
+    ]},
     "rds:RestoreDBInstanceFromS3": {"passedTo": ["rds"], "roles": [
       {"member": "MonitoringRoleArn", "passedTo": "rds"},
       {"member": "S3IngestionRoleArn", "passedTo": "rds"}
     ]},
-    "rds:RestoreDBInstanceToPointInTime": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory role"},
-    "rds:StartExportTask": {"passedTo": ["rds"], "byHand": "the export role"},
-    "redshift-serverless:CreateNamespace": {"passedTo": ["redshift-serverless"], "byHand": "the namespace's roles and its default"},
-    "redshift-serverless:CreateScheduledAction": {"passedTo": ["redshift-serverless"], "byHand": "the scheduled action's role"},
+    "rds:RestoreDBInstanceToPointInTime": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true}
+    ]},
+    "rds:StartExportTask": {"passedTo": ["rds"], "roles": [
+      {"member": "IamRoleArn", "passedTo": "rds", "byName": true}
+    ]},
+    "redshift-serverless:CreateNamespace": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "defaultIamRoleArn", "passedTo": "redshift-serverless"},
+      {"member": "iamRoles[]", "passedTo": "redshift-serverless"}
+    ]},
+    "redshift-serverless:CreateScheduledAction": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "roleArn", "passedTo": "redshift-serverless"}
+    ]},
     "redshift-serverless:UpdateLakehouseConfiguration": {"passedTo": ["redshift-serverless"], "notRead": "no member of the request names a role"},
-    "redshift-serverless:UpdateNamespace": {"passedTo": ["redshift-serverless"], "byHand": "the namespace's roles and its default"},
-    "redshift-serverless:UpdateScheduledAction": {"passedTo": ["redshift-serverless"], "byHand": "the scheduled action's role"},
-    "redshift:CreateCluster": {"passedTo": ["redshift"], "byHand": "the roles it associates"},
+    "redshift-serverless:UpdateNamespace": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "defaultIamRoleArn", "passedTo": "redshift-serverless"},
+      {"member": "iamRoles[]", "passedTo": "redshift-serverless"}
+    ]},
+    "redshift-serverless:UpdateScheduledAction": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "roleArn", "passedTo": "redshift-serverless"}
+    ]},
+    "redshift:CreateCluster": {"passedTo": ["redshift"], "roles": [
+      {"member": "IamRoles[IamRoleArn]", "passedTo": "redshift"}
+    ]},
     "redshift:CreateScheduledAction": {"passedTo": ["redshift"], "roles": [
       {"member": "IamRole", "passedTo": "redshift"}
     ]},
-    "redshift:ModifyClusterIamRoles": {"passedTo": ["redshift"], "byHand": "the roles it associates"},
+    "redshift:ModifyClusterIamRoles": {"passedTo": ["redshift"], "roles": [
+      {"member": "AddIamRoles[IamRoleArn]", "passedTo": "redshift"}
+    ]},
     "redshift:ModifyLakehouseConfiguration": {"passedTo": ["redshift"], "notRead": "no member of the request names a role"},
     "redshift:ModifyScheduledAction": {"passedTo": ["redshift"], "roles": [
       {"member": "IamRole", "passedTo": "redshift"}
     ]},
-    "redshift:RestoreFromClusterSnapshot": {"passedTo": ["redshift"], "byHand": "the roles it associates"},
+    "redshift:RestoreFromClusterSnapshot": {"passedTo": ["redshift"], "roles": [
+      {"member": "IamRoles[IamRoleArn]", "passedTo": "redshift"}
+    ]},
     "rekognition:CreateStreamProcessor": {"passedTo": ["rekognition"], "roles": [
       {"member": "RoleArn", "passedTo": "rekognition"}
     ]},
@@ -1351,8 +1483,12 @@
       {"member": "UserSettings.CanvasAppSettings.TimeSeriesForecastingSettings.AmazonForecastRoleArn", "passedTo": "sagemaker"},
       {"member": "UserSettings.ExecutionRole", "passedTo": "sagemaker"}
     ]},
-    "scheduler:CreateSchedule": {"passedTo": ["scheduler"], "byHand": "the target's role"},
-    "scheduler:UpdateSchedule": {"passedTo": ["scheduler"], "byHand": "the target's role"},
+    "scheduler:CreateSchedule": {"passedTo": ["scheduler"], "roles": [
+      {"member": "Target.RoleArn", "passedTo": "scheduler"}
+    ]},
+    "scheduler:UpdateSchedule": {"passedTo": ["scheduler"], "roles": [
+      {"member": "Target.RoleArn", "passedTo": "scheduler"}
+    ]},
     "secretsmanager:AssociateCrossAccountReplica": {"passedTo": ["secretsmanager"], "roles": [
       {"member": "ReplicationRoleARN", "passedTo": "secretsmanager"}
     ]},
