@@ -737,7 +737,7 @@ class KinesisAnalyticsV2ServiceTest {
     }
 
     @Test
-    void readinessPollerPersistsFlinkJobIdAssignedBeforeReachingRunning() throws InterruptedException {
+    void readinessPollerPersistsFlinkJobIdAssignedBeforeReachingRunning() {
         // Regression test: advanceToRunning can assign flinkJobId on a tick where the Flink job has
         // been submitted but hasn't reached RUNNING yet (it returns false in that case). That
         // intermediate state must still be persisted — not just the final RUNNING transition — since
@@ -774,18 +774,11 @@ class KinesisAnalyticsV2ServiceTest {
         app.setApplicationStatus(ApplicationStatus.STARTING);
         Mockito.clearInvocations(store); // ignore createApplication's own put()
 
-        try {
-            // @PostConstruct isn't wired by a plain `new` in this unit test; start the poller manually.
-            realMode.init();
-            // The poller's first tick fires ~1s after scheduling; give it margin.
-            Thread.sleep(1500);
+        realMode.pollReadiness();
 
-            Mockito.verify(store, Mockito.atLeastOnce())
-                    .putForAccount(Mockito.eq("000000000000"), Mockito.eq("us-east-1/demo"), Mockito.any());
-            assertEquals("job-1", realMode.describeApplication("demo").getFlinkJobId());
-        } finally {
-            realMode.shutdown();
-        }
+        Mockito.verify(store).putForAccount("000000000000", "us-east-1/demo", app);
+        assertEquals("job-1", app.getFlinkJobId());
+        assertEquals(ApplicationStatus.STARTING, app.getApplicationStatus());
     }
 
     /**
