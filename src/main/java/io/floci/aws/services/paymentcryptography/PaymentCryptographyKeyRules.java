@@ -152,6 +152,24 @@ final class PaymentCryptographyKeyRules {
     }
 
     /**
+     * The error a resource that is not there is refused with.
+     *
+     * <p>The model names a ResourceId on the not-found and the API reference documents it,
+     * so the identifier goes in that member: a client that reads the ResourceId off the
+     * exception finds it there. The name on the wire is the one the model gives it, which
+     * for this service is the capital one, the way the SDK reads it.
+     *
+     * @param message what the refusal says
+     * @param identifier the resource that is not there
+     * @param status the status the refusal carries
+     * @return the error
+     */
+    static AwsException notFound(String message, String identifier, int status) {
+        return new AwsException("ResourceNotFoundException", message, status,
+                Map.of("ResourceId", identifier));
+    }
+
+    /**
      * The key a request names, and the rules it has to satisfy before it does any work.
      *
      * <p>The key is the one the request names in the region the request is for, and it has
@@ -167,7 +185,7 @@ final class PaymentCryptographyKeyRules {
                                               String region) {
         PaymentCryptographyKey key = service.findKey(region, identifier);
         if (key == null) {
-            throw new AwsException("ResourceNotFoundException", "Key not found: " + identifier, 404);
+            throw notFound("Key not found: " + identifier, identifier, 404);
         }
         requireEnabled(key);
         return key;
