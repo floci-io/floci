@@ -3350,9 +3350,14 @@ role each passes:
   policy's and each override's. A refresh's desired configuration counts as the group will have it
   applied: one naming only a version passes that version of the group's template, and one naming a
   template without a version passes the group's version of it. A `ServiceLinkedRoleARN` other than
-  the default `AWSServiceRoleForAutoScaling` (`CreateAutoScalingGroup`, `UpdateAutoScalingGroup`)
-  and a lifecycle hook's `RoleARN` (`PutLifecycleHook`, and the hooks `CreateAutoScalingGroup`
-  names) go to `autoscaling.amazonaws.com`.
+  the default `aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling`
+  (`CreateAutoScalingGroup`, `UpdateAutoScalingGroup`), and not a role of that name under another
+  path, and a lifecycle hook's `RoleARN` (`PutLifecycleHook`, and each hook `CreateAutoScalingGroup`
+  names) go to `autoscaling.amazonaws.com`. The table reads each of these from the Auto Scaling role
+  source, which takes `StartInstanceRefresh` and the instance profile's service from the user guide,
+  since the Service Reference lists neither: "When a user calls the CreateAutoScalingGroup,
+  UpdateAutoScalingGroup, or StartInstanceRefresh APIs, Amazon EC2 Auto Scaling checks their
+  permissions against the version of the launch template".
 - **Application Auto Scaling:** `RegisterScalableTarget` passes `RoleARN` to
   `application-autoscaling.amazonaws.com` when the request names one.
 - **Redshift:** `CreateCluster` and `RestoreFromClusterSnapshot` pass the roles in `IamRoles`, and

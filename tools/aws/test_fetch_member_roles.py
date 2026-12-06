@@ -152,6 +152,108 @@ def test_an_entry_carrying_no_id_is_found_by_the_term_it_is_listed_under(monkeyp
         f.build("svc", lambda url: {API + "API_ModifyThing.html": renamed}[url])
 
 
+def termed(*entries: tuple[str, str]) -> str:
+    return ('<div id="main-col-body"><dl>' + "".join(
+        f'<dt><span class="term">\n <b>{term}</b>\n </span></dt><dd><p>{text}</p><p>Type: String</p></dd>'
+        for term, text in entries) + "</dl></div>")
+
+
+GROUP_PAGE = API + "API_CreateGroup.html"
+SPEC_PAGE = API + "API_TemplateSpecification.html"
+POLICY_PAGE_GUIDE = GUIDE + "role.html"
+CHECKS_PAGE = GUIDE + "permissions.html"
+TEMPLATE_PAGES = {
+    GROUP_PAGE: termed(("LaunchTemplate", "The launch template to launch instances with."),
+                       ("GroupName", "The name of the group."),
+                       ("Desired", "The desired configuration can name a new version of the current launch template."),
+                       ("ServiceLinkedRoleARN", "The service-linked role. By default, the service uses a service-linked "
+                                                "role named DefaultRole , which it creates."),
+                       ("InstanceId", "The configuration derives attributes from the instance."),
+                       ("IamInstanceProfile", "The instance profile.")),
+    SPEC_PAGE: termed(("TemplateId", "The ID of the launch template."), ("TemplateName", "The name of the template."),
+                      ("Version", "The version number.")),
+    POLICY_PAGE_GUIDE: guide("Role", '<p>Pass a role to launch with a launch template.</p><pre class="programlisting">'
+                                     '{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": '
+                                     '"iam:PassRole", "Resource": "*", "Condition": {"StringEquals": {'
+                                     '"iam:PassedToService": ["ec2.amazonaws.com", "ec2.amazonaws.com.cn"]}}}]}</pre>'
+                                     "<p>Users who name a custom role need iam:PassRole.</p>"
+                                     "<p>You can override the instance profile in the same request.</p>"),
+    CHECKS_PAGE: guide("Permissions", "<p>When a user calls the CreateGroup , or StartRefresh APIs, the service checks. "
+                                      "This is the iam:PassRole check.</p>"),
+}
+
+
+def template_declarations(**changes) -> dict:
+    holder = {"operation": "CreateGroup", "member": "LaunchTemplate", "reads": "namesLaunchTemplate",
+              "page": GROUP_PAGE, "term": "LaunchTemplate", "says": r"The launch template to launch instances with\.",
+              "guide": {"page": POLICY_PAGE_GUIDE, "says": r"Pass a role to launch with a launch template\."},
+              "policyPage": POLICY_PAGE_GUIDE,
+              "appliedTo": {"member": "GroupName", "page": GROUP_PAGE, "term": "Desired",
+                            "says": r"can name a new version of the current launch template\."}}
+    return {"svc": (
+        {**holder, **changes},
+        {"operation": "CreateGroup", "member": "IamInstanceProfile", "reads": "namesInstanceProfile",
+         "page": GROUP_PAGE, "term": "IamInstanceProfile", "says": r"The instance profile\."},
+        {"operation": "CreateGroup", "member": "InstanceId", "reads": "namesInstance", "page": GROUP_PAGE,
+         "term": "InstanceId", "says": r"The configuration derives attributes from the instance\.",
+         "unless": {"member": "IamInstanceProfile", "page": POLICY_PAGE_GUIDE,
+                    "says": r"You can override the instance profile in the same request\."}},
+        {"operation": "CreateGroup", "member": "ServiceLinkedRoleARN", "reads": "sameRoleAs", "page": GROUP_PAGE,
+         "term": "ServiceLinkedRoleARN", "says": r"The service-linked role\.",
+         "sameRoleAs": {"operation": "PutGroup", "page": GROUP_PAGE, "term": "ServiceLinkedRoleARN"},
+         "except": {"page": GROUP_PAGE, "term": "ServiceLinkedRoleARN",
+                    "says": r"a service-linked role named (?P<role>[A-Za-z]+)\s*, which it creates\.",
+                    "guide": {"page": POLICY_PAGE_GUIDE, "says": r"Users who name a custom role need iam:PassRole\."}}},
+    )}
+
+
+@pytest.fixture
+def templates(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", template_declarations())
+    monkeypatch.setattr(f, "LAUNCH_TEMPLATES", {"svc": {"page": SPEC_PAGE, "keys": {
+        "id": ("TemplateId", r"The ID of the launch template\."), "name": ("TemplateName", r"The name of the template\."),
+        "version": ("Version", r"The version number\.")}}})
+    monkeypatch.setattr(f, "CHECKS", {"svc": {
+        "page": CHECKS_PAGE, "says": r"When a user calls the (?P<operations>[A-Z][A-Za-z]+(?:\s*,\s*(?:or\s+)?"
+                                     r"[A-Z][A-Za-z]+)+) APIs, the service checks\.",
+        "also": r"This is the iam:PassRole check\.", "reads": "namesLaunchTemplate"}})
+    return monkeypatch
+
+
+def test_a_launch_template_s_keys_the_operations_checking_it_and_the_service_its_policy_names_are_read(templates):
+    built = f.build("svc", TEMPLATE_PAGES.__getitem__)
+    holder, _, instance, service_linked = built["members"]
+    # The commercial partition's service of the policy's iam:PassedToService, and the member naming the group.
+    assert holder["passedToService"] == ["ec2.amazonaws.com"] and holder["appliedTo"] == "GroupName"
+    assert holder["namesLaunchTemplate"] is True
+    assert [built["launchTemplate"][key] for key in ("id", "name", "version")] == ["TemplateId", "TemplateName",
+                                                                                   "Version"]
+    assert built["checks"][0]["operations"] == ["CreateGroup", "StartRefresh"]
+    assert instance["namesInstance"] is True and instance["unless"] == ["IamInstanceProfile"]
+    # A role described as another operation's is that operation's, but for the default the entry names.
+    assert service_linked["sameRoleAs"] == {"operation": "PutGroup"}
+    assert service_linked["exceptRoles"] == ["DefaultRole"]
+    assert all(page in built["_source"]["pages"] for page in TEMPLATE_PAGES)
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"policyPage": CHECKS_PAGE}, "gives no iam:PassRole policy naming a service"),
+    ({"appliedTo": {"member": "GroupName", "page": GROUP_PAGE, "term": "Desired", "says": r"the old template\."}},
+     "not once"),
+])
+def test_a_launch_template_whose_policy_or_applied_sentence_is_gone_is_refused(templates, changes, refusal):
+    templates.setattr(f, "DECLARATIONS", template_declarations(**changes))
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", TEMPLATE_PAGES.__getitem__)
+
+
+def test_a_member_yielding_to_one_not_declared_beside_it_is_refused(templates):
+    declared = template_declarations()["svc"]
+    templates.setattr(f, "DECLARATIONS", {"svc": tuple(d for d in declared if d["member"] != "IamInstanceProfile")})
+    with pytest.raises(ValueError, match="no member declared beside it"):
+        f.build("svc", TEMPLATE_PAGES.__getitem__)
+
+
 PREVIEW_PAGE = GUIDE + "preview.html"
 
 
@@ -376,8 +478,18 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
             (d.get("type") or d["operation"], d["member"], d.get("key")) for d in declared]
         for member, declaration in zip(vendored["members"], declared):
             kind = declaration["reads"]
-            assert (member.get(kind) is True) if kind != "trustedBy" else member["trustedBy"]
+            assert {"trustedBy": lambda: member["trustedBy"], "sameRoleAs": lambda: member["sameRoleAs"]["operation"]}.get(
+                kind, lambda: member.get(kind) is True)()
             assert member["page"] in vendored["_source"]["pages"]
+    # Auto Scaling's guide names the operations checking iam:PassRole for the launch templates they name, whose
+    # instance profile's roles go to ec2, and its LaunchTemplateSpecification the keys naming one.
+    vendored = json.loads(f.output("autoscaling").read_text(encoding="utf-8"))
+    assert vendored["checks"][0]["operations"] == ["CreateAutoScalingGroup", "UpdateAutoScalingGroup",
+                                                   "StartInstanceRefresh"]
+    assert [vendored["launchTemplate"][key] for key in ("id", "name", "version")] == [
+        "LaunchTemplateId", "LaunchTemplateName", "Version"]
+    assert {member["passedToService"][0] for member in vendored["members"]
+            if member.get("namesLaunchTemplate")} == {"ec2.amazonaws.com"}
     # RDS's preview environment, "rds-preview.us-east-2.amazonaws.com", is the service rds-preview's.
     vendored = json.loads(f.output("rds").read_text(encoding="utf-8"))
     assert [(item["endpoint"], item["service"]) for item in vendored["previews"]] == [

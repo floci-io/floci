@@ -28,6 +28,22 @@ reference cannot:
   by its description ("The family and revision (family:revision) or full ARN of the task definition to run") and the
   ECS developer guide's "you must add iam:PassRole permissions for each task execution role, task role, or task role
   override", with the services its roles go to as a member's whose role goes to a service (`trustedBy`).
+- A member the rule does not read names a launch template, whose instance profile's roles are the ones passed
+  (`namesLaunchTemplate`), by its description and the Auto Scaling user guide's "The iam:PassRole permission is needed
+  on the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that
+  specifies an instance profile", with the service the iam:PassRole policy on that page lets the role go to
+  (`passedToService`), the keys of the structure naming a template (`launchTemplate`), and the operations the guide
+  names as checking it (`checks`: "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or
+  StartInstanceRefresh APIs"). A refresh's desired template takes what it leaves out from its group's (`appliedTo`:
+  "a new version of the current launch template").
+- A member naming an instance, whose instance profile's roles are the ones passed (`namesInstance`), naming nothing
+  while the request names a member a page says overrides what it takes (`unless`: "you can override the following
+  attributes by specifying them as part of the same request: ... instance profile").
+- A role a member names that the request passes no permission for (`exceptRoles`): the default an entry names ("By
+  default, Amazon EC2 Auto Scaling uses a service-linked role named AWSServiceRoleForAutoScaling"), joined to the
+  guide's "specify a custom suffix service-linked role in the request require the iam:PassRole permission".
+- A member naming the role another operation's member does, described in the same words (`sameRoleAs`), whose
+  service is the one the reference passes that operation's roles to.
 - A member holding a JSON document one of whose keys names a role (`document`): a CloudWatch Logs subscription
   filter policy's "RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions to deliver ingested log
   events to the destination stream", and a Service Catalog launch constraint's `RoleArn` and `LocalRoleName`.
@@ -65,11 +81,13 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fetch_batch_roles import body, text, trusted_by
+from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_by
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCES = REPO_ROOT / "tools/aws/sources"
 
+AUTOSCALING = "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/"
+AUTOSCALING_GUIDE = "https://docs.aws.amazon.com/autoscaling/ec2/userguide/"
 BUDGETS = "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/"
 CODEPIPELINE = "https://docs.aws.amazon.com/codepipeline/latest/APIReference/"
 CODEPIPELINE_GUIDE = "https://docs.aws.amazon.com/codepipeline/latest/userguide/"
@@ -103,7 +121,8 @@ SSM_GUIDE = "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
 VPC_GUIDE = "https://docs.aws.amazon.com/vpc/latest/userguide/"
 
 # What each kind of declaration says of its member.
-READS = ("passesNone", "namesRole", "namesInstanceProfile", "namesTaskDefinition", "trustedBy")
+READS = ("passesNone", "namesRole", "namesInstanceProfile", "namesTaskDefinition", "namesLaunchTemplate",
+         "namesInstance", "sameRoleAs", "trustedBy")
 
 # Each namespace's members, each by the request's own member of an operation (`operation`) or a member of a type a
 # request holds (`type`), and for a map, the key whose value names the role (`key`): the page and entry describing it
@@ -113,7 +132,71 @@ READS = ("passesNone", "namesRole", "namesInstanceProfile", "namesTaskDefinition
 # key described on another page must be listed among the valid keys of the member's own entry (`keysIn`). A member
 # whose role goes to a service gives the page of that role (`rolePage`) and the title of that page (`roleTitle`) or its
 # sentence (`roleSays`) joining the description to it.
+LAUNCH_TEMPLATE_GUIDE = {"page": AUTOSCALING_GUIDE + "us-iam-role.html",
+                         "says": r"The iam:PassRole permission is needed on the IAM identity \(user or role\) that creates "
+                                 r"or updates an Auto Scaling group using a launch template that specifies an instance "
+                                 r"profile\."}
 DECLARATIONS: dict[str, tuple[dict, ...]] = {
+    "autoscaling": (
+        {"operation": "CreateLaunchConfiguration", "member": "IamInstanceProfile", "reads": "namesInstanceProfile",
+         "page": AUTOSCALING + "API_CreateLaunchConfiguration.html", "term": "IamInstanceProfile",
+         "says": r"The name or the Amazon Resource Name \(ARN\) of the instance profile associated with the IAM role for "
+                 r"the instance\.",
+         "guide": {"page": IAM_GUIDE + "id_roles_use_switch-role-ec2_instance-profiles.html",
+                   "says": r"Use an instance profile to pass an IAM role to an EC2 instance\."}},
+        {"operation": "CreateLaunchConfiguration", "member": "InstanceId", "reads": "namesInstance",
+         "page": AUTOSCALING + "API_CreateLaunchConfiguration.html", "term": "InstanceId",
+         "says": r"The new launch configuration derives attributes from the instance, except for the block device "
+                 r"mapping\.",
+         "unless": {"member": "IamInstanceProfile", "page": AUTOSCALING_GUIDE + "create-lc-with-instanceID.html",
+                    "says": r"When you create a launch configuration using a running instance, you can override the "
+                            r"following attributes by specifying them as part of the same request: [^.]*\binstance "
+                            r"profile\b[^.]*\."}},
+        *({**holder, "reads": "namesLaunchTemplate", "guide": LAUNCH_TEMPLATE_GUIDE,
+           "policyPage": LAUNCH_TEMPLATE_GUIDE["page"]}
+          for holder in (
+              {"operation": "CreateAutoScalingGroup", "member": "LaunchTemplate",
+               "page": AUTOSCALING + "API_CreateAutoScalingGroup.html", "term": "LaunchTemplate",
+               "says": r"Information used to specify the launch template and version to use to launch instances\."},
+              {"operation": "UpdateAutoScalingGroup", "member": "LaunchTemplate",
+               "page": AUTOSCALING + "API_UpdateAutoScalingGroup.html", "term": "LaunchTemplate",
+               "says": r"The launch template and version to use to specify the updates\."},
+              {"type": "LaunchTemplate", "member": "LaunchTemplateSpecification",
+               "page": AUTOSCALING + "API_LaunchTemplate.html", "term": "LaunchTemplateSpecification",
+               "says": r"The launch template\."},
+              {"type": "LaunchTemplateOverrides", "member": "LaunchTemplateSpecification",
+               "page": AUTOSCALING + "API_LaunchTemplateOverrides.html", "term": "LaunchTemplateSpecification",
+               "says": r"Provides a launch template for the specified instance type or set of instance requirements\."},
+              {"type": "DesiredConfiguration", "member": "LaunchTemplate",
+               "page": AUTOSCALING + "API_DesiredConfiguration.html", "term": "LaunchTemplate",
+               "says": r"Describes the launch template and the version of the launch template that Amazon EC2 Auto "
+                       r"Scaling uses to launch Amazon EC2 instances\.",
+               "appliedTo": {"member": "AutoScalingGroupName", "page": AUTOSCALING + "API_StartInstanceRefresh.html",
+                             "term": "DesiredConfiguration",
+                             "says": r"the desired configuration can specify a new launch template or a new version of "
+                                     r"the current launch template\."}},
+          )),
+        *({"operation": operation, "member": "ServiceLinkedRoleARN", "reads": "trustedBy",
+           "page": AUTOSCALING + f"API_{operation}.html", "term": "ServiceLinkedRoleARN",
+           "says": r"The Amazon Resource Name \(ARN\) of the service-linked role that the Auto Scaling group uses to call "
+                   r"other (?:AWS service|Amazon Web Services) on your behalf\.",
+           "rolePage": AUTOSCALING_GUIDE + "autoscaling-service-linked-role.html",
+           "roleSays": r"The service-linked role trusts the following service to assume the role: "
+                       r"autoscaling\.amazonaws\.com",
+           "except": {"page": AUTOSCALING + "API_CreateAutoScalingGroup.html", "term": "ServiceLinkedRoleARN",
+                      "says": r"By default, Amazon EC2 Auto Scaling uses a service-linked role named "
+                              r"(?P<role>[A-Za-z0-9+=,.@_-]+)\s*, which it creates if it does not exist\.",
+                      "guide": {"page": AUTOSCALING_GUIDE + "security_iam_id-based-policy-examples.html",
+                                "says": r"Users who create or update Auto Scaling groups and specify a custom suffix "
+                                        r"service-linked role in the request require the iam:PassRole permission\."}}}
+          for operation in ("CreateAutoScalingGroup", "UpdateAutoScalingGroup")),
+        {"type": "LifecycleHookSpecification", "member": "RoleARN", "reads": "sameRoleAs",
+         "page": AUTOSCALING + "API_LifecycleHookSpecification.html", "term": "RoleARN",
+         "says": r"The ARN of the IAM role that allows the Auto Scaling group to publish to the specified notification "
+                 r"target\.",
+         "sameRoleAs": {"operation": "PutLifecycleHook", "page": AUTOSCALING + "API_PutLifecycleHook.html",
+                        "term": "RoleARN"}},
+    ),
     "budgets": (
         {"type": "IamActionDefinition", "member": "Roles", "reads": "passesNone",
          "page": BUDGETS + "API_budgets_IamActionDefinition.html",
@@ -626,6 +709,46 @@ def read_member(declared: dict, fetch) -> dict:
                      said.group(0)) is None:
             raise ValueError(f"{url}'s sentence {said.group(0)!r} does not name the key {declared['document']}")
         found["document"] = declared["document"]
+    if "unless" in declared:
+        # The member names nothing while the request names another member a page says overrides what it takes, as a
+        # launch configuration made from an instance takes the instance's profile unless it names one itself.
+        unless = declared["unless"]
+        found.update({"unless": [unless["member"]], "unlessPage": unless["page"],
+                      "unlessSentence": sentence(unless["says"], text(body(fetch(unless["page"]))),
+                                                 unless["page"]).group(0)})
+    if "except" in declared:
+        # A role the member names that the request passes no permission for: the default role an entry names, as
+        # Auto Scaling's AWSServiceRoleForAutoScaling, joined to the guide's sentence on the roles it does pass.
+        excepted, guide = declared["except"], declared["except"]["guide"]
+        shown = description(fetch(excepted["page"]), excepted["page"], excepted.get("entry"), excepted.get("term"))
+        named = sentence(excepted["says"], shown, f"{excepted['page']}'s entry "
+                                                  f"{excepted.get('entry', excepted.get('term'))}")
+        found.update({"exceptRoles": [named.group("role")], "exceptPage": excepted["page"],
+                      "exceptSentence": named.group(0), "exceptGuidePage": guide["page"],
+                      "exceptGuideSentence": sentence(guide["says"], text(body(fetch(guide["page"]))),
+                                                      guide["page"]).group(0)})
+    if "appliedTo" in declared:
+        # What the member leaves out is taken from the resource another member of the request names, as a refresh's
+        # desired configuration can name "a new version of the current launch template".
+        applied = declared["appliedTo"]
+        shown = description(fetch(applied["page"]), applied["page"], applied.get("entry"), applied.get("term"))
+        found.update({"appliedTo": applied["member"], "appliedToPage": applied["page"],
+                      "appliedToSentence": sentence(applied["says"], shown, f"{applied['page']}'s entry "
+                                                    f"{applied.get('entry', applied.get('term'))}").group(0)})
+    if declared["reads"] == "sameRoleAs":
+        # The member names the role another operation's member does, described in the same words, so it goes to the
+        # service the reference passes that operation's roles to.
+        same = declared["sameRoleAs"]
+        other = description(fetch(same["page"]), same["page"], same.get("entry"), same.get("term"))
+        sentence(declared["says"], other, f"{same['page']}'s entry {same.get('entry', same.get('term'))}")
+        found.update({"sameRoleAs": {"operation": same["operation"]}, "sameRolePage": same["page"]})
+    if "policyPage" in declared:
+        # The service a policy on the guide's page lets the role go to, by its iam:PassedToService condition.
+        services = policy_services(fetch(declared["policyPage"]))
+        if not services:
+            raise ValueError(f"{declared['policyPage']} gives no iam:PassRole policy naming a service: its layout "
+                             f"changed")
+        found.update({"policyPage": declared["policyPage"], "passedToService": sorted(services)})
     found.update({"page": url, "description": described, "sentence": said.group(0)})
     guide = declared.get("guide")
     if guide is not None:
@@ -647,19 +770,104 @@ def read_member(declared: dict, fetch) -> dict:
         if "roleSays" in declared:
             found["roleSentence"] = sentence(declared["roleSays"], text(body(page)), declared["rolePage"]).group(0)
         found["trustedBy"] = sorted(services)
-    if declared["reads"] != "trustedBy":
+    if declared["reads"] not in ("trustedBy", "sameRoleAs"):
         found[declared["reads"]] = True
     return found
+
+
+PASSED_TO_SERVICE = "iam:PassedToService"
+
+
+def policy_services(page: str) -> set[str]:
+    """The services the iam:PassRole statements of the page's policies let a role go to, by the iam:PassedToService
+    condition: those of the commercial partition, as "ec2.amazonaws.com" beside "ec2.amazonaws.com.cn"."""
+    services: set[str] = set()
+    for block in re.findall(r"<pre[^>]*>(.*?)</pre>", page, re.S):
+        shown = code(block)
+        if "iam:PassRole" not in shown or PASSED_TO_SERVICE not in shown:
+            continue
+        for statement in statements(json.loads(shown[shown.index("{"):shown.rindex("}") + 1])):
+            actions = statement.get("Action")
+            if "iam:PassRole" not in ([actions] if isinstance(actions, str) else actions or []):
+                continue
+            for condition in (statement.get("Condition") or {}).values():
+                named = condition.get(PASSED_TO_SERVICE, []) if isinstance(condition, dict) else []
+                services.update(service for service in ([named] if isinstance(named, str) else named)
+                                if SERVICE_RE.fullmatch(service))
+    return services
+
+
+# A namespace whose requests name a launch template by a structure, by the page describing it and each key of it: the
+# template's id, its name and its version, each with its sentence.
+LAUNCH_TEMPLATES: dict[str, dict] = {
+    "autoscaling": {"page": AUTOSCALING + "API_LaunchTemplateSpecification.html", "keys": {
+        "id": ("LaunchTemplateId", r"The ID of the launch template\."),
+        "name": ("LaunchTemplateName", r"The name of the launch template\."),
+        "version": ("Version", r"The version number, \$Latest\s*, or \$Default\s*\."),
+    }},
+}
+# A namespace whose guide names operations that check iam:PassRole for what a kind of member names (`reads`), which the
+# Service Reference does not list with it, or not for that service: the sentence names them in its `operations` group,
+# and a second sentence of the page says the check is iam:PassRole's.
+CHECKS: dict[str, dict] = {
+    "autoscaling": {"page": AUTOSCALING_GUIDE + "ec2-auto-scaling-launch-template-permissions.html",
+                    "says": r"When a user calls the (?P<operations>[A-Z][A-Za-z]+(?:\s*,\s*(?:or\s+)?[A-Z][A-Za-z]+)+) "
+                            r"APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch "
+                            r"template that is the latest or default version at that time before proceeding with the "
+                            r"request\.",
+                    "also": r"This validates permissions for actions to be completed when launching instances, such as "
+                            r"the ec2:RunInstances and iam:PassRole actions\.",
+                    "reads": "namesLaunchTemplate"},
+}
+
+
+def read_launch_template(declared: dict, fetch) -> dict:
+    """The keys of the structure naming a launch template, each with the sentence of its entry."""
+    page = fetch(declared["page"])
+    found: dict = {"page": declared["page"]}
+    for role, (member, says) in declared["keys"].items():
+        shown = description(page, declared["page"], term=member)
+        found[role] = member
+        found[role + "Sentence"] = sentence(says, shown, f"{declared['page']}'s entry {member}").group(0)
+    return found
+
+
+def read_checks(declared: dict, fetch) -> dict:
+    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names."""
+    shown = text(body(fetch(declared["page"])))
+    said = sentence(declared["says"], shown, declared["page"])
+    return {"page": declared["page"], "sentence": said.group(0),
+            "also": sentence(declared["also"], shown, declared["page"]).group(0),
+            "operations": re.findall(r"[A-Z][A-Za-z]+", said.group("operations")), "reads": declared["reads"]}
 
 
 def build(namespace: str, fetch) -> dict:
     members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
     previews = [read_preview(PREVIEWS[namespace], fetch)] if namespace in PREVIEWS else []
+    template = read_launch_template(LAUNCH_TEMPLATES[namespace], fetch) if namespace in LAUNCH_TEMPLATES else None
+    checks = [read_checks(CHECKS[namespace], fetch)] if namespace in CHECKS else []
+    for member in members:
+        scope = "operation" if "operation" in member else "type"
+        for other in member.get("unless", ()):
+            if not any(entry.get(scope) == member[scope] and entry["member"] == other for entry in members):
+                raise ValueError(f"{namespace}'s {member[scope]}.{member['member']} names nothing unless {other} is "
+                                 f"absent, which is no member declared beside it")
+    for check in checks:
+        if not any(member.get(check["reads"]) for member in members):
+            raise ValueError(f"{check['page']} names operations checking what {check['reads']} members name, but "
+                             f"{namespace} declares none")
+    if any(member.get("namesLaunchTemplate") for member in members) and template is None:
+        raise ValueError(f"{namespace} declares members naming a launch template, but no structure naming one "
+                         f"(LAUNCH_TEMPLATES)")
     pages = []
     for member in members:
         pages += [member["page"]] + [member[key] for key in ("keysPage", "guidePage", "rolePage", "whenPage",
-                                                             "heldByPage") if key in member]
+                                                             "heldByPage", "unlessPage", "exceptPage",
+                                                             "exceptGuidePage", "appliedToPage", "sameRolePage",
+                                                             "policyPage") if key in member]
     pages += [preview["page"] for preview in previews]
+    pages += [template["page"]] if template is not None else []
+    pages += [check["page"] for check in checks]
     built = {
         "_source": {
             "namespace": namespace,
@@ -689,10 +897,34 @@ def build(namespace: str, fetch) -> dict:
     if any(member.get("namesTaskDefinition") for member in members):
         built["_source"]["note"] += (" A member naming a task definition, whose roles are the ones passed, to the services "
                                      "the trust policies on its roles' page name (namesTaskDefinition).")
+    if any(member.get("namesLaunchTemplate") for member in members):
+        built["_source"]["note"] += (" A member naming a launch template, whose instance profile's roles are the ones "
+                                     "passed, to the service the iam:PassRole policy on the guide's page lets them go to "
+                                     "(namesLaunchTemplate, passedToService), by the keys of the structure naming one "
+                                     "(launchTemplate), what it leaves out taken from the resource another member names "
+                                     "(appliedTo).")
+    if any(member.get("namesInstance") for member in members):
+        built["_source"]["note"] += (" A member naming an instance, whose instance profile's roles are the ones passed "
+                                     "(namesInstance).")
+    if any("unless" in member for member in members):
+        built["_source"]["note"] += (" A member naming nothing while the request names another member a page says "
+                                     "overrides what it takes (unless).")
+    if any("exceptRoles" in member for member in members):
+        built["_source"]["note"] += (" A role a member names that the request passes no permission for, the default an "
+                                     "entry names (exceptRoles).")
+    if any("sameRoleAs" in member for member in members):
+        built["_source"]["note"] += (" A member naming the role another operation's member does, described in the same "
+                                     "words (sameRoleAs).")
     if previews:
         built["_source"]["note"] += (" The endpoint a page says the namespace's preview environment is served at, "
                                      "with its service (previews).")
         built["previews"] = previews
+    if template is not None:
+        built["launchTemplate"] = template
+    if checks:
+        built["_source"]["note"] += (" The operations a guide's sentence names as checking iam:PassRole for what a kind "
+                                     "of member names (checks).")
+        built["checks"] = checks
     return built
 
 
@@ -730,7 +962,7 @@ def fetch_all(fetch=fetch_url) -> tuple:
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
     """Whether the pages now give something other than the vendored file of the namespace it names, its date aside."""
     built = build(vendored["_source"]["namespace"], lambda url: pages[url])
-    return any(vendored.get(key) != built.get(key) for key in ("members", "previews"))
+    return any(vendored.get(key) != built.get(key) for key in ("members", "previews", "launchTemplate", "checks"))
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

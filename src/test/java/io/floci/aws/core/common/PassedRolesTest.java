@@ -393,10 +393,15 @@ class PassedRolesTest {
                         form("ServiceLinkedRoleARN=" + ROLES + serviceLinked + "_custom"), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("autoscaling:UpdateAutoScalingGroup",
                 form("ServiceLinkedRoleARN=" + ROLES + serviceLinked), LOOKUPS));
+        // Only the default under the service-linked path: a role of its name under another path is passed.
+        assertEquals(List.of(passed("custom/AWSServiceRoleForAutoScaling", AUTOSCALING)),
+                PassedRoles.of("autoscaling:UpdateAutoScalingGroup",
+                        form("ServiceLinkedRoleARN=" + ROLES + "custom/AWSServiceRoleForAutoScaling"), LOOKUPS));
 
+        // Every hook naming a role is read, one numbered past a gap too, in the table's order of the members.
         String hooks = "LifecycleHookSpecificationList.member.";
-        assertEquals(List.of(passed("web-instance", EC2), passed(serviceLinked + "_custom", AUTOSCALING),
-                        passed("hook", AUTOSCALING), passed("other-hook", AUTOSCALING)),
+        assertEquals(List.of(passed("web-instance", EC2), passed("hook", AUTOSCALING), passed("other-hook", AUTOSCALING),
+                        passed("after-a-gap", AUTOSCALING), passed(serviceLinked + "_custom", AUTOSCALING)),
                 PassedRoles.of("autoscaling:CreateAutoScalingGroup", form("LaunchTemplate.LaunchTemplateId=lt-web"
                         + "&ServiceLinkedRoleARN=" + ROLES + serviceLinked + "_custom"
                         + "&" + hooks + "1.RoleARN=" + ROLES + "hook&" + hooks + "2.LifecycleHookName=no-role"

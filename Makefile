@@ -679,6 +679,7 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/fetch_bedrock_agentcore_roles.py tools/aws/test_fetch_bedrock_agentcore_roles.py \
 	tools/aws/sources/observabilityadmin-roles.json \
 	tools/aws/fetch_observabilityadmin_roles.py tools/aws/test_fetch_observabilityadmin_roles.py \
+	tools/aws/sources/autoscaling-roles.json \
 	tools/aws/sources/budgets-roles.json tools/aws/sources/codepipeline-roles.json \
 	tools/aws/sources/cognito-idp-roles.json tools/aws/sources/dms-roles.json tools/aws/sources/ec2-roles.json \
 	tools/aws/sources/ecs-roles.json tools/aws/sources/es-roles.json \

@@ -166,12 +166,6 @@ BODY_LOCATIONS = (None, "")
 
 # Operations PassedRoles reads itself, and what it reads.
 BY_HAND = {
-    "autoscaling:CreateAutoScalingGroup": "the roles of each launch template's instance profile, and the "
-                                          "service-linked and lifecycle hook roles",
-    "autoscaling:CreateLaunchConfiguration": "the roles of the instance profile it names or takes from an "
-                                             "instance",
-    "autoscaling:UpdateAutoScalingGroup": "the roles of each launch template's instance profile, and the "
-                                          "service-linked and lifecycle hook roles",
     "cloudformation:CreateStackSet": "the administration role, named or the default one",
     "cloudformation:UpdateStackSet": "the administration role, by the StackSet's permission model",
     "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
@@ -286,8 +280,13 @@ NOT_READ = {
 # endpoint serves (`previews`: "To create an instance in the Database Preview Environment using the RDS API or the AWS
 # CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"), which a request Floci serves passes none to;
 # tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`, `vendored_role`, `vendored_service`
-# and `preview_services` read them. Each file is written by its own script from the pages, unchanged, and nothing about
-# an operation is stated here.
+# and `preview_services` read them. And granted for Auto Scaling too: its API reference describes each member naming a
+# launch template or the instance a launch configuration is made from, its user guide has the permission "needed on the
+# IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an
+# instance profile", with a policy letting the role go to ec2, and names the calls checking it, "When a user calls the
+# CreateAutoScalingGroup , UpdateAutoScalingGroup , or StartInstanceRefresh APIs", which the reference does not list
+# so; `checked_operations`, `launch_template_members` and `vendored_unless` read them. Each file is written by its own
+# script from the pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
@@ -580,7 +579,8 @@ def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tu
     spec = model["operations"].get(operation) or {}
     found = {}
     for entry in _role_source(namespace):
-        if not (entry.get("namesRole") or entry.get("namesInstanceProfile") or entry.get("namesTaskDefinition")):
+        if not (entry.get("namesRole") or entry.get("namesInstanceProfile") or entry.get("namesTaskDefinition")
+                or entry.get("namesInstance")):
             continue
         if "operation" in entry:
             if entry["operation"] != operation or "input" not in spec:
@@ -591,6 +591,106 @@ def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tu
         found[(holder, entry["member"])] = tuple(dict.fromkeys(found.get((holder, entry["member"]), ())
                                                                + (entry.get("key", ""),)))
     return found
+
+
+def launch_template_members(namespace: str, model: dict, operation: str) -> dict[str, dict]:
+    """The members of the operation's request the namespace's vendored role source says name a launch template
+    (`namesLaunchTemplate`), whose instance profile's roles are the ones passed, each with the keys of the structure
+    naming one (`launchTemplate`): its id, its name and its version, as Auto Scaling's LaunchTemplateSpecification gives
+    them, and the request's member naming the resource what the structure leaves out is taken from (`appliedTo`), as a
+    refresh's desired configuration names "a new version of the current launch template" of its group."""
+    document = _role_document(namespace)
+    spec = model["operations"].get(operation) or {}
+    if "input" not in spec or not readable(model):
+        return {}
+    request = spec["input"]["shape"]
+    wanted = {(request if "operation" in entry else entry["type"], entry["member"]): entry
+              for entry in document.get("members", ())
+              if entry.get("namesLaunchTemplate") and entry.get("operation", operation) == operation}
+    if not wanted:
+        return {}
+    template = document["launchTemplate"]
+    keys = {role: template[role] for role in ("id", "name", "version")}
+    found: dict[str, dict] = {}
+
+    def walk(shape_name: str, prefix: str, seen: frozenset) -> None:
+        shape = model["shapes"][shape_name]
+        if shape_name in seen or shape["type"] not in ("list", "structure"):
+            return
+        seen = seen | {shape_name}
+        if shape["type"] == "list":
+            walk(shape["member"]["shape"], prefix + _step(shape), seen)
+            return
+        for name, member in shape.get("members", {}).items():
+            serialized = serialized_name(name, member, model)
+            path = f"{prefix}.{serialized}" if prefix else serialized
+            entry = wanted.get((shape_name, name))
+            if entry is None:
+                walk(member["shape"], path, seen)
+                continue
+            held = model["shapes"][member["shape"]]
+            strings = {serialized_name(key, value, model) for key, value in held.get("members", {}).items()
+                       if model["shapes"][value["shape"]]["type"] == "string"}
+            if held["type"] != "structure" or not set(keys.values()) <= strings:
+                raise ValueError(f"{operation}'s {path} is not the structure of {sorted(keys.values())} its vendored "
+                                 f"role source (ROLE_SOURCES) names")
+            field = dict(keys)
+            if "appliedTo" in entry:
+                applied = model["shapes"][request]["members"].get(entry["appliedTo"])
+                if applied is None or model["shapes"][applied["shape"]]["type"] != "string":
+                    raise ValueError(f"{operation}'s {path} takes what it leaves out from the resource "
+                                     f"{entry['appliedTo']} names, which is no string member of the request")
+                field["appliedTo"] = serialized_name(entry["appliedTo"], applied, model)
+            found[path] = {"launchTemplate": field}
+
+    walk(request, "", frozenset())
+    return found
+
+
+def checked_operations(upstream: dict[str, dict]) -> dict[str, dict]:
+    """The reference's operations, with those a namespace's vendored role source names as checking iam:PassRole for
+    what a kind of member names (`checks`), and the services the roles of those members go to (`passedToService`): Auto
+    Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or StartInstanceRefresh
+    APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch template", whose instance
+    profile's roles go to ec2, where the reference passes UpdateAutoScalingGroup's roles to autoscaling alone and does
+    not list StartInstanceRefresh. An operation the reference does not list is listed for the SDK clients of the
+    namespace's others."""
+    found = {operation: {"passedTo": list(entry["passedTo"]), "clients": list(entry["clients"])}
+             for operation, entry in upstream.items()}
+    for namespace in sorted(ROLE_SOURCES):
+        document = _role_document(namespace)
+        for check in document.get("checks", ()):
+            services = {service.removesuffix(SERVICE_SUFFIX) for member in document.get("members", ())
+                        if member.get(check["reads"]) for service in member.get("passedToService", ())}
+            if not services:
+                raise ValueError(f"{namespace}'s vendored role source names operations checking iam:PassRole for "
+                                 f"what its {check['reads']} members name, but gives those members no service")
+            clients = sorted({client for operation, entry in found.items() if namespace_of(operation) == namespace
+                              for client in entry["clients"]})
+            for name in check["operations"]:
+                entry = found.setdefault(f"{namespace}:{name}", {"passedTo": [], "clients": clients})
+                entry["passedTo"] = sorted(set(entry["passedTo"]) | services)
+    return dict(sorted(found.items()))
+
+
+def vendored_unless(operation: str, path: str, models: dict[str, dict]) -> list[str]:
+    """The other members of the request whose naming anything leaves the member at `path` naming nothing, by the
+    namespace's vendored role source (`unless`), as a launch configuration made from an instance (`InstanceId`) takes
+    the instance's profile unless it names one (`IamInstanceProfile`). Both are the request's own members, and the
+    others go by the names they have on the wire."""
+    entry = vendored_role(operation, path, models) or {}
+    if "unless" not in entry:
+        return []
+    name = operation.split(":", 1)[1]
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(name, {}).get("input") or {}
+        held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
+        if PATH_STEP_RE.fullmatch(path) is None or not set(entry["unless"]) <= set(held):
+            raise ValueError(f"{operation}: the role at {path} names nothing unless {entry['unless']} is absent, but "
+                             f"only a member of the request itself is read so, beside another")
+        found |= {serialized_name(other, held[other], model) for other in entry["unless"]}
+    return sorted(found)
 
 
 def patch_role_members(namespace: str, client: str, model: dict, operation: str,
@@ -1044,6 +1144,9 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, field in pipeline_members(namespace, model, name, served).items():
             members[path] = False
             pipelines[path] = field
+        for path, field in launch_template_members(namespace, model, name).items():
+            members[path] = False
+            fields[path] = field
     # A member the vendored role source says names no role the request passes, a role whose access a condition key
     # controls rather than passing it, or a role for a service the reference does not pass this operation's roles to,
     # passes none.
@@ -1075,6 +1178,13 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
             role["instanceProfile"] = True
         if vendored.get("namesTaskDefinition"):
             role["taskDefinition"] = True
+        if vendored.get("namesInstance"):
+            role["instance"] = True
+        unless = vendored_unless(operation, path, models)
+        if unless:
+            role["unless"] = unless
+        if vendored.get("exceptRoles"):
+            role["exceptRoles"] = sorted(vendored["exceptRoles"])
         when = vendored_when(operation, path, models)
         if when:
             role["when"] = when
@@ -1090,7 +1200,7 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = passed_role_operations(documents)
+    upstream = checked_operations(passed_role_operations(documents))
     covered = {operation: value for operation, value in upstream.items()
                if namespace_of(operation) in NAMESPACES}
     _check_overrides(covered)
@@ -1141,6 +1251,7 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
             found.setdefault(operation, set()).update(
                 role_members(model, name, vendored_role_names(namespace, client),
                              vendored_named_roles(namespace, model, name)))
+            found[operation].update(launch_template_members(namespace, model, name))
     problems = []
     for namespace in ROLE_SOURCES:
         held = set()
@@ -1256,11 +1367,22 @@ def validate(document: dict) -> list[str]:
                                 f"does not name")
             when = role.get("when", {"member": ["value"]})
             document = role.get("document", {"key": False})
+            template = role.get("launchTemplate", {"id": "i", "name": "n", "version": "v"})
+            names = [role.get(field, ["name"]) for field in ("unless", "exceptRoles")]
+            held = [field for field in ("instanceProfile", "taskDefinition", "instance", "launchTemplate")
+                    if field in role]
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
-                             "pipeline", "when", "document", "heldBy"}
+                             "pipeline", "when", "document", "heldBy", "instance", "unless", "exceptRoles",
+                             "launchTemplate"}
                     or ("heldBy" in role and "when" not in role)
                     or not isinstance(role.get("heldBy", "m"), str)
                     or PATH_STEP_RE.fullmatch(role.get("heldBy", "m")) is None
+                    or len(held) > 1 or role.get("instance", True) is not True
+                    or any(not isinstance(listed, list) or not listed or listed != sorted(set(listed))
+                           or not all(isinstance(name, str) and name for name in listed) for listed in names)
+                    or not isinstance(template, dict) or not {"id", "name", "version"} <= set(template)
+                    or set(template) - {"id", "name", "version", "appliedTo"}
+                    or not all(isinstance(key, str) and PATH_STEP_RE.fullmatch(key) for key in template.values())
                     or not isinstance(document, dict) or not document
                     or any(not isinstance(key, str) or PATH_STEP_RE.fullmatch(key) is None or not isinstance(by, bool)
                            for key, by in document.items())
@@ -1379,7 +1501,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         try:
             documents, provenance = fetch_references(args.source_dir)
-            upstream = passed_role_operations(documents)
+            upstream = checked_operations(passed_role_operations(documents))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
