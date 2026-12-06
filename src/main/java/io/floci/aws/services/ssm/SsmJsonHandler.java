@@ -401,12 +401,16 @@ public class SsmJsonHandler {
      * {@code MaxResults} or non-string {@code NextToken} fails to deserialize, as on AWS.
      */
     private static PageRequest pageRequest(JsonNode request, int maxPage) {
+        return pageRequest(request, 1, maxPage);
+    }
+
+    private static PageRequest pageRequest(JsonNode request, int minPage, int maxPage) {
         Integer maxResults = request.hasNonNull("MaxResults")
                 ? SsmJsonDeserialization.optionalInteger(request.path("MaxResults"), 0) : null;
-        if (maxResults != null && (maxResults < 1 || maxResults > maxPage)) {
+        if (maxResults != null && (maxResults < minPage || maxResults > maxPage)) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + maxResults + "' at 'maxResults' failed to "
-                            + "satisfy constraint: Member must have value between 1 and " + maxPage);
+                            + "satisfy constraint: Member must have value between " + minPage + " and " + maxPage);
         }
         return new PageRequest(maxResults, optionalString(request, "NextToken"));
     }
@@ -1558,15 +1562,17 @@ public class SsmJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private static final int DESCRIBE_INSTANCE_INFORMATION_MIN_RESULTS = 5;
     private static final int DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS = 50;
     private static final String DESCRIBE_INSTANCE_INFORMATION_TOKEN = "DescribeInstanceInformation:";
 
     private Response handleDescribeInstanceInformation(JsonNode request, String region) {
-        PageRequest pageRequest = pageRequest(request, DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS);
-        Map<String, List<String>> filters = instanceInformationFilters(request);
+        PageRequest pageRequest = pageRequest(request, DESCRIBE_INSTANCE_INFORMATION_MIN_RESULTS,
+                DESCRIBE_INSTANCE_INFORMATION_MAX_RESULTS);
+        InstanceFilters filters = instanceInformationFilters(request);
         List<InstanceInformation> instances = new ArrayList<>();
         for (InstanceInformation info : commandService.describeInstanceInformation(region)) {
-            if (matchesInstanceFilters(info, filters)) {
+            if (!filters.matchesNothing() && matchesInstanceFilters(info, filters.values())) {
                 instances.add(info);
             }
         }
@@ -1576,7 +1582,7 @@ public class SsmJsonHandler {
         ArrayNode list = objectMapper.createArrayNode();
         PaginatedResult<InstanceInformation> page = page(pageRequest, instances, InstanceInformation::getInstanceId,
                 ALL_ITEMS, DESCRIBE_INSTANCE_INFORMATION_TOKEN + ssmService.accountId() + ":" + region + ":"
-                        + new TreeMap<>(filters));
+                        + new TreeMap<>(filters.values()));
         for (InstanceInformation info : page.items()) {
             list.add(instanceInfoToNode(info));
         }
@@ -1586,36 +1592,81 @@ public class SsmJsonHandler {
     }
 
     /**
-     * Reads the current {@code Filters} and the legacy {@code InstanceInformationFilterList}, both
-     * keyed by the same attributes under different spellings. A key Floci has no data for is refused
-     * rather than ignored, which would return every node as if it had matched.
+     * The selection of a DescribeInstanceInformation call: the values each key it can match on asks
+     * for, and whether it also names a key Floci has no value for, which no instance matches.
      */
-    private static Map<String, List<String>> instanceInformationFilters(JsonNode request) {
+    private record InstanceFilters(Map<String, List<String>> values, boolean matchesNothing) { }
+
+    /**
+     * Reads the current {@code Filters} or the legacy {@code InstanceInformationFilterList}, keyed by
+     * the same attributes under different spellings, and refuses what AWS refuses: both together, a
+     * tag filter beside another key, a key it does not know, a platform outside the enum and a
+     * malformed instance id. A key AWS accepts and Floci keeps no value for (an IAM role, an
+     * activation, tags) selects no instance rather than every one.
+     */
+    private static InstanceFilters instanceInformationFilters(JsonNode request) {
+        JsonNode current = request.path("Filters");
+        JsonNode legacy = request.path("InstanceInformationFilterList");
+        if (current.size() > 0 && legacy.size() > 0) {
+            throw SmithyValidationErrors.validationException("Cannot use both legacy and new filter simultaneously.");
+        }
         Map<String, List<String>> filters = new HashMap<>();
-        for (JsonNode filter : request.path("Filters")) {
-            addInstanceFilter(filters, JsonNodes.asText(filter.path("Key"), null), filter.path("Values"));
+        boolean tagged = false;
+        boolean matchesNothing = false;
+        boolean other = false;
+        List<JsonNode> declared = new ArrayList<>();
+        current.forEach(declared::add);
+        legacy.forEach(declared::add);
+        for (int i = 0; i < declared.size(); i++) {
+            JsonNode filter = declared.get(i);
+            boolean isLegacy = i >= current.size();
+            String given = JsonNodes.asText(filter.path(isLegacy ? "key" : "Key"), null);
+            String key = isLegacy && given != null && !given.isEmpty()
+                    ? Character.toUpperCase(given.charAt(0)) + given.substring(1) : given;
+            JsonNode values = filter.path(isLegacy ? "valueSet" : "Values");
+            boolean tag = key != null && (key.equals("tag-key") || key.startsWith("tag:"));
+            if (!tag && !INSTANCE_FILTER_KEYS.contains(key) && !VALUELESS_INSTANCE_FILTER_KEYS.contains(key)) {
+                throw SmithyValidationErrors.validationException(given + " filter Key is invalid.");
+            }
+            List<String> texts = textValues(values);
+            if (texts.isEmpty()) {
+                throw new AwsException("InvalidFilterValue", "The filter value isn't valid.", 400);
+            }
+            tagged |= tag;
+            other |= !tag;
+            if (tag || VALUELESS_INSTANCE_FILTER_KEYS.contains(key)) {
+                matchesNothing = true;
+                continue;
+            }
+            requireValidInstanceFilterValues(key, texts);
+            filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(texts);
         }
-        for (JsonNode filter : request.path("InstanceInformationFilterList")) {
-            String key = JsonNodes.asText(filter.path("key"), null);
-            addInstanceFilter(filters, key == null || key.isEmpty() ? null : Character.toUpperCase(key.charAt(0)) + key.substring(1),
-                    filter.path("valueSet"));
+        if (tagged && other) {
+            throw SmithyValidationErrors.validationException(
+                    "Cannot mix tag or inventory filter with any other filter.");
         }
-        return filters;
+        return new InstanceFilters(filters, matchesNothing);
     }
 
-    private static void addInstanceFilter(Map<String, List<String>> filters, String key, JsonNode values) {
-        if (key == null || !INSTANCE_FILTER_KEYS.contains(key)) {
-            throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+    private static void requireValidInstanceFilterValues(String key, List<String> values) {
+        for (String value : values) {
+            if ("PlatformTypes".equals(key) && !INSTANCE_PLATFORM_TYPES.contains(value)) {
+                throw new AwsException("InvalidInstanceInformationFilterValue",
+                        "PlatformTypes filter is invalid, valid values are Windows, Linux, MacOS", 400);
+            }
+            if ("InstanceIds".equals(key) && !INSTANCE_ID_PATTERN.matcher(value).matches()) {
+                throw new AwsException("InvalidInstanceId", "Value at 'instanceId' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: " + INSTANCE_ID_PATTERN.pattern(), 400);
+            }
         }
-        List<String> texts = textValues(values);
-        if (texts.isEmpty()) {
-            throw new AwsException("InvalidFilterValue", "The filter value isn't valid.", 400);
-        }
-        filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(texts);
     }
 
     private static final Set<String> INSTANCE_FILTER_KEYS =
             Set.of("InstanceIds", "AgentVersion", "PingStatus", "PlatformTypes", "ResourceType");
+    private static final Set<String> VALUELESS_INSTANCE_FILTER_KEYS =
+            Set.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes");
+    private static final Set<String> INSTANCE_PLATFORM_TYPES = Set.of("Windows", "Linux", "MacOS");
+    private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
 
     private static boolean matchesInstanceFilters(InstanceInformation info, Map<String, List<String>> filters) {
         return matches(filters.get("InstanceIds"), info.getInstanceId())
