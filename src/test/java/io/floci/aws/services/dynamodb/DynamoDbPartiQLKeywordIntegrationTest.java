@@ -3,19 +3,20 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.util.UUID;
-
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.createTable;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.escaped;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.executeStatement;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.getItem;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.insert;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
@@ -42,7 +43,7 @@ class DynamoDbPartiQLKeywordIntegrationTest {
             cast   | Missing left parenthesis after cast
             """)
     void refusesAKeywordAsAKeyAndStoresNothing(String word, String message) {
-        String table = table();
+        String table = createTable(cleanup, "partiql-keyword-");
 
         executeStatement(insert(table, "'sk': 'word', " + word + ": 1"))
             .statusCode(400)
@@ -53,7 +54,7 @@ class DynamoDbPartiQLKeywordIntegrationTest {
 
     @Test
     void refusesAKeywordInAConditionAndInUpdateTargetsAndValues() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-keyword-");
 
         executeStatement("SELECT * FROM \"" + table + "\" WHERE pk = 'p' AND v = key")
             .statusCode(400)
@@ -68,7 +69,7 @@ class DynamoDbPartiQLKeywordIntegrationTest {
 
     @Test
     void refusesInsertWithoutIntoAndDeleteWithoutFrom() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-keyword-");
 
         executeStatement("INSERT \"" + table + "\" VALUE {'pk': 'p', 'sk': 'u'}")
             .statusCode(400)
@@ -80,7 +81,7 @@ class DynamoDbPartiQLKeywordIntegrationTest {
 
     @Test
     void refusesAKeywordAsAKeyInABatch() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-keyword-");
         String statement = insert(table, "'sk': 'batch', values: 1");
 
         ddb("BatchExecuteStatement", "{\"Statements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
@@ -92,7 +93,7 @@ class DynamoDbPartiQLKeywordIntegrationTest {
 
     @Test
     void refusesAKeywordAsAKeyInATransaction() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-keyword-");
         String statement = insert(table, "'sk': 'transaction', values: 1");
 
         ddb("ExecuteTransaction", "{\"TransactStatements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
@@ -100,46 +101,5 @@ class DynamoDbPartiQLKeywordIntegrationTest {
             .body("__type", endsWith("ValidationException"))
             .body("message", equalTo("Validation failed in TransactStatements[0]: " + ROW_VALUE));
         getItem(table, "transaction").body("Item", nullValue());
-    }
-
-    private static String insert(String table, String members) {
-        return "INSERT INTO \"" + table + "\" VALUE {'pk': 'p', " + members + "}";
-    }
-
-    private static String escaped(String statement) {
-        return statement.replace("\"", "\\\"");
-    }
-
-    private static ValidatableResponse executeStatement(String statement) {
-        return ddb("ExecuteStatement", "{\"Statement\":\"" + escaped(statement) + "\"}");
-    }
-
-    private static ValidatableResponse getItem(String table, String sortKey) {
-        return ddb("GetItem", """
-                {"TableName":"%s","Key":{"pk":{"S":"p"},"sk":{"S":"%s"}}}
-                """.formatted(table, sortKey))
-            .statusCode(200);
-    }
-
-    private String table() {
-        String table = "partiql-keyword-" + UUID.randomUUID().toString().substring(0, 8);
-        ddb("CreateTable", """
-                {
-                  "TableName": "%s",
-                  "AttributeDefinitions": [
-                    {"AttributeName":"pk","AttributeType":"S"},
-                    {"AttributeName":"sk","AttributeType":"S"}
-                  ],
-                  "KeySchema": [
-                    {"AttributeName":"pk","KeyType":"HASH"},
-                    {"AttributeName":"sk","KeyType":"RANGE"}
-                  ],
-                  "BillingMode": "PAY_PER_REQUEST"
-                }
-                """.formatted(table))
-            .statusCode(200)
-            .body("TableDescription.TableName", notNullValue());
-        cleanup.register(() -> ddb("DeleteTable", "{\"TableName\":\"" + table + "\"}").statusCode(200));
-        return table;
     }
 }
