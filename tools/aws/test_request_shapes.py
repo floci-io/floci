@@ -601,18 +601,20 @@ def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
     shapes = doc["shapes"]
 
     assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DescribeEventSource",
-                                         "ListEventSources", "ListTagsForResource", "RevokeResource",
-                                         "RotateWebhookCredentials", "TagResource", "UntagResource",
-                                         "UpdateEventSource"]
+                                         "ListEventSources", "ListTagsForResource", "PutEvents",
+                                         "RevokeResource", "RotateWebhookCredentials", "TagResource",
+                                         "UntagResource", "UpdateEventSource"]
     assert shapes["WebhookSecretValue"] == {"type": "string", "min": 6, "max": 512, "sensitive": True}
     assert shapes["WebhookMetadataHttpHeaderList"]["max"] == 20
     assert shapes["TagMap"]["max"] == 200
+    assert "Time" not in shapes["PutEventsRequestEntry"]["members"]
     assert {name: shape["enum"] for name, shape in shapes.items() if "enum" in shape} == {
         "WebhookHmacAlgorithm": ["SHA1", "SHA256"],
         "WebhookHmacEncoding": ["BASE64", "HEX"],
         "WebhookSignedMessageComposition": ["TIMESTAMP_DOT_BODY", "BODY", "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY"],
         "WebhookSecretEncoding": ["RAW", "BASE64"],
         "WebhookDeduplicationType": ["CONTENT_BASED"],
+        "DeduplicationType": ["CONTENT_BASED"],
         "LogLevel": ["ERROR", "INFO", "OFF"],
         "IncludePayload": ["ON_ERROR_ONLY", "FULL"],
     }

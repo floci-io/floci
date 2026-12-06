@@ -87,8 +87,7 @@ def reachable(model: dict, operations: tuple[str, ...]) -> set[str]:
 
 def prepare(model: dict) -> dict:
     """The model with each vendored enum's values and each structure's members in the order AWS answers in."""
-    # RequestConstraintCheck does not word a timestamp shape, so the service checks Time itself.
-    del model["shapes"]["PutEventsRequestEntry"]["members"]["Time"]
+    request_shapes.drop_blob_and_timestamp_members(model)
     for name in sorted(reachable(model, OPERATIONS)):
         shape = model["shapes"][name]
         if "enum" in shape:
