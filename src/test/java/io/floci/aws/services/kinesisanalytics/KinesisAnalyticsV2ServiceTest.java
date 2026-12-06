@@ -774,15 +774,11 @@ class KinesisAnalyticsV2ServiceTest {
         app.setApplicationStatus(ApplicationStatus.STARTING);
         Mockito.clearInvocations(store); // ignore createApplication's own put()
 
-        try {
-            // @PostConstruct isn't wired by a plain `new` in this unit test; start the poller manually.
-            realMode.init();
-            Mockito.verify(store, Mockito.timeout(30_000).atLeastOnce())
-                    .putForAccount(Mockito.eq("000000000000"), Mockito.eq("us-east-1/demo"), Mockito.any());
-            assertEquals("job-1", realMode.describeApplication("demo").getFlinkJobId());
-        } finally {
-            realMode.shutdown();
-        }
+        realMode.pollReadiness();
+
+        Mockito.verify(store).putForAccount("000000000000", "us-east-1/demo", app);
+        assertEquals("job-1", app.getFlinkJobId());
+        assertEquals(ApplicationStatus.STARTING, app.getApplicationStatus());
     }
 
     /**
