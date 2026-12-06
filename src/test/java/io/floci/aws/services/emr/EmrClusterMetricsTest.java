@@ -3,6 +3,7 @@ package io.floci.aws.services.emr;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -10,6 +11,8 @@ import tools.jackson.databind.JsonNode;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -181,6 +184,153 @@ class EmrClusterMetricsTest {
         assertTrue(datums.containsKey("AppsCompleted"));
         assertTrue(datums.containsKey("MemoryTotalMB"));
         assertTrue(datums.containsKey("MissingBlocks"));
+    }
+
+    private static final Function<String, Optional<Integer>> VCPUS = type -> Optional.ofNullable(
+            Map.of("m5.xlarge", 4, "m5.2xlarge", 8).get(type));
+    private static final long MINUTE = 1796568540L;
+    private static final String REGION = "us-east-1";
+
+    /** "These metrics are only available when managed scaling or auto-termination is enabled." */
+    @Test
+    void aClusterWithoutManagedScalingOrAutoTerminationHasNoCapacityMetrics() {
+        EmrCluster cluster = cluster(group("CORE", 2, 2));
+        cluster.setReleaseLabel("emr-7.5.0");
+
+        assertEquals(List.of(), EmrClusterMetrics.capacity(cluster, REGION, VCPUS, PERIOD_START));
+        // A policy its release does not have enables no auto-termination.
+        cluster.setReleaseLabel("emr-6.0.0");
+        cluster.setAutoTerminationPolicy("{}");
+        assertEquals(List.of(), EmrClusterMetrics.capacity(cluster, REGION, VCPUS, PERIOD_START));
+    }
+
+    /**
+     * Instance groups with auto-termination and no managed scaling policy have their capacity in nodes, the totals of
+     * their core and task groups that have not ended; their nodes running are CoreNodesRunning and TaskNodesRunning.
+     */
+    @Test
+    void instanceGroupsHaveTheirCapacityInNodesWithoutAManagedScalingPolicy() {
+        EmrCluster cluster = cluster(group("MASTER", 1, 1), group("CORE", 2, 3), group("TASK", 1, 2),
+                group("TASK", 3, 3), endedGroup("TASK", 0, 4));
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setAutoTerminationPolicy("{\"IdleTimeout\":3600}");
+
+        List<MetricDatum> capacity = EmrClusterMetrics.capacity(cluster, REGION, VCPUS, PERIOD_START);
+
+        Map<String, MetricDatum> byName = byName(capacity);
+        assertEquals(List.of("TotalNodesRequested", "TotalNodesRunning", "CoreNodesRequested", "TaskNodesRequested"),
+                List.copyOf(byName.keySet()));
+        assertDatum(byName.get("TotalNodesRequested"), "Count", 8);
+        assertDatum(byName.get("TotalNodesRunning"), "Count", 6);
+        assertDatum(byName.get("CoreNodesRequested"), "Count", 3);
+        assertDatum(byName.get("TaskNodesRequested"), "Count", 5);
+        assertEquals(PERIOD_START, capacity.getFirst().getTimestamp());
+        assertEquals(List.of(new Dimension("JobFlowId", "j-METRICS")), capacity.getFirst().getDimensions());
+    }
+
+    /** In vCPUs where the managed scaling policy's unit type is VCPU, and none where a type's vCPUs are not known. */
+    @Test
+    void instanceGroupsHaveTheirCapacityInVcpusWhereTheirPolicySaysSo() {
+        EmrCluster cluster = cluster(group("MASTER", 1, 1, "m5.2xlarge"), group("CORE", 2, 2, "m5.xlarge"),
+                group("TASK", 1, 2, "m5.2xlarge"));
+        cluster.setManagedScalingPolicy("{\"ComputeLimits\":{\"UnitType\":\"VCPU\",\"MinimumCapacityUnits\":4,"
+                + "\"MaximumCapacityUnits\":64}}");
+
+        Map<String, MetricDatum> byName = byName(EmrClusterMetrics.capacity(cluster, REGION, VCPUS, PERIOD_START));
+
+        assertDatum(byName.get("TotalVCPURequested"), "Count", 24);
+        assertDatum(byName.get("TotalVCPURunning"), "Count", 16);
+        assertDatum(byName.get("CoreVCPURequested"), "Count", 8);
+        assertDatum(byName.get("CoreVCPURunning"), "Count", 8);
+        assertDatum(byName.get("TaskVCPURequested"), "Count", 16);
+        assertDatum(byName.get("TaskVCPURunning"), "Count", 8);
+        assertEquals(6, byName.size());
+
+        cluster.getInstanceGroups().add(group("TASK", 1, 1, "x9.unknown"));
+        assertEquals(List.of(), EmrClusterMetrics.capacity(cluster, REGION, VCPUS, PERIOD_START));
+    }
+
+    /** Instance fleets have theirs in units: their target capacities requested, their provisioned ones running. */
+    @Test
+    void instanceFleetsHaveTheirCapacityInUnits() {
+        EmrCluster cluster = cluster();
+        cluster.setInstanceCollectionType("INSTANCE_FLEET");
+        cluster.setManagedScalingPolicy("{\"ComputeLimits\":{\"UnitType\":\"InstanceFleetUnits\","
+                + "\"MinimumCapacityUnits\":2,\"MaximumCapacityUnits\":20}}");
+        cluster.getInstanceFleets().addAll(List.of(fleet("MASTER", 1, 0, 1, 0), fleet("CORE", 4, 2, 4, 1),
+                fleet("TASK", 0, 6, 0, 3)));
+
+        Map<String, MetricDatum> byName = byName(EmrClusterMetrics.capacity(cluster, REGION, VCPUS, PERIOD_START));
+
+        assertDatum(byName.get("TotalUnitsRequested"), "Count", 12);
+        assertDatum(byName.get("TotalUnitsRunning"), "Count", 8);
+        assertDatum(byName.get("CoreUnitsRequested"), "Count", 6);
+        assertDatum(byName.get("CoreUnitsRunning"), "Count", 5);
+        assertDatum(byName.get("TaskUnitsRequested"), "Count", 6);
+        assertDatum(byName.get("TaskUnitsRunning"), "Count", 3);
+        assertEquals(6, byName.size());
+    }
+
+    /**
+     * Auto-termination's one-minute metrics, for a cluster whose policy its release has: AutoTerminationIsClusterIdle,
+     * and TotalNotebookKernels from 6.4.0, stamped with the minute.
+     */
+    @Test
+    void autoTerminationsMetricsSayWhetherTheClusterIsIdleAndItsNotebookKernels() {
+        EmrCluster cluster = cluster(group("MASTER", 1, 1));
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setAutoTerminationPolicy("{}");
+
+        List<MetricDatum> idle = EmrClusterMetrics.autoTermination(cluster, REGION, false, 2, MINUTE);
+        Map<String, MetricDatum> byName = byName(idle);
+        assertDatum(byName.get("AutoTerminationIsClusterIdle"), "None", 1);
+        assertDatum(byName.get("TotalNotebookKernels"), "Count", 2);
+        assertEquals(MINUTE, idle.getFirst().getTimestamp());
+        assertDatum(byName(EmrClusterMetrics.autoTermination(cluster, REGION, true, 0, MINUTE))
+                .get("AutoTerminationIsClusterIdle"), "None", 0);
+
+        cluster.setReleaseLabel("emr-6.3.0");
+        assertEquals(List.of("AutoTerminationIsClusterIdle"),
+                List.copyOf(byName(EmrClusterMetrics.autoTermination(cluster, REGION, false, 2, MINUTE)).keySet()));
+        cluster.setReleaseLabel("emr-6.0.0");
+        assertEquals(List.of(), EmrClusterMetrics.autoTermination(cluster, REGION, false, 2, MINUTE));
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setAutoTerminationPolicy(null);
+        assertEquals(List.of(), EmrClusterMetrics.autoTermination(cluster, REGION, false, 2, MINUTE));
+    }
+
+    /**
+     * Whether the release has auto-termination is as the Region the cluster is in has it, the one it is found in where
+     * it was stored without one.
+     */
+    @Test
+    void aClusterHasAutoTerminationsMetricsAsItsRegionHasAutoTermination() {
+        EmrCluster cluster = cluster(group("CORE", 1, 1));
+        cluster.setReleaseLabel("emr-6.5.0");
+        cluster.setAutoTerminationPolicy("{}");
+
+        assertEquals(List.of("AutoTerminationIsClusterIdle", "TotalNotebookKernels"),
+                List.copyOf(byName(EmrClusterMetrics.autoTermination(cluster, REGION, false, 0, MINUTE)).keySet()));
+        assertEquals(List.of(), EmrClusterMetrics.autoTermination(cluster, "ap-southeast-4", false, 0, MINUTE));
+        assertEquals(List.of(), EmrClusterMetrics.capacity(cluster, "ap-southeast-4", VCPUS, PERIOD_START));
+    }
+
+    private static EmrInstanceGroup group(String type, int running, int requested, String instanceType) {
+        EmrInstanceGroup group = group(type, running, requested);
+        group.setInstanceType(instanceType);
+        return group;
+    }
+
+    private static EmrInstanceFleet fleet(String type, int onDemand, int spot, int provisionedOnDemand,
+                                          int provisionedSpot) {
+        EmrInstanceFleet fleet = new EmrInstanceFleet();
+        fleet.setInstanceFleetType(type);
+        fleet.setTargetOnDemandCapacity(onDemand);
+        fleet.setTargetSpotCapacity(spot);
+        fleet.setProvisionedOnDemandCapacity(provisionedOnDemand);
+        fleet.setProvisionedSpotCapacity(provisionedSpot);
+        fleet.setState("RUNNING");
+        return fleet;
     }
 
     private static ClusterStorage.OnClusterMetrics onCluster(String yarn, String hdfs) {

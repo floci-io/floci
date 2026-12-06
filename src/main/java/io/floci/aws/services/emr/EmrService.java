@@ -255,11 +255,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Raised by each reset, so a step's thread from before it writes nothing back after the wipe.
     private long generation;
     // When the work on each cluster's primary node is next looked at, by account and id, while it waits with an
-    // AutoTerminationPolicy (see sampleOnClusterWork); when it was last looked at, and last found idle; and when each
-    // one's on-cluster application UIs were last used, which a request through Floci says without holding the service.
+    // AutoTerminationPolicy (see sampleOnClusterWork); when it was last looked at, and last found idle; those whose
+    // node did not answer the look since; and when each one's on-cluster application UIs were last used, which a
+    // request through Floci says without holding the service.
     private final Map<String, Instant> looksDue = new HashMap<>();
     private final Map<String, Instant> lastLooks = new HashMap<>();
     private final Map<String, Instant> idleLooks = new HashMap<>();
+    private final Set<String> unansweredLooks = new HashSet<>();
     private final ConcurrentHashMap<String, Instant> interfacesUsed = new ConcurrentHashMap<>();
     // The work kept on a cluster for what was last found keeping it busy on its primary node.
     private static final String ON_CLUSTER_WORK = "on-cluster";
@@ -510,7 +512,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // are.
             boolean idleTimed = EmrClusterLifecycle.WAITING.equals(cluster.getState())
                     && cluster.getAutoTerminationPolicy() != null;
-            Instant due = interrupted || idleTimed ? clock.instant() : lifecycle.nextChange(cluster);
+            Instant due = interrupted || idleTimed ? clock.instant() : lifecycle.nextChange(cluster, regionOf(cluster));
             if (due != null) {
                 wakeAtStart.add(() -> wakeAt(entry.accountId(), cluster, due));
             }
@@ -586,6 +588,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         looksDue.clear();
         lastLooks.clear();
         idleLooks.clear();
+        unansweredLooks.clear();
         interfacesUsed.clear();
         executing.clear();
         bootstrapping.clear();
@@ -3257,6 +3260,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             interfacesUsed.remove(key);
             lastLooks.remove(key);
             idleLooks.remove(key);
+            unansweredLooks.remove(key);
         }
     }
 
@@ -5032,7 +5036,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     private void wakeForNextChange(EmrCluster cluster) {
         String accountId = regionResolver.getAccountId();
-        Instant due = lifecycle.nextChange(cluster);
+        Instant due = lifecycle.nextChange(cluster, regionOf(cluster));
         if (samplesOnClusterWork(cluster)) {
             // Its next change, the end of its idle timeout, waits for a look at its work then.
             Instant looking = looksDue.get(accountId + "/" + cluster.getId());
@@ -5048,7 +5052,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // AutoTerminationPolicy its release has.
     private boolean samplesOnClusterWork(EmrCluster cluster) {
         return clusterStorage != null && EmrClusterLifecycle.WAITING.equals(cluster.getState())
-                && EmrClusterLifecycle.endsWhenIdle(cluster);
+                && EmrClusterLifecycle.endsWhenIdle(cluster, regionOf(cluster));
     }
 
     // Looks at the cluster's work at {@code due}, in place of any look due later.
@@ -5096,6 +5100,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             LOG.warnv(e, "EMR could not look at the work on cluster {0}", clusterId);
             synchronized (this) {
                 if (generation == generationThen && due.equals(looksDue.get(key))) {
+                    unansweredLooks.add(key);
                     lookAt(accountId, clusterId, region, clock.instant().plus(EmrClusterLifecycle.ON_CLUSTER_SAMPLE));
                 }
             }
@@ -5135,6 +5140,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return;
         }
         lastLooks.put(key, lookedAt);
+        unansweredLooks.remove(key);
         // A minute after the look ends, however long Docker took to answer, so what it found is never already past.
         Instant next = now().plus(EmrClusterLifecycle.ON_CLUSTER_SAMPLE);
         if (busy) {
@@ -5143,7 +5149,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             return;
         }
         idleLooks.put(key, lookedAt);
-        Instant ends = lifecycle.nextChange(stored);
+        Instant ends = lifecycle.nextChange(stored, regionOf(stored));
         lookAt(accountId, clusterId, regionOf(stored),
                 ends != null && ends.isAfter(lookedAt) && ends.isBefore(next) ? ends : next);
         findCluster(clusterId);
@@ -5171,45 +5177,62 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * A cluster EMR reports CloudWatch metrics of ({@link EmrMetricsPublisher}): the account and Region that hold it,
-     * the cluster as brought up to date, and whether Floci has work of it in hand: a step running, or a notebook
-     * execution or a session that has not ended.
+     * the cluster as brought up to date, whether Floci has work of it in hand, a step running, or a notebook execution
+     * or a session that has not ended ({@code working}), whether it is in use for its AutoTerminationPolicy, that or
+     * what the last look at its primary node found ({@code inUse}), null where that look counts and its node has not
+     * answered one yet or did not answer the last, and the notebook executions running on it.
      */
-    record MetricTarget(String accountId, String region, EmrCluster cluster, boolean working) {
+    record MetricTarget(String accountId, String region, EmrCluster cluster, boolean working, Boolean inUse,
+                        int notebookExecutions) {
     }
 
     /**
      * The clusters, of every account, EMR reports CloudWatch metrics of, each brought up to date: those running or
-     * waiting. "Amazon EMR pulls metrics from a cluster", which one starting, bootstrapping or ending is not up to
-     * answer.
+     * waiting, or only those of them whose AutoTerminationPolicy ends them once idle where not {@code all}. "Amazon EMR
+     * pulls metrics from a cluster", which one starting, bootstrapping or ending is not up to answer.
      */
-    List<MetricTarget> metricTargets() {
+    List<MetricTarget> metricTargets(boolean all) {
         List<AccountAwareStorageBackend.AccountEntry<EmrCluster>> stored = call(() -> clusterStore
                 .scanAllAccountEntries(k -> true));
         List<MetricTarget> targets = new ArrayList<>();
         for (AccountAwareStorageBackend.AccountEntry<EmrCluster> entry : stored) {
             String accountId = entry.accountId();
             String region = regionOf(entry.value());
-            if (EmrClusterLifecycle.isTerminated(entry.value().getState())) {
+            if (EmrClusterLifecycle.isTerminated(entry.value().getState())
+                    || !all && entry.value().getAutoTerminationPolicy() == null) {
                 continue;
             }
             RequestScopes.callAs(accountId, region, () -> call(() -> findCluster(entry.key())
                     .filter(cluster -> EmrClusterLifecycle.RUNNING.equals(cluster.getState())
                             || EmrClusterLifecycle.WAITING.equals(cluster.getState()))
-                    .map(cluster -> new MetricTarget(accountId, region, snapshotOf(cluster), working(cluster)))))
+                    .filter(cluster -> all || EmrClusterLifecycle.endsWhenIdle(cluster, region))
+                    .map(cluster -> metricTarget(accountId, region, cluster))))
                     .ifPresent(targets::add);
         }
         return targets;
     }
 
-    // Whether Floci has work of the cluster in hand: a step running, or work besides its steps that has not ended, but
-    // what was last found keeping it busy on its primary node, which a look at the node tells again.
-    private boolean working(EmrCluster cluster) {
-        if (EmrClusterLifecycle.RUNNING.equals(cluster.getState()) || !cluster.getWorkRunning().isEmpty()) {
-            return true;
-        }
+    // The cluster, as a target, with the work Floci has of it in hand: what besides its steps has not ended, by id, and
+    // whether that is only what was last found keeping it busy on its primary node, which a look at the node tells
+    // again. With none, whether it is idle is not known where the looks count and none has been answered since the
+    // last that was not, as its idle timeout then waits for one.
+    private MetricTarget metricTarget(String accountId, String region, EmrCluster cluster) {
         Instant now = now();
-        return cluster.getWorkUntil().entrySet().stream()
-                .anyMatch(work -> !ON_CLUSTER_WORK.equals(work.getKey()) && work.getValue().isAfter(now));
+        Set<String> work = new HashSet<>(cluster.getWorkRunning());
+        cluster.getWorkUntil().forEach((id, until) -> {
+            if (until.isAfter(now)) {
+                work.add(id);
+            }
+        });
+        boolean steps = EmrClusterLifecycle.RUNNING.equals(cluster.getState());
+        boolean working = steps || work.stream().anyMatch(id -> !ON_CLUSTER_WORK.equals(id));
+        int notebookExecutions = (int) work.stream()
+                .filter(id -> id.startsWith(EmrNotebookExecutionService.ID_PREFIX)).count();
+        String key = accountId + "/" + cluster.getId();
+        Boolean inUse = steps || !work.isEmpty() ? Boolean.TRUE
+                : samplesOnClusterWork(cluster) && (!lastLooks.containsKey(key) || unansweredLooks.contains(key))
+                ? null : Boolean.FALSE;
+        return new MetricTarget(accountId, region, snapshotOf(cluster), working, inUse, notebookExecutions);
     }
 
     /**

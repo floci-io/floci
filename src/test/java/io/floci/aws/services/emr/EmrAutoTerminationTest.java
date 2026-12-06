@@ -120,6 +120,27 @@ class EmrAutoTerminationTest {
         assertEquals("TERMINATED", fixture.service.describeCluster(id).getState());
     }
 
+    /**
+     * A cluster stored before its Region was has auto-termination as its release has it in the Region it is found in,
+     * for its idle timeout as for its metrics.
+     */
+    @Test
+    void aClusterStoredWithoutItsRegionAutoTerminatesAsTheRegionItIsFoundInHasIt() {
+        EmrCluster cluster = cluster("regionless", true);
+        cluster.setState("WAITING");
+        cluster.setReleaseLabel("emr-6.5.0");
+        cluster.setAutoTerminationPolicy("{\"IdleTimeout\":3600}");
+        Instant ready = Instant.parse("2026-12-06T17:00:00Z");
+        cluster.setReadyDateTime(ready);
+        EmrClusterLifecycle lifecycle = new EmrClusterLifecycle(0, 0, 0, null, null, null, ended -> null);
+
+        assertTrue(EmrClusterLifecycle.endsWhenIdle(cluster, REGION));
+        assertEquals(ready.plusSeconds(3600), lifecycle.nextChange(cluster, REGION));
+        // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher".
+        assertFalse(EmrClusterLifecycle.endsWhenIdle(cluster, "ap-southeast-4"));
+        assertNull(lifecycle.nextChange(cluster, "ap-southeast-4"));
+    }
+
     @Test
     void aReleaseWithoutAutoTerminationKeepsItsPolicyAndTheClusterUp() {
         assertFalse(EmrClusterLifecycle.autoTerminates("emr-4.10.0", REGION));

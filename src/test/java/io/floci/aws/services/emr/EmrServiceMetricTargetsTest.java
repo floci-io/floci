@@ -44,14 +44,44 @@ class EmrServiceMetricTargetsTest {
         service.workUntil(looked, "on-cluster", later);
         service.terminateJobFlows(List.of(ended));
 
-        Map<String, Boolean> targets = service.metricTargets().stream()
+        Map<String, Boolean> targets = service.metricTargets(true).stream()
                 .collect(Collectors.toMap(target -> target.cluster().getId(), EmrService.MetricTarget::working));
 
         assertEquals(Map.of(waiting, false, running, true, notebook, true, looked, false), targets);
+        // In use for auto-termination, what the look found counts too; and the notebook execution's kernel.
+        Map<String, EmrService.MetricTarget> byId = service.metricTargets(true).stream()
+                .collect(Collectors.toMap(target -> target.cluster().getId(), target -> target));
+        assertEquals(List.of(false, true, true, true), List.of(byId.get(waiting).inUse(), byId.get(running).inUse(),
+                byId.get(notebook).inUse(), byId.get(looked).inUse()));
+        assertEquals(1, byId.get(notebook).notebookExecutions());
+        assertEquals(0, byId.get(looked).notebookExecutions());
         // Brought up to date: the step has ended and the cluster waits.
         fixture.pass(Duration.ofMinutes(3));
-        assertEquals(false, service.metricTargets().stream()
+        assertEquals(false, service.metricTargets(true).stream()
                 .filter(target -> target.cluster().getId().equals(running)).findFirst().orElseThrow().working());
+    }
+
+    /**
+     * Between five-minute publications only the clusters with one-minute metrics are targets: those whose
+     * AutoTerminationPolicy their release has.
+     */
+    @Test
+    void onlyClustersWithAutoTerminationAreTargetsForTheOneMinuteMetrics() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrCluster withPolicy = cluster("auto", true);
+        withPolicy.setAutoTerminationPolicy("{\"IdleTimeout\":3600}");
+        String auto = fixture.service.runJobFlow(withPolicy, REGION).getId();
+        String plain = fixture.service.runJobFlow(cluster("plain", true), REGION).getId();
+        EmrCluster old = cluster("old", true);
+        old.setReleaseLabel("emr-6.0.0");
+        old.setAutoTerminationPolicy("{\"IdleTimeout\":3600}");
+        fixture.service.runJobFlow(old, REGION);
+
+        assertEquals(List.of(auto), fixture.service.metricTargets(false).stream()
+                .map(target -> target.cluster().getId()).toList());
+        assertEquals(3, fixture.service.metricTargets(true).size());
+        assertEquals(false, fixture.service.metricTargets(true).stream()
+                .filter(target -> target.cluster().getId().equals(plain)).findFirst().orElseThrow().inUse());
     }
 
     @Test
@@ -59,10 +89,10 @@ class EmrServiceMetricTargetsTest {
         EmrServiceFixture fixture = new EmrServiceFixture(60, 0, 0);
         String id = fixture.service.runJobFlow(cluster("starting", true), REGION).getId();
 
-        assertEquals(List.of(), fixture.service.metricTargets());
+        assertEquals(List.of(), fixture.service.metricTargets(true));
         fixture.pass(Duration.ofSeconds(61));
 
-        EmrService.MetricTarget target = fixture.service.metricTargets().getFirst();
+        EmrService.MetricTarget target = fixture.service.metricTargets(true).getFirst();
         assertEquals(id, target.cluster().getId());
         assertEquals("WAITING", target.cluster().getState());
         assertEquals(EmrServiceFixture.ACCOUNT, target.accountId());
@@ -76,7 +106,7 @@ class EmrServiceMetricTargetsTest {
         ClusterStorage.OnClusterMetrics said = new ClusterStorage.OnClusterMetrics(null, List.of(), List.of(),
                 List.of(), null);
         fixture.clusterStorage.onClusterMetrics.put(id, said);
-        EmrService.MetricTarget target = fixture.service.metricTargets().getFirst();
+        EmrService.MetricTarget target = fixture.service.metricTargets(true).getFirst();
 
         assertSame(said, fixture.service.onClusterMetrics(target, FROM, TO));
         assertEquals(List.of(id + " " + FROM + " " + TO), fixture.clusterStorage.metricsAsked);
@@ -88,7 +118,7 @@ class EmrServiceMetricTargetsTest {
         fixture.service.runJobFlow(cluster("immediate", true), REGION);
 
         assertSame(ClusterStorage.OnClusterMetrics.NONE,
-                fixture.service.onClusterMetrics(fixture.service.metricTargets().getFirst(), FROM, TO));
+                fixture.service.onClusterMetrics(fixture.service.metricTargets(true).getFirst(), FROM, TO));
     }
 
     /** A cluster stored with no Region, as the API finds it in the default one, is published there. */
@@ -102,7 +132,7 @@ class EmrServiceMetricTargetsTest {
         regionless.setRegion(null);
         clusters.put(id, regionless);
 
-        EmrService.MetricTarget target = fixture.service.metricTargets().getFirst();
+        EmrService.MetricTarget target = fixture.service.metricTargets(true).getFirst();
 
         assertEquals(id, target.cluster().getId());
         assertEquals(REGION, target.region());

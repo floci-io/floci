@@ -4,13 +4,16 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * A cluster's metrics as EMR reports them to CloudWatch, under {@value #NAMESPACE} by its {@value #DIMENSION}, as the
@@ -41,6 +44,8 @@ final class EmrClusterMetrics {
     // The file systems of Amazon S3, by the schemes their counters are named after: EMRFS's s3, and s3a and s3n.
     private static final List<String> S3_SCHEMES = List.of("S3", "S3A", "S3N");
     private static final Set<String> GROUPS_ENDED = Set.of("TERMINATED", "ENDED");
+    private static final String NODES = "Nodes";
+    private static final String VCPU = "VCPU";
 
     private EmrClusterMetrics() {
     }
@@ -51,8 +56,7 @@ final class EmrClusterMetrics {
      */
     static List<MetricDatum> datums(EmrCluster cluster, boolean working, ClusterStorage.OnClusterMetrics onCluster,
                                     long timestampSeconds) {
-        List<Dimension> dimensions = List.of(new Dimension(DIMENSION, cluster.getId()));
-        Datums datums = new Datums(dimensions, timestampSeconds);
+        Datums datums = new Datums(dimensions(cluster), timestampSeconds);
         JsonNode yarn = onCluster.yarn();
         // "It is set to 1 if no tasks are running and no jobs are running, and set to 0 otherwise."
         boolean yarnWorking = yarn != null
@@ -68,23 +72,165 @@ final class EmrClusterMetrics {
         return datums.list;
     }
 
+    /**
+     * The capacity metrics of the cluster in {@code region} for the five minutes from {@code timestampSeconds}, which
+     * "are only available when managed scaling or auto-termination is enabled": in units for a cluster of instance
+     * fleets, and for one of instance groups in nodes, or in vCPUs where its ManagedScalingPolicy's unit type is VCPU,
+     * an instance type's vCPUs being {@code vcpus}' count of them. What is requested is the capacity the cluster asks
+     * for, as managed scaling sets it, and what is running is what runs. Floci's readings: the totals are of its core
+     * and task nodes, as managed scaling's "limit only applies to the core and task nodes"; the core and task ones are
+     * left out where it has no such group or fleet, as its CoreNodesRunning and TaskNodesRunning are; nodes where it
+     * has no ManagedScalingPolicy; and none in vCPUs where an instance type's vCPUs are not known.
+     */
+    static List<MetricDatum> capacity(EmrCluster cluster, String region, Function<String, Optional<Integer>> vcpus,
+                                      long timestampSeconds) {
+        if (cluster.getManagedScalingPolicy() == null && !EmrClusterLifecycle.endsWhenIdle(cluster, region)) {
+            return List.of();
+        }
+        boolean fleets = "INSTANCE_FLEET".equals(cluster.getInstanceCollectionType());
+        String unit = fleets ? "Units" : VCPU.equals(unitType(cluster)) ? VCPU : NODES;
+        Capacity core = null;
+        Capacity task = null;
+        if (fleets) {
+            for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+                if (ended(fleet.getState())) {
+                    continue;
+                }
+                Capacity units = new Capacity(fleet.getTargetOnDemandCapacity() + fleet.getTargetSpotCapacity(),
+                        fleet.getProvisionedOnDemandCapacity() + fleet.getProvisionedSpotCapacity());
+                switch (typeOf(fleet.getInstanceFleetType())) {
+                    case "CORE" -> core = Capacity.plus(core, units);
+                    case "TASK" -> task = Capacity.plus(task, units);
+                    default -> {
+                    }
+                }
+            }
+        } else {
+            for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+                String type = typeOf(group.getInstanceGroupType());
+                if (ended(group.getState()) || !"CORE".equals(type) && !"TASK".equals(type)) {
+                    continue;
+                }
+                int each = 1;
+                if (VCPU.equals(unit)) {
+                    Optional<Integer> known = vcpus.apply(group.getInstanceType());
+                    if (known.isEmpty()) {
+                        return List.of();
+                    }
+                    each = known.get();
+                }
+                Capacity nodes = new Capacity(group.getRequestedInstanceCount() * each,
+                        group.getRunningInstanceCount() * each);
+                if ("CORE".equals(type)) {
+                    core = Capacity.plus(core, nodes);
+                } else {
+                    task = Capacity.plus(task, nodes);
+                }
+            }
+        }
+        Datums datums = new Datums(dimensions(cluster), timestampSeconds);
+        Capacity total = Capacity.plus(Capacity.plus(new Capacity(0, 0), core), task);
+        datums.add("Total" + unit + "Requested", COUNT, total.requested());
+        datums.add("Total" + unit + "Running", COUNT, total.running());
+        roleCapacity("Core", core, unit, datums);
+        roleCapacity("Task", task, unit, datums);
+        return datums.list;
+    }
+
+    // The capacity of the core or the task nodes, where the cluster has them; their nodes running are those its
+    // CoreNodesRunning and TaskNodesRunning count already.
+    private static void roleCapacity(String role, Capacity capacity, String unit, Datums datums) {
+        if (capacity == null) {
+            return;
+        }
+        datums.add(role + unit + "Requested", COUNT, capacity.requested());
+        if (!NODES.equals(unit)) {
+            datums.add(role + unit + "Running", COUNT, capacity.running());
+        }
+    }
+
+    // The unit type of the cluster's ManagedScalingPolicy, as its ComputeLimits give it; null where it has none.
+    private static String unitType(EmrCluster cluster) {
+        if (cluster.getManagedScalingPolicy() == null) {
+            return null;
+        }
+        JsonNode unitType = EmrService.SNAPSHOT_MAPPER.readTree(cluster.getManagedScalingPolicy())
+                .path("ComputeLimits").path("UnitType");
+        return unitType.isString() ? unitType.asString() : null;
+    }
+
+    // Whether an instance group or fleet in that state has ended.
+    private static boolean ended(String state) {
+        return state != null && GROUPS_ENDED.contains(state);
+    }
+
+    // An instance group's or fleet's type, "" where it has none.
+    private static String typeOf(String type) {
+        return type == null ? "" : type;
+    }
+
+    // Capacity requested and running, of the instance groups or fleets of one type, in nodes, vCPUs or units.
+    private record Capacity(long requested, long running) {
+
+        // Those so far, null where there are none yet, with more.
+        private static Capacity plus(Capacity sum, Capacity added) {
+            if (added == null) {
+                return sum;
+            }
+            return sum == null ? added : new Capacity(sum.requested + added.requested, sum.running + added.running);
+        }
+
+        // Requested and not yet running, as while a resize adds nodes.
+        private long pending() {
+            return Math.max(0, requested - running);
+        }
+    }
+
+    /**
+     * The one-minute metrics of the cluster in {@code region} for the minute from {@code minuteSeconds}, which "Amazon
+     * EMR emits ... when you enable auto-termination", where its AutoTerminationPolicy ends it once idle in that Region
+     * ({@link EmrClusterLifecycle#endsWhenIdle}): AutoTerminationIsClusterIdle, 0 where it is {@code inUse} and 1
+     * where it is idle; and from 6.4.0 TotalNotebookKernels, "The total number of running and idle notebook kernels on
+     * the cluster", Floci's reading of which is its {@code notebookExecutions} running. None where whether it is in use
+     * is not known, its primary node not having answered the look at it: "If a cluster becomes unreachable, no metrics
+     * are reported until the cluster becomes available again."
+     */
+    static List<MetricDatum> autoTermination(EmrCluster cluster, String region, Boolean inUse, int notebookExecutions,
+                                             long minuteSeconds) {
+        if (inUse == null || !EmrClusterLifecycle.endsWhenIdle(cluster, region)) {
+            return List.of();
+        }
+        Datums datums = new Datums(dimensions(cluster), minuteSeconds);
+        datums.add("AutoTerminationIsClusterIdle", NONE, inUse ? 0 : 1);
+        // "This metric is only available for Amazon EMR versions 6.4.0 and later."
+        if (EmrService.releaseAtLeast(cluster.getReleaseLabel(), 6, 4, 0)) {
+            datums.add("TotalNotebookKernels", COUNT, notebookExecutions);
+        }
+        return datums.list;
+    }
+
+    private static List<Dimension> dimensions(EmrCluster cluster) {
+        return List.of(new Dimension(DIMENSION, cluster.getId()));
+    }
+
     // "Data points for this metric are reported only when a corresponding instance group exists": a cluster of
     // instance fleets has none. The MultiMaster ones count the primary nodes of a cluster with more than one.
     private static void nodes(EmrCluster cluster, Datums datums) {
         if ("INSTANCE_FLEET".equals(cluster.getInstanceCollectionType())) {
             return;
         }
-        Nodes core = null;
-        Nodes task = null;
-        Nodes primary = null;
+        Capacity core = null;
+        Capacity task = null;
+        Capacity primary = null;
         for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
-            if (group.getState() != null && GROUPS_ENDED.contains(group.getState())) {
+            if (ended(group.getState())) {
                 continue;
             }
-            switch (group.getInstanceGroupType() == null ? "" : group.getInstanceGroupType()) {
-                case "CORE" -> core = Nodes.with(core, group);
-                case "TASK" -> task = Nodes.with(task, group);
-                case "MASTER" -> primary = Nodes.with(primary, group);
+            Capacity nodes = new Capacity(group.getRequestedInstanceCount(), group.getRunningInstanceCount());
+            switch (typeOf(group.getInstanceGroupType())) {
+                case "CORE" -> core = Capacity.plus(core, nodes);
+                case "TASK" -> task = Capacity.plus(task, nodes);
+                case "MASTER" -> primary = Capacity.plus(primary, nodes);
                 default -> {
                 }
             }
@@ -102,21 +248,6 @@ final class EmrClusterMetrics {
             datums.add("MultiMasterInstanceGroupNodesRequested", COUNT, primary.requested());
             datums.add("MultiMasterInstanceGroupNodesRunningPercentage", PERCENT,
                     100.0 * primary.running() / primary.requested());
-        }
-    }
-
-    // The nodes running and requested in the instance groups of one type.
-    private record Nodes(int running, int requested) {
-
-        // Those so far, null where there are none yet, with one more group's.
-        private static Nodes with(Nodes sum, EmrInstanceGroup group) {
-            Nodes added = new Nodes(group.getRunningInstanceCount(), group.getRequestedInstanceCount());
-            return sum == null ? added : new Nodes(sum.running + added.running, sum.requested + added.requested);
-        }
-
-        // Requested and not yet running, as while a resize adds nodes.
-        private int pending() {
-            return Math.max(0, requested - running);
         }
     }
 

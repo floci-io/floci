@@ -66,6 +66,8 @@ public class EmrNotebookExecutionService {
     static final int PAGE_SIZE = 50;
     static final Duration DEFAULT_LISTING_WINDOW = Duration.ofDays(30);
     private static final int ID_LENGTH = 29;
+    /** What a notebook execution's id begins with, as EMR's do; its run is kept as work on its cluster under it. */
+    static final String ID_PREFIX = "ex-";
     // A notebook execution's ARN's resource, before its id.
     static final String EXECUTION_RESOURCE = "notebook-execution/";
     private static final int MAX_NAME_LENGTH = 256;
@@ -140,7 +142,7 @@ public class EmrNotebookExecutionService {
 
         EmrNotebookExecution execution = EmrService.SNAPSHOT_MAPPER.convertValue(requested,
                 EmrNotebookExecution.class);
-        String id = "ex-" + EmrService.randomId(ID_LENGTH);
+        String id = ID_PREFIX + EmrService.randomId(ID_LENGTH);
         execution.setId(id);
         execution.setArn(regionResolver.buildArn("elasticmapreduce", region, EXECUTION_RESOURCE + id));
         execution.setEngineType(requested.getEngineType() != null ? requested.getEngineType() : "EMR");
