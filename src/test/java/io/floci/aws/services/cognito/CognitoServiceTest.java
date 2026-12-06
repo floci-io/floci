@@ -4,6 +4,7 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -3239,6 +3240,27 @@ class CognitoServiceTest {
                         )));
         assertEquals("NotAuthorizedException", ex.getErrorCode());
         assertEquals("Invalid session for the user, session is expired.", ex.getMessage());
+    }
+
+    @Test
+    void listUsersPaginationTokenExpiresAfterOneHour() {
+        MutableClock clock = new MutableClock();
+        CognitoService clockedService = serviceWithClock(clock);
+        UserPool pool = clockedService.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
+        for (String name : List.of("alice", "bob", "carol")) {
+            clockedService.adminCreateUser(pool.getId(), name, Map.of(), null);
+        }
+        String token = clockedService.listUsers(pool.getId(), null, 1, null).nextToken();
+
+        clock.advance(Duration.ofMinutes(59));
+        PaginatedResult<CognitoUser> second = clockedService.listUsers(pool.getId(), null, 1, token);
+        assertEquals("bob", second.items().get(0).getUsername());
+
+        clock.advance(Duration.ofMinutes(2));
+        AwsException ex = assertThrows(AwsException.class,
+                () -> clockedService.listUsers(pool.getId(), null, 1, token));
+        assertEquals("InvalidParameterException", ex.getErrorCode());
+        assertEquals("Invalid PaginationToken", ex.getMessage());
     }
 
     @Test

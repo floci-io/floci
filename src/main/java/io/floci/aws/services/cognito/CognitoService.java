@@ -18,6 +18,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -134,6 +135,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int EMAIL_ATTRIBUTE_MAX_LENGTH = 2048;
     private static final int MAX_AUTH_EVENTS_PAGE = 60;
     private static final int MAX_LIST_USERS_LIMIT = 60;
+    private static final Duration LIST_USERS_TOKEN_LIFETIME = Duration.ofHours(1);
     /**
      * No configured CloudFront suffix, for the test constructors: the suffix then follows the
      * request's partition. CDI wires {@code floci.services.cloudfront.domain-suffix}.
@@ -200,6 +202,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final StorageBackend<String, CognitoAuthEvent> authEventStore;
     private final AtomicLong authEventSequence = new AtomicLong();
     private final Clock clock;
+    private final SignedMarkers listUsersTokens = new SignedMarkers();
     private final String baseUrl;
     private final String cloudFrontDomainSuffix;
     private final RegionResolver regionResolver;
@@ -3253,8 +3256,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw validationError(SmithyValidationErrors.lengthTooShort("paginationToken", paginationToken, 1));
         }
         int pageSize = limit == null || limit == 0 ? MAX_LIST_USERS_LIMIT : limit;
-        return Pagination.paginate(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,
-                paginationToken, "ListUsers:" + userPoolId,
+        return Pagination.paginateExpiring(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,
+                paginationToken, "ListUsers:" + userPoolId, clock, LIST_USERS_TOKEN_LIFETIME, listUsersTokens,
                 invalid -> new AwsException("InvalidParameterException", "Invalid PaginationToken", 400));
     }
 
