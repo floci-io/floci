@@ -137,6 +137,37 @@ class EmrManagedScalerTest {
         assertEquals(List.of(6), requested(fixture, id));
     }
 
+    /**
+     * "If there is no Spot Instance in the task instance group, Amazon EMR managed scaling creates a task group using
+     * Spot Instances when needed": with the On-Demand limit at 0 and its Spot core nodes at their limit, what YARN
+     * waits for goes to a new task group of Spot Instances, added as AddInstanceGroups adds one, and its nodes start.
+     */
+    @Test
+    void aClusterOfSpotCoreNodesGetsATaskGroupOfSpotInstancesForWhatTheyCannotTake() {
+        EmrServiceFixture fixture = docker();
+        EmrCluster spec = waiting("emr-7.5.0", 2, 0);
+        spec.getInstanceGroups().getLast().setMarket("SPOT");
+        String id = started(fixture, spec, "{\"ComputeLimits\":{\"UnitType\":\"Instances\","
+                + "\"MinimumCapacityUnits\":2,\"MaximumCapacityUnits\":10,\"MaximumOnDemandCapacityUnits\":0,"
+                + "\"MaximumCoreCapacityUnits\":2}}");
+        // Its two core nodes active, and containers waiting for the memory of two more.
+        fixture.clusterStorage.yarnDemand.put(id, new ClusterStorage.YarnDemand(0, 1, 4, NODE_MB * 2,
+                NODE_MB * 2, 2));
+
+        scaler(fixture).evaluate();
+
+        assertEquals(List.of(2, 2), requested(fixture, id));
+        EmrInstanceGroup created = fixture.service.describeCluster(id).getInstanceGroups().getLast();
+        assertEquals("TASK", created.getInstanceGroupType());
+        assertEquals("SPOT", created.getMarket());
+        assertEquals("m5.xlarge", created.getInstanceType());
+        assertTrue(created.getId().startsWith("ig-"), created.getId());
+        assertEquals("RUNNING", created.getState());
+        assertEquals(2, created.getRunningInstanceCount());
+        fixture.runStepThread();
+        assertEquals(4, fixture.clusterStorage.resizes.getLast().nodes().size());
+    }
+
     @Test
     void aClusterWhoseNodeDoesNotAnswerIsNotResizedAndTheOthersStillAre() {
         EmrServiceFixture fixture = docker();
@@ -209,7 +240,12 @@ class EmrManagedScalerTest {
 
     // A cluster of that many core nodes with the policy, waiting once its one step has started its nodes and ended.
     private static String started(EmrServiceFixture fixture, int coreNodes) {
-        EmrCluster spec = waiting("emr-7.5.0", coreNodes, 0);
+        return started(fixture, waiting("emr-7.5.0", coreNodes, 0), POLICY);
+    }
+
+    // That cluster, with Hadoop and Spark, and that policy once it waits, its one step having started its nodes and
+    // ended.
+    private static String started(EmrServiceFixture fixture, EmrCluster spec, String policy) {
         spec.setApplications("[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"}]");
         spec.setSteps(new ArrayList<>(List.of(sparkStep())));
         String id = fixture.service.runJobFlow(spec, REGION).getId();
@@ -217,7 +253,7 @@ class EmrManagedScalerTest {
             fixture.runStepThread();
         }
         assertEquals("WAITING", fixture.service.describeCluster(id).getState());
-        fixture.service.putManagedScalingPolicy(id, EmrService.SNAPSHOT_MAPPER.readTree(POLICY));
+        fixture.service.putManagedScalingPolicy(id, EmrService.SNAPSHOT_MAPPER.readTree(policy));
         return id;
     }
 

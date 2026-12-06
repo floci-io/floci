@@ -1913,16 +1913,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             List<String> ids = new ArrayList<>();
             for (EmrInstanceGroup group : groups) {
-                group.setId("ig-" + randomId(13));
-                // As the cluster's others are while it is as it is.
-                EmrClusterLifecycle.groupIn(group, EmrClusterLifecycle.instancesState(cluster.getState()));
-                cluster.getInstanceGroups().add(group);
+                addGroup(cluster, group);
                 ids.add(group.getId());
             }
             clusterStore.put(clusterId, cluster);
             resizeNodes(cluster);
             return ids;
         });
+    }
+
+    // Adds the group to the cluster with an id of its own, in the state the cluster's others are in while it is as it
+    // is, as AddInstanceGroups and managed scaling add one.
+    private static void addGroup(EmrCluster cluster, EmrInstanceGroup group) {
+        group.setId("ig-" + randomId(13));
+        EmrClusterLifecycle.groupIn(group, EmrClusterLifecycle.instancesState(cluster.getState()));
+        cluster.getInstanceGroups().add(group);
     }
 
     /**
@@ -5350,7 +5355,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * policy's limits, an instance type's vCPUs being {@code vcpus}' count of them: the load is Floci's work of it in
      * hand, and where its nodes run YARN, what YARN has of it and asks of it ({@code yarn}). Nothing where it no longer
      * runs or waits with such a policy, or where its nodes run YARN and its node did not say. A resize reaches its
-     * nodes as one by ModifyInstanceGroups or ModifyInstanceFleet does.
+     * nodes as one by ModifyInstanceGroups or ModifyInstanceFleet does, and a task group of Spot Instances it creates
+     * is added as by AddInstanceGroups.
      */
     void scaleManaged(ScalingTarget target, ClusterStorage.YarnDemand yarn, Function<String, Optional<Integer>> vcpus) {
         RequestScopes.runAs(target.accountId(), target.region(), () -> run(() -> {
@@ -5366,7 +5372,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             EmrManagedScaling.Demand demand = EmrManagedScaling.Demand.of(working, yarnNodes ? yarn : null,
                     yarnNodes ? nodesStarting(cluster, yarn) : 0);
             if (EmrManagedScaling.resize(cluster, EmrManagedScaling.Limits.of(cluster.getManagedScalingPolicy()),
-                    demand, vcpus, coreFloor(cluster))) {
+                    demand, vcpus, coreFloor(cluster), group -> addGroup(cluster, group))) {
                 clusterStore.put(cluster.getId(), cluster);
                 resizeNodes(cluster);
             }
