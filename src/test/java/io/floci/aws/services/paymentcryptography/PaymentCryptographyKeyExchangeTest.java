@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyTestFixtures.ParameterMembers;
 import io.floci.aws.services.paymentcryptography.crypto.Certificates;
 import io.floci.aws.services.paymentcryptography.crypto.CertificatesTest;
 import io.floci.aws.services.paymentcryptography.crypto.Ecdh;
@@ -97,26 +98,28 @@ class PaymentCryptographyKeyExchangeTest {
 
     @ParameterizedTest
     @MethodSource("theOperationsThatIssueParameters")
-    void theParametersCarryACertificateAndAToken(String operation, String materialType,
-            String tokenMember, String algorithmMember, String certificateMember,
-            String chainMember) {
-        Map<String, Object> parameters = parametersFor(operation, materialType, "RSA_2048");
+    void theParametersCarryACertificateAndAToken(ParameterMembers parameters) {
+        Map<String, Object> served = parametersFor(parameters);
 
-        assertNotNull(parameters.get(tokenMember));
-        assertNotNull(parameters.get(certificateMember));
-        assertNotNull(parameters.get(chainMember));
-        assertEquals("RSA_2048", parameters.get(algorithmMember));
-        assertNotNull(parameters.get("ParametersValidUntilTimestamp"));
-        assertNotNull(Certificates.parseCertificate((String) parameters.get(certificateMember)));
+        assertNotNull(served.get(parameters.tokenMember()));
+        assertNotNull(served.get(parameters.certificateMember()));
+        assertNotNull(served.get(parameters.chainMember()));
+        assertEquals("RSA_2048", served.get(parameters.algorithmMember()));
+        assertNotNull(served.get("ParametersValidUntilTimestamp"));
+        assertNotNull(Certificates
+                .parseCertificate((String) served.get(parameters.certificateMember())));
     }
 
     /** The operations that issue parameters, and the members each of them fills. */
     static Stream<Arguments> theOperationsThatIssueParameters() {
         return Stream.of(
-                Arguments.of("Import", "KEY_CRYPTOGRAM", "ImportToken", "WrappingKeyAlgorithm",
-                        "WrappingKeyCertificate", "WrappingKeyCertificateChain"),
-                Arguments.of("Export", "TR34_KEY_BLOCK", "ExportToken", "SigningKeyAlgorithm",
-                        "SigningKeyCertificate", "SigningKeyCertificateChain"));
+                Arguments.of(PaymentCryptographyTestFixtures.IMPORT_PARAMETERS),
+                Arguments.of(PaymentCryptographyTestFixtures.EXPORT_PARAMETERS));
+    }
+
+    /** The parameters the operation issues, for the operation the row names. */
+    private Map<String, Object> parametersFor(ParameterMembers parameters) {
+        return parametersFor(parameters.operation(), parameters.materialType(), "RSA_2048");
     }
 
     /** The parameters of the operation, for the operation the row names. */
