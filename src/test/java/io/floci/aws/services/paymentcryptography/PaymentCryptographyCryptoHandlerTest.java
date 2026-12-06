@@ -215,13 +215,17 @@ class PaymentCryptographyCryptoHandlerTest {
 
     @Test
     void aKeyThatIsNotThereIsNotFound() {
+        String identifier = "arn:aws:payment-cryptography:us-east-1:000000000000:key/"
+                + "1234abcd1234abcd";
         AwsException refused = assertThrows(AwsException.class, () -> handler.encryptData(request(Map.of(
-                "KeyIdentifier", "arn:aws:payment-cryptography:us-east-1:000000000000:key/"
-                        + "1234abcd1234abcd",
+                "KeyIdentifier", identifier,
                 "PlainText", hex("xxxxxxxxxxxxxxxx".getBytes()),
                 "EncryptionAttributes", cbc())), "us-east-1"));
 
         assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        // The message and the member carry the one identifier, so they come from one value.
+        assertTrue(refused.getMessage().contains(identifier), refused.getMessage());
+        assertEquals(identifier, refused.getExtendedData().get("ResourceId"));
     }
 
     @Test
