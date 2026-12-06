@@ -1561,6 +1561,20 @@ class DynamoDbPartiQLParserTest {
         assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 1e200                                             | OVERFLOW under root
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1}                 | KEY Id under root at 1:82:3
+            UPDATE "pl1t0000000000000" SET m = {'a': 1, 'a': 2} WHERE pk = 'p' AND sk = 'u' AND a = {'b': 1, 'b': 2} | DUP b under root at 1:89:1
+            UPDATE "pl1t0000000000000" SET m = 1e200 WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1}                    | KEY Id under root at 1:79:3
+            UPDATE "pl1t0000000000000" SET m = {foo: 1}, n = 1e200 WHERE pk = 'p' AND sk = 'u'                       | KEY Id under root at 1:37:3
+            UPDATE "pl1t0000000000000" SET n = 1e200, m = {foo: 1} WHERE pk = 'p' AND sk = 'u'                       | OVERFLOW under root
+            FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1} SET m = {foo: 1}                   | KEY Id under root at 1:63:3
+            """)
+    void refusesTheWhereClauseBeforeTupleKeysInSet(String statement, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
+    }
+
     @Test
     void keepsTupleKeysThatDifferOnlyInCase() {
         Stmt.Insert insert = assertInstanceOf(Stmt.Insert.class,
