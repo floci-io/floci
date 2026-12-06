@@ -256,8 +256,7 @@ class PaymentCryptographyCryptoHandlerTest {
         PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
                 "Generate", "Verify");
         String message = hex("a message".getBytes());
-        ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "CMAC");
+        JsonNode attributes = macAttributes("CMAC");
 
         Map<String, Object> mac = handler.generateMac(request(Map.of(
                 "KeyIdentifier", key.getArn(), "MessageData", message,
@@ -276,8 +275,7 @@ class PaymentCryptographyCryptoHandlerTest {
         // The mac of a Triple DES key is eight bytes, so a length that is longer is refused.
         PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
                 "Generate");
-        ObjectNode attributes = mapper.createObjectNode();
-        attributes.put("Algorithm", "CMAC");
+        JsonNode attributes = macAttributes("CMAC");
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> handler.generateMac(request(Map.of(

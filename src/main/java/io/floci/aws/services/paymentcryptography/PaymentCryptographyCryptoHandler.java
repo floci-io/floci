@@ -28,7 +28,6 @@ import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRu
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireUsage;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyMembers.members;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyService.isAes;
-import static io.floci.aws.services.paymentcryptography.PaymentCryptographyService.isTdes;
 
 /**
  * The data plane's encryption and its MACs: the operations that use a key to protect data.
@@ -102,7 +101,7 @@ public class PaymentCryptographyCryptoHandler {
         PaymentCryptographyKey key = requiredKey(request, region, "KeyIdentifier");
         requireMode(key, "Encrypt", "encrypt");
         Encryption encryption = encryptionAttributes(request.get("EncryptionAttributes"));
-        requireCipherFamily(key, "encrypt");
+        requireEitherFamily(key, "encrypting");
         requireUsage(key, DATA_ENCRYPTION_USAGES, "encrypt data");
         byte[] plaintext = blob(request, "PlainText");
         requireModeOfCipher(encryption, key, "encrypting");
@@ -122,7 +121,7 @@ public class PaymentCryptographyCryptoHandler {
         PaymentCryptographyKey key = requiredKey(request, region, "KeyIdentifier");
         requireMode(key, "Decrypt", "decrypt");
         Encryption encryption = encryptionAttributes(request.get("DecryptionAttributes"));
-        requireCipherFamily(key, "decrypt");
+        requireEitherFamily(key, "decrypting");
         requireUsage(key, DATA_ENCRYPTION_USAGES, "decrypt data");
         byte[] ciphertext = blob(request, "CipherText");
         requireModeOfCipher(encryption, key, "decrypting");
@@ -148,8 +147,8 @@ public class PaymentCryptographyCryptoHandler {
                 encryptionAttributes(request.get("IncomingEncryptionAttributes"));
         Encryption outgoingEncryption =
                 encryptionAttributes(request.get("OutgoingEncryptionAttributes"));
-        requireCipherFamily(incoming, "decrypt");
-        requireCipherFamily(outgoing, "encrypt");
+        requireEitherFamily(incoming, "decrypting");
+        requireEitherFamily(outgoing, "encrypting");
         requireUsage(incoming, DATA_ENCRYPTION_USAGES, "decrypt data");
         requireUsage(outgoing, DATA_ENCRYPTION_USAGES, "encrypt data");
         byte[] ciphertext = blob(request, "CipherText");
@@ -356,25 +355,6 @@ public class PaymentCryptographyCryptoHandler {
                     "the encryption mode " + encryption.mode() + " is not a mode " + what
                             + " under a " + (isAes(key) ? "AES" : "Triple DES") + " key takes",
                     400);
-        }
-    }
-
-    /**
-     * The family a key's algorithm belongs to.
-     *
-     * <p>The cipher runs under the key's own algorithm: an AES key is encrypted with AES and
-     * a Triple DES one with Triple DES. A key whose algorithm this service does not cipher
-     * with is refused rather than run through the cipher it does have.
-     *
-     * @param key the key the cipher runs under
-     * @param what the operation that is refused, for the message
-     */
-    private static void requireCipherFamily(PaymentCryptographyKey key, String what) {
-        if (!isAes(key) && !isTdes(key)) {
-            throw new AwsException("ValidationException",
-                    "the key " + key.getArn() + " is a " + key.getKeyAlgorithm()
-                            + " key, and this service does not cipher with that algorithm to "
-                            + what, 400);
         }
     }
 
