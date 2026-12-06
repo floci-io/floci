@@ -15,6 +15,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.cloudfront.model.OriginRequestPolicy;
@@ -34,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -288,7 +290,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      */
     private void deleteDistributionTenant(String physicalId) {
         CfnDeletes.safeDelete("distribution tenant", physicalId, () -> {
-            DistributionTenant tenant = cloudFrontService.getDistributionTenant(physicalId);
+            DistributionTenant tenant = cloudFrontService.readDistributionTenant(physicalId);
             String etag = tenant.getEtag();
             if (Boolean.TRUE.equals(tenant.getEnabled())) {
                 etag = cloudFrontService.updateDistributionTenant(physicalId, etag, null, null, null, null,
@@ -311,9 +313,12 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * <p>An update is declarative: it drives the tags, {@code Customizations} and {@code Parameters}
      * to the template's set, so a template that drops one clears it, and it reads an absent
      * {@code Enabled} as the default, true, and a dropped {@code ConnectionGroupId} as the account's
-     * default connection group, which is what a create picks. {@code ManagedCertificateRequest},
-     * {@code DomainMappings} and {@code OnDomainTakeover} are accepted and ignored: Floci issues no
-     * managed certificates and serves every domain the same way.
+     * default connection group, which is what a create picks. {@code ManagedCertificateRequest} requests
+     * the tenant's managed certificate on create, and on an update only when it differs from the request
+     * behind the certificate the tenant holds, so an unrelated change does not request another one.
+     * {@code DomainMappings} and {@code OnDomainTakeover} are accepted and ignored: Floci serves every
+     * domain the same way. The prior tenant is read with its managed certificate's current status, so the
+     * {@code ETag} the update sends is the one the service holds.
      */
     private void provisionDistributionTenant(StackResource r, JsonNode props, ProvisionContext ctx) {
         String distributionId = requireText(DISTRIBUTION_TENANT, "DistributionId", props, ctx);
@@ -324,20 +329,23 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         String connectionGroupId = ctx.resolveOptional(props, "ConnectionGroupId");
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        ManagedCertificateRequest managedCertificate = managedCertificateRequest(props, ctx);
 
         DistributionTenant provisioned;
         DistributionTenant prior = prior(ctx, "distribution tenant",
-                cloudFrontService::getDistributionTenant, ENTITY_NOT_FOUND);
+                cloudFrontService::readDistributionTenant, ENTITY_NOT_FOUND);
         if (prior == null || !name.equals(prior.getName())) {
             provisioned = cloudFrontService.createDistributionTenant(distributionId, name, domains, tags,
-                    customizations, parameters, connectionGroupId, enabled);
+                    customizations, parameters, connectionGroupId, enabled, managedCertificate);
         } else {
             String groupId = connectionGroupId == null || connectionGroupId.isBlank()
                     ? cloudFrontService.ensureDefaultConnectionGroup().getId() : connectionGroupId;
             provisioned = cloudFrontService.updateDistributionTenant(prior.getId(), prior.getEtag(),
                     distributionId, domains, customizations == null ? new TenantCustomizations() : customizations,
                     parameters == null ? Map.of() : parameters, groupId,
-                    enabled == null ? Boolean.TRUE : enabled);
+                    enabled == null ? Boolean.TRUE : enabled,
+                    Objects.equals(managedCertificate, prior.getManagedCertificateRequest()) ? null
+                            : managedCertificate);
             reconcileTags(provisioned.getArn(), tags);
         }
         r.setPhysicalId(provisioned.getId());
@@ -375,6 +383,16 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             parameters.put(text(parameter, "Name"), text(parameter, "Value"));
         }
         return parameters;
+    }
+
+    private static ManagedCertificateRequest managedCertificateRequest(JsonNode props, ProvisionContext ctx) {
+        JsonNode raw = props.get("ManagedCertificateRequest");
+        JsonNode resolved = raw == null || raw.isNull() ? null : ctx.engine().resolveNode(raw);
+        if (resolved == null || !resolved.isObject()) {
+            return null;
+        }
+        return new ManagedCertificateRequest(text(resolved, "ValidationTokenHost"),
+                text(resolved, "PrimaryDomainName"), text(resolved, "CertificateTransparencyLoggingPreference"));
     }
 
     private static TenantCustomizations tenantCustomizations(JsonNode props, ProvisionContext ctx) {

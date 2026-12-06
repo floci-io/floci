@@ -614,6 +614,22 @@ class AcmIntegrationTest {
         .when()
             .post("/")
         .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Export option for certificates cannot be updated"));
+
+        given()
+            .header("X-Amz-Target", "CertificateManager.UpdateCertificateOptions")
+            .contentType(ACM_CONTENT_TYPE)
+            .body("""
+                {
+                    "CertificateArn": "%s",
+                    "Options": {"Export": "DISABLED", "CertificateTransparencyLoggingPreference": "DISABLED"}
+                }
+                """.formatted(createdCertificateArn))
+        .when()
+            .post("/")
+        .then()
             .statusCode(200);
 
         given()
@@ -626,7 +642,8 @@ class AcmIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("Certificate.Options.Export", equalTo("ENABLED"));
+            .body("Certificate.Options.Export", equalTo("DISABLED"))
+            .body("Certificate.Options.CertificateTransparencyLoggingPreference", equalTo("DISABLED"));
     }
 
     @Test
@@ -652,24 +669,13 @@ class AcmIntegrationTest {
             .header("X-Amz-Target", "CertificateManager.RequestCertificate")
             .contentType(ACM_CONTENT_TYPE)
             .body("""
-                {"DomainName": "revocable.example.com"}
+                {"DomainName": "revocable.example.com", "Options": {"Export": "ENABLED"}}
                 """)
         .when()
             .post("/")
         .then()
             .statusCode(200)
             .extract().jsonPath().getString("CertificateArn");
-
-        given()
-            .header("X-Amz-Target", "CertificateManager.UpdateCertificateOptions")
-            .contentType(ACM_CONTENT_TYPE)
-            .body("""
-                {"CertificateArn": "%s", "Options": {"Export": "ENABLED"}}
-                """.formatted(certificateArn))
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
 
         given()
             .header("X-Amz-Target", "CertificateManager.RevokeCertificate")

@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.cloudfront.model.OriginRequestPolicy;
@@ -22,6 +23,7 @@ import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -44,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -1433,7 +1436,7 @@ class CloudFrontCfnProvisionerTest {
 
     @Test
     void provisionsDistributionTenantWithEveryReadOnlyGetAttTheSchemaDeclares() throws Exception {
-        when(cloudFront.createDistributionTenant(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(cloudFront.createDistributionTenant(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(tenant("dt_abc", ETAG, "acme"));
         StackResource r = resource(TENANT_TYPE);
 
@@ -1445,13 +1448,16 @@ class CloudFrontCfnProvisionerTest {
                  "Customizations": {"WebAcl": {"Action": "override", "Arn": "arn:acl"},
                                     "Certificate": {"Arn": "arn:cert"},
                                     "GeoRestrictions": {"RestrictionType": "whitelist", "Locations": ["US"]}},
-                 "ManagedCertificateRequest": {"ValidationTokenHost": "cloudfront"}}
+                 "ManagedCertificateRequest": {"ValidationTokenHost": "cloudfront",
+                                               "PrimaryDomainName": "acme.example.com",
+                                               "CertificateTransparencyLoggingPreference": "disabled"}}
                 """), connectionCtx(null));
 
         ArgumentCaptor<TenantCustomizations> customizations = ArgumentCaptor.forClass(TenantCustomizations.class);
         verify(cloudFront).createDistributionTenant(eq("EDIST"), eq("acme"), eq(List.of("acme.example.com")),
                 eq(Map.of("env", "test")), customizations.capture(), eq(Map.of("origin_path", "/acme")),
-                eq("cg_x"), eq(Boolean.TRUE));
+                eq("cg_x"), eq(Boolean.TRUE), eq(new ManagedCertificateRequest("cloudfront", "acme.example.com",
+                        "disabled")));
         assertEquals("override", customizations.getValue().getWebAclAction());
         assertEquals("arn:acl", customizations.getValue().getWebAclArn());
         assertEquals("arn:cert", customizations.getValue().getCertificateArn());
@@ -1482,14 +1488,14 @@ class CloudFrontCfnProvisionerTest {
     @Test
     void updatesATenantInPlaceDeclarativelyWithThePriorEtag() throws Exception {
         DistributionTenant prior = tenant("dt_prior", ETAG, "acme");
-        when(cloudFront.getDistributionTenant("dt_prior")).thenReturn(prior);
+        when(cloudFront.readDistributionTenant("dt_prior")).thenReturn(prior);
         ConnectionGroup defaultGroup = new ConnectionGroup();
         defaultGroup.setId("cg_default");
         when(cloudFront.ensureDefaultConnectionGroup()).thenReturn(defaultGroup);
         when(cloudFront.listTagsForResource(prior.getArn())).thenReturn(Map.of("stale", "1"));
         when(cloudFront.updateDistributionTenant(eq("dt_prior"), eq(ETAG), eq("EDIST"),
                 eq(List.of("b.example.com")), any(), eq(Map.of()), eq("cg_default"),
-                eq(Boolean.TRUE))).thenReturn(tenant("dt_prior", NEW_ETAG, "acme"));
+                eq(Boolean.TRUE), isNull())).thenReturn(tenant("dt_prior", NEW_ETAG, "acme"));
         StackResource r = resource(TENANT_TYPE, "dt_prior", Map.of("Id", "dt_prior"));
 
         provisioner.provision(r, json("""
@@ -1500,10 +1506,10 @@ class CloudFrontCfnProvisionerTest {
         assertEquals("dt_prior", r.getPhysicalId());
         assertEquals(NEW_ETAG, r.getAttributes().get("ETag"));
         verify(cloudFront, never()).createDistributionTenant(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
         ArgumentCaptor<TenantCustomizations> cleared = ArgumentCaptor.forClass(TenantCustomizations.class);
         verify(cloudFront).updateDistributionTenant(eq("dt_prior"), eq(ETAG), eq("EDIST"), any(),
-                cleared.capture(), any(), any(), any());
+                cleared.capture(), any(), any(), any(), any());
         assertTrue(cleared.getValue().isEmpty(), "a template that drops Customizations clears them");
         verify(cloudFront).untagResource(prior.getArn(), List.of("stale"));
         verify(cloudFront).tagResource(prior.getArn(), Map.of("env", "test"));
@@ -1512,11 +1518,11 @@ class CloudFrontCfnProvisionerTest {
     @Test
     void anUpdateThatDropsTheConnectionGroupMovesTheTenantBackToTheDefaultGroup() throws Exception {
         DistributionTenant prior = tenant("dt_prior", ETAG, "acme");
-        when(cloudFront.getDistributionTenant("dt_prior")).thenReturn(prior);
+        when(cloudFront.readDistributionTenant("dt_prior")).thenReturn(prior);
         ConnectionGroup defaultGroup = new ConnectionGroup();
         defaultGroup.setId("cg_default");
         when(cloudFront.ensureDefaultConnectionGroup()).thenReturn(defaultGroup);
-        when(cloudFront.updateDistributionTenant(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(cloudFront.updateDistributionTenant(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(tenant("dt_prior", NEW_ETAG, "acme"));
         StackResource r = resource(TENANT_TYPE, "dt_prior", Map.of("Id", "dt_prior"));
 
@@ -1525,17 +1531,41 @@ class CloudFrontCfnProvisionerTest {
                 """), connectionCtx("dt_prior"));
 
         verify(cloudFront).updateDistributionTenant(eq("dt_prior"), eq(ETAG), eq("EDIST"), any(), any(), any(),
-                eq("cg_default"), any());
+                eq("cg_default"), any(), any());
+    }
+
+    @Test
+    void anUpdateRequestsAManagedCertificateOnlyWhenTheRequestDiffersFromTheTenantsOwn() throws Exception {
+        DistributionTenant prior = tenant("dt_prior", ETAG, "acme");
+        prior.setManagedCertificateRequest(new ManagedCertificateRequest("self-hosted", null, null));
+        when(cloudFront.readDistributionTenant("dt_prior")).thenReturn(prior);
+        when(cloudFront.updateDistributionTenant(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(tenant("dt_prior", NEW_ETAG, "acme"));
+        String template = """
+                {"DistributionId": "EDIST", "Name": "acme", "Domains": ["b.example.com"], "ConnectionGroupId": "cg_x",
+                 "ManagedCertificateRequest": {"ValidationTokenHost": "%s"}}
+                """;
+
+        provisioner.provision(resource(TENANT_TYPE, "dt_prior", Map.of("Id", "dt_prior")),
+                json(template.formatted("self-hosted")), connectionCtx("dt_prior"));
+        provisioner.provision(resource(TENANT_TYPE, "dt_prior", Map.of("Id", "dt_prior")),
+                json(template.formatted("cloudfront")), connectionCtx("dt_prior"));
+
+        InOrder order = Mockito.inOrder(cloudFront);
+        order.verify(cloudFront).updateDistributionTenant(eq("dt_prior"), eq(ETAG), any(), any(), any(), any(),
+                any(), any(), isNull());
+        order.verify(cloudFront).updateDistributionTenant(eq("dt_prior"), eq(ETAG), any(), any(), any(), any(),
+                any(), any(), eq(new ManagedCertificateRequest("cloudfront", null, null)));
     }
 
     @Test
     void aChangedNameReplacesTheTenantAndTheCleanupDeletesTheOldOne() throws Exception {
         DistributionTenant prior = tenant("dt_prior", ETAG, "acme");
         prior.setEnabled(false);
-        when(cloudFront.getDistributionTenant("dt_prior")).thenReturn(prior);
+        when(cloudFront.readDistributionTenant("dt_prior")).thenReturn(prior);
         DistributionTenant created = tenant("dt_new", NEW_ETAG, "renamed");
         when(cloudFront.createDistributionTenant(eq("EDIST"), eq("renamed"), any(), any(), any(), any(), any(),
-                any())).thenReturn(created);
+                any(), any())).thenReturn(created);
         StackResource r = resource(TENANT_TYPE, "dt_prior", Map.of("Id", "dt_prior"));
 
         provisioner.provision(r, json("""
@@ -1544,14 +1574,14 @@ class CloudFrontCfnProvisionerTest {
 
         assertEquals("dt_new", r.getPhysicalId());
         verify(cloudFront, never()).updateDistributionTenant(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     @Test
     void deleteOfAnEnabledTenantDisablesItFirstAndDeletesWithTheNewEtag() {
         DistributionTenant enabled = tenant(ID, ETAG, "acme");
         enabled.setEnabled(true);
-        when(cloudFront.getDistributionTenant(ID)).thenReturn(enabled);
+        when(cloudFront.readDistributionTenant(ID)).thenReturn(enabled);
         DistributionTenant disabled = tenant(ID, NEW_ETAG, "acme");
         when(cloudFront.updateDistributionTenant(ID, ETAG, null, null, null, null, null, false))
                 .thenReturn(disabled);
@@ -1566,19 +1596,19 @@ class CloudFrontCfnProvisionerTest {
     void deleteOfADisabledTenantGoesStraightToTheServiceAndToleratesOnlyItsOwnNotFoundCode() {
         DistributionTenant disabled = tenant(ID, ETAG, "acme");
         disabled.setEnabled(false);
-        when(cloudFront.getDistributionTenant(ID)).thenReturn(disabled);
+        when(cloudFront.readDistributionTenant(ID)).thenReturn(disabled);
 
         provisioner.delete(TENANT_TYPE, ID, REGION);
         verify(cloudFront, never()).updateDistributionTenant(any(), any(), any(), any(), any(), any(), any(),
                 any());
         verify(cloudFront).deleteDistributionTenant(ID, ETAG);
 
-        when(cloudFront.getDistributionTenant(ID)).thenThrow(
+        when(cloudFront.readDistributionTenant(ID)).thenThrow(
                 new AwsException("EntityNotFound", "The specified distribution tenant doesn't exist.", 404));
         provisioner.delete(TENANT_TYPE, ID, REGION);
         verify(cloudFront, Mockito.times(1)).deleteDistributionTenant(any(), any());
 
-        doThrow(new AwsException("AccessDenied", "no", 403)).when(cloudFront).getDistributionTenant(ID);
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(cloudFront).readDistributionTenant(ID);
         assertThrows(AwsException.class, () -> provisioner.delete(TENANT_TYPE, ID, REGION));
     }
 }

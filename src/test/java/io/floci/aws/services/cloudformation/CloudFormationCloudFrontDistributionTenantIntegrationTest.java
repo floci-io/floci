@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
 import io.floci.aws.testing.CfnRequests;
@@ -14,6 +15,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +34,9 @@ class CloudFormationCloudFrontDistributionTenantIntegrationTest {
 
     @Inject
     CloudFrontService cloudFrontService;
+
+    @Inject
+    AcmService acmService;
 
     @Test
     void tenantFollowsTheStackLifecycle() {
@@ -108,6 +113,35 @@ class CloudFormationCloudFrontDistributionTenantIntegrationTest {
         assertEquals("EntityNotFound",
                 assertThrows(AwsException.class, () -> cloudFrontService.getDistributionTenant(tenantId))
                         .getErrorCode());
+    }
+
+    @Test
+    void aManagedCertificateIsRequestedWithTheTenantAndKeptAcrossAnUnrelatedUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-tenant-mc-" + suffix;
+
+        CfnRequests.deploy("CreateStack", stackName, withManagedCertificate(template(suffix, "mc-" + suffix, false,
+                "[]", "[]")), CFN_AUTH, "CREATE_COMPLETE");
+        String tenantId = output(stackName, "TenantRef");
+        String certificateArn = cloudFrontService.getDistributionTenant(tenantId).getManagedCertificateArn();
+        assertNotNull(certificateArn);
+        assertEquals("self-hosted", cloudFrontService.getManagedCertificateDetails(tenantId).validationTokenHost());
+
+        CfnRequests.deploy("UpdateStack", stackName, withManagedCertificate(template(suffix, "mc-" + suffix, false,
+                "[{\"Key\": \"Team\", \"Value\": \"edge\"}]", "[]")), CFN_AUTH, "UPDATE_COMPLETE");
+        assertEquals(certificateArn, cloudFrontService.getDistributionTenant(tenantId).getManagedCertificateArn(),
+                "the same request does not ask for another certificate");
+
+        deleteStack(stackName);
+        assertEquals("EntityNotFound",
+                assertThrows(AwsException.class, () -> cloudFrontService.getDistributionTenant(tenantId))
+                        .getErrorCode());
+        acmService.deleteCertificate(certificateArn, "us-east-1");
+    }
+
+    private static String withManagedCertificate(String template) {
+        return template.replace("\"Enabled\": false,",
+                "\"Enabled\": false, \"ManagedCertificateRequest\": {\"ValidationTokenHost\": \"self-hosted\"},");
     }
 
     private static String output(String stackName, String key) {
