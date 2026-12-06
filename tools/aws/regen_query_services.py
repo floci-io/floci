@@ -31,7 +31,7 @@ import json
 import sys
 from pathlib import Path
 
-from regen_partitions import resolve_botocore_data, strip_source
+from regen_partitions import latest_version, resolve_botocore_data, strip_source
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/query-services.json"
@@ -57,10 +57,10 @@ SERVICES: dict[str, tuple[str, ...]] = {
 
 def latest_model_dir(data: Path, model: str) -> Path:
     """The model's directory for its latest API version, which is what current SDKs send."""
-    versions = sorted(path for path in (data / model).iterdir() if path.is_dir())
-    if not versions:
+    version = latest_version(data / model)
+    if version is None:
         raise SystemExit(f"error: no API version of {model} under {data}")
-    return versions[-1]
+    return version
 
 
 def load_model(directory: Path) -> dict:

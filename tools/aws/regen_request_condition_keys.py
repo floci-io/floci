@@ -94,6 +94,7 @@ import fetch_eventbridge_conditions
 import fetch_route53_conditions
 import fetch_sts_source_identity
 from regen_dynamodb_condition_keys import member_paths
+from regen_iam_no_auth_operations import served_unsigned
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
@@ -270,8 +271,7 @@ def member_shapes(namespace: str, model: dict | None,
 def unsigned(model: dict | None, action: str) -> bool:
     """Whether botocore marks the operation of `action` as served without credentials: `authtype: none`, Smithy's
     `noAuth` alone. A namespace botocore does not model marks none."""
-    operation = (model or {}).get("operations", {}).get(action.split(":", 1)[1], {})
-    return operation.get("authtype") == "none" or operation.get("auth") == ["smithy.api#noAuth"]
+    return served_unsigned((model or {}).get("operations", {}).get(action.split(":", 1)[1], {}))
 
 
 def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
