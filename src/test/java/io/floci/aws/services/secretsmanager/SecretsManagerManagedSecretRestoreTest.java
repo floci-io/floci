@@ -6,7 +6,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
-import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -65,7 +65,8 @@ class SecretsManagerManagedSecretRestoreTest {
         try {
             assertTrue(storage.entered.await(5, TimeUnit.SECONDS));
             loser.thread.start();
-            assertTrue(loser.awaitBlocked(), "The competing operation must wait for the name's pending write");
+            assertMonitorBlocked(loser.thread, Duration.ofSeconds(5),
+                    "The competing operation must wait for the name's pending write");
         } finally {
             storage.released.countDown();
             winner.awaitSuccess();
@@ -177,11 +178,6 @@ class SecretsManagerManagedSecretRestoreTest {
                 }
             });
             thread.setDaemon(true);
-        }
-
-        boolean awaitBlocked() {
-            return ThreadStates.awaitBlockedOrTerminated(thread, Duration.ofSeconds(5), thread.getName())
-                    == Thread.State.BLOCKED;
         }
 
         void awaitSuccess() throws InterruptedException {

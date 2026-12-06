@@ -7,7 +7,6 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.secretsmanager.model.Secret;
-import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
+import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -134,7 +134,8 @@ class SecretsManagerWriteLockTest {
             assertTrue(storage.awaitEntered());
             deletion = start("managed-deletion", () -> deleted.set(
                     service.deleteManagedSecretAfter(arn, REGION, () -> changed.set(true))));
-            assertTrue(deletion.awaitBlocked());
+            assertMonitorBlocked(deletion.thread, Duration.ofSeconds(5),
+                    "Managed deletion did not wait for replication");
         } finally {
             storage.release();
             replication.awaitSuccess();
@@ -214,7 +215,8 @@ class SecretsManagerWriteLockTest {
                         () -> service.stopReplicationToReplica(SECRET_NAME, REPLICA_REGION));
                 assertEquals("ResourceNotFoundException", missing.getErrorCode());
             });
-            assertTrue(promotion.awaitBlocked());
+            assertMonitorBlocked(promotion.thread, Duration.ofSeconds(5),
+                    "Replica promotion did not wait for the primary write");
         } finally {
             storage.release();
             writer.awaitSuccess();
@@ -295,7 +297,8 @@ class SecretsManagerWriteLockTest {
 
         Watched second = start("second-update", () ->
                 service.updateSecret(SECRET_NAME, null, "alias/second", REGION));
-        assertTrue(second.awaitBlocked(), "UpdateSecret did not wait for the in-flight UpdateSecret");
+        assertMonitorBlocked(second.thread, Duration.ofSeconds(5),
+                "UpdateSecret did not wait for the in-flight UpdateSecret");
 
         storage.release();
         first.awaitSuccess();
@@ -315,7 +318,8 @@ class SecretsManagerWriteLockTest {
         assertTrue(storage.awaitEntered(), "UpdateSecret never reached the store write");
 
         Watched delete = start("delete", () -> service.deleteSecret(SECRET_NAME, null, true, REGION));
-        assertTrue(delete.awaitBlocked(), "DeleteSecret did not wait for the in-flight UpdateSecret");
+        assertMonitorBlocked(delete.thread, Duration.ofSeconds(5),
+                "DeleteSecret did not wait for the in-flight UpdateSecret");
 
         storage.release();
         update.awaitSuccess();
@@ -342,7 +346,8 @@ class SecretsManagerWriteLockTest {
             assertTrue(storage.awaitEntered(), "The rotation never reached its final save");
 
             Watched delete = start("delete", () -> rotating.deleteSecret(SECRET_NAME, null, true, REGION));
-            assertTrue(delete.awaitBlocked(), "DeleteSecret did not wait for the rotation's final save");
+            assertMonitorBlocked(delete.thread, Duration.ofSeconds(5),
+                    "DeleteSecret did not wait for the rotation's final save");
 
             storage.release();
             delete.awaitSuccess();
@@ -368,7 +373,7 @@ class SecretsManagerWriteLockTest {
 
         Watched promoter = start("promoter", () ->
                 service.stopReplicationToReplica(SECRET_NAME, REPLICA_REGION));
-        assertTrue(promoter.awaitBlocked(),
+        assertMonitorBlocked(promoter.thread, Duration.ofSeconds(5),
                 "StopReplicationToReplica did not wait for the in-flight replica sync");
 
         storage.release();
@@ -448,12 +453,6 @@ class SecretsManagerWriteLockTest {
                 }
             }, name);
             this.thread.setDaemon(true);
-        }
-
-        /** Waits for the thread to sit on a monitor rather than for a fixed interval to pass. */
-        boolean awaitBlocked() {
-            return ThreadStates.awaitBlockedOrTerminated(thread, Duration.ofSeconds(5), thread.getName())
-                    == Thread.State.BLOCKED;
         }
 
         void awaitSuccess() throws InterruptedException {
