@@ -972,6 +972,25 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 .toList();
     }
 
+    /**
+     * The record sets of {@code type} that answer for {@code name} in the most specific public hosted zone
+     * containing it, whichever account holds that zone: what a public DNS lookup of the name finds in Floci.
+     * Empty when no public zone contains the name.
+     */
+    public List<ResourceRecordSet> publicRecordSets(String name, String type) {
+        return publicDnsZones(name).stream()
+                .flatMap(zone -> zone.matchingRecords().stream())
+                .filter(record -> type.equalsIgnoreCase(record.getType()))
+                .toList();
+    }
+
+    /** Whether {@code name} is the apex of the most specific public hosted zone containing it. */
+    public boolean isPublicZoneApex(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return publicDnsZones(name).stream()
+                .anyMatch(zone -> normalizeName(zone.name()).toLowerCase(Locale.ROOT).equals(normalized));
+    }
+
     private Map<String, Integer> zoneNameCounts(boolean privateZone) {
         return privateZone ? privateZoneNameCounts : publicZoneNameCounts;
     }

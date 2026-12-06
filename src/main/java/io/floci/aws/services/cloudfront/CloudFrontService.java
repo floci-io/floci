@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,6 +13,9 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
+import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.acm.model.Certificate;
+import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
@@ -27,6 +31,8 @@ import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionProfile;
 import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
 import io.floci.aws.services.cloudfront.model.KeyValueStore;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateDetails;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
 import io.floci.aws.services.cloudfront.model.MonitoringSubscription;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
@@ -38,6 +44,9 @@ import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecord;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -115,6 +124,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private static final String INVALID_WEB_ACL =
             "The specified web ACL isn't valid. Specify a web ACL that was previously validated and try again.";
     private static final Set<String> TENANT_GEO_RESTRICTION_TYPES = Set.of("blacklist", "whitelist", "none");
+    private static final Set<String> VALIDATION_TOKEN_HOSTS = Set.of("cloudfront", "self-hosted");
+    private static final Set<String> TRANSPARENCY_LOGGING_PREFERENCES = Set.of("enabled", "disabled");
+    private static final String UNVERIFIED_DOMAIN = "The provided Domain Name is not valid. Could not verify Domain "
+            + "Name ownership. It may not be pointing to a valid CloudFront resource.";
     /** The documented maximum a connection group's Name may reach (AWS's own limit). */
     private static final int CONNECTION_GROUP_NAME_MAX_LENGTH = 256;
     /**
@@ -202,6 +215,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final CloudFrontKeyValueStoreService keyValueStores;
     /** Answers whether a web ACL a tenant names exists; null in a unit test that builds this service alone. */
     private final WafV2Service wafV2;
+    private final AcmService acm;
+    private final Route53Service route53;
     private final String configuredDomainSuffix;
     /**
      * Host suffixes under which every distribution is served as {@code <id><suffix>}, whatever
@@ -220,10 +235,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new CloudFrontKeyValueStoreService(factory, regionResolver), null);
     }
 
-    @Inject
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                              IamService iamService, CertificateReferenceResolver certificates,
                              CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2) {
+        this(factory, config, regionResolver, iamService, certificates, keyValueStores, wafV2, null, null);
+    }
+
+    /**
+     * @param acm requests a tenant's managed certificate; null leaves a ManagedCertificateRequest refused
+     * @param route53 the DNS a {@code cloudfront}-hosted managed certificate checks; null finds no record
+     */
+    @Inject
+    public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
+                             IamService iamService, CertificateReferenceResolver certificates,
+                             CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2,
+                             AcmService acm, Route53Service route53) {
+        this.acm = acm;
+        this.route53 = route53;
         this.iamService = iamService;
         this.certificates = certificates;
         this.keyValueStores = keyValueStores;
@@ -1270,6 +1298,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                     Map<String, String> parameters,
                                                                     String connectionGroupId,
                                                                     Boolean enabled) {
+        return createDistributionTenant(distributionId, name, domains, tags, customizations, parameters,
+                connectionGroupId, enabled, null);
+    }
+
+    /** @param managedCertificate the {@code ManagedCertificateRequest}, or null when the request has none */
+    public synchronized DistributionTenant createDistributionTenant(String distributionId, String name,
+                                                                    List<String> domains,
+                                                                    Map<String, String> tags,
+                                                                    TenantCustomizations customizations,
+                                                                    Map<String, String> parameters,
+                                                                    String connectionGroupId,
+                                                                    Boolean enabled,
+                                                                    ManagedCertificateRequest managedCertificate) {
         requireTenantName(name);
         requireTenantDomains(domains);
         requireTenantOnlyDistribution(distributionId);
@@ -1285,6 +1326,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             }
         }
         ensureTenantDomainsAvailable(domains, null);
+        List<String> certificateDomains = managedCertificateDomains(managedCertificate, domains, groupId);
         DistributionTenant tenant = new DistributionTenant();
         String id = "dt_" + randomIdSuffix(TENANT_ID_SUFFIX_LENGTH);
         tenant.setId(id);
@@ -1300,6 +1342,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         tenant.setCreatedTime(Instant.now());
         tenant.setLastModifiedTime(tenant.getCreatedTime());
         tenant.setEtag("E" + randomIdSuffix(12));
+        requestManagedCertificate(tenant, managedCertificate, certificateDomains);
         if (tags != null && !tags.isEmpty()) {
             tagStore.put(tenant.getArn(), new LinkedHashMap<>(tags));
         }
@@ -1335,10 +1378,195 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         throw tenantNotFound();
     }
 
-    public DistributionTenant getDistributionTenantByDomain(String domain) {
+    /**
+     * GetDistributionTenant: the tenant {@link #getDistributionTenant} finds, with its managed certificate's
+     * current status recorded first, so the ETag it answers is the one UpdateDistributionTenant takes.
+     */
+    public synchronized DistributionTenant readDistributionTenant(String identifier) {
+        DistributionTenant tenant = getDistributionTenant(identifier);
+        syncManagedCertificate(tenant);
+        return tenant;
+    }
+
+    /**
+     * GetManagedCertificateDetails for the tenant {@code identifier} names (its id, name or ARN). A tenant that
+     * never requested a managed certificate answers with no member set: they are all optional, and AWS's own
+     * checks poll until {@code CertificateStatus} appears.
+     */
+    public synchronized ManagedCertificateDetails getManagedCertificateDetails(String identifier) {
+        DistributionTenant tenant = getDistributionTenant(identifier);
+        if (tenant.getManagedCertificateArn() == null) {
+            return new ManagedCertificateDetails(null, null, null, List.of());
+        }
+        Certificate certificate = syncManagedCertificate(tenant);
+        List<ManagedCertificateDetails.ValidationTokenDetail> tokens = new ArrayList<>();
+        if (certificate != null && certificate.getDomainValidationOptions() != null) {
+            for (DomainValidation validation : certificate.getDomainValidationOptions()) {
+                if (validation.httpRedirect() != null) {
+                    tokens.add(new ManagedCertificateDetails.ValidationTokenDetail(validation.domainName(),
+                            validation.httpRedirect().redirectFrom(), validation.httpRedirect().redirectTo()));
+                }
+            }
+        }
+        return new ManagedCertificateDetails(tenant.getManagedCertificateArn(), tenant.getManagedCertificateStatus(),
+                tenant.getValidationTokenHost(), tokens);
+    }
+
+    /**
+     * Records the managed certificate's current status on the tenant. AWS updates the tenant when that status
+     * changes ("use the latest value for the ETag"), so a change moves the tenant's ETag. Answers the certificate,
+     * or null when the tenant has none or it was deleted from ACM, which leaves the recorded status.
+     */
+    private Certificate syncManagedCertificate(DistributionTenant tenant) {
+        if (tenant.getManagedCertificateArn() == null || acm == null) {
+            return null;
+        }
+        Certificate certificate;
+        try {
+            certificate = acm.describeCertificate(tenant.getManagedCertificateArn(), certificateRegion());
+        } catch (AwsException e) {
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+        String status = managedCertificateStatus(certificate);
+        if (!status.equals(tenant.getManagedCertificateStatus())) {
+            tenant.setManagedCertificateStatus(status);
+            saveTenantChange(tenant);
+        }
+        return certificate;
+    }
+
+    /** ACM's status as CloudFront spells it, {@code PENDING_VALIDATION} as {@code pending-validation}. */
+    private static String managedCertificateStatus(Certificate certificate) {
+        return certificate.getStatus().name().toLowerCase(Locale.ROOT).replace('_', '-');
+    }
+
+    /** CloudFront's certificates live in its partition's global region, {@code us-east-1} in {@code aws}. */
+    private String certificateRegion() {
+        return AwsPartitions.byId(regionResolver.getPartition()).implicitGlobalRegion();
+    }
+
+    /**
+     * Checks a ManagedCertificateRequest and answers the domains its certificate covers: the tenant's domains, with
+     * {@code PrimaryDomainName} first. HTTP validation covers no wildcard domain, which the distribution's or the
+     * tenant's own certificate has to cover instead. With {@code ValidationTokenHost: cloudfront} CloudFront serves
+     * the token itself, so each covered domain has to point at the tenant's connection group already; AWS refuses
+     * one that does not and creates nothing. Null when there is no request.
+     */
+    private List<String> managedCertificateDomains(ManagedCertificateRequest request, List<String> domains,
+                                                   String connectionGroupId) {
+        if (request == null) {
+            return null;
+        }
+        if (acm == null) {
+            throw new AwsException("InvalidArgument", "Managed certificates are not available.", 400);
+        }
+        if (request.validationTokenHost() == null) {
+            throw new AwsException("InvalidArgument",
+                    "The ManagedCertificateRequest ValidationTokenHost must be specified.", 400);
+        }
+        if (!VALIDATION_TOKEN_HOSTS.contains(request.validationTokenHost())) {
+            throw new AwsException("InvalidArgument",
+                    "The ManagedCertificateRequest ValidationTokenHost is not valid.", 400);
+        }
+        if (request.certificateTransparencyLoggingPreference() != null
+                && !TRANSPARENCY_LOGGING_PREFERENCES.contains(request.certificateTransparencyLoggingPreference())) {
+            throw new AwsException("InvalidArgument",
+                    "The ManagedCertificateRequest CertificateTransparencyLoggingPreference is not valid.", 400);
+        }
+        List<String> covered = new ArrayList<>();
+        for (String domain : domains) {
+            if (!domain.startsWith("*.") && covered.stream().noneMatch(domain::equalsIgnoreCase)) {
+                covered.add(domain);
+            }
+        }
+        if (request.primaryDomainName() != null) {
+            String primary = covered.stream().filter(request.primaryDomainName()::equalsIgnoreCase).findFirst()
+                    .orElseThrow(() -> new AwsException("InvalidArgument", "The ManagedCertificateRequest "
+                            + "PrimaryDomainName must be one of the distribution tenant's domains.", 400));
+            covered.remove(primary);
+            covered.addFirst(primary);
+        }
+        if (covered.isEmpty()) {
+            throw new AwsException("InvalidArgument", "A managed certificate can't cover a wildcard domain.", 400);
+        }
+        if ("cloudfront".equals(request.validationTokenHost())) {
+            String routingEndpoint = getConnectionGroup(connectionGroupId).getRoutingEndpoint();
+            for (String domain : covered) {
+                if (!pointsAt(domain, routingEndpoint)) {
+                    throw new AwsException("InvalidArgument", UNVERIFIED_DOMAIN, 400);
+                }
+            }
+        }
+        return covered;
+    }
+
+    private void requestManagedCertificate(DistributionTenant tenant, ManagedCertificateRequest request,
+                                           List<String> covered) {
+        if (request == null) {
+            return;
+        }
+        String preference = request.certificateTransparencyLoggingPreference() == null ? "ENABLED"
+                : request.certificateTransparencyLoggingPreference().toUpperCase(Locale.ROOT);
+        Certificate certificate = acm.requestCloudFrontManagedCertificate(covered.getFirst(),
+                covered.subList(1, covered.size()), preference, certificateRegion());
+        tenant.setManagedCertificateArn(certificate.getArn());
+        tenant.setValidationTokenHost(request.validationTokenHost());
+        tenant.setManagedCertificateStatus(managedCertificateStatus(certificate));
+    }
+
+    /**
+     * Whether {@code domain}'s public DNS in Floci's Route 53 points at {@code routingEndpoint}, by the records the
+     * CloudFront Developer Guide lists: a CNAME of the domain naming the endpoint, or a TXT record naming it, at
+     * {@code _cf-challenge.<domain>} or at the name the domain's type takes ({@code _www.example.com} for a
+     * subdomain, {@code _.example.com} for a zone apex, {@code _*.example.com} for a wildcard).
+     */
+    private boolean pointsAt(String domain, String routingEndpoint) {
+        if (route53 == null || routingEndpoint == null) {
+            return false;
+        }
+        String target = dnsName(routingEndpoint);
+        for (ResourceRecordSet cname : route53.publicRecordSets(domain, "CNAME")) {
+            if (recordValues(cname).contains(target)) {
+                return true;
+            }
+        }
+        String typed = route53.isPublicZoneApex(domain) ? "_." + domain : "_" + domain;
+        for (String name : List.of("_cf-challenge." + domain, typed)) {
+            for (ResourceRecordSet txt : route53.publicRecordSets(name, "TXT")) {
+                if (recordValues(txt).contains(target)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** A record set's values as DNS names: unquoted, lower-cased, without the trailing dot. */
+    private static Set<String> recordValues(ResourceRecordSet set) {
+        Set<String> values = new HashSet<>();
+        if (set.getRecords() != null) {
+            for (ResourceRecord record : set.getRecords()) {
+                if (record.getValue() != null) {
+                    values.add(dnsName(record.getValue().replace("\"", "")));
+                }
+            }
+        }
+        return values;
+    }
+
+    private static String dnsName(String name) {
+        String trimmed = name.strip().toLowerCase(Locale.ROOT);
+        return trimmed.endsWith(".") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+    }
+
+    public synchronized DistributionTenant getDistributionTenantByDomain(String domain) {
         if (domain != null) {
             for (DistributionTenant tenant : tenantStore.scan(k -> true)) {
                 if (containsIgnoreCase(tenant.getDomains(), domain)) {
+                    syncManagedCertificate(tenant);
                     return tenant;
                 }
             }
@@ -1358,8 +1586,25 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                     Map<String, String> parameters,
                                                                     String connectionGroupId,
                                                                     Boolean enabled) {
+        return updateDistributionTenant(id, ifMatch, distributionId, domains, customizations, parameters,
+                connectionGroupId, enabled, null);
+    }
+
+    /**
+     * @param managedCertificate a {@code ManagedCertificateRequest}, which requests a new certificate for the
+     *                           tenant's domains as they stand after the update; null keeps the current one
+     */
+    public synchronized DistributionTenant updateDistributionTenant(String id, String ifMatch,
+                                                                    String distributionId,
+                                                                    List<String> domains,
+                                                                    TenantCustomizations customizations,
+                                                                    Map<String, String> parameters,
+                                                                    String connectionGroupId,
+                                                                    Boolean enabled,
+                                                                    ManagedCertificateRequest managedCertificate) {
         requireIfMatch(ifMatch);
         DistributionTenant tenant = requireDistributionTenant(id);
+        syncManagedCertificate(tenant);
         if (!tenant.getEtag().equals(ifMatch)) {
             throw new AwsException("PreconditionFailed",
                     "The specified If-Match didn't match the ETag header.", 412);
@@ -1376,6 +1621,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateTenantCustomizations(customizations,
                 tenant.getCustomizations() == null ? null : tenant.getCustomizations().getWebAclArn());
         validateTenantParameters(parameters);
+        List<String> certificateDomains = managedCertificateDomains(managedCertificate,
+                domains != null ? domains : tenant.getDomains(),
+                groupId != null ? groupId : tenant.getConnectionGroupId());
         if (distributionId != null && !distributionId.isBlank()) {
             tenant.setDistributionId(distributionId);
         }
@@ -1394,6 +1642,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (enabled != null) {
             tenant.setEnabled(enabled);
         }
+        requestManagedCertificate(tenant, managedCertificate, certificateDomains);
         return saveTenantChange(tenant);
     }
 
@@ -1456,6 +1705,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         requireTenantIdFormat(id);
         requireIfMatch(ifMatch);
         DistributionTenant tenant = requireDistributionTenant(id);
+        syncManagedCertificate(tenant);
         if (!tenant.getEtag().equals(ifMatch)) {
             throw new AwsException("PreconditionFailed",
                     "Your request is missing requirements for this operation. Update your request and try again.",
@@ -1489,7 +1739,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
     }
 
-    public List<DistributionTenant> listDistributionTenants(String marker, int maxItems,
+    public synchronized List<DistributionTenant> listDistributionTenants(String marker, int maxItems,
                                                             String distributionIdFilter,
                                                             String connectionGroupIdFilter) {
         List<DistributionTenant> all = new ArrayList<>(tenantStore.scan(k -> true));
@@ -1498,11 +1748,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         all.removeIf(tenant -> connectionGroupIdFilter != null
                 && !connectionGroupIdFilter.equals(tenant.getConnectionGroupId()));
         all.sort((a, b) -> a.getName().compareTo(b.getName()));
-        return paginate(all, marker, maxItems, DistributionTenant::getName);
+        return syncManagedCertificates(paginate(all, marker, maxItems, DistributionTenant::getName));
     }
 
     /** AWS: "You must specify either the CertificateArn parameter or WebACLArn parameter, but not both". */
-    public List<DistributionTenant> listDistributionTenantsByCustomization(String marker, int maxItems,
+    public synchronized List<DistributionTenant> listDistributionTenantsByCustomization(String marker, int maxItems,
                                                                            String webAclArn,
                                                                            String certificateArn) {
         boolean byWebAcl = webAclArn != null && !webAclArn.isBlank();
@@ -1521,7 +1771,13 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     : !certificateArn.equals(customizations.getCertificateArn());
         });
         all.sort((a, b) -> a.getName().compareTo(b.getName()));
-        return paginate(all, marker, maxItems, DistributionTenant::getName);
+        return syncManagedCertificates(paginate(all, marker, maxItems, DistributionTenant::getName));
+    }
+
+    /** A page of tenants, each with its managed certificate's current status recorded. */
+    private List<DistributionTenant> syncManagedCertificates(List<DistributionTenant> page) {
+        page.forEach(this::syncManagedCertificate);
+        return page;
     }
 
     private DistributionTenant requireDistributionTenant(String id) {
@@ -1582,7 +1838,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /** A domain belongs to one tenant or one distribution alias; the check is case-insensitive. */
     private void ensureTenantDomainsAvailable(List<String> domains, String currentTenantId) {
         for (String domain : domains) {
-            if (tenantHoldsDomain(domain, currentTenantId)) {
+            if (tenantHoldsDomain(domain, currentTenantId, false)) {
                 throw domainTaken();
             }
         }
@@ -1599,12 +1855,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     private boolean tenantHoldsDomain(String domain) {
-        return tenantHoldsDomain(domain, null);
+        return tenantHoldsDomain(domain, null, true);
     }
 
-    private boolean tenantHoldsDomain(String domain, String exceptTenantId) {
+    /**
+     * @param pendingClaimsHold whether a tenant whose managed certificate is not issued yet holds its domains. Against
+     *                          another tenant it does not: AWS lets a second tenant claim such a domain too.
+     */
+    private boolean tenantHoldsDomain(String domain, String exceptTenantId, boolean pendingClaimsHold) {
         for (DistributionTenant tenant : tenantStore.scan(k -> true)) {
-            if (!tenant.getId().equals(exceptTenantId) && containsIgnoreCase(tenant.getDomains(), domain)) {
+            if (tenant.getId().equals(exceptTenantId) || !containsIgnoreCase(tenant.getDomains(), domain)) {
+                continue;
+            }
+            if (pendingClaimsHold) {
+                return true;
+            }
+            syncManagedCertificate(tenant);
+            if (!tenant.awaitsManagedCertificate()) {
                 return true;
             }
         }

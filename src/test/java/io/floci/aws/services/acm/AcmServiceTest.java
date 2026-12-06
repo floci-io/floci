@@ -90,6 +90,41 @@ class AcmServiceTest {
         service = newService(0);
     }
 
+    @Test
+    void aCloudFrontManagedCertificateIsValidatedOverHttpAndManagedByCloudFront() {
+        Certificate issued = service.requestCloudFrontManagedCertificate("shop.example.com",
+                List.of("www.shop.example.com"), "DISABLED", REGION);
+        Certificate pending = newService(3600).requestCloudFrontManagedCertificate("shop.example.com", List.of(),
+                "ENABLED", REGION);
+
+        assertEquals("CLOUDFRONT", issued.getManagedBy());
+        assertEquals(ValidationMethod.HTTP, issued.getValidationMethod());
+        assertEquals(CertificateType.AMAZON_ISSUED, issued.getType());
+        assertEquals(CertificateStatus.ISSUED, issued.getStatus());
+        assertEquals(new CertificateOptions("DISABLED", "DISABLED"), issued.getCertOptions());
+        assertEquals(List.of("shop.example.com", "www.shop.example.com"), issued.getSubjectAlternativeNames());
+        DomainValidation www = issued.getDomainValidationOptions().get(1);
+        assertEquals("www.shop.example.com", www.domainName());
+        assertEquals("HTTP", www.validationMethod());
+        assertEquals("SUCCESS", www.validationStatus());
+        assertNull(www.resourceRecord());
+        String from = www.httpRedirect().redirectFrom();
+        assertTrue(from.matches("http://www\\.shop\\.example\\.com/\\.well-known/pki-validation/[0-9a-f]{32}\\.txt"),
+                from);
+        String to = www.httpRedirect().redirectTo();
+        assertTrue(to.matches("https://validation\\.us-east-1\\.acm-validations\\.aws/[0-9a-f]{12}/.+"), to);
+        assertTrue(to.endsWith(from.substring(from.indexOf("/.well-known/"))), to);
+        assertEquals(CertificateStatus.PENDING_VALIDATION, pending.getStatus());
+        assertEquals("PENDING_VALIDATION", pending.getDomainValidationOptions().getFirst().validationStatus());
+        assertEquals("CLOUDFRONT", pending.getManagedBy());
+    }
+
+    @Test
+    void httpValidationIsNotRequestableThroughAcm() {
+        assertThrows(IllegalArgumentException.class, () -> ValidationMethod.requestable("HTTP"));
+        assertEquals(ValidationMethod.EMAIL, ValidationMethod.requestable("EMAIL"));
+    }
+
     @ParameterizedTest
     @EnumSource(value = KeyAlgorithm.class, names = {"RSA_2048", "EC_prime256v1"})
     void importRefusesAMismatchedKeyWithoutAllocatingACertificate(KeyAlgorithm algorithm) {

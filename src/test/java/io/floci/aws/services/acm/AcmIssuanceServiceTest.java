@@ -144,7 +144,8 @@ class AcmIssuanceServiceTest {
         legacy.setStatus(CertificateStatus.ISSUED);
         legacy.setCreatedAt(Instant.now());
         legacy.setDomainValidationOptions(List.of(new DomainValidation("legacy.example.com", "example.com",
-                "PENDING_VALIDATION", "DNS", new ResourceRecord("_a.legacy.example.com.", "CNAME", "_b.acm-validations.aws."), null)));
+                "PENDING_VALIDATION", "DNS", new ResourceRecord("_a.legacy.example.com.", "CNAME",
+                "_b.acm-validations.aws."), null, null)));
         PersistentStorage<String, Certificate> store = store(dir);
         store.put(REGION + "::" + id, legacy);
 
@@ -168,7 +169,7 @@ class AcmIssuanceServiceTest {
         legacy.setCreatedAt(Instant.now().minusSeconds(60));
         legacy.setIssuedAt(Instant.now().minusSeconds(60));
         legacy.setDomainValidationOptions(List.of(new DomainValidation("revoked.example.com", "example.com",
-                "PENDING_VALIDATION", "DNS", null, null)));
+                "PENDING_VALIDATION", "DNS", null, null, null)));
         PersistentStorage<String, Certificate> store = store(dir);
         store.put(REGION + "::" + id, legacy);
 
