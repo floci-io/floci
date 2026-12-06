@@ -690,7 +690,11 @@ IAM_PASSED_NETWORK_CONNECTORS_PATHS := src/main/resources/aws/iam-passed-network
 IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_tag_on_create.py \
 	$(IAM_PASSED_ROLES_GENERATOR) tools/aws/test_regen_iam_tag_on_create.py tools/aws/sources/rds-tag-actions.json \
 	tools/aws/fetch_rds_tag_actions.py tools/aws/test_fetch_rds_tag_actions.py tools/aws/sources/s3tables-tag-keys.json \
-	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py
+	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py \
+	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
+	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
+	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
@@ -973,8 +977,8 @@ iam-tag-on-create-verify: ## CI gate (online): every vendored operation must sti
 		exit 1; \
 	fi
 
-iam-tag-on-create-test: ## Run the IAM tag-on-create generator's unit tests
-	$(PYTHON) -m pytest tools/aws/test_regen_iam_tag_on_create.py -q
+iam-tag-on-create-test: ## Run the IAM tag-on-create generator's unit tests and those of each source it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_regen_iam_tag_on_create.py tools/aws/test_fetch_%.py,$(IAM_TAG_ON_CREATE_PATHS)) -q
 
 iam-request-resources-sync: ## Regenerate src/main/resources/aws/iam-request-resources.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_request_resources.py

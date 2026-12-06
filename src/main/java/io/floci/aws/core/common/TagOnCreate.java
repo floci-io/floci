@@ -27,8 +27,8 @@ import java.util.regex.Pattern;
  * where its request carries the tags come from {@link TagOnCreateMembers}, generated from AWS's Service
  * Reference and botocore. The operation's own action is checked with the tags too, where the Service
  * Reference lists {@code aws:RequestTag} or {@code aws:TagKeys} for it. An operation the table gives several
- * tagging actions needs every one of them, each checked as the one action of any other is. The operations in
- * {@link #BY_HAND} need one of several tagging actions, and {@code IamEnforcementFilter} checks them itself.
+ * tagging actions needs every one of them, each checked as the one action of any other is, unless the table says any
+ * one will do ({@link Tagging#anyTagging}), as CreateLogGroup's API reference says of its two.
  *
  * <p>The tags are read as the Floci handler that applies them reads them, so the check sees the tags the
  * resource gets: a form's tag list from 1 to the first number with no key, under the spellings the
@@ -36,9 +36,6 @@ import java.util.regex.Pattern;
  * checked apart: a member's, or a tag specification's for each type of resource it names.
  */
 final class TagOnCreate {
-
-    /** Operations the enforcement filter checks itself: CloudWatch Logs takes either of two tagging actions. */
-    static final Set<String> BY_HAND = Set.of("logs:CreateLogGroup");
 
     /** CloudWatch's handler reads an alarm's tags from {@code tags} when the body has no {@code Tags}. */
     private static final Set<String> LOWER_CASE_TAGS = Set.of("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm");
@@ -53,11 +50,12 @@ final class TagOnCreate {
      * The tagging actions a request needs, every one of them, each set of tags it attaches as its handler reads
      * them, the further sets it carries under spellings another handler might read, whether a tagging action takes
      * the CreateAction key, whether the operation's own action takes the tags as well, the keys naming a resource
-     * type's tags that take them too ({@code s3tables:TableBucketTag/} for a table bucket's create), and whether AWS
-     * grants the tagging actions on any resource ({@code *}).
+     * type's tags that take them too ({@code s3tables:TableBucketTag/} for a table bucket's create), whether AWS
+     * grants the tagging actions on any resource ({@code *}), and whether any one of the actions allowing every set
+     * will do ({@code anyTagging}) rather than every one of them.
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
-                   boolean requestTags, List<String> requestTagKeys, boolean anyResource) {
+                   boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging) {
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
@@ -135,7 +133,8 @@ final class TagOnCreate {
                 other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
         return sets.isEmpty() && otherSpellings.isEmpty() ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
-                        entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource()));
+                        entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                        entry.anyTagging()));
     }
 
     /**

@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Tests for fetch_query_member_names.py, on botocore models as the releases store them."""
+from __future__ import annotations
+
+import gzip
+import json
+
+import pytest
+
+import fetch_query_member_names as f
+
+
+def model(protocol: str, members: dict[str, dict]) -> dict:
+    return {"metadata": {"protocol": protocol, "apiVersion": "2012-11-05"},
+            "operations": {"CreateQueue": {"input": {"shape": "CreateQueueRequest"}},
+                           "ListQueues": {"input": {"shape": "ListQueuesRequest"}},
+                           "GetStatus": {}},
+            "shapes": {"CreateQueueRequest": {"type": "structure", "members": members},
+                       "ListQueuesRequest": {"type": "structure", "members": {"QueueNamePrefix": {"shape": "String"}}}}}
+
+
+QUERY = model("query", {"QueueName": {"shape": "String"},
+                        "Attributes": {"shape": "Attributes", "locationName": "Attribute"},
+                        "tags": {"shape": "Tags", "locationName": "Tag"}})
+JSON = model("json", {"QueueName": {"shape": "String"}, "Attributes": {"shape": "Attributes"},
+                      "tags": {"shape": "Tags"}})
+
+
+def releases(**models: dict):
+    """A reader of botocore's releases, each holding the model given for it: `r1_34_89=QUERY`."""
+    def fetch(url: str) -> bytes:
+        release = url.split("/")[5]
+        found = models.get("r" + release.replace(".", "_"))
+        if found is None:
+            raise OSError(f"404 {url}")
+        body = json.dumps(found).encode("utf-8")
+        return gzip.compress(body) if release.endswith("90") else body
+    return fetch
+
+
+def test_the_last_release_speaking_query_gives_each_member_its_query_name():
+    built = f.build({"sqs": "2012-11-05"}, releases(r1_34_89=QUERY, r1_34_90=JSON))
+    assert built["clients"] == {"sqs": {"release": "1.34.89", "next": "1.34.90", "apiVersion": "2012-11-05",
+                                        "operations": {"CreateQueue": {"Attributes": "Attribute", "tags": "Tag"}}}}
+    assert built["_source"]["models"] == [
+        "https://raw.githubusercontent.com/boto/botocore/1.34.89/botocore/data/sqs/2012-11-05/service-2.json"]
+
+
+def test_ec2_s_protocol_is_a_query_protocol():
+    assert f.speaks_query({"metadata": {"protocol": "ec2"}})
+    assert f.speaks_query({"metadata": {"protocol": "json", "protocols": ["json", "query"]}})
+    assert not f.speaks_query({"metadata": {"protocol": "json"}})
+
+
+@pytest.mark.parametrize("fetch, problem", [
+    (releases(r1_34_89=JSON, r1_34_90=JSON), "1.34.89's sqs model does not speak Query"),
+    (releases(r1_34_89=QUERY, r1_34_90=QUERY), "1.34.90's sqs model still speaks Query"),
+])
+def test_a_release_that_is_not_the_last_speaking_query_is_refused(fetch, problem):
+    with pytest.raises(ValueError, match=problem):
+        f.build({"sqs": "2012-11-05"}, fetch)
+
+
+def test_a_release_that_cannot_be_read_is_an_outage_not_a_change():
+    with pytest.raises(OSError, match="botocore 1.34.89 holds no sqs model"):
+        f.build({"sqs": "2012-11-05"}, releases())
+    with pytest.raises(OSError, match="botocore 1.34.90 holds no sqs model"):
+        f.stale(f.build({"sqs": "2012-11-05"}, releases(r1_34_89=QUERY, r1_34_90=JSON)), releases(r1_34_89=QUERY))
+
+
+def test_stale_compares_everything_but_the_date():
+    built = f.build({"sqs": "2012-11-05"}, releases(r1_34_89=QUERY, r1_34_90=JSON))
+    assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), releases(r1_34_89=QUERY, r1_34_90=JSON))
+    renamed = model("query", {"tags": {"shape": "Tags", "locationName": "Tags"}})
+    assert f.stale(built, releases(r1_34_89=renamed, r1_34_90=JSON))
+    assert f.stale({"clients": {}}, releases(r1_34_89=QUERY, r1_34_90=JSON))
+
+
+def test_the_vendored_file_is_what_its_fetcher_writes():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert vendored["_source"]["fetcher"] == "tools/aws/fetch_query_member_names.py"
+    assert set(vendored["clients"]) == set(f.RELEASES)
+    sqs = vendored["clients"]["sqs"]
+    assert (sqs["release"], sqs["next"]) == ("1.34.89", "1.34.90")
+    assert sqs["operations"]["CreateQueue"] == {"Attributes": "Attribute", "tags": "Tag"}
