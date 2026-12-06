@@ -2460,6 +2460,13 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
+        /**
+         * Publish the AWS/ElasticMapReduce CloudWatch metrics of every running or waiting cluster every five minutes.
+         * Env: FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
         @WithDefault("emr-7.5.0")
         String defaultReleaseLabel();
 

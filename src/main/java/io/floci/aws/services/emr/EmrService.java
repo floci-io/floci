@@ -5170,6 +5170,63 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * A cluster EMR reports CloudWatch metrics of ({@link EmrMetricsPublisher}): the account and Region that hold it,
+     * the cluster as brought up to date, and whether Floci has work of it in hand: a step running, or a notebook
+     * execution or a session that has not ended.
+     */
+    record MetricTarget(String accountId, String region, EmrCluster cluster, boolean working) {
+    }
+
+    /**
+     * The clusters, of every account, EMR reports CloudWatch metrics of, each brought up to date: those running or
+     * waiting. "Amazon EMR pulls metrics from a cluster", which one starting, bootstrapping or ending is not up to
+     * answer.
+     */
+    List<MetricTarget> metricTargets() {
+        List<AccountAwareStorageBackend.AccountEntry<EmrCluster>> stored = call(() -> clusterStore
+                .scanAllAccountEntries(k -> true));
+        List<MetricTarget> targets = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<EmrCluster> entry : stored) {
+            String accountId = entry.accountId();
+            String region = regionOf(entry.value());
+            if (EmrClusterLifecycle.isTerminated(entry.value().getState())) {
+                continue;
+            }
+            RequestScopes.callAs(accountId, region, () -> call(() -> findCluster(entry.key())
+                    .filter(cluster -> EmrClusterLifecycle.RUNNING.equals(cluster.getState())
+                            || EmrClusterLifecycle.WAITING.equals(cluster.getState()))
+                    .map(cluster -> new MetricTarget(accountId, region, snapshotOf(cluster), working(cluster)))))
+                    .ifPresent(targets::add);
+        }
+        return targets;
+    }
+
+    // Whether Floci has work of the cluster in hand: a step running, or work besides its steps that has not ended, but
+    // what was last found keeping it busy on its primary node, which a look at the node tells again.
+    private boolean working(EmrCluster cluster) {
+        if (EmrClusterLifecycle.RUNNING.equals(cluster.getState()) || !cluster.getWorkRunning().isEmpty()) {
+            return true;
+        }
+        Instant now = now();
+        return cluster.getWorkUntil().entrySet().stream()
+                .anyMatch(work -> !ON_CLUSTER_WORK.equals(work.getKey()) && work.getValue().isAfter(now));
+    }
+
+    /**
+     * What the target's primary node says of itself for its CloudWatch metrics, for the window from {@code from} to
+     * {@code to}, asked without holding the service, as Docker can take seconds to answer: {@link
+     * ClusterStorage.OnClusterMetrics#NONE} where Floci runs no node of it, and null where its node is not up. Throws
+     * where the node does not answer.
+     */
+    ClusterStorage.OnClusterMetrics onClusterMetrics(MetricTarget target, Instant from, Instant to) {
+        if (clusterStorage == null) {
+            return ClusterStorage.OnClusterMetrics.NONE;
+        }
+        return RequestScopes.callAs(target.accountId(), target.region(),
+                () -> clusterStorage.onClusterMetrics(target.cluster().getId(), from, to));
+    }
+
+    /**
      * Brings the cluster up to date at {@code due}, as {@code accountId} in its Region, unless an
      * earlier wakeup will: that one sets the next. Its events go out by {@link Wakeups#deliver}.
      */
