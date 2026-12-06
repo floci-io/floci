@@ -56,10 +56,10 @@ import static org.junit.jupiter.api.Assertions.fail;
  *
  * <p>Some classes inside a core-bound package stay in floci-aws and are excluded with {@code !}. The
  * AWS account-scoping {@code io.floci.aws.core.storage.StorageFactory}, {@code AccountAwareStorageBackend}
- * and {@code RegionScopedStorage} keep AWS's {@code <account>/<region>/<key>} layout: core takes the
- * generic {@code io.floci.aws.core.storage.base.StorageFactory} and its own scoped-storage decorator,
- * which each emulator configures with its key format, so the AWS scoping classes remain AWS code and
- * stay where their callers already import them from.
+ * and {@code RegionScopedStorage} keep AWS's {@code <account>/<region>/<key>} layout on floci-core's
+ * {@code io.floci.core.storage.StorageFactory} and scoped storage, which each emulator configures with
+ * its key format, so the AWS scoping classes remain AWS code and stay where their callers already
+ * import them from.
  */
 class CoreBoundImportGuardTest {
 

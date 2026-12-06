@@ -14,6 +14,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotSchedule;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import org.awaitility.Awaitility;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -42,6 +43,16 @@ class RedshiftAutomatedSnapshotServiceTest {
 
     @TempDir
     Path directory;
+
+    /** The factory the last {@link #fixture} opened: a restart stops it first, as the emulator does. */
+    private StorageFactory running;
+
+    @AfterEach
+    void stopTheRunningFactory() {
+        if (running != null) {
+            running.shutdownAll();
+        }
+    }
 
     @Test
     void rateSnapshotsAndCheckpointsSurviveRestartWithoutDuplicateDumps() throws Exception {
@@ -422,7 +433,11 @@ class RedshiftAutomatedSnapshotServiceTest {
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode("redshift")).thenReturn("persistent");
+        if (running != null) {
+            running.shutdownAll();
+        }
         StorageFactory factory = spy(new StorageFactory(config, access));
+        running = factory;
         AccountAwareStorageBackend<AutomatedSnapshotState> states = spy(factory.create("redshift",
                 "redshift-automated-snapshot-state.json", new TypeReference<Map<String, AutomatedSnapshotState>>() { }));
         doReturn(states).when(factory).create(eq("redshift"), eq("redshift-automated-snapshot-state.json"), any());

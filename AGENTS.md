@@ -61,7 +61,8 @@ Floci follows a layered design:
 
 - `EmulatorConfig`
 - `ServiceRegistry`
-- `StorageBackend` + `StorageFactory`
+- `StorageBackend` + `StorageFactory`: storage from floci-core (`io.floci.core.storage`); `io.floci.aws.core.storage.StorageFactory` is the facade services inject, with AWS account and Region scoping
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `AwsJson11Controller`
 - `AwsQueryController`
 - `AwsException` + `AwsExceptionMapper`
@@ -73,7 +74,7 @@ Floci follows a layered design:
 
 - `io.floci.aws.config`
 - `io.floci.aws.core.common`
-- `io.floci.aws.core.storage`
+- `io.floci.aws.core.storage`: AWS account and Region scoping over floci-core's backends
 - `io.floci.aws.lifecycle`
 - `io.floci.aws.services.<service>`
 

@@ -22,6 +22,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -80,7 +81,7 @@ public class SecurityGroupFirewallManager {
         }
         try {
             String owner = ContainerStorageHelper.ownerIdentity(config);
-            ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+            LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
             aliases.listByLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"),
                             filter -> dockerClient.listContainersCmd().withShowAll(true)
                                     .withLabelFilter(filter).exec(),

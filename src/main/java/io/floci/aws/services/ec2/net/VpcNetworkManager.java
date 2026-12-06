@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -102,7 +103,7 @@ public class VpcNetworkManager {
      */
     public static final String COMPONENT_VALUE = "vpc-network";
     public static final String SERVICE_VALUE = "ec2";
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
     private static final String NAMESPACE_LABEL = "floci_namespace";
     static final int FLOCI_GATEWAY_PRIORITY = -1;
 

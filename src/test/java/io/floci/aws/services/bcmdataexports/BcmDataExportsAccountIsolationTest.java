@@ -2,9 +2,9 @@ package io.floci.aws.services.bcmdataexports;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

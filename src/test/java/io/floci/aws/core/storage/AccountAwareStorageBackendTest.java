@@ -1,6 +1,8 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.RequestContext;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 

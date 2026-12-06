@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync;
 
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.StorageBatch;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 
 import java.util.List;
 import java.util.Map;

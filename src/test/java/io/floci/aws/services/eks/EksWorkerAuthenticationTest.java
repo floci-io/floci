@@ -1,7 +1,6 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -14,6 +13,7 @@ import io.floci.aws.services.iam.IamService.EksSessionIdentity;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

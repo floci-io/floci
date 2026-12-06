@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
@@ -13,6 +12,7 @@ import io.floci.aws.services.ses.model.ReceiptFilter;
 import io.floci.aws.services.ses.model.ReceiptRule;
 import io.floci.aws.services.ses.model.ReceiptRuleSet;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

@@ -140,6 +140,13 @@ ln -s AGENTS.md GEMINI.md
 ln -s AGENTS.md COPILOT.md
 ```
 
+## Shared code lives in floci-core
+
+Storage (`io.floci.core.storage`) and the Docker container labels (`io.floci.core.docker`) come
+from [floci-core](https://github.com/floci-io/floci-core), the library every Floci emulator
+builds on. Fix a bug in those classes there, not with a local copy; floci-aws keeps only its own
+side (`core/storage/`: account and Region scoping, its settings and the factory producer).
+
 ## Code Style
 
 [AGENTS.md](AGENTS.md#code-style) carries the full list. The rules worth knowing

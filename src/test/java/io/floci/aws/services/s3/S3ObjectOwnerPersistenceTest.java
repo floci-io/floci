@@ -1,7 +1,7 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;

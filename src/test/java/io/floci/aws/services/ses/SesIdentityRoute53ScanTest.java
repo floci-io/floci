@@ -2,7 +2,6 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
@@ -10,6 +9,7 @@ import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.ses.model.AccountVdmAttributes;
 import io.floci.aws.services.ses.model.Identity;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
