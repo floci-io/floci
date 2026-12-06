@@ -63,14 +63,16 @@ final class PassedRoleMembers {
      * A member of a request that names a role, the service it is passed to (null when the Service Reference
      * names none) and whether the member takes the role by name as well as by ARN. {@code queryKeys} matches
      * the form parameters the Query protocol sends the member as; null for a member it cannot carry. A member
-     * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles. A
-     * member holding an OpenAPI definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
+     * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles, and
+     * one that names an ECS task definition ({@code taskDefinition}) the task definition's. A member holding an OpenAPI
+     * definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
      * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
      * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
      * source gives it.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
-                  boolean instanceProfile, OpenApi openApi, boolean payload, Pipeline pipeline) {
+                  boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
+                  Pipeline pipeline) {
     }
 
     /**
@@ -158,7 +160,8 @@ final class PassedRoleMembers {
         // A form carries no OpenAPI definition and no pipeline configuration.
         return new Member(path, steps, openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps), passedTo,
                 JsonNodes.asBoolean(role.path("byName"), false),
-                JsonNodes.asBoolean(role.path("instanceProfile"), false), openApi.isObject() ? new OpenApi(
+                JsonNodes.asBoolean(role.path("instanceProfile"), false),
+                JsonNodes.asBoolean(role.path("taskDefinition"), false), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),

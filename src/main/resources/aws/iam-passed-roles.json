@@ -727,7 +727,9 @@
     "ecr:UpdateRepositoryCreationTemplate": {"passedTo": ["ecr"], "roles": [
       {"member": "customRoleArn", "passedTo": "ecr"}
     ]},
-    "ecs:CreateCapacityProvider": {"passedTo": ["ecs"], "byHand": "the infrastructure role, by name or ARN"},
+    "ecs:CreateCapacityProvider": {"passedTo": ["ecs"], "roles": [
+      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"}
+    ]},
     "ecs:CreateDaemon": {"passedTo": ["ecs-tasks"], "notRead": "the roles are the daemon task definition's, which only a lookup finds"},
     "ecs:CreateExpressGatewayService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
       {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
@@ -737,16 +739,41 @@
     "ecs:CreateGateway": {"passedTo": ["ecs"], "roles": [
       {"member": "infrastructureRoleArn", "passedTo": "ecs"}
     ]},
-    "ecs:CreateService": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles and the service's infrastructure roles"},
-    "ecs:CreateTaskSet": {"passedTo": ["ecs-tasks"], "byHand": "the task definition's roles"},
+    "ecs:CreateService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "deploymentConfiguration.lifecycleHooks[].roleArn", "passedTo": "ecs"},
+      {"member": "loadBalancers[].advancedConfiguration.roleArn", "passedTo": "ecs"},
+      {"member": "role", "passedTo": "ecs", "byName": true},
+      {"member": "serviceConnectConfiguration.services[].tls.roleArn", "passedTo": "ecs"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"},
+      {"member": "vpcLatticeConfigurations[].roleArn", "passedTo": "ecs"}
+    ]},
+    "ecs:CreateTaskSet": {"passedTo": ["ecs-tasks"], "roles": [
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true}
+    ]},
     "ecs:RegisterDaemonTaskDefinition": {"passedTo": ["ecs-tasks"], "roles": [
       {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
       {"member": "taskRoleArn", "passedTo": "ecs-tasks", "byName": true}
     ]},
-    "ecs:RegisterTaskDefinition": {"passedTo": ["ecs-tasks"], "byHand": "the task and task execution roles, by name or ARN"},
-    "ecs:RunTask": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles, their overrides and the volumes' infrastructure role"},
-    "ecs:StartTask": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles, their overrides and the volumes' infrastructure role"},
-    "ecs:UpdateCapacityProvider": {"passedTo": ["ecs"], "byHand": "the infrastructure role, by name or ARN"},
+    "ecs:RegisterTaskDefinition": {"passedTo": ["ecs-tasks"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "taskRoleArn", "passedTo": "ecs-tasks", "byName": true}
+    ]},
+    "ecs:RunTask": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "overrides.executionRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "overrides.taskRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"}
+    ]},
+    "ecs:StartTask": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "overrides.executionRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "overrides.taskRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"}
+    ]},
+    "ecs:UpdateCapacityProvider": {"passedTo": ["ecs"], "roles": [
+      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"}
+    ]},
     "ecs:UpdateDaemon": {"passedTo": ["ecs-tasks"], "notRead": "the roles are the daemon task definition's, which only a lookup finds"},
     "ecs:UpdateExpressGatewayService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
       {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
@@ -755,7 +782,14 @@
     "ecs:UpdateGateway": {"passedTo": ["ecs"], "roles": [
       {"member": "infrastructureRoleArn", "passedTo": "ecs"}
     ]},
-    "ecs:UpdateService": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles and the service's infrastructure roles"},
+    "ecs:UpdateService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "deploymentConfiguration.lifecycleHooks[].roleArn", "passedTo": "ecs"},
+      {"member": "loadBalancers[].advancedConfiguration.roleArn", "passedTo": "ecs"},
+      {"member": "serviceConnectConfiguration.services[].tls.roleArn", "passedTo": "ecs"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"},
+      {"member": "vpcLatticeConfigurations[].roleArn", "passedTo": "ecs"}
+    ]},
     "eks:CreateAccessEntry": {"passedTo": ["ec2"], "byHand": "the principal, for the node types alone"},
     "eks:CreateAddon": {"passedTo": ["eks"], "roles": [
       {"member": "podIdentityAssociations[].roleArn", "passedTo": "eks"},
@@ -1622,7 +1656,10 @@
     "swf:RegisterWorkflowType": {"passedTo": ["swf"], "roles": [
       {"member": "defaultLambdaRole", "passedTo": "swf"}
     ]},
-    "swf:RespondDecisionTaskCompleted": {"passedTo": ["swf"], "byHand": "the Lambda role of each decision that starts an execution, read from the attributes its decisionType names"},
+    "swf:RespondDecisionTaskCompleted": {"passedTo": ["swf"], "roles": [
+      {"member": "decisions[].continueAsNewWorkflowExecutionDecisionAttributes.lambdaRole", "passedTo": "swf"},
+      {"member": "decisions[].startChildWorkflowExecutionDecisionAttributes.lambdaRole", "passedTo": "swf"}
+    ]},
     "swf:StartWorkflowExecution": {"passedTo": ["swf"], "roles": [
       {"member": "lambdaRole", "passedTo": "swf"}
     ]},

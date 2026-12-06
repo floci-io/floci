@@ -24,6 +24,10 @@ reference cannot:
 - A member the rule does not read names an instance profile, whose role is the one passed (`namesInstanceProfile`), by
   its description ("The Amazon Resource Name (ARN) of the instance profile") and the IAM user guide's "Use an instance
   profile to pass an IAM role to an EC2 instance".
+- A member the rule does not read names an ECS task definition, whose roles are the ones passed (`namesTaskDefinition`),
+  by its description ("The family and revision (family:revision) or full ARN of the task definition to run") and the
+  ECS developer guide's "you must add iam:PassRole permissions for each task execution role, task role, or task role
+  override", with the services its roles go to as a member's whose role goes to a service (`trustedBy`).
 - The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
   (CLI)", `"Service": "codepipeline.amazonaws.com"`).
@@ -88,7 +92,7 @@ SSM_GUIDE = "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
 VPC_GUIDE = "https://docs.aws.amazon.com/vpc/latest/userguide/"
 
 # What each kind of declaration says of its member.
-READS = ("passesNone", "namesRole", "namesInstanceProfile", "trustedBy")
+READS = ("passesNone", "namesRole", "namesInstanceProfile", "namesTaskDefinition", "trustedBy")
 
 # Each namespace's members, each by the request's own member of an operation (`operation`) or a member of a type a
 # request holds (`type`), and for a map, the key whose value names the role (`key`): the page and entry describing it
@@ -193,6 +197,64 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "says": r"The Amazon Resource Name \(ARN\) of the IAM role for containers in this task\.",
          "rolePage": ECS_GUIDE + "task-iam-roles.html",
          "roleSays": r"The permissions granted in the IAM role are vended to containers running in the task\."},
+        *({"type": "TaskOverride", "member": member, "reads": "trustedBy", "page": ECS + "API_TaskOverride.html",
+           "entry": f"ECS-Type-TaskOverride-{member}", "says": says, "rolePage": ECS_GUIDE + page, "roleTitle": title}
+          for member, says, page, title in (
+              ("executionRoleArn", r"The Amazon Resource Name \(ARN\) of the task execution role override for the task\.",
+               "task_execution_IAM_role.html", r"^Amazon ECS task execution IAM role - "),
+              ("taskRoleArn", r"The Amazon Resource Name \(ARN\) of the role that containers in this task can assume\.",
+               "task-iam-roles.html", r"^Amazon ECS task IAM role - "))),
+        {"operation": "CreateService", "member": "role", "reads": "trustedBy", "page": ECS + "API_CreateService.html",
+         "entry": "ECS-CreateService-request-role",
+         "says": r"The name or full Amazon Resource Name \(ARN\) of the IAM role that allows Amazon ECS to make calls to "
+                 r"your load balancer on your behalf\.",
+         "rolePage": ECS_GUIDE + "using-service-linked-roles-for-clusters.html",
+         "roleSays": r"When using a load balancer with your Amazon ECS service, Amazon ECS manages the registration and "
+                     r"deregistration of resources with the load balancer\."},
+        {"type": "AdvancedConfiguration", "member": "roleArn", "reads": "trustedBy",
+         "page": ECS + "API_AdvancedConfiguration.html", "entry": "ECS-Type-AdvancedConfiguration-roleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the IAM role that grants Amazon ECS permission to call the "
+                 r"Elastic Load Balancing APIs for you\.",
+         "rolePage": ECS_GUIDE + "AmazonECSInfrastructureRolePolicyForLoadBalancers.html",
+         "roleTitle": r"^Amazon ECS infrastructure IAM role for load balancers - "},
+        *({"type": shape, "member": "roleArn", "reads": "trustedBy", "page": ECS + f"API_{shape}.html",
+           "entry": f"ECS-Type-{shape}-roleArn", "says": says, "rolePage": ECS_GUIDE + "infrastructure_IAM_role.html",
+           "roleSays": role_says}
+          for shape, says, role_says in (
+              *((volumes, r"This is the Amazon ECS infrastructure IAM role that is used to manage your AWS "
+                          r"infrastructure\.",
+                 r"The infrastructure role allows Amazon ECS to manage Amazon EBS volumes for your tasks\.")
+                for volumes in ("TaskManagedEBSVolumeConfiguration", "ServiceManagedEBSVolumeConfiguration")),
+              ("ServiceConnectTlsConfiguration",
+               r"The Amazon Resource Name \(ARN\) of the IAM role that's associated with the Service Connect TLS\.",
+               r"You want to use Transport Layer Security \(TLS\) to encrypt traffic between your Amazon ECS Service "
+               r"Connect services\."),
+              ("VpcLatticeConfiguration",
+               r"This is the Amazon ECS infrastructure IAM role that is used to manage your VPC Lattice "
+               r"infrastructure\.",
+               r"You want to create Amazon VPC Lattice target groups\."))),
+        {"type": "DeploymentLifecycleHook", "member": "roleArn", "reads": "trustedBy",
+         "page": ECS + "API_DeploymentLifecycleHook.html", "entry": "ECS-Type-DeploymentLifecycleHook-roleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the IAM role that grants Amazon ECS permission to call Lambda "
+                 r"functions on your behalf\.",
+         "rolePage": ECS_GUIDE + "blue-green-permissions.html",
+         "roleTitle": r"^Permissions required for Lambda functions in Amazon ECS blue/green deployments - "},
+        *({"operation": operation, "member": "taskDefinition", "reads": "namesTaskDefinition",
+           "page": ECS + f"API_{operation}.html", "entry": f"ECS-{operation}-request-taskDefinition", "says": says,
+           "guide": {"page": ECS_GUIDE + "CWE_IAM_role.html",
+                     "says": r"If your scheduled tasks require the use of the task execution role, a task role, or a "
+                             r"task role override, then you must add iam:PassRole permissions for each task execution "
+                             r"role, task role, or task role override to the EventBridge IAM role\."},
+           "rolePage": ECS_GUIDE + "task-iam-roles.html", "roleTitle": r"^Amazon ECS task IAM role - "}
+          for operation, says in (
+              ("RunTask", r"The family and revision \(\s*family:revision\s*\) or full ARN of the task definition to run\."),
+              ("StartTask", r"The family and revision \(\s*family:revision\s*\) or full ARN of the task definition to "
+                            r"start\."),
+              ("CreateService", r"The family and revision \(\s*family:revision\s*\) or full ARN of the task definition "
+                                r"to run in your service\."),
+              ("UpdateService", r"The family and revision \(\s*family:revision\s*\) or full ARN of the task definition "
+                                r"to run in your service\."),
+              ("CreateTaskSet", r"The task definition for the tasks in the task set to use\."))),
     ),
     "es": (
         {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",
@@ -432,7 +494,7 @@ def read_member(declared: dict, fetch) -> dict:
         shown = description(page, guide["page"], guide["entry"]) if "entry" in guide else text(body(page))
         pattern = guide["says"].format(**{name: re.escape(value) for name, value in said.groupdict().items()})
         found.update({"guidePage": guide["page"], "guideSentence": sentence(pattern, shown, guide["page"]).group(0)})
-    if declared["reads"] == "trustedBy":
+    if declared["reads"] in ("trustedBy", "namesTaskDefinition"):
         page = fetch(declared["rolePage"])
         title = re.search(r"<title>(?P<title>.*?)</title>", page, re.S)
         title = text(title.group("title")) if title else ""
@@ -446,7 +508,7 @@ def read_member(declared: dict, fetch) -> dict:
         if "roleSays" in declared:
             found["roleSentence"] = sentence(declared["roleSays"], text(body(page)), declared["rolePage"]).group(0)
         found["trustedBy"] = sorted(services)
-    else:
+    if declared["reads"] != "trustedBy":
         found[declared["reads"]] = True
     return found
 
@@ -475,6 +537,9 @@ def build(namespace: str, fetch) -> dict:
     if any(member.get("namesInstanceProfile") for member in members):
         built["_source"]["note"] += (" A member naming an instance profile the rule does not read, whose role is the one "
                                      "passed (namesInstanceProfile).")
+    if any(member.get("namesTaskDefinition") for member in members):
+        built["_source"]["note"] += (" A member naming a task definition, whose roles are the ones passed, to the services "
+                                     "the trust policies on its roles' page name (namesTaskDefinition).")
     if previews:
         built["_source"]["note"] += (" The endpoint a page says the namespace's preview environment is served at, "
                                      "with its service (previews).")

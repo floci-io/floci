@@ -3201,13 +3201,22 @@ role each passes:
 - **ECS:** `RegisterTaskDefinition` passes its `taskRoleArn` and `executionRoleArn` to
   `ecs-tasks.amazonaws.com`. `RunTask` and `StartTask` pass the task definition's task and execution
   roles and any role in `overrides` there too, and `CreateService`, `UpdateService` and
-  `CreateTaskSet` pass the roles of the task definition they name. The infrastructure roles go to
-  `ecs.amazonaws.com`: a managed EBS volume's `roleArn` (`RunTask`, `StartTask`, `CreateService`,
-  `UpdateService`), the service's `role` and the load balancer, lifecycle hook, Service Connect TLS
-  and VPC Lattice roles (`CreateService`, `UpdateService`), and the `infrastructureRoleArn` of a
-  Managed Instances provider (`CreateCapacityProvider`, `UpdateCapacityProvider`) and of a gateway
-  (`CreateGateway`, `UpdateGateway`). A role given by its name is the role of that name in the
-  caller's account, and a task definition that does not exist passes nothing.
+  `CreateTaskSet` pass the roles of the task definition they name. The table reads `taskDefinition` as
+  naming a task definition, whose roles are the ones passed, as `tools/aws/sources/ecs-roles.json`
+  gives it ("The family and revision (family:revision) or full ARN of the task definition to run",
+  joined to the ECS developer guide's "you must add iam:PassRole permissions for each task execution
+  role, task role, or task role override"). The infrastructure roles go to `ecs.amazonaws.com`, as the
+  trust policies on each role's guide page name it: a managed EBS volume's `roleArn` (`RunTask`,
+  `StartTask`, `CreateService`, `UpdateService`), the service's `role` (`CreateService`) and the load
+  balancer, lifecycle hook, Service Connect TLS and VPC Lattice roles (`CreateService`,
+  `UpdateService`), and the `infrastructureRoleArn` of a Managed Instances provider
+  (`CreateCapacityProvider`, `UpdateCapacityProvider`) and of a gateway (`CreateGateway`,
+  `UpdateGateway`). `CreateTaskSet` passes its task definition's roles alone: the Service Reference
+  passes its roles to `ecs-tasks.amazonaws.com` only, while a load balancer's role is for
+  `ecs.amazonaws.com`, so a role a source gives by the type holding it for a service the reference
+  does not pass that operation's roles to is not passed there. A role given by its name, where the API
+  reference takes one (a task definition's `taskRoleArn`, the service's `role`), is the role of that
+  name in the caller's account, and a task definition that does not exist passes nothing.
 - **Step Functions:** `CreateStateMachine` and `UpdateStateMachine` pass `roleArn` to
   `states.amazonaws.com`, in a JSON or a CBOR body.
 - **EventBridge:** `PutRule` passes `RoleArn`, and `PutTargets` each target's `RoleArn`, to
@@ -3487,7 +3496,6 @@ when the caller may not pass the role.
   Catalog launch constraint names its role in its `Parameters` document, by `RoleArn` or by
   `LocalRoleName`, which is checked on the ARN IAM holds the role under, and an update goes by the
   type of the constraint it changes. The type is matched in any case, since Floci keeps it as given.
-  An SWF decision is read from the attributes its `decisionType` names.
 - Not read: an operation whose request names no role (SSM `CreateDocument` and CloudWatch Logs
   `StartQuery`, for two); one whose role is a parameter of the runbook it runs (SSM
   `StartAutomationExecution`, Config `PutRemediationConfigurations`); one the Service Reference

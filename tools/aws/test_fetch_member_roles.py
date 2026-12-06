@@ -204,6 +204,26 @@ def test_a_member_naming_an_instance_profile_is_read_under_the_request_s_name(mo
     assert "namesInstanceProfile" in built["_source"]["note"]
 
 
+def test_a_member_naming_a_task_definition_takes_its_roles_services_from_their_page(monkeypatch):
+    running = GUIDE + "running.html"
+    pages = {API + "API_RunThing.html": api(entry("svc-RunThing-request-definition", "definition",
+                                                  "The family and revision of the definition to run.")),
+             running: guide("Running", "<p>You must add iam:PassRole permissions for each role of the definition.</p>"),
+             GUIDE + "service-role.html": PAGES[GUIDE + "service-role.html"]}
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"operation": "RunThing", "member": "definition", "reads": "namesTaskDefinition",
+         "page": API + "API_RunThing.html", "entry": "svc-RunThing-request-definition",
+         "says": r"The family and revision of the definition to run\.",
+         "guide": {"page": running, "says": r"You must add iam:PassRole permissions for each role of the definition\."},
+         "rolePage": GUIDE + "service-role.html", "roleTitle": r"^Create the service role - "},)})
+    built = f.build("svc", pages.__getitem__)
+    (member,) = built["members"]
+    assert member["namesTaskDefinition"] is True
+    assert member["trustedBy"] == ["svc.amazonaws.com"]
+    assert member["guideSentence"] == "You must add iam:PassRole permissions for each role of the definition."
+    assert "namesTaskDefinition" in built["_source"]["note"]
+
+
 def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
     with pytest.raises(ValueError, match="none of"):

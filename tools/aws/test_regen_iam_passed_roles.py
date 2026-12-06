@@ -314,6 +314,24 @@ def test_a_vendored_role_for_a_service_the_reference_does_not_name_fails(correct
         r.entry_for("svc:CreateCluster", ["other", "svc"], CLUSTER)
 
 
+def test_a_role_given_by_its_type_for_a_service_the_operation_does_not_pass_to_is_not_passed(corrections, tmp_path):
+    # ECS's load balancer role trusts ecs.amazonaws.com wherever its type sits, and the reference passes
+    # CreateTaskSet's roles to ecs-tasks.amazonaws.com alone.
+    role_source(corrections, tmp_path, [
+        {"type": "Compute", "member": "nodeRoleArn", "rolePage": "node", "trustedBy": ["other.amazonaws.com"]}])
+    assert r.entry_for("svc:CreateCluster", ["svc"], CLUSTER)["roles"] == [{"member": "roleArn", "passedTo": "svc"}]
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateCluster", "member": "roleArn", "rolePage": "cluster", "trustedBy": ["svc.amazonaws.com"]},
+        {"type": "Compute", "member": "nodeRoleArn", "rolePage": "node", "trustedBy": ["other.amazonaws.com"]}])
+    assert r.entry_for("svc:CreateCluster", ["lambda", "svc"], CLUSTER)["roles"] == [
+        {"member": "roleArn", "passedTo": "svc"}]
+    # One the source gives by the operation itself must agree with the reference, one service or several.
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateCluster", "member": "roleArn", "rolePage": "cluster", "trustedBy": ["other.amazonaws.com"]}])
+    with pytest.raises(ValueError, match="not one of"):
+        r.entry_for("svc:CreateCluster", ["svc"], CLUSTER)
+
+
 def test_a_vendored_role_another_operation_takes_goes_where_the_reference_passes_that_ones(corrections, tmp_path):
     # Backup's StartScanJob: the guide says its backup role is "the same role found in ... the BackupSelection API",
     # whose role the reference passes to one service, and its scanner role trusts the other.
@@ -384,6 +402,18 @@ def test_an_instance_profile_member_the_source_names_is_read_and_counts_as_read(
         {"member": "permissions.operatorRoleArn", "passedTo": "svc"}]
     covered = {"svc:CreateProvider": {"passedTo": ["other", "svc"], "clients": ["svc"]}}
     assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_a_member_naming_a_task_definition_goes_to_the_service_its_roles_trust(corrections, tmp_path):
+    # ECS's RunTask: the request names a task definition, whose roles are the ones passed, to the service its roles'
+    # trust policies name among those the reference gives.
+    m = model({"RunThing": "RunIn"}, {"RunIn": structure(definition="String", cluster="String")})
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "RunThing", "member": "definition", "trustedBy": ["tasks.amazonaws.com"],
+         "namesTaskDefinition": True}]})
+    assert r.entry_for("svc:RunThing", ["svc", "tasks"], {"svc": m})["roles"] == [
+        {"member": "definition", "passedTo": "tasks", "taskDefinition": True}]
 
 
 def role_document(corrections, tmp_path, document):
@@ -709,6 +739,7 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(passedTo="other"), "does not name"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].pop("passedTo"), "goes to no service"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(byName=False), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(instanceProfile=True, taskDefinition=True), "unknown field"),
     (lambda d: d["operations"].update({"other:D": {"passedTo": [], "notRead": "x"}}), "namespace the file reads"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
@@ -748,7 +779,10 @@ def test_the_vendored_file_is_well_formed():
     assert document["operations"]["ec2:RunInstances"]["roles"] == [
         {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
         {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
-    assert document["operations"]["ecs:RunTask"].get("byHand")
+    assert document["operations"]["sns:CreateTopic"].get("byHand")
+    # A task's definition passes its roles to the service they trust.
+    assert {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": True} in document["operations"][
+        "ecs:RunTask"]["roles"]
     # A dataset integration's role goes to the service its trust policy names; a pipeline's are read from its
     # configuration.
     assert document["operations"]["observabilityadmin:CreateDatasetIntegration"]["roles"] == [
