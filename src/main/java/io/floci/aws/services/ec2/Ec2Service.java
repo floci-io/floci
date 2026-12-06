@@ -15060,10 +15060,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                        List<String> secondaryPrivateIpAddresses,
                                        String secondaryPrivateIpAddressCount,
                                        List<Tag> natGatewayTags) {
+        return createNatGateway(region, subnetId, allocationId, connectivityType, privateIpAddress,
+                secondaryAllocationIds, secondaryPrivateIpAddresses, secondaryPrivateIpAddressCount, natGatewayTags,
+                false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, it answers DryRunOperation once the subnet and every Elastic IP the request
+     * names exist, and creates nothing. That is all AWS checks on a dry run (measured in us-east-1): an Elastic IP on
+     * a private gateway, a secondary address count out of range or on a public gateway, and a private address outside
+     * the subnet are answered with DryRunOperation too.
+     */
+    public NatGateway createNatGateway(String region, String subnetId, String allocationId,
+                                       String connectivityType, String privateIpAddress,
+                                       List<String> secondaryAllocationIds,
+                                       List<String> secondaryPrivateIpAddresses,
+                                       String secondaryPrivateIpAddressCount,
+                                       List<Tag> natGatewayTags, boolean dryRun) {
         ensureDefaultResources(region);
         Subnet subnet = requireSubnet(region, subnetId);
         boolean privateGateway = "private".equalsIgnoreCase(connectivityType);
         List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
+        if (dryRun) {
+            if (isSet(allocationId)) {
+                getRequiredAddress(region, allocationId);
+            }
+            secondaryEips.forEach(id -> getRequiredAddress(region, id));
+            throw dryRunOperation();
+        }
         if (privateGateway && (isSet(allocationId) || !secondaryEips.isEmpty())) {
             // A private NAT gateway has no route to the internet and so nothing to attach an
             // Elastic IP to. Accepting the pair would have the response report a public address
