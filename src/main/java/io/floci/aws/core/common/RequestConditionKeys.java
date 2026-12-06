@@ -47,9 +47,12 @@ final class RequestConditionKeys {
         return keys;
     }
 
-    /** The protocol a namespace's requests are sent in, as botocore gives it ({@code rest-xml}); null without one. */
-    static String protocol(String namespace) {
-        JsonNode protocol = TABLE.path("protocols").path(namespace);
+    /**
+     * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
+     * members ({@code rest-xml}); null without one.
+     */
+    static String protocol(String action) {
+        JsonNode protocol = TABLE.path("protocols").path(action);
         return protocol.isString() ? JsonNodes.asText(protocol) : null;
     }
 
@@ -57,5 +60,25 @@ final class RequestConditionKeys {
     static String shape(String action, String member) {
         JsonNode shape = TABLE.path("memberShapes").path(action).path(member);
         return shape.isString() ? JsonNodes.asText(shape) : null;
+    }
+
+    /**
+     * The botocore type of the request member at {@code member} of {@code action} ({@code boolean}); null when the
+     * table has none.
+     */
+    static String type(String action, String member) {
+        JsonNode type = TABLE.path("memberTypes").path(action).path(member);
+        return type.isString() ? JsonNodes.asText(type) : null;
+    }
+
+    /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */
+    static boolean takesArns(String key) {
+        for (JsonNode type : TABLE.path("keyTypes").path(key)) {
+            String name = JsonNodes.asText(type);
+            if ("ARN".equals(name) || "ArrayOfARN".equals(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

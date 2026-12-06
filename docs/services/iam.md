@@ -4398,15 +4398,41 @@ floci populates:
   when they are requested together; `NONE` plus `ALL_OLD` needs only `ALL_OLD`. Omitted or
   null parameters use the execution default. Read and batch operations do not acquire this
   key from unrelated fields. Transaction failure-image context is described below.
+- A service key named as a request member: for every namespace whose requests Floci reads the resources of, a key
+  an action takes of its own namespace is read from the one member of the request named as the key is, letter case
+  aside, at any depth, as the request gives it: `secretsmanager:Name` from a `CreateSecret`'s `Name`, `kms:KeySpec`
+  from a `CreateKey`'s `KeySpec`, `cloudformation:RoleArn` from a `CreateStack`'s `RoleARN`, `ecs:privileged` from
+  each container definition's `privileged`, `s3:locationconstraint` from the `LocationConstraint` of a
+  `CreateBucket`'s configuration, `lambda:Principal` from an `AddPermission`'s `Principal`. The member must carry a
+  value or a list of values in the body, or at the top level of the query string; over Query only at the top level,
+  and no list there. A key several members or none are named as, or one carried in the URI or a header, is not read
+  this way, nor a tag key, nor a key `iam-condition-keys.json` or `dynamodb-condition-keys.json` gives. A member left out, or
+  given a JSON null, names nothing, so an update takes no value from what the resource already has. A boolean member
+  is read as AWS's JSON deserializers read one: a string `yes` gives `kms:MultiRegion` the value `true`, and a number,
+  which they refuse with a `SerializationException` before the request is authorized, names nothing. A key the Service Reference types as an ARN takes only an ARN: a member that also
+  accepts a name (ECS's `cluster`, Secrets Manager's `SecretId`) gives `ecs:cluster` no value when the request names
+  the cluster by its name. An EC2 Instance
+  Connect `OpenTunnel` is a WebSocket upgrade botocore does not model, and its `ec2-instance-connect:remotePort`,
+  `privateIpAddress` and `maxTunnelDuration` are read from the parameters of its presigned URL: a vendored source,
+  `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
+  gives the parameters the AWS CLI puts in the URL and the keys the
+  [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
+  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 510 keys of 343
+  actions over 50 namespaces are read from their requests. The actions and request members come from
+  `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
+  Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
 - `lambda:Request/WebFunctionAuthType`: the `authType` a `CreateWebFunction`,
   `CreateWebFunctionEndpoint` or `UpdateWebFunctionEndpoint` request names, absent from an update
   that names none. `lambda:Resource/WebFunctionAuthType`: the endpoint's `authType` before the
   request, for `GetWebFunctionEndpoint`, `UpdateWebFunctionEndpoint` and
   `DeleteWebFunctionEndpoint`, absent when the endpoint does not exist, as on AWS. An
   `IamAuth` endpoint request carries it too (see [Lambda Web Functions](lambda-web-functions.md)).
-  The actions and request members come from `request-condition-keys.json`, which
-  `tools/aws/regen_request_condition_keys.py` generates from the Service Reference and pinned
-  botocore. Regenerate with `make request-condition-keys-sync`.
+  Neither botocore nor the Service Reference says what the keys hold, so a vendored source,
+  `tools/aws/sources/lambda-condition-keys.json`, written by `tools/aws/fetch_lambda_conditions.py` from the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html),
+  gives each: "the auth type specified in the request", the request's `authType`, and "the auth type configured on
+  the web function endpoint resource". The actions and request members come from the same
+  `request-condition-keys.json`.
 - `cloudwatch:ResourceArn`: the `ResourceArn` a `CreateResourceMetricsConfiguration`,
   `GetResourceMetricsConfiguration`, `UpdateResourceMetricsConfiguration` or
   `DeleteResourceMetricsConfiguration` request names, as given, over Query, JSON and CBOR alike, so a
@@ -4415,10 +4441,8 @@ floci populates:
 - `redshift:DbUser`: the database user a `GetClusterCredentials` request names in `DbUser`, and the
   same value for the `redshift:CreateClusterUser` check its `AutoCreate` adds, as the value is given,
   so a policy can scope both actions to `dbuser:<cluster>/${redshift:DbUser}`. The actions and request
-  members come from the same `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py`
-  generates from the Service Reference and pinned botocore. Regenerate with
-  `make request-condition-keys-sync`. `redshift:DbName` and `redshift:DurationSeconds` are not
-  populated yet.
+  members come from the same `request-condition-keys.json`. `redshift:DbName` and `redshift:DurationSeconds` are
+  the `DbName` and `DurationSeconds` it names, read by name as well.
 - `route53:ChangeResourceRecordSetsActions`, `route53:ChangeResourceRecordSetsRecordTypes` and
   `route53:ChangeResourceRecordSetsNormalizedRecordNames`: the `Action`, `Type` and `Name` of every change
   in a `ChangeResourceRecordSets` batch, each read from its own change or record set, so a `Name` elsewhere
@@ -4427,8 +4451,11 @@ floci populates:
   [Route 53 condition format](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)
   gives it: lowercase, without the final dot, and with every character other than a to z, 0 to 9, hyphen,
   underscore and the dots between labels as an octal escape code (`*` is `\052`). Use
-  `ForAllValues:StringEquals` with `Null` set to `false` to require every change to match. The actions, the
-  request members, their botocore shapes and the request protocol come from the same
+  `ForAllValues:StringEquals` with `Null` set to `false` to require every change to match. The
+  [Route 53 condition keys](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)
+  page gives them as "a list of actions", "DNS record types" and "DNS record names in the request of
+  ChangeResourceRecordSets", which the vendored source below reads as the request's `Action`, `Type` and `Name`. The
+  actions, the request members, their botocore shapes and the request protocol come from the same
   `request-condition-keys.json`, and Route 53 spells the names as its `DNSName` shape.
 - `route53:VPCs`: the VPC an `AssociateVPCWithHostedZone`, `DisassociateVPCFromHostedZone`, `CreateHostedZone`,
   `CreateVPCAssociationAuthorization` or `DeleteVPCAssociationAuthorization` request names in its body, or a
@@ -4462,8 +4489,9 @@ floci populates:
 - `eks:authenticationMode`, `eks:bootstrapClusterCreatorAdminPermissions`, `eks:endpointPrivateAccess` and
   `eks:endpointPublicAccess`: the `accessConfig` and `resourcesVpcConfig` members a `CreateCluster` request
   names, and the three an `UpdateClusterConfig` takes, read from the JSON body as given; a member left out or
-  given a JSON null is absent, never the cluster's stored value. The actions, members and protocol come from
-  the same `request-condition-keys.json`. A boolean member given anything but a boolean or its text is refused
+  given a JSON null is absent, never the cluster's stored value. Each is read by its name, as are
+  `eks:bootstrapSelfManagedAddons`, `eks:controlPlaneEgressMode`, `eks:deletionProtection` and `eks:supportType`. The
+  actions, members and protocol come from the same `request-condition-keys.json`. A boolean member given anything but a boolean or its text is refused
   before it is read (see [EKS](eks.md)), so the key never misses a value the cluster takes.
 - `eks:principalArn`, `eks:accessEntryType`, `eks:kubernetesGroups` and `eks:username`: the `principalArn`,
   `type`, each of the `kubernetesGroups` and the `username` a `CreateAccessEntry` request names; `eks:policyArn`
@@ -4483,7 +4511,7 @@ floci populates:
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.
-  The actions and request members come from the same `request-condition-keys.json`.
+  Both are read by name. The actions and request members come from the same `request-condition-keys.json`.
   `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML` are not signed, so no identity-based policy is
   evaluated for them, and the file reads no member of theirs: botocore marks both as served without credentials.
   `sts:SourceIdentity` is the `SourceIdentity` an `AssumeRole` passes, or the one its

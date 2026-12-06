@@ -6,6 +6,153 @@
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
+    "acm:RequestCertificate": [
+      "acm:Export",
+      "acm:KeyAlgorithm"
+    ],
+    "acm:UpdateCertificateOptions": [
+      "acm:ValidationMethod"
+    ],
+    "appsync:CreateGraphqlApi": [
+      "appsync:Visibility"
+    ],
+    "backup:AssociateBackupVaultMpaApprovalTeam": [
+      "backup:MpaApprovalTeamArn"
+    ],
+    "backup:CreateLogicallyAirGappedBackupVault": [
+      "backup:MaxRetentionDays",
+      "backup:MinRetentionDays"
+    ],
+    "backup:CreateReportPlan": [
+      "backup:FrameworkArns"
+    ],
+    "backup:PutBackupVaultLockConfiguration": [
+      "backup:ChangeableForDays",
+      "backup:MaxRetentionDays",
+      "backup:MinRetentionDays"
+    ],
+    "backup:UpdateRecoveryPointIndexSettings": [
+      "backup:Index"
+    ],
+    "backup:UpdateReportPlan": [
+      "backup:FrameworkArns"
+    ],
+    "batch:SubmitServiceJob": [
+      "batch:SchedulingPriority"
+    ],
+    "batch:UpdateServiceJob": [
+      "batch:SchedulingPriority"
+    ],
+    "bedrock-agentcore:BatchDeleteMemoryRecords": [
+      "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:CompleteResourceTokenAuth": [
+      "bedrock-agentcore:userid"
+    ],
+    "bedrock-agentcore:CreateAgentRuntime": [
+      "bedrock-agentcore:securityGroups",
+      "bedrock-agentcore:subnets"
+    ],
+    "bedrock-agentcore:CreateBrowser": [
+      "bedrock-agentcore:securityGroups",
+      "bedrock-agentcore:subnets"
+    ],
+    "bedrock-agentcore:CreateCodeInterpreter": [
+      "bedrock-agentcore:securityGroups",
+      "bedrock-agentcore:subnets"
+    ],
+    "bedrock-agentcore:CreateEvent": [
+      "bedrock-agentcore:actorId",
+      "bedrock-agentcore:sessionId"
+    ],
+    "bedrock-agentcore:CreatePaymentManager": [
+      "bedrock-agentcore:DiscoveryUrl"
+    ],
+    "bedrock-agentcore:DeleteMemoryRecord": [
+      "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:GetMemoryRecord": [
+      "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId": [
+      "bedrock-agentcore:userid"
+    ],
+    "bedrock-agentcore:IngestData": [
+      "bedrock-agentcore:actorId",
+      "bedrock-agentcore:sessionId"
+    ],
+    "bedrock-agentcore:ListMemoryRecords": [
+      "bedrock-agentcore:namespace",
+      "bedrock-agentcore:namespacePath"
+    ],
+    "bedrock-agentcore:RetrieveMemoryRecords": [
+      "bedrock-agentcore:namespace",
+      "bedrock-agentcore:namespacePath"
+    ],
+    "bedrock-agentcore:UpdateAgentRuntime": [
+      "bedrock-agentcore:securityGroups",
+      "bedrock-agentcore:subnets"
+    ],
+    "bedrock-agentcore:UpdatePaymentManager": [
+      "bedrock-agentcore:DiscoveryUrl"
+    ],
+    "cloudformation:ContinueUpdateRollback": [
+      "cloudformation:RoleArn"
+    ],
+    "cloudformation:CreateChangeSet": [
+      "cloudformation:ChangeSetName",
+      "cloudformation:DisableValidation",
+      "cloudformation:RoleArn",
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:CreateStack": [
+      "cloudformation:DisableValidation",
+      "cloudformation:RoleArn",
+      "cloudformation:StackPolicyUrl",
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:CreateStackSet": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:DeleteChangeSet": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:DeleteStack": [
+      "cloudformation:RoleArn"
+    ],
+    "cloudformation:DescribeChangeSet": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:DescribeChangeSetHooks": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:EstimateTemplateCost": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:ExecuteChangeSet": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:GetTemplateSummary": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:RollbackStack": [
+      "cloudformation:RoleArn"
+    ],
+    "cloudformation:SetStackPolicy": [
+      "cloudformation:StackPolicyUrl"
+    ],
+    "cloudformation:UpdateStack": [
+      "cloudformation:DisableValidation",
+      "cloudformation:RoleArn",
+      "cloudformation:StackPolicyUrl",
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:UpdateStackSet": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:ValidateTemplate": [
+      "cloudformation:TemplateUrl"
+    ],
     "cloudwatch:CreateResourceMetricsConfiguration": [
       "cloudwatch:ResourceArn"
     ],
@@ -15,18 +162,327 @@
     "cloudwatch:GetResourceMetricsConfiguration": [
       "cloudwatch:ResourceArn"
     ],
+    "cloudwatch:PutCompositeAlarm": [
+      "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutLogAlarm": [
+      "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutMetricAlarm": [
+      "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutMetricData": [
+      "cloudwatch:namespace"
+    ],
     "cloudwatch:UpdateResourceMetricsConfiguration": [
       "cloudwatch:ResourceArn"
+    ],
+    "codebuild:CreateFleet": [
+      "codebuild:computeType",
+      "codebuild:environmentType",
+      "codebuild:fleetServiceRole",
+      "codebuild:imageId"
+    ],
+    "codebuild:CreateProject": [
+      "codebuild:autoRetryLimit",
+      "codebuild:concurrentBuildLimit",
+      "codebuild:encryptionKey"
+    ],
+    "codebuild:CreateWebhook": [
+      "codebuild:buildType",
+      "codebuild:manualCreation"
+    ],
+    "codebuild:ImportSourceCredentials": [
+      "codebuild:authType",
+      "codebuild:serverType",
+      "codebuild:shouldOverwrite",
+      "codebuild:token",
+      "codebuild:username"
+    ],
+    "codebuild:StartBuildBatch": [
+      "codebuild:serviceRole"
+    ],
+    "codebuild:UpdateFleet": [
+      "codebuild:computeType",
+      "codebuild:environmentType",
+      "codebuild:fleetServiceRole",
+      "codebuild:imageId"
+    ],
+    "codebuild:UpdateProject": [
+      "codebuild:autoRetryLimit",
+      "codebuild:concurrentBuildLimit",
+      "codebuild:encryptionKey"
+    ],
+    "codebuild:UpdateProjectVisibility": [
+      "codebuild:projectVisibility"
+    ],
+    "codebuild:UpdateWebhook": [
+      "codebuild:buildType"
+    ],
+    "comprehend:DescribeFlywheelIteration": [
+      "comprehend:FlywheelIterationId"
+    ],
+    "connect:AssociatePhoneNumberContactFlow": [
+      "connect:InstanceId"
+    ],
+    "connect:AssociateTrafficDistributionGroupUser": [
+      "connect:InstanceId"
+    ],
+    "connect:ClaimPhoneNumber": [
+      "connect:InstanceId"
+    ],
+    "connect:CreateContact": [
+      "connect:InstanceId"
+    ],
+    "connect:CreateParticipant": [
+      "connect:InstanceId"
+    ],
+    "connect:CreateTrafficDistributionGroup": [
+      "connect:InstanceId"
+    ],
+    "connect:DisassociatePhoneNumberContactFlow": [
+      "connect:InstanceId"
+    ],
+    "connect:DisassociateTrafficDistributionGroupUser": [
+      "connect:InstanceId"
+    ],
+    "connect:GetContactMetrics": [
+      "connect:InstanceId"
+    ],
+    "connect:MonitorContact": [
+      "connect:InstanceId"
+    ],
+    "connect:PauseContact": [
+      "connect:InstanceId"
+    ],
+    "connect:ResumeContact": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchAgentStatuses": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchContactEvaluations": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchContactFlowModules": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchContactFlows": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchContacts": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchDataTables": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchEmailAddresses": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchEvaluationForms": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchHoursOfOperationOverrides": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchHoursOfOperations": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchMetrics": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchNotifications": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchPredefinedAttributes": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchPrompts": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchQueues": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchQuickConnects": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchResourceTags": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchRoutingProfiles": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchRules": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchSecurityProfiles": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchUserHierarchyGroups": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchUsers": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchViews": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchWorkspaceAssociations": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchWorkspaces": [
+      "connect:InstanceId"
+    ],
+    "connect:StartChatContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StartContactMediaProcessing": [
+      "connect:InstanceId"
+    ],
+    "connect:StartEmailContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StartOutboundChatContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StartOutboundEmailContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StartScreenSharing": [
+      "connect:InstanceId"
+    ],
+    "connect:StartTaskContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StartWebRTCContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StopContact": [
+      "connect:InstanceId"
+    ],
+    "connect:StopContactMediaProcessing": [
+      "connect:InstanceId"
+    ],
+    "connect:TagContact": [
+      "connect:InstanceId"
+    ],
+    "connect:TransferContact": [
+      "connect:InstanceId"
+    ],
+    "connect:UpdateContactAttributes": [
+      "connect:InstanceId"
+    ],
+    "connect:UpdateContactSchedule": [
+      "connect:InstanceId"
+    ],
+    "connect:UpdateParticipantAuthentication": [
+      "connect:InstanceId"
+    ],
+    "connect:UpdatePhoneNumber": [
+      "connect:InstanceId"
+    ],
+    "dsql:CreateCluster": [
+      "dsql:WitnessRegion"
+    ],
+    "dsql:UpdateCluster": [
+      "dsql:WitnessRegion"
     ],
     "ec2-instance-connect:OpenTunnel": [
       "ec2-instance-connect:MaxTunnelDuration",
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "ecs:CreateService": [
+      "ecs:namespace"
+    ],
+    "ecs:CreateTaskSet": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
+    "ecs:DeleteAttributes": [
+      "ecs:cluster"
+    ],
+    "ecs:DeleteService": [
+      "ecs:cluster"
+    ],
+    "ecs:DeleteTaskSet": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
+    "ecs:DescribeContainerInstances": [
+      "ecs:cluster"
+    ],
+    "ecs:DescribeServices": [
+      "ecs:cluster"
+    ],
+    "ecs:DescribeTaskSets": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
+    "ecs:DescribeTasks": [
+      "ecs:cluster"
+    ],
+    "ecs:ExecuteCommand": [
+      "ecs:cluster",
+      "ecs:task"
+    ],
+    "ecs:GetTaskProtection": [
+      "ecs:cluster"
+    ],
+    "ecs:ListServices": [
+      "ecs:cluster"
+    ],
+    "ecs:ListServicesByNamespace": [
+      "ecs:namespace"
+    ],
+    "ecs:ListTasks": [
+      "ecs:cluster"
+    ],
+    "ecs:PutAttributes": [
+      "ecs:cluster"
+    ],
+    "ecs:RegisterDaemonTaskDefinition": [
+      "ecs:privileged"
+    ],
+    "ecs:RegisterTaskDefinition": [
+      "ecs:privileged"
+    ],
+    "ecs:RunTask": [
+      "ecs:cluster"
+    ],
+    "ecs:StartTask": [
+      "ecs:cluster"
+    ],
+    "ecs:StopTask": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateContainerAgent": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateContainerInstancesState": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateService": [
+      "ecs:namespace"
+    ],
+    "ecs:UpdateServicePrimaryTaskSet": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateTaskProtection": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateTaskSet": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
     "eks:AssociateAccessPolicy": [
       "eks:accessScope",
       "eks:namespaces",
       "eks:policyArn"
+    ],
+    "eks:AssociateIdentityProviderConfig": [
+      "eks:clientId",
+      "eks:issuerUrl"
     ],
     "eks:CreateAccessEntry": [
       "eks:accessEntryType",
@@ -37,8 +493,12 @@
     "eks:CreateCluster": [
       "eks:authenticationMode",
       "eks:bootstrapClusterCreatorAdminPermissions",
+      "eks:bootstrapSelfManagedAddons",
+      "eks:controlPlaneEgressMode",
+      "eks:deletionProtection",
       "eks:endpointPrivateAccess",
-      "eks:endpointPublicAccess"
+      "eks:endpointPublicAccess",
+      "eks:supportType"
     ],
     "eks:DisassociateAccessPolicy": [
       "eks:accessScope",
@@ -47,15 +507,82 @@
     ],
     "eks:UpdateClusterConfig": [
       "eks:authenticationMode",
+      "eks:controlPlaneEgressMode",
+      "eks:deletionProtection",
       "eks:endpointPrivateAccess",
-      "eks:endpointPublicAccess"
+      "eks:endpointPublicAccess",
+      "eks:supportType"
+    ],
+    "elasticache:CopySnapshot": [
+      "elasticache:KmsKeyId"
+    ],
+    "elasticache:CreateCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:DeleteCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:ModifyCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:ModifyGlobalReplicationGroup": [
+      "elasticache:AutomaticFailoverEnabled",
+      "elasticache:CacheNodeType",
+      "elasticache:EngineVersion"
+    ],
+    "elasticache:ResetCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticfilesystem:CreateFileSystem": [
+      "elasticfilesystem:Encrypted"
+    ],
+    "elasticloadbalancing:CreateLoadBalancer": [
+      "elasticloadbalancing:Scheme"
+    ],
+    "elasticmapreduce:AddJobFlowSteps": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "elasticmapreduce:GetClusterSessionCredentials": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "elasticmapreduce:StartSession": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "emr-containers:CreateManagedEndpoint": [
+      "emr-containers:ExecutionRoleArn"
+    ],
+    "emr-containers:StartJobRun": [
+      "emr-containers:ExecutionRoleArn"
+    ],
+    "es:CreateDomain": [
+      "es:SecurityGroupIds",
+      "es:SubnetIds"
+    ],
+    "es:CreateElasticsearchDomain": [
+      "es:SecurityGroupIds",
+      "es:SubnetIds"
+    ],
+    "events:CreateEndpoint": [
+      "events:EventBusArn"
     ],
     "events:CreateEventSource": [
       "events:source"
     ],
+    "events:DeleteResourcePolicy": [
+      "events:PolicyName"
+    ],
+    "events:GetResourcePolicy": [
+      "events:PolicyName"
+    ],
     "events:PutEvents": [
       "events:detail-type",
       "events:source"
+    ],
+    "events:PutResourcePolicy": [
+      "events:PolicyName"
     ],
     "events:PutRule": [
       "events:detail-type",
@@ -67,8 +594,108 @@
     "events:PutTargets": [
       "events:TargetArn"
     ],
+    "events:UpdateEndpoint": [
+      "events:EventBusArn"
+    ],
     "events:UpdateEventSource": [
       "events:source"
+    ],
+    "glue:CreateConnection": [
+      "glue:ConnectionType"
+    ],
+    "glue:UpdateConnection": [
+      "glue:ConnectionType"
+    ],
+    "identitystore:UpdateIdentityStore": [
+      "identitystore:VpceAccessRequired"
+    ],
+    "inspector2:CreateFindingsReport": [
+      "inspector2:ExpectedBucketOwner"
+    ],
+    "inspector2:CreateSbomExport": [
+      "inspector2:ExpectedBucketOwner"
+    ],
+    "kms:CreateGrant": [
+      "kms:GranteePrincipal",
+      "kms:GranteeServicePrincipal",
+      "kms:RetiringPrincipal",
+      "kms:RetiringServicePrincipal"
+    ],
+    "kms:CreateKey": [
+      "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:KeySpec",
+      "kms:KeyUsage",
+      "kms:MultiRegion"
+    ],
+    "kms:Decapsulate": [
+      "kms:EncapsulationAlgorithm"
+    ],
+    "kms:Decrypt": [
+      "kms:EncryptionAlgorithm"
+    ],
+    "kms:DeriveSharedSecret": [
+      "kms:KeyAgreementAlgorithm"
+    ],
+    "kms:EnableKeyRotation": [
+      "kms:RotationPeriodInDays"
+    ],
+    "kms:Encapsulate": [
+      "kms:EncapsulationAlgorithm"
+    ],
+    "kms:Encrypt": [
+      "kms:EncryptionAlgorithm"
+    ],
+    "kms:GenerateMac": [
+      "kms:MacAlgorithm"
+    ],
+    "kms:GetKeyPolicy": [
+      "kms:PolicyName"
+    ],
+    "kms:GetParametersForImport": [
+      "kms:WrappingAlgorithm",
+      "kms:WrappingKeySpec"
+    ],
+    "kms:ImportKeyMaterial": [
+      "kms:ExpirationModel",
+      "kms:ValidTo"
+    ],
+    "kms:PutKeyPolicy": [
+      "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:PolicyName"
+    ],
+    "kms:ReplicateKey": [
+      "kms:ReplicaRegion"
+    ],
+    "kms:Sign": [
+      "kms:MessageType",
+      "kms:SigningAlgorithm"
+    ],
+    "kms:UpdatePrimaryRegion": [
+      "kms:PrimaryRegion"
+    ],
+    "kms:Verify": [
+      "kms:MessageType",
+      "kms:SigningAlgorithm"
+    ],
+    "kms:VerifyMac": [
+      "kms:MacAlgorithm"
+    ],
+    "lambda:AddPermission": [
+      "lambda:FunctionUrlAuthType",
+      "lambda:Principal"
+    ],
+    "lambda:CreateCapacityProvider": [
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
+    ],
+    "lambda:CreateFunction": [
+      "lambda:CodeSigningConfigArn",
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
+    ],
+    "lambda:CreateNetworkConnector": [
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
     ],
     "lambda:CreateWebFunction": [
       "lambda:Request/WebFunctionAuthType"
@@ -85,15 +712,171 @@
     "lambda:InvokeWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
     ],
+    "lambda:PutFunctionCodeSigningConfig": [
+      "lambda:CodeSigningConfigArn"
+    ],
+    "lambda:UpdateFunctionConfiguration": [
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
+    ],
     "lambda:UpdateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType",
       "lambda:Resource/WebFunctionAuthType"
     ],
-    "redshift:CreateClusterUser": [
-      "redshift:DbUser"
+    "memorydb:CreateCluster": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:CreateMultiRegionCluster": [
+      "memorydb:TLSEnabled"
+    ],
+    "oam:CreateLink": [
+      "oam:ResourceTypes"
+    ],
+    "oam:UpdateLink": [
+      "oam:ResourceTypes"
+    ],
+    "organizations:DeregisterDelegatedAdministrator": [
+      "organizations:ServicePrincipal"
+    ],
+    "organizations:DescribeEffectivePolicy": [
+      "organizations:PolicyType"
+    ],
+    "organizations:DisableAWSServiceAccess": [
+      "organizations:ServicePrincipal"
+    ],
+    "organizations:DisablePolicyType": [
+      "organizations:PolicyType"
+    ],
+    "organizations:EnableAWSServiceAccess": [
+      "organizations:ServicePrincipal"
+    ],
+    "organizations:EnablePolicyType": [
+      "organizations:PolicyType"
+    ],
+    "organizations:ListAccountsWithInvalidEffectivePolicy": [
+      "organizations:PolicyType"
+    ],
+    "organizations:ListDelegatedAdministrators": [
+      "organizations:ServicePrincipal"
+    ],
+    "organizations:ListEffectivePolicyValidationErrors": [
+      "organizations:PolicyType"
+    ],
+    "organizations:RegisterDelegatedAdministrator": [
+      "organizations:ServicePrincipal"
+    ],
+    "payment-cryptography:CreateKey": [
+      "payment-cryptography:DeriveKeyUsage",
+      "payment-cryptography:KeyAlgorithm",
+      "payment-cryptography:KeyClass",
+      "payment-cryptography:KeyUsage"
+    ],
+    "payment-cryptography:ExportKey": [
+      "payment-cryptography:PrivateKeyIdentifier",
+      "payment-cryptography:SigningKeyIdentifier"
+    ],
+    "payment-cryptography:ImportKey": [
+      "payment-cryptography:PrivateKeyIdentifier"
+    ],
+    "quicksight:CreateAccountSubscription": [
+      "quicksight:Edition"
+    ],
+    "rds:CopyDBSnapshot": [
+      "rds:CopyOptionGroup"
+    ],
+    "rds:CreateDBCluster": [
+      "rds:DatabaseName",
+      "rds:ManageMasterUserPassword",
+      "rds:StorageEncrypted"
+    ],
+    "rds:CreateDBClusterEndpoint": [
+      "rds:EndpointType"
+    ],
+    "rds:CreateDBClusterGroup": [
+      "rds:BackupRetentionPeriod",
+      "rds:DeletionProtection"
+    ],
+    "rds:CreateDBInstance": [
+      "rds:BackupTarget",
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "rds:CreateDBInstanceReadReplica": [
+      "rds:PubliclyAccessible"
+    ],
+    "rds:CreateDBShardGroup": [
+      "rds:PubliclyAccessible"
+    ],
+    "rds:CreateTenantDatabase": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:ModifyDBCluster": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:ModifyDBClusterGroup": [
+      "rds:BackupRetentionPeriod",
+      "rds:DeletionProtection",
+      "rds:EngineVersion"
+    ],
+    "rds:ModifyDBInstance": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:ModifyTenantDatabase": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:RestoreDBClusterFromS3": [
+      "rds:DatabaseName",
+      "rds:ManageMasterUserPassword",
+      "rds:StorageEncrypted"
+    ],
+    "rds:RestoreDBClusterGroupFromSnapshot": [
+      "rds:DeletionProtection"
+    ],
+    "rds:RestoreDBClusterGroupToPointInTime": [
+      "rds:DeletionProtection"
+    ],
+    "rds:RestoreDBInstanceFromDBSnapshot": [
+      "rds:BackupTarget",
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "rds:RestoreDBInstanceFromS3": [
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "rds:RestoreDBInstanceToPointInTime": [
+      "rds:BackupTarget",
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "redshift-serverless:CreateRoleAssociation": [
+      "redshift-serverless:roleType"
+    ],
+    "redshift-serverless:DeleteRoleAssociation": [
+      "redshift-serverless:roleType"
+    ],
+    "redshift:AssociateDataShareConsumer": [
+      "redshift:AllowWrites",
+      "redshift:ConsumerArn"
+    ],
+    "redshift:AuthorizeDataShare": [
+      "redshift:AllowWrites",
+      "redshift:ConsumerIdentifier"
+    ],
+    "redshift:DeauthorizeDataShare": [
+      "redshift:ConsumerIdentifier"
+    ],
+    "redshift:DisassociateDataShareConsumer": [
+      "redshift:ConsumerArn"
     ],
     "redshift:GetClusterCredentials": [
-      "redshift:DbUser"
+      "redshift:DbName",
+      "redshift:DbUser",
+      "redshift:DurationSeconds"
+    ],
+    "redshift:GetClusterCredentialsWithIAM": [
+      "redshift:DbName",
+      "redshift:DurationSeconds"
     ],
     "route53:AssociateVPCWithHostedZone": [
       "route53:VPCs"
@@ -118,24 +901,1300 @@
     "route53:ListHostedZonesByVPC": [
       "route53:VPCs"
     ],
+    "s3:CreateBucket": [
+      "s3:locationconstraint"
+    ],
+    "s3tables:CreateTable": [
+      "s3tables:KMSKeyArn",
+      "s3tables:SSEAlgorithm"
+    ],
+    "s3tables:CreateTableBucket": [
+      "s3tables:KMSKeyArn",
+      "s3tables:SSEAlgorithm"
+    ],
+    "s3tables:GetTable": [
+      "s3tables:namespace"
+    ],
+    "s3tables:ListTableMigrations": [
+      "s3tables:namespace"
+    ],
+    "s3tables:ListTables": [
+      "s3tables:namespace"
+    ],
+    "s3tables:PutTableBucketEncryption": [
+      "s3tables:KMSKeyArn",
+      "s3tables:SSEAlgorithm"
+    ],
+    "s3tables:PutTableBucketStorageClass": [
+      "s3tables:StorageClass"
+    ],
+    "s3tables:StartTableMigration": [
+      "s3tables:namespace"
+    ],
+    "s3vectors:CreateIndex": [
+      "s3vectors:kmsKeyArn",
+      "s3vectors:sseType"
+    ],
+    "s3vectors:CreateVectorBucket": [
+      "s3vectors:kmsKeyArn",
+      "s3vectors:sseType"
+    ],
+    "sagemaker:CreateCluster": [
+      "sagemaker:InstanceTypes"
+    ],
+    "sagemaker:CreateDataQualityJobDefinition": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:CreateDomain": [
+      "sagemaker:AppNetworkAccessType",
+      "sagemaker:AuthMode"
+    ],
+    "sagemaker:CreateFlowDefinition": [
+      "sagemaker:WorkteamArn"
+    ],
+    "sagemaker:CreateLabelingJob": [
+      "sagemaker:WorkteamArn"
+    ],
+    "sagemaker:CreateModelBiasJobDefinition": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:CreateModelExplainabilityJobDefinition": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:CreateModelPackage": [
+      "sagemaker:ModelApprovalStatus"
+    ],
+    "sagemaker:CreateModelQualityJobDefinition": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:CreateMonitoringSchedule": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:CreateNotebookInstance": [
+      "sagemaker:AcceleratorTypes",
+      "sagemaker:DirectInternetAccess",
+      "sagemaker:MinimumInstanceMetadataServiceVersion",
+      "sagemaker:RootAccess"
+    ],
+    "sagemaker:CreateProcessingJob": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:CreateSpace": [
+      "sagemaker:RemoteAccess"
+    ],
+    "sagemaker:CreateTrainingJob": [
+      "sagemaker:EnableRemoteDebug",
+      "sagemaker:FileSystemAccessMode",
+      "sagemaker:FileSystemId",
+      "sagemaker:FileSystemType",
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:DescribePipeline": [
+      "sagemaker:PipelineVersionAlias",
+      "sagemaker:PipelineVersionId"
+    ],
+    "sagemaker:ListPipelineExecutions": [
+      "sagemaker:PipelineVersionAlias"
+    ],
+    "sagemaker:StartPipelineExecution": [
+      "sagemaker:PipelineVersionAlias",
+      "sagemaker:PipelineVersionId"
+    ],
+    "sagemaker:UpdateCluster": [
+      "sagemaker:InstanceTypes"
+    ],
+    "sagemaker:UpdateDomain": [
+      "sagemaker:AppNetworkAccessType"
+    ],
+    "sagemaker:UpdateModelPackage": [
+      "sagemaker:CustomerMetadataPropertiesToRemove",
+      "sagemaker:ModelApprovalStatus"
+    ],
+    "sagemaker:UpdateMonitoringSchedule": [
+      "sagemaker:MaxRuntimeInSeconds"
+    ],
+    "sagemaker:UpdateNotebookInstance": [
+      "sagemaker:AcceleratorTypes",
+      "sagemaker:MinimumInstanceMetadataServiceVersion",
+      "sagemaker:RootAccess"
+    ],
+    "sagemaker:UpdatePipelineVersion": [
+      "sagemaker:PipelineVersionId"
+    ],
+    "sagemaker:UpdateSpace": [
+      "sagemaker:RemoteAccess"
+    ],
+    "sagemaker:UpdateTrainingJob": [
+      "sagemaker:EnableRemoteDebug"
+    ],
+    "secretsmanager:AssociateCrossAccountReplica": [
+      "secretsmanager:CrossAccountReplicaARN",
+      "secretsmanager:ReplicaRestriction",
+      "secretsmanager:ReplicationRoleARN",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:CancelRotateSecret": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:CreateSecret": [
+      "secretsmanager:CrossAccountPrimaryARN",
+      "secretsmanager:Description",
+      "secretsmanager:ForceOverwriteReplicaSecret",
+      "secretsmanager:Name",
+      "secretsmanager:Type"
+    ],
+    "secretsmanager:DeleteResourcePolicy": [
+      "secretsmanager:PolicyName",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:DeleteSecret": [
+      "secretsmanager:ForceDeleteWithoutRecovery",
+      "secretsmanager:RecoveryWindowInDays",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:DescribeSecret": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:DisassociateCrossAccountReplica": [
+      "secretsmanager:CrossAccountReplicaARN",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:GetResourcePolicy": [
+      "secretsmanager:PolicyName",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:GetSecretValue": [
+      "secretsmanager:SecretId",
+      "secretsmanager:VersionId",
+      "secretsmanager:VersionStage"
+    ],
+    "secretsmanager:ListResourcePolicies": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:ListSecretVersionIds": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:PutResourcePolicy": [
+      "secretsmanager:BlockPublicPolicy",
+      "secretsmanager:PolicyName",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:PutSecretValue": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:RemoveRegionsFromReplication": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:ReplicateSecretToRegions": [
+      "secretsmanager:ForceOverwriteReplicaSecret",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:RestoreSecret": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:RotateSecret": [
+      "secretsmanager:ExternalSecretRotationRoleArn",
+      "secretsmanager:RotateImmediately",
+      "secretsmanager:RotationLambdaARN",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:StopReplicationToReplica": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:TagResource": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:UntagResource": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:UpdateSecret": [
+      "secretsmanager:Description",
+      "secretsmanager:KmsKeyId",
+      "secretsmanager:SecretId",
+      "secretsmanager:Type"
+    ],
+    "secretsmanager:UpdateSecretVersionStage": [
+      "secretsmanager:SecretId",
+      "secretsmanager:VersionStage"
+    ],
+    "secretsmanager:ValidateResourcePolicy": [
+      "secretsmanager:SecretId"
+    ],
+    "servicediscovery:DiscoverInstances": [
+      "servicediscovery:NamespaceName",
+      "servicediscovery:ServiceName"
+    ],
+    "servicediscovery:DiscoverInstancesRevision": [
+      "servicediscovery:NamespaceName",
+      "servicediscovery:ServiceName"
+    ],
+    "ses:AssociateEmailIdentityCertificate": [
+      "ses:FromAddress"
+    ],
+    "ses:DisassociateEmailIdentityCertificate": [
+      "ses:FromAddress"
+    ],
+    "ses:ListExportJobs": [
+      "ses:ExportSourceType"
+    ],
+    "ses:SendBulkEmail": [
+      "ses:TenantName"
+    ],
+    "ses:SendEmail": [
+      "ses:TenantName"
+    ],
+    "signer:RevokeSigningProfile": [
+      "signer:ProfileVersion"
+    ],
+    "sns:Subscribe": [
+      "sns:Endpoint",
+      "sns:Protocol"
+    ],
+    "ssm:CreateDocument": [
+      "ssm:DocumentType"
+    ],
+    "ssm:CreateResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "ssm:DeleteResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "ssm:GetParametersByPath": [
+      "ssm:Recursive"
+    ],
+    "ssm:ListResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "ssm:PutParameter": [
+      "ssm:Overwrite",
+      "ssm:Policies"
+    ],
+    "ssm:StartAutomationExecution": [
+      "ssm:DocumentVersion"
+    ],
+    "ssm:StartChangeRequestExecution": [
+      "ssm:AutoApprove"
+    ],
+    "ssm:UpdateResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "sso:UpdateInstance": [
+      "sso:VpceAccessRequired"
+    ],
     "sts:AssumeRole": [
       "sts:ExternalId",
       "sts:RoleSessionName",
       "sts:SourceIdentity"
     ],
     "sts:AssumeRoleWithSAML": [
-      "sts:RoleSessionName",
       "sts:SourceIdentity"
     ],
     "sts:AssumeRoleWithWebIdentity": [
-      "sts:RoleSessionName",
       "sts:SourceIdentity"
+    ],
+    "sts:GetScopedCredentials": [
+      "sts:DurationSeconds"
+    ],
+    "sts:GetWebIdentityToken": [
+      "sts:DurationSeconds",
+      "sts:SigningAlgorithm",
+      "sts:SubjectMode",
+      "sts:TokenType"
     ],
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
+    ],
+    "timestream-influxdb:RestoreFromDbBackup": [
+      "timestream-influxdb:RestoreMode"
+    ],
+    "transcribe:StartCallAnalyticsJob": [
+      "transcribe:OutputEncryptionKMSKeyId",
+      "transcribe:OutputLocation"
+    ],
+    "transcribe:StartMedicalScribeJob": [
+      "transcribe:OutputBucketName",
+      "transcribe:OutputEncryptionKMSKeyId"
+    ],
+    "transcribe:StartMedicalTranscriptionJob": [
+      "transcribe:OutputBucketName",
+      "transcribe:OutputEncryptionKMSKeyId",
+      "transcribe:OutputKey"
+    ],
+    "transcribe:StartTranscriptionJob": [
+      "transcribe:OutputBucketName",
+      "transcribe:OutputEncryptionKMSKeyId",
+      "transcribe:OutputKey"
+    ],
+    "wafv2:DeleteLoggingConfiguration": [
+      "wafv2:LogScope"
+    ],
+    "wafv2:GetLoggingConfiguration": [
+      "wafv2:LogScope"
+    ],
+    "wafv2:ListLoggingConfigurations": [
+      "wafv2:LogScope"
+    ],
+    "wafv2:PutLoggingConfiguration": [
+      "wafv2:LogScope"
+    ]
+  },
+  "keyTypes": {
+    "acm:Export": [
+      "String"
+    ],
+    "acm:KeyAlgorithm": [
+      "String"
+    ],
+    "acm:ValidationMethod": [
+      "String"
+    ],
+    "appsync:Visibility": [
+      "String"
+    ],
+    "backup:ChangeableForDays": [
+      "Numeric"
+    ],
+    "backup:FrameworkArns": [
+      "ArrayOfARN"
+    ],
+    "backup:Index": [
+      "String"
+    ],
+    "backup:MaxRetentionDays": [
+      "Numeric"
+    ],
+    "backup:MinRetentionDays": [
+      "Numeric"
+    ],
+    "backup:MpaApprovalTeamArn": [
+      "ARN"
+    ],
+    "batch:SchedulingPriority": [
+      "Numeric"
+    ],
+    "bedrock-agentcore:DiscoveryUrl": [
+      "String"
+    ],
+    "bedrock-agentcore:actorId": [
+      "String"
+    ],
+    "bedrock-agentcore:namespace": [
+      "String"
+    ],
+    "bedrock-agentcore:namespacePath": [
+      "String"
+    ],
+    "bedrock-agentcore:securityGroups": [
+      "ArrayOfString"
+    ],
+    "bedrock-agentcore:sessionId": [
+      "String"
+    ],
+    "bedrock-agentcore:subnets": [
+      "ArrayOfString"
+    ],
+    "bedrock-agentcore:userid": [
+      "String"
+    ],
+    "cloudformation:ChangeSetName": [
+      "String"
+    ],
+    "cloudformation:DisableValidation": [
+      "Bool"
+    ],
+    "cloudformation:RoleArn": [
+      "ARN"
+    ],
+    "cloudformation:StackPolicyUrl": [
+      "String"
+    ],
+    "cloudformation:TemplateUrl": [
+      "String"
+    ],
+    "cloudwatch:AlarmActions": [
+      "ArrayOfString"
+    ],
+    "cloudwatch:ResourceArn": [
+      "ARN"
+    ],
+    "cloudwatch:namespace": [
+      "String"
+    ],
+    "codebuild:authType": [
+      "String"
+    ],
+    "codebuild:autoRetryLimit": [
+      "Numeric"
+    ],
+    "codebuild:buildType": [
+      "String"
+    ],
+    "codebuild:computeType": [
+      "String"
+    ],
+    "codebuild:concurrentBuildLimit": [
+      "Numeric"
+    ],
+    "codebuild:encryptionKey": [
+      "String"
+    ],
+    "codebuild:environmentType": [
+      "String"
+    ],
+    "codebuild:fleetServiceRole": [
+      "String"
+    ],
+    "codebuild:imageId": [
+      "String"
+    ],
+    "codebuild:manualCreation": [
+      "Bool"
+    ],
+    "codebuild:projectVisibility": [
+      "String"
+    ],
+    "codebuild:serverType": [
+      "String"
+    ],
+    "codebuild:serviceRole": [
+      "String"
+    ],
+    "codebuild:shouldOverwrite": [
+      "Bool"
+    ],
+    "codebuild:token": [
+      "String"
+    ],
+    "codebuild:username": [
+      "String"
+    ],
+    "comprehend:FlywheelIterationId": [
+      "String"
+    ],
+    "connect:InstanceId": [
+      "String"
+    ],
+    "dsql:WitnessRegion": [
+      "String"
+    ],
+    "ec2-instance-connect:MaxTunnelDuration": [
+      "Numeric"
+    ],
+    "ec2-instance-connect:privateIpAddress": [
+      "IPAddress"
+    ],
+    "ec2-instance-connect:remotePort": [
+      "Numeric"
+    ],
+    "ecs:cluster": [
+      "ARN"
+    ],
+    "ecs:namespace": [
+      "ARN"
+    ],
+    "ecs:privileged": [
+      "String"
+    ],
+    "ecs:service": [
+      "ARN"
+    ],
+    "ecs:task": [
+      "ARN"
+    ],
+    "eks:accessEntryType": [
+      "String"
+    ],
+    "eks:accessScope": [
+      "String"
+    ],
+    "eks:authenticationMode": [
+      "String"
+    ],
+    "eks:bootstrapClusterCreatorAdminPermissions": [
+      "Bool"
+    ],
+    "eks:bootstrapSelfManagedAddons": [
+      "Bool"
+    ],
+    "eks:clientId": [
+      "String"
+    ],
+    "eks:controlPlaneEgressMode": [
+      "String"
+    ],
+    "eks:deletionProtection": [
+      "Bool"
+    ],
+    "eks:endpointPrivateAccess": [
+      "Bool"
+    ],
+    "eks:endpointPublicAccess": [
+      "Bool"
+    ],
+    "eks:issuerUrl": [
+      "String"
+    ],
+    "eks:kubernetesGroups": [
+      "ArrayOfString"
+    ],
+    "eks:namespaces": [
+      "ArrayOfString"
+    ],
+    "eks:policyArn": [
+      "ARN"
+    ],
+    "eks:principalArn": [
+      "ARN"
+    ],
+    "eks:supportType": [
+      "String"
+    ],
+    "eks:username": [
+      "String"
+    ],
+    "elasticache:AutomaticFailoverEnabled": [
+      "Bool"
+    ],
+    "elasticache:CacheNodeType": [
+      "String"
+    ],
+    "elasticache:CacheParameterGroupName": [
+      "String"
+    ],
+    "elasticache:EngineVersion": [
+      "String"
+    ],
+    "elasticache:KmsKeyId": [
+      "String"
+    ],
+    "elasticfilesystem:Encrypted": [
+      "Bool"
+    ],
+    "elasticloadbalancing:Scheme": [
+      "String"
+    ],
+    "elasticmapreduce:ExecutionRoleArn": [
+      "ARN"
+    ],
+    "emr-containers:ExecutionRoleArn": [
+      "ARN"
+    ],
+    "es:SecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "es:SubnetIds": [
+      "ArrayOfString"
+    ],
+    "events:EventBusArn": [
+      "ArrayOfARN"
+    ],
+    "events:PolicyName": [
+      "String"
+    ],
+    "events:TargetArn": [
+      "ArrayOfARN"
+    ],
+    "events:detail-type": [
+      "ArrayOfString"
+    ],
+    "events:detail.eventTypeCode": [
+      "String"
+    ],
+    "events:detail.service": [
+      "String"
+    ],
+    "events:detail.userIdentity.principalId": [
+      "String"
+    ],
+    "events:source": [
+      "ArrayOfString"
+    ],
+    "glue:ConnectionType": [
+      "String"
+    ],
+    "identitystore:VpceAccessRequired": [
+      "Bool"
+    ],
+    "inspector2:ExpectedBucketOwner": [
+      "String"
+    ],
+    "kms:BypassPolicyLockoutSafetyCheck": [
+      "Bool"
+    ],
+    "kms:EncapsulationAlgorithm": [
+      "String"
+    ],
+    "kms:EncryptionAlgorithm": [
+      "String"
+    ],
+    "kms:ExpirationModel": [
+      "String"
+    ],
+    "kms:GranteePrincipal": [
+      "String"
+    ],
+    "kms:GranteeServicePrincipal": [
+      "String"
+    ],
+    "kms:KeyAgreementAlgorithm": [
+      "String"
+    ],
+    "kms:KeySpec": [
+      "String"
+    ],
+    "kms:KeyUsage": [
+      "String"
+    ],
+    "kms:MacAlgorithm": [
+      "String"
+    ],
+    "kms:MessageType": [
+      "String"
+    ],
+    "kms:MultiRegion": [
+      "Bool"
+    ],
+    "kms:PolicyName": [
+      "String"
+    ],
+    "kms:PrimaryRegion": [
+      "String"
+    ],
+    "kms:ReplicaRegion": [
+      "String"
+    ],
+    "kms:RetiringPrincipal": [
+      "String"
+    ],
+    "kms:RetiringServicePrincipal": [
+      "String"
+    ],
+    "kms:RotationPeriodInDays": [
+      "Numeric"
+    ],
+    "kms:SigningAlgorithm": [
+      "String"
+    ],
+    "kms:ValidTo": [
+      "Date"
+    ],
+    "kms:WrappingAlgorithm": [
+      "String"
+    ],
+    "kms:WrappingKeySpec": [
+      "String"
+    ],
+    "lambda:CodeSigningConfigArn": [
+      "ARN"
+    ],
+    "lambda:FunctionUrlAuthType": [
+      "String"
+    ],
+    "lambda:Principal": [
+      "String"
+    ],
+    "lambda:Request/WebFunctionAuthType": [
+      "String"
+    ],
+    "lambda:Resource/WebFunctionAuthType": [
+      "String"
+    ],
+    "lambda:SecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "lambda:SubnetIds": [
+      "ArrayOfString"
+    ],
+    "memorydb:TLSEnabled": [
+      "Bool"
+    ],
+    "oam:ResourceTypes": [
+      "ArrayOfString"
+    ],
+    "organizations:PolicyType": [
+      "String"
+    ],
+    "organizations:ServicePrincipal": [
+      "String"
+    ],
+    "payment-cryptography:DeriveKeyUsage": [
+      "String"
+    ],
+    "payment-cryptography:KeyAlgorithm": [
+      "String"
+    ],
+    "payment-cryptography:KeyClass": [
+      "String"
+    ],
+    "payment-cryptography:KeyUsage": [
+      "String"
+    ],
+    "payment-cryptography:PrivateKeyIdentifier": [
+      "String"
+    ],
+    "payment-cryptography:SigningKeyIdentifier": [
+      "String"
+    ],
+    "quicksight:Edition": [
+      "String"
+    ],
+    "rds:BackupRetentionPeriod": [
+      "Numeric"
+    ],
+    "rds:BackupTarget": [
+      "String"
+    ],
+    "rds:CopyOptionGroup": [
+      "Bool"
+    ],
+    "rds:DatabaseName": [
+      "String"
+    ],
+    "rds:DeletionProtection": [
+      "Bool"
+    ],
+    "rds:EndpointType": [
+      "String"
+    ],
+    "rds:EngineVersion": [
+      "String"
+    ],
+    "rds:ManageMasterUserPassword": [
+      "Bool"
+    ],
+    "rds:PubliclyAccessible": [
+      "Bool"
+    ],
+    "rds:StorageEncrypted": [
+      "Bool"
+    ],
+    "redshift-serverless:roleType": [
+      "String"
+    ],
+    "redshift:AllowWrites": [
+      "Bool"
+    ],
+    "redshift:ConsumerArn": [
+      "ARN"
+    ],
+    "redshift:ConsumerIdentifier": [
+      "String"
+    ],
+    "redshift:DbName": [
+      "String"
+    ],
+    "redshift:DbUser": [
+      "String"
+    ],
+    "redshift:DurationSeconds": [
+      "String"
+    ],
+    "route53:ChangeResourceRecordSetsActions": [
+      "ArrayOfString"
+    ],
+    "route53:ChangeResourceRecordSetsNormalizedRecordNames": [
+      "ArrayOfString"
+    ],
+    "route53:ChangeResourceRecordSetsRecordTypes": [
+      "ArrayOfString"
+    ],
+    "route53:VPCs": [
+      "String"
+    ],
+    "s3:locationconstraint": [
+      "String"
+    ],
+    "s3tables:KMSKeyArn": [
+      "ARN"
+    ],
+    "s3tables:SSEAlgorithm": [
+      "String"
+    ],
+    "s3tables:StorageClass": [
+      "String"
+    ],
+    "s3tables:namespace": [
+      "String"
+    ],
+    "s3vectors:kmsKeyArn": [
+      "ARN"
+    ],
+    "s3vectors:sseType": [
+      "String"
+    ],
+    "sagemaker:AcceleratorTypes": [
+      "ArrayOfString"
+    ],
+    "sagemaker:AppNetworkAccessType": [
+      "String"
+    ],
+    "sagemaker:AuthMode": [
+      "String"
+    ],
+    "sagemaker:CustomerMetadataPropertiesToRemove": [
+      "ArrayOfString"
+    ],
+    "sagemaker:DirectInternetAccess": [
+      "String"
+    ],
+    "sagemaker:EnableRemoteDebug": [
+      "Bool"
+    ],
+    "sagemaker:FileSystemAccessMode": [
+      "String"
+    ],
+    "sagemaker:FileSystemId": [
+      "String"
+    ],
+    "sagemaker:FileSystemType": [
+      "String"
+    ],
+    "sagemaker:InstanceTypes": [
+      "ArrayOfString"
+    ],
+    "sagemaker:MaxRuntimeInSeconds": [
+      "Numeric"
+    ],
+    "sagemaker:MinimumInstanceMetadataServiceVersion": [
+      "String"
+    ],
+    "sagemaker:ModelApprovalStatus": [
+      "String"
+    ],
+    "sagemaker:PipelineVersionAlias": [
+      "String"
+    ],
+    "sagemaker:PipelineVersionId": [
+      "String"
+    ],
+    "sagemaker:RemoteAccess": [
+      "String"
+    ],
+    "sagemaker:RootAccess": [
+      "String"
+    ],
+    "sagemaker:WorkteamArn": [
+      "ARN"
+    ],
+    "secretsmanager:BlockPublicPolicy": [
+      "Bool"
+    ],
+    "secretsmanager:CrossAccountPrimaryARN": [
+      "ARN"
+    ],
+    "secretsmanager:CrossAccountReplicaARN": [
+      "ARN"
+    ],
+    "secretsmanager:Description": [
+      "String"
+    ],
+    "secretsmanager:ExternalSecretRotationRoleArn": [
+      "ARN"
+    ],
+    "secretsmanager:ForceDeleteWithoutRecovery": [
+      "Bool"
+    ],
+    "secretsmanager:ForceOverwriteReplicaSecret": [
+      "Bool"
+    ],
+    "secretsmanager:KmsKeyId": [
+      "String"
+    ],
+    "secretsmanager:Name": [
+      "String"
+    ],
+    "secretsmanager:PolicyName": [
+      "String"
+    ],
+    "secretsmanager:RecoveryWindowInDays": [
+      "Numeric"
+    ],
+    "secretsmanager:ReplicaRestriction": [
+      "String"
+    ],
+    "secretsmanager:ReplicationRoleARN": [
+      "ARN"
+    ],
+    "secretsmanager:RotateImmediately": [
+      "Bool"
+    ],
+    "secretsmanager:RotationLambdaARN": [
+      "ARN"
+    ],
+    "secretsmanager:SecretId": [
+      "ARN"
+    ],
+    "secretsmanager:Type": [
+      "String"
+    ],
+    "secretsmanager:VersionId": [
+      "String"
+    ],
+    "secretsmanager:VersionStage": [
+      "String"
+    ],
+    "servicediscovery:NamespaceName": [
+      "String"
+    ],
+    "servicediscovery:ServiceName": [
+      "String"
+    ],
+    "ses:ExportSourceType": [
+      "String"
+    ],
+    "ses:FromAddress": [
+      "String"
+    ],
+    "ses:TenantName": [
+      "String"
+    ],
+    "signer:ProfileVersion": [
+      "String"
+    ],
+    "sns:Endpoint": [
+      "String"
+    ],
+    "sns:Protocol": [
+      "String"
+    ],
+    "ssm:AutoApprove": [
+      "Bool"
+    ],
+    "ssm:DocumentType": [
+      "String"
+    ],
+    "ssm:DocumentVersion": [
+      "ArrayOfString"
+    ],
+    "ssm:Overwrite": [
+      "String"
+    ],
+    "ssm:Policies": [
+      "String"
+    ],
+    "ssm:Recursive": [
+      "String"
+    ],
+    "ssm:SyncType": [
+      "String"
+    ],
+    "sso:VpceAccessRequired": [
+      "Bool"
+    ],
+    "sts:DurationSeconds": [
+      "Numeric"
+    ],
+    "sts:ExternalId": [
+      "String"
+    ],
+    "sts:RoleSessionName": [
+      "String"
+    ],
+    "sts:SigningAlgorithm": [
+      "String"
+    ],
+    "sts:SourceIdentity": [
+      "String"
+    ],
+    "sts:SubjectMode": [
+      "String"
+    ],
+    "sts:TokenType": [
+      "String"
+    ],
+    "timestream-influxdb:RestoreMode": [
+      "String"
+    ],
+    "transcribe:OutputBucketName": [
+      "String"
+    ],
+    "transcribe:OutputEncryptionKMSKeyId": [
+      "String"
+    ],
+    "transcribe:OutputKey": [
+      "String"
+    ],
+    "transcribe:OutputLocation": [
+      "String"
+    ],
+    "wafv2:LogScope": [
+      "String"
     ]
   },
   "members": {
+    "acm:RequestCertificate": {
+      "acm:Export": [
+        "Options.Export"
+      ],
+      "acm:KeyAlgorithm": [
+        "KeyAlgorithm"
+      ]
+    },
+    "acm:UpdateCertificateOptions": {
+      "acm:ValidationMethod": [
+        "Options.ValidationMethod"
+      ]
+    },
+    "appsync:CreateGraphqlApi": {
+      "appsync:Visibility": [
+        "visibility"
+      ]
+    },
+    "backup:AssociateBackupVaultMpaApprovalTeam": {
+      "backup:MpaApprovalTeamArn": [
+        "MpaApprovalTeamArn"
+      ]
+    },
+    "backup:CreateLogicallyAirGappedBackupVault": {
+      "backup:MaxRetentionDays": [
+        "MaxRetentionDays"
+      ],
+      "backup:MinRetentionDays": [
+        "MinRetentionDays"
+      ]
+    },
+    "backup:CreateReportPlan": {
+      "backup:FrameworkArns": [
+        "ReportSetting.FrameworkArns.*"
+      ]
+    },
+    "backup:PutBackupVaultLockConfiguration": {
+      "backup:ChangeableForDays": [
+        "ChangeableForDays"
+      ],
+      "backup:MaxRetentionDays": [
+        "MaxRetentionDays"
+      ],
+      "backup:MinRetentionDays": [
+        "MinRetentionDays"
+      ]
+    },
+    "backup:UpdateRecoveryPointIndexSettings": {
+      "backup:Index": [
+        "Index"
+      ]
+    },
+    "backup:UpdateReportPlan": {
+      "backup:FrameworkArns": [
+        "ReportSetting.FrameworkArns.*"
+      ]
+    },
+    "batch:SubmitServiceJob": {
+      "batch:SchedulingPriority": [
+        "schedulingPriority"
+      ]
+    },
+    "batch:UpdateServiceJob": {
+      "batch:SchedulingPriority": [
+        "schedulingPriority"
+      ]
+    },
+    "bedrock-agentcore:BatchDeleteMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "records.*.namespace"
+      ]
+    },
+    "bedrock-agentcore:CompleteResourceTokenAuth": {
+      "bedrock-agentcore:userid": [
+        "userIdentifier.userId"
+      ]
+    },
+    "bedrock-agentcore:CreateAgentRuntime": {
+      "bedrock-agentcore:securityGroups": [
+        "networkConfiguration.networkModeConfig.securityGroups.*"
+      ],
+      "bedrock-agentcore:subnets": [
+        "networkConfiguration.networkModeConfig.subnets.*"
+      ]
+    },
+    "bedrock-agentcore:CreateBrowser": {
+      "bedrock-agentcore:securityGroups": [
+        "networkConfiguration.vpcConfig.securityGroups.*"
+      ],
+      "bedrock-agentcore:subnets": [
+        "networkConfiguration.vpcConfig.subnets.*"
+      ]
+    },
+    "bedrock-agentcore:CreateCodeInterpreter": {
+      "bedrock-agentcore:securityGroups": [
+        "networkConfiguration.vpcConfig.securityGroups.*"
+      ],
+      "bedrock-agentcore:subnets": [
+        "networkConfiguration.vpcConfig.subnets.*"
+      ]
+    },
+    "bedrock-agentcore:CreateEvent": {
+      "bedrock-agentcore:actorId": [
+        "actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "sessionId"
+      ]
+    },
+    "bedrock-agentcore:CreatePaymentManager": {
+      "bedrock-agentcore:DiscoveryUrl": [
+        "authorizerConfiguration.customJWTAuthorizer.discoveryUrl"
+      ]
+    },
+    "bedrock-agentcore:DeleteMemoryRecord": {
+      "bedrock-agentcore:namespace": [
+        "?namespace"
+      ]
+    },
+    "bedrock-agentcore:GetMemoryRecord": {
+      "bedrock-agentcore:namespace": [
+        "?namespace"
+      ]
+    },
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId": {
+      "bedrock-agentcore:userid": [
+        "userId"
+      ]
+    },
+    "bedrock-agentcore:IngestData": {
+      "bedrock-agentcore:actorId": [
+        "actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "sessionId"
+      ]
+    },
+    "bedrock-agentcore:ListMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "namespace"
+      ],
+      "bedrock-agentcore:namespacePath": [
+        "namespacePath"
+      ]
+    },
+    "bedrock-agentcore:RetrieveMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "namespace"
+      ],
+      "bedrock-agentcore:namespacePath": [
+        "namespacePath"
+      ]
+    },
+    "bedrock-agentcore:UpdateAgentRuntime": {
+      "bedrock-agentcore:securityGroups": [
+        "networkConfiguration.networkModeConfig.securityGroups.*"
+      ],
+      "bedrock-agentcore:subnets": [
+        "networkConfiguration.networkModeConfig.subnets.*"
+      ]
+    },
+    "bedrock-agentcore:UpdatePaymentManager": {
+      "bedrock-agentcore:DiscoveryUrl": [
+        "authorizerConfiguration.customJWTAuthorizer.discoveryUrl"
+      ]
+    },
+    "cloudformation:ContinueUpdateRollback": {
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ]
+    },
+    "cloudformation:CreateChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ],
+      "cloudformation:DisableValidation": [
+        "DisableValidation"
+      ],
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ],
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:CreateStack": {
+      "cloudformation:DisableValidation": [
+        "DisableValidation"
+      ],
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ],
+      "cloudformation:StackPolicyUrl": [
+        "StackPolicyURL"
+      ],
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:CreateStackSet": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:DeleteChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:DeleteStack": {
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ]
+    },
+    "cloudformation:DescribeChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:DescribeChangeSetHooks": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:EstimateTemplateCost": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:ExecuteChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:GetTemplateSummary": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:RollbackStack": {
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ]
+    },
+    "cloudformation:SetStackPolicy": {
+      "cloudformation:StackPolicyUrl": [
+        "StackPolicyURL"
+      ]
+    },
+    "cloudformation:UpdateStack": {
+      "cloudformation:DisableValidation": [
+        "DisableValidation"
+      ],
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ],
+      "cloudformation:StackPolicyUrl": [
+        "StackPolicyURL"
+      ],
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:UpdateStackSet": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:ValidateTemplate": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
     "cloudwatch:CreateResourceMetricsConfiguration": {
       "cloudwatch:ResourceArn": [
         "ResourceArn"
@@ -151,20 +2210,555 @@
         "ResourceArn"
       ]
     },
+    "cloudwatch:PutCompositeAlarm": {
+      "cloudwatch:AlarmActions": [
+        "AlarmActions.*"
+      ]
+    },
+    "cloudwatch:PutLogAlarm": {
+      "cloudwatch:AlarmActions": [
+        "AlarmActions.*"
+      ]
+    },
+    "cloudwatch:PutMetricAlarm": {
+      "cloudwatch:AlarmActions": [
+        "AlarmActions.*"
+      ]
+    },
+    "cloudwatch:PutMetricData": {
+      "cloudwatch:namespace": [
+        "Namespace"
+      ]
+    },
     "cloudwatch:UpdateResourceMetricsConfiguration": {
       "cloudwatch:ResourceArn": [
         "ResourceArn"
       ]
     },
+    "codebuild:CreateFleet": {
+      "codebuild:computeType": [
+        "computeType"
+      ],
+      "codebuild:environmentType": [
+        "environmentType"
+      ],
+      "codebuild:fleetServiceRole": [
+        "fleetServiceRole"
+      ],
+      "codebuild:imageId": [
+        "imageId"
+      ]
+    },
+    "codebuild:CreateProject": {
+      "codebuild:autoRetryLimit": [
+        "autoRetryLimit"
+      ],
+      "codebuild:concurrentBuildLimit": [
+        "concurrentBuildLimit"
+      ],
+      "codebuild:encryptionKey": [
+        "encryptionKey"
+      ]
+    },
+    "codebuild:CreateWebhook": {
+      "codebuild:buildType": [
+        "buildType"
+      ],
+      "codebuild:manualCreation": [
+        "manualCreation"
+      ]
+    },
+    "codebuild:ImportSourceCredentials": {
+      "codebuild:authType": [
+        "authType"
+      ],
+      "codebuild:serverType": [
+        "serverType"
+      ],
+      "codebuild:shouldOverwrite": [
+        "shouldOverwrite"
+      ],
+      "codebuild:token": [
+        "token"
+      ],
+      "codebuild:username": [
+        "username"
+      ]
+    },
+    "codebuild:StartBuildBatch": {
+      "codebuild:serviceRole": [
+        "buildBatchConfigOverride.serviceRole"
+      ]
+    },
+    "codebuild:UpdateFleet": {
+      "codebuild:computeType": [
+        "computeType"
+      ],
+      "codebuild:environmentType": [
+        "environmentType"
+      ],
+      "codebuild:fleetServiceRole": [
+        "fleetServiceRole"
+      ],
+      "codebuild:imageId": [
+        "imageId"
+      ]
+    },
+    "codebuild:UpdateProject": {
+      "codebuild:autoRetryLimit": [
+        "autoRetryLimit"
+      ],
+      "codebuild:concurrentBuildLimit": [
+        "concurrentBuildLimit"
+      ],
+      "codebuild:encryptionKey": [
+        "encryptionKey"
+      ]
+    },
+    "codebuild:UpdateProjectVisibility": {
+      "codebuild:projectVisibility": [
+        "projectVisibility"
+      ]
+    },
+    "codebuild:UpdateWebhook": {
+      "codebuild:buildType": [
+        "buildType"
+      ]
+    },
+    "comprehend:DescribeFlywheelIteration": {
+      "comprehend:FlywheelIterationId": [
+        "FlywheelIterationId"
+      ]
+    },
+    "connect:AssociatePhoneNumberContactFlow": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:AssociateTrafficDistributionGroupUser": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:ClaimPhoneNumber": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:CreateContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:CreateParticipant": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:CreateTrafficDistributionGroup": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:DisassociatePhoneNumberContactFlow": {
+      "connect:InstanceId": [
+        "?instanceId"
+      ]
+    },
+    "connect:DisassociateTrafficDistributionGroupUser": {
+      "connect:InstanceId": [
+        "?InstanceId"
+      ]
+    },
+    "connect:GetContactMetrics": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:MonitorContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:PauseContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:ResumeContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchAgentStatuses": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchContactEvaluations": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchContactFlowModules": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchContactFlows": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchContacts": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchDataTables": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchEmailAddresses": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchEvaluationForms": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchHoursOfOperationOverrides": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchHoursOfOperations": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchMetrics": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchNotifications": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchPredefinedAttributes": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchPrompts": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchQueues": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchQuickConnects": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchResourceTags": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchRoutingProfiles": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchRules": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchSecurityProfiles": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchUserHierarchyGroups": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchUsers": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchViews": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchWorkspaceAssociations": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchWorkspaces": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartChatContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartContactMediaProcessing": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartEmailContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartOutboundChatContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartOutboundEmailContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartScreenSharing": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartTaskContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StartWebRTCContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StopContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:StopContactMediaProcessing": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:TagContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:TransferContact": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:UpdateContactAttributes": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:UpdateContactSchedule": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:UpdateParticipantAuthentication": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:UpdatePhoneNumber": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "dsql:CreateCluster": {
+      "dsql:WitnessRegion": [
+        "multiRegionProperties.witnessRegion"
+      ]
+    },
+    "dsql:UpdateCluster": {
+      "dsql:WitnessRegion": [
+        "multiRegionProperties.witnessRegion"
+      ]
+    },
     "ec2-instance-connect:OpenTunnel": {
       "ec2-instance-connect:MaxTunnelDuration": [
-        "maxTunnelDuration"
+        "?maxTunnelDuration"
       ],
       "ec2-instance-connect:privateIpAddress": [
-        "privateIpAddress"
+        "?privateIpAddress"
       ],
       "ec2-instance-connect:remotePort": [
-        "remotePort"
+        "?remotePort"
+      ]
+    },
+    "ecs:CreateService": {
+      "ecs:namespace": [
+        "serviceConnectConfiguration.namespace"
+      ]
+    },
+    "ecs:CreateTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ]
+    },
+    "ecs:DeleteAttributes": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DeleteService": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DeleteTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ]
+    },
+    "ecs:DescribeContainerInstances": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DescribeServices": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DescribeTaskSets": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ]
+    },
+    "ecs:DescribeTasks": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:ExecuteCommand": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:task": [
+        "task"
+      ]
+    },
+    "ecs:GetTaskProtection": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:ListServices": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:ListServicesByNamespace": {
+      "ecs:namespace": [
+        "namespace"
+      ]
+    },
+    "ecs:ListTasks": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:PutAttributes": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:RegisterDaemonTaskDefinition": {
+      "ecs:privileged": [
+        "containerDefinitions.*.privileged"
+      ]
+    },
+    "ecs:RegisterTaskDefinition": {
+      "ecs:privileged": [
+        "containerDefinitions.*.privileged"
+      ]
+    },
+    "ecs:RunTask": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:StartTask": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:StopTask": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateContainerAgent": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateContainerInstancesState": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateService": {
+      "ecs:namespace": [
+        "serviceConnectConfiguration.namespace"
+      ]
+    },
+    "ecs:UpdateServicePrimaryTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateTaskProtection": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
       ]
     },
     "eks:AssociateAccessPolicy": {
@@ -173,6 +2767,14 @@
       ],
       "eks:policyArn": [
         "policyArn"
+      ]
+    },
+    "eks:AssociateIdentityProviderConfig": {
+      "eks:clientId": [
+        "oidc.clientId"
+      ],
+      "eks:issuerUrl": [
+        "oidc.issuerUrl"
       ]
     },
     "eks:CreateAccessEntry": {
@@ -196,22 +2798,155 @@
       "eks:bootstrapClusterCreatorAdminPermissions": [
         "accessConfig.bootstrapClusterCreatorAdminPermissions"
       ],
+      "eks:bootstrapSelfManagedAddons": [
+        "bootstrapSelfManagedAddons"
+      ],
+      "eks:controlPlaneEgressMode": [
+        "resourcesVpcConfig.controlPlaneEgressMode"
+      ],
+      "eks:deletionProtection": [
+        "deletionProtection"
+      ],
       "eks:endpointPrivateAccess": [
         "resourcesVpcConfig.endpointPrivateAccess"
       ],
       "eks:endpointPublicAccess": [
         "resourcesVpcConfig.endpointPublicAccess"
+      ],
+      "eks:supportType": [
+        "upgradePolicy.supportType"
       ]
     },
     "eks:UpdateClusterConfig": {
       "eks:authenticationMode": [
         "accessConfig.authenticationMode"
       ],
+      "eks:controlPlaneEgressMode": [
+        "resourcesVpcConfig.controlPlaneEgressMode"
+      ],
+      "eks:deletionProtection": [
+        "deletionProtection"
+      ],
       "eks:endpointPrivateAccess": [
         "resourcesVpcConfig.endpointPrivateAccess"
       ],
       "eks:endpointPublicAccess": [
         "resourcesVpcConfig.endpointPublicAccess"
+      ],
+      "eks:supportType": [
+        "upgradePolicy.supportType"
+      ]
+    },
+    "elasticache:CopySnapshot": {
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ]
+    },
+    "elasticache:CreateCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:DeleteCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:ModifyCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:ModifyGlobalReplicationGroup": {
+      "elasticache:AutomaticFailoverEnabled": [
+        "AutomaticFailoverEnabled"
+      ],
+      "elasticache:CacheNodeType": [
+        "CacheNodeType"
+      ],
+      "elasticache:EngineVersion": [
+        "EngineVersion"
+      ]
+    },
+    "elasticache:ResetCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticfilesystem:CreateFileSystem": {
+      "elasticfilesystem:Encrypted": [
+        "Encrypted"
+      ]
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "elasticloadbalancing:Scheme": [
+        "Scheme"
+      ]
+    },
+    "elasticmapreduce:AddJobFlowSteps": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "elasticmapreduce:GetClusterSessionCredentials": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "elasticmapreduce:StartSession": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "emr-containers:CreateManagedEndpoint": {
+      "emr-containers:ExecutionRoleArn": [
+        "executionRoleArn"
+      ]
+    },
+    "emr-containers:StartJobRun": {
+      "emr-containers:ExecutionRoleArn": [
+        "executionRoleArn"
+      ]
+    },
+    "es:CreateDomain": {
+      "es:SecurityGroupIds": [
+        "VPCOptions.SecurityGroupIds.*"
+      ],
+      "es:SubnetIds": [
+        "VPCOptions.SubnetIds.*"
+      ]
+    },
+    "es:CreateElasticsearchDomain": {
+      "es:SecurityGroupIds": [
+        "VPCOptions.SecurityGroupIds.*"
+      ],
+      "es:SubnetIds": [
+        "VPCOptions.SubnetIds.*"
+      ]
+    },
+    "events:CreateEndpoint": {
+      "events:EventBusArn": [
+        "EventBuses.*.EventBusArn"
+      ]
+    },
+    "events:DeleteResourcePolicy": {
+      "events:PolicyName": [
+        "PolicyName"
+      ]
+    },
+    "events:GetResourcePolicy": {
+      "events:PolicyName": [
+        "PolicyName"
+      ]
+    },
+    "events:PutResourcePolicy": {
+      "events:PolicyName": [
+        "PolicyName"
       ]
     },
     "events:PutRule": {
@@ -236,6 +2971,194 @@
         "Targets.*.Arn"
       ]
     },
+    "events:UpdateEndpoint": {
+      "events:EventBusArn": [
+        "EventBuses.*.EventBusArn"
+      ]
+    },
+    "glue:CreateConnection": {
+      "glue:ConnectionType": [
+        "ConnectionInput.ConnectionType"
+      ]
+    },
+    "glue:UpdateConnection": {
+      "glue:ConnectionType": [
+        "ConnectionInput.ConnectionType"
+      ]
+    },
+    "identitystore:UpdateIdentityStore": {
+      "identitystore:VpceAccessRequired": [
+        "NetworkConfiguration.VpceAccessRequired"
+      ]
+    },
+    "inspector2:CreateFindingsReport": {
+      "inspector2:ExpectedBucketOwner": [
+        "s3Destination.expectedBucketOwner"
+      ]
+    },
+    "inspector2:CreateSbomExport": {
+      "inspector2:ExpectedBucketOwner": [
+        "s3Destination.expectedBucketOwner"
+      ]
+    },
+    "kms:CreateGrant": {
+      "kms:GranteePrincipal": [
+        "GranteePrincipal"
+      ],
+      "kms:GranteeServicePrincipal": [
+        "GranteeServicePrincipal"
+      ],
+      "kms:RetiringPrincipal": [
+        "RetiringPrincipal"
+      ],
+      "kms:RetiringServicePrincipal": [
+        "RetiringServicePrincipal"
+      ]
+    },
+    "kms:CreateKey": {
+      "kms:BypassPolicyLockoutSafetyCheck": [
+        "BypassPolicyLockoutSafetyCheck"
+      ],
+      "kms:KeySpec": [
+        "KeySpec"
+      ],
+      "kms:KeyUsage": [
+        "KeyUsage"
+      ],
+      "kms:MultiRegion": [
+        "MultiRegion"
+      ]
+    },
+    "kms:Decapsulate": {
+      "kms:EncapsulationAlgorithm": [
+        "EncapsulationAlgorithm"
+      ]
+    },
+    "kms:Decrypt": {
+      "kms:EncryptionAlgorithm": [
+        "EncryptionAlgorithm"
+      ]
+    },
+    "kms:DeriveSharedSecret": {
+      "kms:KeyAgreementAlgorithm": [
+        "KeyAgreementAlgorithm"
+      ]
+    },
+    "kms:EnableKeyRotation": {
+      "kms:RotationPeriodInDays": [
+        "RotationPeriodInDays"
+      ]
+    },
+    "kms:Encapsulate": {
+      "kms:EncapsulationAlgorithm": [
+        "EncapsulationAlgorithm"
+      ]
+    },
+    "kms:Encrypt": {
+      "kms:EncryptionAlgorithm": [
+        "EncryptionAlgorithm"
+      ]
+    },
+    "kms:GenerateMac": {
+      "kms:MacAlgorithm": [
+        "MacAlgorithm"
+      ]
+    },
+    "kms:GetKeyPolicy": {
+      "kms:PolicyName": [
+        "PolicyName"
+      ]
+    },
+    "kms:GetParametersForImport": {
+      "kms:WrappingAlgorithm": [
+        "WrappingAlgorithm"
+      ],
+      "kms:WrappingKeySpec": [
+        "WrappingKeySpec"
+      ]
+    },
+    "kms:ImportKeyMaterial": {
+      "kms:ExpirationModel": [
+        "ExpirationModel"
+      ],
+      "kms:ValidTo": [
+        "ValidTo"
+      ]
+    },
+    "kms:PutKeyPolicy": {
+      "kms:BypassPolicyLockoutSafetyCheck": [
+        "BypassPolicyLockoutSafetyCheck"
+      ],
+      "kms:PolicyName": [
+        "PolicyName"
+      ]
+    },
+    "kms:ReplicateKey": {
+      "kms:ReplicaRegion": [
+        "ReplicaRegion"
+      ]
+    },
+    "kms:Sign": {
+      "kms:MessageType": [
+        "MessageType"
+      ],
+      "kms:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ]
+    },
+    "kms:UpdatePrimaryRegion": {
+      "kms:PrimaryRegion": [
+        "PrimaryRegion"
+      ]
+    },
+    "kms:Verify": {
+      "kms:MessageType": [
+        "MessageType"
+      ],
+      "kms:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ]
+    },
+    "kms:VerifyMac": {
+      "kms:MacAlgorithm": [
+        "MacAlgorithm"
+      ]
+    },
+    "lambda:AddPermission": {
+      "lambda:FunctionUrlAuthType": [
+        "FunctionUrlAuthType"
+      ],
+      "lambda:Principal": [
+        "Principal"
+      ]
+    },
+    "lambda:CreateCapacityProvider": {
+      "lambda:SecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "lambda:SubnetIds": [
+        "VpcConfig.SubnetIds.*"
+      ]
+    },
+    "lambda:CreateFunction": {
+      "lambda:CodeSigningConfigArn": [
+        "CodeSigningConfigArn"
+      ],
+      "lambda:SecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "lambda:SubnetIds": [
+        "VpcConfig.SubnetIds.*"
+      ]
+    },
+    "lambda:CreateNetworkConnector": {
+      "lambda:SecurityGroupIds": [
+        "Configuration.VpcEgressConfiguration.SecurityGroupIds.*"
+      ],
+      "lambda:SubnetIds": [
+        "Configuration.VpcEgressConfiguration.SubnetIds.*"
+      ]
+    },
     "lambda:CreateWebFunction": {
       "lambda:Request/WebFunctionAuthType": [
         "endpointConfig.authType"
@@ -246,14 +3169,311 @@
         "authType"
       ]
     },
+    "lambda:PutFunctionCodeSigningConfig": {
+      "lambda:CodeSigningConfigArn": [
+        "CodeSigningConfigArn"
+      ]
+    },
+    "lambda:UpdateFunctionConfiguration": {
+      "lambda:SecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds.*"
+      ],
+      "lambda:SubnetIds": [
+        "VpcConfig.SubnetIds.*"
+      ]
+    },
     "lambda:UpdateWebFunctionEndpoint": {
       "lambda:Request/WebFunctionAuthType": [
         "authType"
       ]
     },
+    "memorydb:CreateCluster": {
+      "memorydb:TLSEnabled": [
+        "TLSEnabled"
+      ]
+    },
+    "memorydb:CreateMultiRegionCluster": {
+      "memorydb:TLSEnabled": [
+        "TLSEnabled"
+      ]
+    },
+    "oam:CreateLink": {
+      "oam:ResourceTypes": [
+        "ResourceTypes.*"
+      ]
+    },
+    "oam:UpdateLink": {
+      "oam:ResourceTypes": [
+        "ResourceTypes.*"
+      ]
+    },
+    "organizations:DeregisterDelegatedAdministrator": {
+      "organizations:ServicePrincipal": [
+        "ServicePrincipal"
+      ]
+    },
+    "organizations:DescribeEffectivePolicy": {
+      "organizations:PolicyType": [
+        "PolicyType"
+      ]
+    },
+    "organizations:DisableAWSServiceAccess": {
+      "organizations:ServicePrincipal": [
+        "ServicePrincipal"
+      ]
+    },
+    "organizations:DisablePolicyType": {
+      "organizations:PolicyType": [
+        "PolicyType"
+      ]
+    },
+    "organizations:EnableAWSServiceAccess": {
+      "organizations:ServicePrincipal": [
+        "ServicePrincipal"
+      ]
+    },
+    "organizations:EnablePolicyType": {
+      "organizations:PolicyType": [
+        "PolicyType"
+      ]
+    },
+    "organizations:ListAccountsWithInvalidEffectivePolicy": {
+      "organizations:PolicyType": [
+        "PolicyType"
+      ]
+    },
+    "organizations:ListDelegatedAdministrators": {
+      "organizations:ServicePrincipal": [
+        "ServicePrincipal"
+      ]
+    },
+    "organizations:ListEffectivePolicyValidationErrors": {
+      "organizations:PolicyType": [
+        "PolicyType"
+      ]
+    },
+    "organizations:RegisterDelegatedAdministrator": {
+      "organizations:ServicePrincipal": [
+        "ServicePrincipal"
+      ]
+    },
+    "payment-cryptography:CreateKey": {
+      "payment-cryptography:DeriveKeyUsage": [
+        "DeriveKeyUsage"
+      ],
+      "payment-cryptography:KeyAlgorithm": [
+        "KeyAttributes.KeyAlgorithm"
+      ],
+      "payment-cryptography:KeyClass": [
+        "KeyAttributes.KeyClass"
+      ],
+      "payment-cryptography:KeyUsage": [
+        "KeyAttributes.KeyUsage"
+      ]
+    },
+    "payment-cryptography:ExportKey": {
+      "payment-cryptography:PrivateKeyIdentifier": [
+        "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
+      ],
+      "payment-cryptography:SigningKeyIdentifier": [
+        "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier"
+      ]
+    },
+    "payment-cryptography:ImportKey": {
+      "payment-cryptography:PrivateKeyIdentifier": [
+        "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
+      ]
+    },
+    "quicksight:CreateAccountSubscription": {
+      "quicksight:Edition": [
+        "Edition"
+      ]
+    },
+    "rds:CopyDBSnapshot": {
+      "rds:CopyOptionGroup": [
+        "CopyOptionGroup"
+      ]
+    },
+    "rds:CreateDBCluster": {
+      "rds:DatabaseName": [
+        "DatabaseName"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ]
+    },
+    "rds:CreateDBClusterEndpoint": {
+      "rds:EndpointType": [
+        "EndpointType"
+      ]
+    },
+    "rds:CreateDBClusterGroup": {
+      "rds:BackupRetentionPeriod": [
+        "BackupRetentionPeriod"
+      ],
+      "rds:DeletionProtection": [
+        "DeletionProtection"
+      ]
+    },
+    "rds:CreateDBInstance": {
+      "rds:BackupTarget": [
+        "BackupTarget"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:CreateDBShardGroup": {
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:CreateTenantDatabase": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:ModifyDBCluster": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:ModifyDBClusterGroup": {
+      "rds:BackupRetentionPeriod": [
+        "BackupRetentionPeriod"
+      ],
+      "rds:DeletionProtection": [
+        "DeletionProtection"
+      ],
+      "rds:EngineVersion": [
+        "EngineVersion"
+      ]
+    },
+    "rds:ModifyDBInstance": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:ModifyTenantDatabase": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:RestoreDBClusterFromS3": {
+      "rds:DatabaseName": [
+        "DatabaseName"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ]
+    },
+    "rds:RestoreDBClusterGroupFromSnapshot": {
+      "rds:DeletionProtection": [
+        "DeletionProtection"
+      ]
+    },
+    "rds:RestoreDBClusterGroupToPointInTime": {
+      "rds:DeletionProtection": [
+        "DeletionProtection"
+      ]
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:BackupTarget": [
+        "BackupTarget"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:BackupTarget": [
+        "BackupTarget"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "redshift-serverless:CreateRoleAssociation": {
+      "redshift-serverless:roleType": [
+        "roleType"
+      ]
+    },
+    "redshift-serverless:DeleteRoleAssociation": {
+      "redshift-serverless:roleType": [
+        "roleType"
+      ]
+    },
+    "redshift:AssociateDataShareConsumer": {
+      "redshift:AllowWrites": [
+        "AllowWrites"
+      ],
+      "redshift:ConsumerArn": [
+        "ConsumerArn"
+      ]
+    },
+    "redshift:AuthorizeDataShare": {
+      "redshift:AllowWrites": [
+        "AllowWrites"
+      ],
+      "redshift:ConsumerIdentifier": [
+        "ConsumerIdentifier"
+      ]
+    },
+    "redshift:DeauthorizeDataShare": {
+      "redshift:ConsumerIdentifier": [
+        "ConsumerIdentifier"
+      ]
+    },
+    "redshift:DisassociateDataShareConsumer": {
+      "redshift:ConsumerArn": [
+        "ConsumerArn"
+      ]
+    },
     "redshift:GetClusterCredentials": {
+      "redshift:DbName": [
+        "DbName"
+      ],
       "redshift:DbUser": [
         "DbUser"
+      ],
+      "redshift:DurationSeconds": [
+        "DurationSeconds"
+      ]
+    },
+    "redshift:GetClusterCredentialsWithIAM": {
+      "redshift:DbName": [
+        "DbName"
+      ],
+      "redshift:DurationSeconds": [
+        "DurationSeconds"
       ]
     },
     "route53:AssociateVPCWithHostedZone": {
@@ -297,6 +3517,534 @@
         "VPCId={?vpcid},VPCRegion={?vpcregion}"
       ]
     },
+    "s3:CreateBucket": {
+      "s3:locationconstraint": [
+        "LocationConstraint"
+      ]
+    },
+    "s3tables:CreateTable": {
+      "s3tables:KMSKeyArn": [
+        "encryptionConfiguration.kmsKeyArn"
+      ],
+      "s3tables:SSEAlgorithm": [
+        "encryptionConfiguration.sseAlgorithm"
+      ]
+    },
+    "s3tables:CreateTableBucket": {
+      "s3tables:KMSKeyArn": [
+        "encryptionConfiguration.kmsKeyArn"
+      ],
+      "s3tables:SSEAlgorithm": [
+        "encryptionConfiguration.sseAlgorithm"
+      ]
+    },
+    "s3tables:GetTable": {
+      "s3tables:namespace": [
+        "?namespace"
+      ]
+    },
+    "s3tables:ListTableMigrations": {
+      "s3tables:namespace": [
+        "?namespace"
+      ]
+    },
+    "s3tables:ListTables": {
+      "s3tables:namespace": [
+        "?namespace"
+      ]
+    },
+    "s3tables:PutTableBucketEncryption": {
+      "s3tables:KMSKeyArn": [
+        "encryptionConfiguration.kmsKeyArn"
+      ],
+      "s3tables:SSEAlgorithm": [
+        "encryptionConfiguration.sseAlgorithm"
+      ]
+    },
+    "s3tables:PutTableBucketStorageClass": {
+      "s3tables:StorageClass": [
+        "storageClassConfiguration.storageClass"
+      ]
+    },
+    "s3tables:StartTableMigration": {
+      "s3tables:namespace": [
+        "destinationTable.namespace"
+      ]
+    },
+    "s3vectors:CreateIndex": {
+      "s3vectors:kmsKeyArn": [
+        "encryptionConfiguration.kmsKeyArn"
+      ],
+      "s3vectors:sseType": [
+        "encryptionConfiguration.sseType"
+      ]
+    },
+    "s3vectors:CreateVectorBucket": {
+      "s3vectors:kmsKeyArn": [
+        "encryptionConfiguration.kmsKeyArn"
+      ],
+      "s3vectors:sseType": [
+        "encryptionConfiguration.sseType"
+      ]
+    },
+    "sagemaker:CreateCluster": {
+      "sagemaker:InstanceTypes": [
+        "InstanceGroups.*.InstanceRequirements.InstanceTypes.*"
+      ]
+    },
+    "sagemaker:CreateDataQualityJobDefinition": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:CreateDomain": {
+      "sagemaker:AppNetworkAccessType": [
+        "AppNetworkAccessType"
+      ],
+      "sagemaker:AuthMode": [
+        "AuthMode"
+      ]
+    },
+    "sagemaker:CreateFlowDefinition": {
+      "sagemaker:WorkteamArn": [
+        "HumanLoopConfig.WorkteamArn"
+      ]
+    },
+    "sagemaker:CreateLabelingJob": {
+      "sagemaker:WorkteamArn": [
+        "HumanTaskConfig.WorkteamArn"
+      ]
+    },
+    "sagemaker:CreateModelBiasJobDefinition": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:CreateModelPackage": {
+      "sagemaker:ModelApprovalStatus": [
+        "ModelApprovalStatus"
+      ]
+    },
+    "sagemaker:CreateModelQualityJobDefinition": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:CreateMonitoringSchedule": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:CreateNotebookInstance": {
+      "sagemaker:AcceleratorTypes": [
+        "AcceleratorTypes.*"
+      ],
+      "sagemaker:DirectInternetAccess": [
+        "DirectInternetAccess"
+      ],
+      "sagemaker:MinimumInstanceMetadataServiceVersion": [
+        "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion"
+      ],
+      "sagemaker:RootAccess": [
+        "RootAccess"
+      ]
+    },
+    "sagemaker:CreateProcessingJob": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:CreateSpace": {
+      "sagemaker:RemoteAccess": [
+        "SpaceSettings.RemoteAccess"
+      ]
+    },
+    "sagemaker:CreateTrainingJob": {
+      "sagemaker:EnableRemoteDebug": [
+        "RemoteDebugConfig.EnableRemoteDebug"
+      ],
+      "sagemaker:FileSystemAccessMode": [
+        "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemAccessMode"
+      ],
+      "sagemaker:FileSystemId": [
+        "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemId"
+      ],
+      "sagemaker:FileSystemType": [
+        "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemType"
+      ],
+      "sagemaker:MaxRuntimeInSeconds": [
+        "StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:DescribePipeline": {
+      "sagemaker:PipelineVersionAlias": [
+        "PipelineVersionAlias"
+      ],
+      "sagemaker:PipelineVersionId": [
+        "PipelineVersionId"
+      ]
+    },
+    "sagemaker:ListPipelineExecutions": {
+      "sagemaker:PipelineVersionAlias": [
+        "PipelineVersionAlias"
+      ]
+    },
+    "sagemaker:StartPipelineExecution": {
+      "sagemaker:PipelineVersionAlias": [
+        "PipelineVersionAlias"
+      ],
+      "sagemaker:PipelineVersionId": [
+        "PipelineVersionId"
+      ]
+    },
+    "sagemaker:UpdateCluster": {
+      "sagemaker:InstanceTypes": [
+        "InstanceGroups.*.InstanceRequirements.InstanceTypes.*"
+      ]
+    },
+    "sagemaker:UpdateDomain": {
+      "sagemaker:AppNetworkAccessType": [
+        "AppNetworkAccessType"
+      ]
+    },
+    "sagemaker:UpdateModelPackage": {
+      "sagemaker:CustomerMetadataPropertiesToRemove": [
+        "CustomerMetadataPropertiesToRemove.*"
+      ],
+      "sagemaker:ModelApprovalStatus": [
+        "ModelApprovalStatus"
+      ]
+    },
+    "sagemaker:UpdateMonitoringSchedule": {
+      "sagemaker:MaxRuntimeInSeconds": [
+        "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds"
+      ]
+    },
+    "sagemaker:UpdateNotebookInstance": {
+      "sagemaker:AcceleratorTypes": [
+        "AcceleratorTypes.*"
+      ],
+      "sagemaker:MinimumInstanceMetadataServiceVersion": [
+        "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion"
+      ],
+      "sagemaker:RootAccess": [
+        "RootAccess"
+      ]
+    },
+    "sagemaker:UpdatePipelineVersion": {
+      "sagemaker:PipelineVersionId": [
+        "PipelineVersionId"
+      ]
+    },
+    "sagemaker:UpdateSpace": {
+      "sagemaker:RemoteAccess": [
+        "SpaceSettings.RemoteAccess"
+      ]
+    },
+    "sagemaker:UpdateTrainingJob": {
+      "sagemaker:EnableRemoteDebug": [
+        "RemoteDebugConfig.EnableRemoteDebug"
+      ]
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "secretsmanager:CrossAccountReplicaARN": [
+        "CrossAccountReplicaARN"
+      ],
+      "secretsmanager:ReplicaRestriction": [
+        "ReplicaRestriction"
+      ],
+      "secretsmanager:ReplicationRoleARN": [
+        "ReplicationRoleARN"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:CancelRotateSecret": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:CreateSecret": {
+      "secretsmanager:CrossAccountPrimaryARN": [
+        "CrossAccountPrimaryARN"
+      ],
+      "secretsmanager:Description": [
+        "Description"
+      ],
+      "secretsmanager:ForceOverwriteReplicaSecret": [
+        "ForceOverwriteReplicaSecret"
+      ],
+      "secretsmanager:Name": [
+        "Name"
+      ],
+      "secretsmanager:Type": [
+        "Type"
+      ]
+    },
+    "secretsmanager:DeleteResourcePolicy": {
+      "secretsmanager:PolicyName": [
+        "PolicyName"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:DeleteSecret": {
+      "secretsmanager:ForceDeleteWithoutRecovery": [
+        "ForceDeleteWithoutRecovery"
+      ],
+      "secretsmanager:RecoveryWindowInDays": [
+        "RecoveryWindowInDays"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:DescribeSecret": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:DisassociateCrossAccountReplica": {
+      "secretsmanager:CrossAccountReplicaARN": [
+        "CrossAccountReplicaARN"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:GetResourcePolicy": {
+      "secretsmanager:PolicyName": [
+        "PolicyName"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:GetSecretValue": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ],
+      "secretsmanager:VersionId": [
+        "VersionId"
+      ],
+      "secretsmanager:VersionStage": [
+        "VersionStage"
+      ]
+    },
+    "secretsmanager:ListResourcePolicies": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:ListSecretVersionIds": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:PutResourcePolicy": {
+      "secretsmanager:BlockPublicPolicy": [
+        "BlockPublicPolicy"
+      ],
+      "secretsmanager:PolicyName": [
+        "PolicyName"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:PutSecretValue": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:RemoveRegionsFromReplication": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:ReplicateSecretToRegions": {
+      "secretsmanager:ForceOverwriteReplicaSecret": [
+        "ForceOverwriteReplicaSecret"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:RestoreSecret": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:RotateSecret": {
+      "secretsmanager:ExternalSecretRotationRoleArn": [
+        "ExternalSecretRotationRoleArn"
+      ],
+      "secretsmanager:RotateImmediately": [
+        "RotateImmediately"
+      ],
+      "secretsmanager:RotationLambdaARN": [
+        "RotationLambdaARN"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:StopReplicationToReplica": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:TagResource": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:UntagResource": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:UpdateSecret": {
+      "secretsmanager:Description": [
+        "Description"
+      ],
+      "secretsmanager:KmsKeyId": [
+        "KmsKeyId"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ],
+      "secretsmanager:Type": [
+        "Type"
+      ]
+    },
+    "secretsmanager:UpdateSecretVersionStage": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ],
+      "secretsmanager:VersionStage": [
+        "VersionStage"
+      ]
+    },
+    "secretsmanager:ValidateResourcePolicy": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "servicediscovery:DiscoverInstances": {
+      "servicediscovery:NamespaceName": [
+        "NamespaceName"
+      ],
+      "servicediscovery:ServiceName": [
+        "ServiceName"
+      ]
+    },
+    "servicediscovery:DiscoverInstancesRevision": {
+      "servicediscovery:NamespaceName": [
+        "NamespaceName"
+      ],
+      "servicediscovery:ServiceName": [
+        "ServiceName"
+      ]
+    },
+    "ses:AssociateEmailIdentityCertificate": {
+      "ses:FromAddress": [
+        "FromAddress"
+      ]
+    },
+    "ses:DisassociateEmailIdentityCertificate": {
+      "ses:FromAddress": [
+        "FromAddress"
+      ]
+    },
+    "ses:ListExportJobs": {
+      "ses:ExportSourceType": [
+        "ExportSourceType"
+      ]
+    },
+    "ses:SendBulkEmail": {
+      "ses:TenantName": [
+        "TenantName"
+      ]
+    },
+    "ses:SendEmail": {
+      "ses:TenantName": [
+        "TenantName"
+      ]
+    },
+    "signer:RevokeSigningProfile": {
+      "signer:ProfileVersion": [
+        "profileVersion"
+      ]
+    },
+    "sns:Subscribe": {
+      "sns:Endpoint": [
+        "Endpoint"
+      ],
+      "sns:Protocol": [
+        "Protocol"
+      ]
+    },
+    "ssm:CreateDocument": {
+      "ssm:DocumentType": [
+        "DocumentType"
+      ]
+    },
+    "ssm:CreateResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "ssm:DeleteResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "ssm:GetParametersByPath": {
+      "ssm:Recursive": [
+        "Recursive"
+      ]
+    },
+    "ssm:ListResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "ssm:PutParameter": {
+      "ssm:Overwrite": [
+        "Overwrite"
+      ],
+      "ssm:Policies": [
+        "Policies"
+      ]
+    },
+    "ssm:StartAutomationExecution": {
+      "ssm:DocumentVersion": [
+        "DocumentVersion"
+      ]
+    },
+    "ssm:StartChangeRequestExecution": {
+      "ssm:AutoApprove": [
+        "AutoApprove"
+      ]
+    },
+    "ssm:UpdateResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "sso:UpdateInstance": {
+      "sso:VpceAccessRequired": [
+        "NetworkConfiguration.VpceAccessRequired"
+      ]
+    },
     "sts:AssumeRole": {
       "sts:ExternalId": [
         "ExternalId"
@@ -307,9 +4055,238 @@
       "sts:SourceIdentity": [
         "SourceIdentity"
       ]
+    },
+    "sts:GetScopedCredentials": {
+      "sts:DurationSeconds": [
+        "DurationSeconds"
+      ]
+    },
+    "sts:GetWebIdentityToken": {
+      "sts:DurationSeconds": [
+        "DurationSeconds"
+      ],
+      "sts:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ],
+      "sts:SubjectMode": [
+        "SubjectMode"
+      ],
+      "sts:TokenType": [
+        "TokenType"
+      ]
+    },
+    "timestream-influxdb:RestoreFromDbBackup": {
+      "timestream-influxdb:RestoreMode": [
+        "restoreMode"
+      ]
+    },
+    "transcribe:StartCallAnalyticsJob": {
+      "transcribe:OutputEncryptionKMSKeyId": [
+        "OutputEncryptionKMSKeyId"
+      ],
+      "transcribe:OutputLocation": [
+        "OutputLocation"
+      ]
+    },
+    "transcribe:StartMedicalScribeJob": {
+      "transcribe:OutputBucketName": [
+        "OutputBucketName"
+      ],
+      "transcribe:OutputEncryptionKMSKeyId": [
+        "OutputEncryptionKMSKeyId"
+      ]
+    },
+    "transcribe:StartMedicalTranscriptionJob": {
+      "transcribe:OutputBucketName": [
+        "OutputBucketName"
+      ],
+      "transcribe:OutputEncryptionKMSKeyId": [
+        "OutputEncryptionKMSKeyId"
+      ],
+      "transcribe:OutputKey": [
+        "OutputKey"
+      ]
+    },
+    "transcribe:StartTranscriptionJob": {
+      "transcribe:OutputBucketName": [
+        "OutputBucketName"
+      ],
+      "transcribe:OutputEncryptionKMSKeyId": [
+        "OutputEncryptionKMSKeyId"
+      ],
+      "transcribe:OutputKey": [
+        "OutputKey"
+      ]
+    },
+    "wafv2:DeleteLoggingConfiguration": {
+      "wafv2:LogScope": [
+        "LogScope"
+      ]
+    },
+    "wafv2:GetLoggingConfiguration": {
+      "wafv2:LogScope": [
+        "LogScope"
+      ]
+    },
+    "wafv2:ListLoggingConfigurations": {
+      "wafv2:LogScope": [
+        "LogScope"
+      ]
+    },
+    "wafv2:PutLoggingConfiguration": {
+      "wafv2:LogScope": [
+        "LoggingConfiguration.LogScope"
+      ]
     }
   },
   "memberShapes": {
+    "acm:RequestCertificate": {
+      "KeyAlgorithm": "KeyAlgorithm",
+      "Options.Export": "CertificateExport"
+    },
+    "acm:UpdateCertificateOptions": {
+      "Options.ValidationMethod": "ValidationMethod"
+    },
+    "appsync:CreateGraphqlApi": {
+      "visibility": "GraphQLApiVisibility"
+    },
+    "backup:AssociateBackupVaultMpaApprovalTeam": {
+      "MpaApprovalTeamArn": "ARN"
+    },
+    "backup:CreateLogicallyAirGappedBackupVault": {
+      "MaxRetentionDays": "Long",
+      "MinRetentionDays": "Long"
+    },
+    "backup:CreateReportPlan": {
+      "ReportSetting.FrameworkArns.*": "string"
+    },
+    "backup:PutBackupVaultLockConfiguration": {
+      "ChangeableForDays": "Long",
+      "MaxRetentionDays": "Long",
+      "MinRetentionDays": "Long"
+    },
+    "backup:UpdateRecoveryPointIndexSettings": {
+      "Index": "Index"
+    },
+    "backup:UpdateReportPlan": {
+      "ReportSetting.FrameworkArns.*": "string"
+    },
+    "batch:SubmitServiceJob": {
+      "schedulingPriority": "Integer"
+    },
+    "batch:UpdateServiceJob": {
+      "schedulingPriority": "Integer"
+    },
+    "bedrock-agentcore:BatchDeleteMemoryRecords": {
+      "records.*.namespace": "Namespace"
+    },
+    "bedrock-agentcore:CompleteResourceTokenAuth": {
+      "userIdentifier.userId": "UserIdType"
+    },
+    "bedrock-agentcore:CreateAgentRuntime": {
+      "networkConfiguration.networkModeConfig.securityGroups.*": "SecurityGroupId",
+      "networkConfiguration.networkModeConfig.subnets.*": "SubnetId"
+    },
+    "bedrock-agentcore:CreateBrowser": {
+      "networkConfiguration.vpcConfig.securityGroups.*": "SecurityGroupId",
+      "networkConfiguration.vpcConfig.subnets.*": "SubnetId"
+    },
+    "bedrock-agentcore:CreateCodeInterpreter": {
+      "networkConfiguration.vpcConfig.securityGroups.*": "SecurityGroupId",
+      "networkConfiguration.vpcConfig.subnets.*": "SubnetId"
+    },
+    "bedrock-agentcore:CreateEvent": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "bedrock-agentcore:CreatePaymentManager": {
+      "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "DiscoveryUrl"
+    },
+    "bedrock-agentcore:DeleteMemoryRecord": {
+      "?namespace": "Namespace"
+    },
+    "bedrock-agentcore:GetMemoryRecord": {
+      "?namespace": "Namespace"
+    },
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId": {
+      "userId": "UserIdType"
+    },
+    "bedrock-agentcore:IngestData": {
+      "actorId": "ActorId",
+      "sessionId": "SessionId"
+    },
+    "bedrock-agentcore:ListMemoryRecords": {
+      "namespace": "Namespace",
+      "namespacePath": "Namespace"
+    },
+    "bedrock-agentcore:RetrieveMemoryRecords": {
+      "namespace": "Namespace",
+      "namespacePath": "Namespace"
+    },
+    "bedrock-agentcore:UpdateAgentRuntime": {
+      "networkConfiguration.networkModeConfig.securityGroups.*": "SecurityGroupId",
+      "networkConfiguration.networkModeConfig.subnets.*": "SubnetId"
+    },
+    "bedrock-agentcore:UpdatePaymentManager": {
+      "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "DiscoveryUrl"
+    },
+    "cloudformation:ContinueUpdateRollback": {
+      "RoleARN": "RoleARN"
+    },
+    "cloudformation:CreateChangeSet": {
+      "ChangeSetName": "ChangeSetName",
+      "DisableValidation": "DisableValidation",
+      "RoleARN": "RoleARN",
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:CreateStack": {
+      "DisableValidation": "DisableValidation",
+      "RoleARN": "RoleARN",
+      "StackPolicyURL": "StackPolicyURL",
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:CreateStackSet": {
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:DeleteChangeSet": {
+      "ChangeSetName": "ChangeSetNameOrId"
+    },
+    "cloudformation:DeleteStack": {
+      "RoleARN": "RoleARN"
+    },
+    "cloudformation:DescribeChangeSet": {
+      "ChangeSetName": "ChangeSetNameOrId"
+    },
+    "cloudformation:DescribeChangeSetHooks": {
+      "ChangeSetName": "ChangeSetNameOrId"
+    },
+    "cloudformation:EstimateTemplateCost": {
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:ExecuteChangeSet": {
+      "ChangeSetName": "ChangeSetNameOrId"
+    },
+    "cloudformation:GetTemplateSummary": {
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:RollbackStack": {
+      "RoleARN": "RoleARN"
+    },
+    "cloudformation:SetStackPolicy": {
+      "StackPolicyURL": "StackPolicyURL"
+    },
+    "cloudformation:UpdateStack": {
+      "DisableValidation": "DisableValidation",
+      "RoleARN": "RoleARN",
+      "StackPolicyURL": "StackPolicyURL",
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:UpdateStackSet": {
+      "TemplateURL": "TemplateURL"
+    },
+    "cloudformation:ValidateTemplate": {
+      "TemplateURL": "TemplateURL"
+    },
     "cloudwatch:CreateResourceMetricsConfiguration": {
       "ResourceArn": "ResourceArn"
     },
@@ -319,29 +4296,409 @@
     "cloudwatch:GetResourceMetricsConfiguration": {
       "ResourceArn": "ResourceArn"
     },
+    "cloudwatch:PutCompositeAlarm": {
+      "AlarmActions.*": "ResourceName"
+    },
+    "cloudwatch:PutLogAlarm": {
+      "AlarmActions.*": "ResourceName"
+    },
+    "cloudwatch:PutMetricAlarm": {
+      "AlarmActions.*": "ResourceName"
+    },
+    "cloudwatch:PutMetricData": {
+      "Namespace": "Namespace"
+    },
     "cloudwatch:UpdateResourceMetricsConfiguration": {
       "ResourceArn": "ResourceArn"
+    },
+    "codebuild:CreateFleet": {
+      "computeType": "ComputeType",
+      "environmentType": "EnvironmentType",
+      "fleetServiceRole": "NonEmptyString",
+      "imageId": "NonEmptyString"
+    },
+    "codebuild:CreateProject": {
+      "autoRetryLimit": "WrapperInt",
+      "concurrentBuildLimit": "WrapperInt",
+      "encryptionKey": "NonEmptyString"
+    },
+    "codebuild:CreateWebhook": {
+      "buildType": "WebhookBuildType",
+      "manualCreation": "WrapperBoolean"
+    },
+    "codebuild:ImportSourceCredentials": {
+      "authType": "AuthType",
+      "serverType": "ServerType",
+      "shouldOverwrite": "WrapperBoolean",
+      "token": "SensitiveNonEmptyString",
+      "username": "NonEmptyString"
+    },
+    "codebuild:StartBuildBatch": {
+      "buildBatchConfigOverride.serviceRole": "NonEmptyString"
+    },
+    "codebuild:UpdateFleet": {
+      "computeType": "ComputeType",
+      "environmentType": "EnvironmentType",
+      "fleetServiceRole": "NonEmptyString",
+      "imageId": "NonEmptyString"
+    },
+    "codebuild:UpdateProject": {
+      "autoRetryLimit": "WrapperInt",
+      "concurrentBuildLimit": "WrapperInt",
+      "encryptionKey": "NonEmptyString"
+    },
+    "codebuild:UpdateProjectVisibility": {
+      "projectVisibility": "ProjectVisibilityType"
+    },
+    "codebuild:UpdateWebhook": {
+      "buildType": "WebhookBuildType"
+    },
+    "comprehend:DescribeFlywheelIteration": {
+      "FlywheelIterationId": "FlywheelIterationId"
+    },
+    "connect:AssociatePhoneNumberContactFlow": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:AssociateTrafficDistributionGroupUser": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:ClaimPhoneNumber": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:CreateContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:CreateParticipant": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:CreateTrafficDistributionGroup": {
+      "InstanceId": "ACGRInstanceIdOrArn"
+    },
+    "connect:DisassociatePhoneNumberContactFlow": {
+      "?instanceId": "InstanceId"
+    },
+    "connect:DisassociateTrafficDistributionGroupUser": {
+      "?InstanceId": "InstanceId"
+    },
+    "connect:GetContactMetrics": {
+      "InstanceId": "InstanceIdOrArn"
+    },
+    "connect:MonitorContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:PauseContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:ResumeContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchAgentStatuses": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchContactEvaluations": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchContactFlowModules": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchContactFlows": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchContacts": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchDataTables": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchEmailAddresses": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchEvaluationForms": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchHoursOfOperationOverrides": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchHoursOfOperations": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchMetrics": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchNotifications": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchPredefinedAttributes": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchPrompts": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchQueues": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchQuickConnects": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchResourceTags": {
+      "InstanceId": "InstanceIdOrArn"
+    },
+    "connect:SearchRoutingProfiles": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchRules": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchSecurityProfiles": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchUserHierarchyGroups": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchUsers": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchViews": {
+      "InstanceId": "InstanceIdOrArn"
+    },
+    "connect:SearchWorkspaceAssociations": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchWorkspaces": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartChatContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartContactMediaProcessing": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartEmailContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartOutboundChatContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartOutboundEmailContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartScreenSharing": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartTaskContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StartWebRTCContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StopContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:StopContactMediaProcessing": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:TagContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:TransferContact": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:UpdateContactAttributes": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:UpdateContactSchedule": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:UpdateParticipantAuthentication": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:UpdatePhoneNumber": {
+      "InstanceId": "InstanceId"
+    },
+    "dsql:CreateCluster": {
+      "multiRegionProperties.witnessRegion": "Region"
+    },
+    "dsql:UpdateCluster": {
+      "multiRegionProperties.witnessRegion": "Region"
+    },
+    "ecs:CreateService": {
+      "serviceConnectConfiguration.namespace": "String"
+    },
+    "ecs:CreateTaskSet": {
+      "cluster": "String",
+      "service": "String"
+    },
+    "ecs:DeleteAttributes": {
+      "cluster": "String"
+    },
+    "ecs:DeleteService": {
+      "cluster": "String"
+    },
+    "ecs:DeleteTaskSet": {
+      "cluster": "String",
+      "service": "String"
+    },
+    "ecs:DescribeContainerInstances": {
+      "cluster": "String"
+    },
+    "ecs:DescribeServices": {
+      "cluster": "String"
+    },
+    "ecs:DescribeTaskSets": {
+      "cluster": "String",
+      "service": "String"
+    },
+    "ecs:DescribeTasks": {
+      "cluster": "String"
+    },
+    "ecs:ExecuteCommand": {
+      "cluster": "String",
+      "task": "String"
+    },
+    "ecs:GetTaskProtection": {
+      "cluster": "String"
+    },
+    "ecs:ListServices": {
+      "cluster": "String"
+    },
+    "ecs:ListServicesByNamespace": {
+      "namespace": "String"
+    },
+    "ecs:ListTasks": {
+      "cluster": "String"
+    },
+    "ecs:PutAttributes": {
+      "cluster": "String"
+    },
+    "ecs:RegisterDaemonTaskDefinition": {
+      "containerDefinitions.*.privileged": "BoxedBoolean"
+    },
+    "ecs:RegisterTaskDefinition": {
+      "containerDefinitions.*.privileged": "BoxedBoolean"
+    },
+    "ecs:RunTask": {
+      "cluster": "String"
+    },
+    "ecs:StartTask": {
+      "cluster": "String"
+    },
+    "ecs:StopTask": {
+      "cluster": "String"
+    },
+    "ecs:UpdateContainerAgent": {
+      "cluster": "String"
+    },
+    "ecs:UpdateContainerInstancesState": {
+      "cluster": "String"
+    },
+    "ecs:UpdateService": {
+      "serviceConnectConfiguration.namespace": "String"
+    },
+    "ecs:UpdateServicePrimaryTaskSet": {
+      "cluster": "String"
+    },
+    "ecs:UpdateTaskProtection": {
+      "cluster": "String"
+    },
+    "ecs:UpdateTaskSet": {
+      "cluster": "String",
+      "service": "String"
     },
     "eks:AssociateAccessPolicy": {
       "accessScope.namespaces.*": "String",
       "policyArn": "String"
     },
+    "eks:AssociateIdentityProviderConfig": {
+      "oidc.clientId": "String",
+      "oidc.issuerUrl": "String"
+    },
     "eks:CreateAccessEntry": {
-      "type": "String",
       "kubernetesGroups.*": "String",
       "principalArn": "String",
+      "type": "String",
       "username": "String"
     },
     "eks:CreateCluster": {
       "accessConfig.authenticationMode": "AuthenticationMode",
       "accessConfig.bootstrapClusterCreatorAdminPermissions": "BoxedBoolean",
+      "bootstrapSelfManagedAddons": "BoxedBoolean",
+      "deletionProtection": "BoxedBoolean",
+      "resourcesVpcConfig.controlPlaneEgressMode": "ControlPlaneEgressModeType",
       "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
-      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
+      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean",
+      "upgradePolicy.supportType": "SupportType"
     },
     "eks:UpdateClusterConfig": {
       "accessConfig.authenticationMode": "AuthenticationMode",
+      "deletionProtection": "BoxedBoolean",
+      "resourcesVpcConfig.controlPlaneEgressMode": "ControlPlaneEgressModeType",
       "resourcesVpcConfig.endpointPrivateAccess": "BoxedBoolean",
-      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean"
+      "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean",
+      "upgradePolicy.supportType": "SupportType"
+    },
+    "elasticache:CopySnapshot": {
+      "KmsKeyId": "String"
+    },
+    "elasticache:CreateCacheParameterGroup": {
+      "CacheParameterGroupName": "String"
+    },
+    "elasticache:DeleteCacheParameterGroup": {
+      "CacheParameterGroupName": "String"
+    },
+    "elasticache:ModifyCacheParameterGroup": {
+      "CacheParameterGroupName": "String"
+    },
+    "elasticache:ModifyGlobalReplicationGroup": {
+      "AutomaticFailoverEnabled": "BooleanOptional",
+      "CacheNodeType": "String",
+      "EngineVersion": "String"
+    },
+    "elasticache:ResetCacheParameterGroup": {
+      "CacheParameterGroupName": "String"
+    },
+    "elasticfilesystem:CreateFileSystem": {
+      "Encrypted": "Encrypted"
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "Scheme": "LoadBalancerScheme"
+    },
+    "elasticmapreduce:AddJobFlowSteps": {
+      "ExecutionRoleArn": "ArnType"
+    },
+    "elasticmapreduce:GetClusterSessionCredentials": {
+      "ExecutionRoleArn": "ArnType"
+    },
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": {
+      "ExecutionRoleArn": "ArnType"
+    },
+    "elasticmapreduce:StartSession": {
+      "ExecutionRoleArn": "IAMRoleArn"
+    },
+    "emr-containers:CreateManagedEndpoint": {
+      "executionRoleArn": "IAMRoleArn"
+    },
+    "emr-containers:StartJobRun": {
+      "executionRoleArn": "IAMRoleArn"
+    },
+    "es:CreateDomain": {
+      "VPCOptions.SecurityGroupIds.*": "String",
+      "VPCOptions.SubnetIds.*": "String"
+    },
+    "es:CreateElasticsearchDomain": {
+      "VPCOptions.SecurityGroupIds.*": "String",
+      "VPCOptions.SubnetIds.*": "String"
+    },
+    "events:CreateEndpoint": {
+      "EventBuses.*.EventBusArn": "NonPartnerEventBusArn"
+    },
+    "events:DeleteResourcePolicy": {
+      "PolicyName": "PolicyName"
+    },
+    "events:GetResourcePolicy": {
+      "PolicyName": "PolicyName"
+    },
+    "events:PutResourcePolicy": {
+      "PolicyName": "PolicyName"
     },
     "events:PutRule": {
       "EventPattern#detail-type.*": "EventPattern",
@@ -353,36 +4710,2127 @@
     "events:PutTargets": {
       "Targets.*.Arn": "TargetArn"
     },
+    "events:UpdateEndpoint": {
+      "EventBuses.*.EventBusArn": "NonPartnerEventBusArn"
+    },
+    "glue:CreateConnection": {
+      "ConnectionInput.ConnectionType": "ConnectionType"
+    },
+    "glue:UpdateConnection": {
+      "ConnectionInput.ConnectionType": "ConnectionType"
+    },
+    "identitystore:UpdateIdentityStore": {
+      "NetworkConfiguration.VpceAccessRequired": "BooleanType"
+    },
+    "inspector2:CreateFindingsReport": {
+      "s3Destination.expectedBucketOwner": "AccountId"
+    },
+    "inspector2:CreateSbomExport": {
+      "s3Destination.expectedBucketOwner": "AccountId"
+    },
+    "kms:CreateGrant": {
+      "GranteePrincipal": "PrincipalIdType",
+      "GranteeServicePrincipal": "ServicePrincipalType",
+      "RetiringPrincipal": "PrincipalIdType",
+      "RetiringServicePrincipal": "ServicePrincipalType"
+    },
+    "kms:CreateKey": {
+      "BypassPolicyLockoutSafetyCheck": "BooleanType",
+      "KeySpec": "KeySpec",
+      "KeyUsage": "KeyUsageType",
+      "MultiRegion": "NullableBooleanType"
+    },
+    "kms:Decapsulate": {
+      "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec"
+    },
+    "kms:Decrypt": {
+      "EncryptionAlgorithm": "EncryptionAlgorithmSpec"
+    },
+    "kms:DeriveSharedSecret": {
+      "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec"
+    },
+    "kms:EnableKeyRotation": {
+      "RotationPeriodInDays": "RotationPeriodInDaysType"
+    },
+    "kms:Encapsulate": {
+      "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec"
+    },
+    "kms:Encrypt": {
+      "EncryptionAlgorithm": "EncryptionAlgorithmSpec"
+    },
+    "kms:GenerateMac": {
+      "MacAlgorithm": "MacAlgorithmSpec"
+    },
+    "kms:GetKeyPolicy": {
+      "PolicyName": "PolicyNameType"
+    },
+    "kms:GetParametersForImport": {
+      "WrappingAlgorithm": "AlgorithmSpec",
+      "WrappingKeySpec": "WrappingKeySpec"
+    },
+    "kms:ImportKeyMaterial": {
+      "ExpirationModel": "ExpirationModelType",
+      "ValidTo": "DateType"
+    },
+    "kms:PutKeyPolicy": {
+      "BypassPolicyLockoutSafetyCheck": "BooleanType",
+      "PolicyName": "PolicyNameType"
+    },
+    "kms:ReplicateKey": {
+      "ReplicaRegion": "RegionType"
+    },
+    "kms:Sign": {
+      "MessageType": "MessageType",
+      "SigningAlgorithm": "SigningAlgorithmSpec"
+    },
+    "kms:UpdatePrimaryRegion": {
+      "PrimaryRegion": "RegionType"
+    },
+    "kms:Verify": {
+      "MessageType": "MessageType",
+      "SigningAlgorithm": "SigningAlgorithmSpec"
+    },
+    "kms:VerifyMac": {
+      "MacAlgorithm": "MacAlgorithmSpec"
+    },
+    "lambda:AddPermission": {
+      "FunctionUrlAuthType": "FunctionUrlAuthType",
+      "Principal": "Principal"
+    },
+    "lambda:CreateCapacityProvider": {
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.SubnetIds.*": "SubnetId"
+    },
+    "lambda:CreateFunction": {
+      "CodeSigningConfigArn": "CodeSigningConfigArn",
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.SubnetIds.*": "SubnetId"
+    },
+    "lambda:CreateNetworkConnector": {
+      "Configuration.VpcEgressConfiguration.SecurityGroupIds.*": "NetworkConnectorSecurityGroupId",
+      "Configuration.VpcEgressConfiguration.SubnetIds.*": "NetworkConnectorSubnetId"
+    },
     "lambda:CreateWebFunction": {
       "endpointConfig.authType": "AuthType"
     },
     "lambda:CreateWebFunctionEndpoint": {
       "authType": "AuthType"
     },
+    "lambda:PutFunctionCodeSigningConfig": {
+      "CodeSigningConfigArn": "CodeSigningConfigArn"
+    },
+    "lambda:UpdateFunctionConfiguration": {
+      "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
+      "VpcConfig.SubnetIds.*": "SubnetId"
+    },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "AuthType"
     },
+    "memorydb:CreateCluster": {
+      "TLSEnabled": "BooleanOptional"
+    },
+    "memorydb:CreateMultiRegionCluster": {
+      "TLSEnabled": "BooleanOptional"
+    },
+    "oam:CreateLink": {
+      "ResourceTypes.*": "ResourceType"
+    },
+    "oam:UpdateLink": {
+      "ResourceTypes.*": "ResourceType"
+    },
+    "organizations:DeregisterDelegatedAdministrator": {
+      "ServicePrincipal": "ServicePrincipal"
+    },
+    "organizations:DescribeEffectivePolicy": {
+      "PolicyType": "EffectivePolicyType"
+    },
+    "organizations:DisableAWSServiceAccess": {
+      "ServicePrincipal": "ServicePrincipal"
+    },
+    "organizations:DisablePolicyType": {
+      "PolicyType": "PolicyType"
+    },
+    "organizations:EnableAWSServiceAccess": {
+      "ServicePrincipal": "ServicePrincipal"
+    },
+    "organizations:EnablePolicyType": {
+      "PolicyType": "PolicyType"
+    },
+    "organizations:ListAccountsWithInvalidEffectivePolicy": {
+      "PolicyType": "EffectivePolicyType"
+    },
+    "organizations:ListDelegatedAdministrators": {
+      "ServicePrincipal": "ServicePrincipal"
+    },
+    "organizations:ListEffectivePolicyValidationErrors": {
+      "PolicyType": "EffectivePolicyType"
+    },
+    "organizations:RegisterDelegatedAdministrator": {
+      "ServicePrincipal": "ServicePrincipal"
+    },
+    "payment-cryptography:CreateKey": {
+      "DeriveKeyUsage": "DeriveKeyUsage",
+      "KeyAttributes.KeyAlgorithm": "KeyAlgorithm",
+      "KeyAttributes.KeyClass": "KeyClass",
+      "KeyAttributes.KeyUsage": "KeyUsage"
+    },
+    "payment-cryptography:ExportKey": {
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier": "KeyArnOrKeyAliasType"
+    },
+    "payment-cryptography:ImportKey": {
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType"
+    },
+    "quicksight:CreateAccountSubscription": {
+      "Edition": "Edition"
+    },
+    "rds:CopyDBSnapshot": {
+      "CopyOptionGroup": "BooleanOptional"
+    },
+    "rds:CreateDBCluster": {
+      "DatabaseName": "String",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "StorageEncrypted": "BooleanOptional"
+    },
+    "rds:CreateDBClusterEndpoint": {
+      "EndpointType": "String"
+    },
+    "rds:CreateDBClusterGroup": {
+      "BackupRetentionPeriod": "IntegerOptional",
+      "DeletionProtection": "BooleanOptional"
+    },
+    "rds:CreateDBInstance": {
+      "BackupTarget": "String",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional"
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "PubliclyAccessible": "BooleanOptional"
+    },
+    "rds:CreateDBShardGroup": {
+      "PubliclyAccessible": "BooleanOptional"
+    },
+    "rds:CreateTenantDatabase": {
+      "ManageMasterUserPassword": "BooleanOptional"
+    },
+    "rds:ModifyDBCluster": {
+      "ManageMasterUserPassword": "BooleanOptional"
+    },
+    "rds:ModifyDBClusterGroup": {
+      "BackupRetentionPeriod": "IntegerOptional",
+      "DeletionProtection": "BooleanOptional",
+      "EngineVersion": "String"
+    },
+    "rds:ModifyDBInstance": {
+      "ManageMasterUserPassword": "BooleanOptional"
+    },
+    "rds:ModifyTenantDatabase": {
+      "ManageMasterUserPassword": "BooleanOptional"
+    },
+    "rds:RestoreDBClusterFromS3": {
+      "DatabaseName": "String",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "StorageEncrypted": "BooleanOptional"
+    },
+    "rds:RestoreDBClusterGroupFromSnapshot": {
+      "DeletionProtection": "BooleanOptional"
+    },
+    "rds:RestoreDBClusterGroupToPointInTime": {
+      "DeletionProtection": "BooleanOptional"
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "BackupTarget": "String",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional"
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "ManageMasterUserPassword": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional"
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "BackupTarget": "String",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional"
+    },
+    "redshift-serverless:CreateRoleAssociation": {
+      "roleType": "RoleTypeName"
+    },
+    "redshift-serverless:DeleteRoleAssociation": {
+      "roleType": "RoleTypeName"
+    },
+    "redshift:AssociateDataShareConsumer": {
+      "AllowWrites": "BooleanOptional",
+      "ConsumerArn": "String"
+    },
+    "redshift:AuthorizeDataShare": {
+      "AllowWrites": "BooleanOptional",
+      "ConsumerIdentifier": "String"
+    },
+    "redshift:DeauthorizeDataShare": {
+      "ConsumerIdentifier": "String"
+    },
+    "redshift:DisassociateDataShareConsumer": {
+      "ConsumerArn": "String"
+    },
     "redshift:GetClusterCredentials": {
-      "DbUser": "String"
+      "DbName": "String",
+      "DbUser": "String",
+      "DurationSeconds": "IntegerOptional"
+    },
+    "redshift:GetClusterCredentialsWithIAM": {
+      "DbName": "String",
+      "DurationSeconds": "IntegerOptional"
     },
     "route53:ChangeResourceRecordSets": {
       "ChangeBatch.Changes.Change.Action": "ChangeAction",
       "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "DNSName",
       "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "RRType"
     },
+    "s3:CreateBucket": {
+      "LocationConstraint": "BucketLocationConstraint"
+    },
+    "s3tables:CreateTable": {
+      "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
+      "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
+    },
+    "s3tables:CreateTableBucket": {
+      "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
+      "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
+    },
+    "s3tables:GetTable": {
+      "?namespace": "NamespaceName"
+    },
+    "s3tables:ListTableMigrations": {
+      "?namespace": "NamespaceName"
+    },
+    "s3tables:ListTables": {
+      "?namespace": "NamespaceName"
+    },
+    "s3tables:PutTableBucketEncryption": {
+      "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
+      "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
+    },
+    "s3tables:PutTableBucketStorageClass": {
+      "storageClassConfiguration.storageClass": "StorageClass"
+    },
+    "s3tables:StartTableMigration": {
+      "destinationTable.namespace": "NamespaceName"
+    },
+    "s3vectors:CreateIndex": {
+      "encryptionConfiguration.kmsKeyArn": "KmsKeyArn",
+      "encryptionConfiguration.sseType": "SseType"
+    },
+    "s3vectors:CreateVectorBucket": {
+      "encryptionConfiguration.kmsKeyArn": "KmsKeyArn",
+      "encryptionConfiguration.sseType": "SseType"
+    },
+    "sagemaker:CreateCluster": {
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "ClusterInstanceType"
+    },
+    "sagemaker:CreateDataQualityJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+    },
+    "sagemaker:CreateDomain": {
+      "AppNetworkAccessType": "AppNetworkAccessType",
+      "AuthMode": "AuthMode"
+    },
+    "sagemaker:CreateFlowDefinition": {
+      "HumanLoopConfig.WorkteamArn": "WorkteamArn"
+    },
+    "sagemaker:CreateLabelingJob": {
+      "HumanTaskConfig.WorkteamArn": "WorkteamArn"
+    },
+    "sagemaker:CreateModelBiasJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+    },
+    "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+    },
+    "sagemaker:CreateModelPackage": {
+      "ModelApprovalStatus": "ModelApprovalStatus"
+    },
+    "sagemaker:CreateModelQualityJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+    },
+    "sagemaker:CreateMonitoringSchedule": {
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+    },
+    "sagemaker:CreateNotebookInstance": {
+      "AcceleratorTypes.*": "NotebookInstanceAcceleratorType",
+      "DirectInternetAccess": "DirectInternetAccess",
+      "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "MinimumInstanceMetadataServiceVersion",
+      "RootAccess": "RootAccess"
+    },
+    "sagemaker:CreateProcessingJob": {
+      "StoppingCondition.MaxRuntimeInSeconds": "ProcessingMaxRuntimeInSeconds"
+    },
+    "sagemaker:CreateSpace": {
+      "SpaceSettings.RemoteAccess": "FeatureStatus"
+    },
+    "sagemaker:CreateTrainingJob": {
+      "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemAccessMode": "FileSystemAccessMode",
+      "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemId": "FileSystemId",
+      "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemType": "FileSystemType",
+      "RemoteDebugConfig.EnableRemoteDebug": "EnableRemoteDebug",
+      "StoppingCondition.MaxRuntimeInSeconds": "MaxRuntimeInSeconds"
+    },
+    "sagemaker:DescribePipeline": {
+      "PipelineVersionAlias": "PipelineVersionAlias",
+      "PipelineVersionId": "PipelineVersionId"
+    },
+    "sagemaker:ListPipelineExecutions": {
+      "PipelineVersionAlias": "PipelineVersionAlias"
+    },
+    "sagemaker:StartPipelineExecution": {
+      "PipelineVersionAlias": "PipelineVersionAlias",
+      "PipelineVersionId": "PipelineVersionId"
+    },
+    "sagemaker:UpdateCluster": {
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "ClusterInstanceType"
+    },
+    "sagemaker:UpdateDomain": {
+      "AppNetworkAccessType": "AppNetworkAccessType"
+    },
+    "sagemaker:UpdateModelPackage": {
+      "CustomerMetadataPropertiesToRemove.*": "CustomerMetadataKey",
+      "ModelApprovalStatus": "ModelApprovalStatus"
+    },
+    "sagemaker:UpdateMonitoringSchedule": {
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
+    },
+    "sagemaker:UpdateNotebookInstance": {
+      "AcceleratorTypes.*": "NotebookInstanceAcceleratorType",
+      "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "MinimumInstanceMetadataServiceVersion",
+      "RootAccess": "RootAccess"
+    },
+    "sagemaker:UpdatePipelineVersion": {
+      "PipelineVersionId": "PipelineVersionId"
+    },
+    "sagemaker:UpdateSpace": {
+      "SpaceSettings.RemoteAccess": "FeatureStatus"
+    },
+    "sagemaker:UpdateTrainingJob": {
+      "RemoteDebugConfig.EnableRemoteDebug": "EnableRemoteDebug"
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "CrossAccountReplicaARN": "SecretARNType",
+      "ReplicaRestriction": "ReplicaRestrictionType",
+      "ReplicationRoleARN": "RoleARNType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:CancelRotateSecret": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:CreateSecret": {
+      "CrossAccountPrimaryARN": "SecretARNType",
+      "Description": "DescriptionType",
+      "ForceOverwriteReplicaSecret": "BooleanType",
+      "Name": "NameType",
+      "Type": "MedeaTypeType"
+    },
+    "secretsmanager:DeleteResourcePolicy": {
+      "PolicyName": "ResourcePolicyNameType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:DeleteSecret": {
+      "ForceDeleteWithoutRecovery": "BooleanType",
+      "RecoveryWindowInDays": "RecoveryWindowInDaysType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:DescribeSecret": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:DisassociateCrossAccountReplica": {
+      "CrossAccountReplicaARN": "SecretARNType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:GetResourcePolicy": {
+      "PolicyName": "ResourcePolicyNameType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:GetSecretValue": {
+      "SecretId": "SecretIdType",
+      "VersionId": "SecretVersionIdType",
+      "VersionStage": "SecretVersionStageType"
+    },
+    "secretsmanager:ListResourcePolicies": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:ListSecretVersionIds": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:PutResourcePolicy": {
+      "BlockPublicPolicy": "BooleanType",
+      "PolicyName": "ResourcePolicyNameType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:PutSecretValue": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:RemoveRegionsFromReplication": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:ReplicateSecretToRegions": {
+      "ForceOverwriteReplicaSecret": "BooleanType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:RestoreSecret": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:RotateSecret": {
+      "ExternalSecretRotationRoleArn": "RoleARNType",
+      "RotateImmediately": "BooleanType",
+      "RotationLambdaARN": "RotationLambdaARNType",
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:StopReplicationToReplica": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:TagResource": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:UntagResource": {
+      "SecretId": "SecretIdType"
+    },
+    "secretsmanager:UpdateSecret": {
+      "Description": "DescriptionType",
+      "KmsKeyId": "KmsKeyIdType",
+      "SecretId": "SecretIdType",
+      "Type": "MedeaTypeType"
+    },
+    "secretsmanager:UpdateSecretVersionStage": {
+      "SecretId": "SecretIdType",
+      "VersionStage": "SecretVersionStageType"
+    },
+    "secretsmanager:ValidateResourcePolicy": {
+      "SecretId": "SecretIdType"
+    },
+    "servicediscovery:DiscoverInstances": {
+      "NamespaceName": "NamespaceName",
+      "ServiceName": "ServiceName"
+    },
+    "servicediscovery:DiscoverInstancesRevision": {
+      "NamespaceName": "NamespaceName",
+      "ServiceName": "ServiceName"
+    },
+    "ses:AssociateEmailIdentityCertificate": {
+      "FromAddress": "EmailAddress"
+    },
+    "ses:DisassociateEmailIdentityCertificate": {
+      "FromAddress": "EmailAddress"
+    },
+    "ses:ListExportJobs": {
+      "ExportSourceType": "ExportSourceType"
+    },
+    "ses:SendBulkEmail": {
+      "TenantName": "TenantName"
+    },
+    "ses:SendEmail": {
+      "TenantName": "TenantName"
+    },
+    "signer:RevokeSigningProfile": {
+      "profileVersion": "ProfileVersion"
+    },
+    "sns:Subscribe": {
+      "Endpoint": "endpoint",
+      "Protocol": "protocol"
+    },
+    "ssm:CreateDocument": {
+      "DocumentType": "DocumentType"
+    },
+    "ssm:CreateResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "ssm:DeleteResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "ssm:GetParametersByPath": {
+      "Recursive": "Boolean"
+    },
+    "ssm:ListResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "ssm:PutParameter": {
+      "Overwrite": "Boolean",
+      "Policies": "ParameterPolicies"
+    },
+    "ssm:StartAutomationExecution": {
+      "DocumentVersion": "DocumentVersion"
+    },
+    "ssm:StartChangeRequestExecution": {
+      "AutoApprove": "Boolean"
+    },
+    "ssm:UpdateResourceDataSync": {
+      "SyncType": "ResourceDataSyncType"
+    },
+    "sso:UpdateInstance": {
+      "NetworkConfiguration.VpceAccessRequired": "Boolean"
+    },
     "sts:AssumeRole": {
       "ExternalId": "externalIdType",
       "RoleSessionName": "roleSessionNameType",
       "SourceIdentity": "sourceIdentityType"
+    },
+    "sts:GetScopedCredentials": {
+      "DurationSeconds": "scopedCredentialDurationSecondsType"
+    },
+    "sts:GetWebIdentityToken": {
+      "DurationSeconds": "webIdentityTokenDurationSecondsType",
+      "SigningAlgorithm": "jwtAlgorithmType",
+      "SubjectMode": "webIdentityTokenSubjectModeType",
+      "TokenType": "webIdentityTokenTypeType"
+    },
+    "timestream-influxdb:RestoreFromDbBackup": {
+      "restoreMode": "RestoreMode"
+    },
+    "transcribe:StartCallAnalyticsJob": {
+      "OutputEncryptionKMSKeyId": "KMSKeyId",
+      "OutputLocation": "Uri"
+    },
+    "transcribe:StartMedicalScribeJob": {
+      "OutputBucketName": "OutputBucketName",
+      "OutputEncryptionKMSKeyId": "KMSKeyId"
+    },
+    "transcribe:StartMedicalTranscriptionJob": {
+      "OutputBucketName": "OutputBucketName",
+      "OutputEncryptionKMSKeyId": "KMSKeyId",
+      "OutputKey": "OutputKey"
+    },
+    "transcribe:StartTranscriptionJob": {
+      "OutputBucketName": "OutputBucketName",
+      "OutputEncryptionKMSKeyId": "KMSKeyId",
+      "OutputKey": "OutputKey"
+    },
+    "wafv2:DeleteLoggingConfiguration": {
+      "LogScope": "LogScope"
+    },
+    "wafv2:GetLoggingConfiguration": {
+      "LogScope": "LogScope"
+    },
+    "wafv2:ListLoggingConfigurations": {
+      "LogScope": "LogScope"
+    },
+    "wafv2:PutLoggingConfiguration": {
+      "LoggingConfiguration.LogScope": "LogScope"
+    }
+  },
+  "memberTypes": {
+    "acm:RequestCertificate": {
+      "KeyAlgorithm": "string",
+      "Options.Export": "string"
+    },
+    "acm:UpdateCertificateOptions": {
+      "Options.ValidationMethod": "string"
+    },
+    "appsync:CreateGraphqlApi": {
+      "visibility": "string"
+    },
+    "backup:AssociateBackupVaultMpaApprovalTeam": {
+      "MpaApprovalTeamArn": "string"
+    },
+    "backup:CreateLogicallyAirGappedBackupVault": {
+      "MaxRetentionDays": "long",
+      "MinRetentionDays": "long"
+    },
+    "backup:CreateReportPlan": {
+      "ReportSetting.FrameworkArns.*": "string"
+    },
+    "backup:PutBackupVaultLockConfiguration": {
+      "ChangeableForDays": "long",
+      "MaxRetentionDays": "long",
+      "MinRetentionDays": "long"
+    },
+    "backup:UpdateRecoveryPointIndexSettings": {
+      "Index": "string"
+    },
+    "backup:UpdateReportPlan": {
+      "ReportSetting.FrameworkArns.*": "string"
+    },
+    "batch:SubmitServiceJob": {
+      "schedulingPriority": "integer"
+    },
+    "batch:UpdateServiceJob": {
+      "schedulingPriority": "integer"
+    },
+    "bedrock-agentcore:BatchDeleteMemoryRecords": {
+      "records.*.namespace": "string"
+    },
+    "bedrock-agentcore:CompleteResourceTokenAuth": {
+      "userIdentifier.userId": "string"
+    },
+    "bedrock-agentcore:CreateAgentRuntime": {
+      "networkConfiguration.networkModeConfig.securityGroups.*": "string",
+      "networkConfiguration.networkModeConfig.subnets.*": "string"
+    },
+    "bedrock-agentcore:CreateBrowser": {
+      "networkConfiguration.vpcConfig.securityGroups.*": "string",
+      "networkConfiguration.vpcConfig.subnets.*": "string"
+    },
+    "bedrock-agentcore:CreateCodeInterpreter": {
+      "networkConfiguration.vpcConfig.securityGroups.*": "string",
+      "networkConfiguration.vpcConfig.subnets.*": "string"
+    },
+    "bedrock-agentcore:CreateEvent": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "bedrock-agentcore:CreatePaymentManager": {
+      "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "string"
+    },
+    "bedrock-agentcore:DeleteMemoryRecord": {
+      "?namespace": "string"
+    },
+    "bedrock-agentcore:GetMemoryRecord": {
+      "?namespace": "string"
+    },
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId": {
+      "userId": "string"
+    },
+    "bedrock-agentcore:IngestData": {
+      "actorId": "string",
+      "sessionId": "string"
+    },
+    "bedrock-agentcore:ListMemoryRecords": {
+      "namespace": "string",
+      "namespacePath": "string"
+    },
+    "bedrock-agentcore:RetrieveMemoryRecords": {
+      "namespace": "string",
+      "namespacePath": "string"
+    },
+    "bedrock-agentcore:UpdateAgentRuntime": {
+      "networkConfiguration.networkModeConfig.securityGroups.*": "string",
+      "networkConfiguration.networkModeConfig.subnets.*": "string"
+    },
+    "bedrock-agentcore:UpdatePaymentManager": {
+      "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "string"
+    },
+    "cloudformation:ContinueUpdateRollback": {
+      "RoleARN": "string"
+    },
+    "cloudformation:CreateChangeSet": {
+      "ChangeSetName": "string",
+      "DisableValidation": "boolean",
+      "RoleARN": "string",
+      "TemplateURL": "string"
+    },
+    "cloudformation:CreateStack": {
+      "DisableValidation": "boolean",
+      "RoleARN": "string",
+      "StackPolicyURL": "string",
+      "TemplateURL": "string"
+    },
+    "cloudformation:CreateStackSet": {
+      "TemplateURL": "string"
+    },
+    "cloudformation:DeleteChangeSet": {
+      "ChangeSetName": "string"
+    },
+    "cloudformation:DeleteStack": {
+      "RoleARN": "string"
+    },
+    "cloudformation:DescribeChangeSet": {
+      "ChangeSetName": "string"
+    },
+    "cloudformation:DescribeChangeSetHooks": {
+      "ChangeSetName": "string"
+    },
+    "cloudformation:EstimateTemplateCost": {
+      "TemplateURL": "string"
+    },
+    "cloudformation:ExecuteChangeSet": {
+      "ChangeSetName": "string"
+    },
+    "cloudformation:GetTemplateSummary": {
+      "TemplateURL": "string"
+    },
+    "cloudformation:RollbackStack": {
+      "RoleARN": "string"
+    },
+    "cloudformation:SetStackPolicy": {
+      "StackPolicyURL": "string"
+    },
+    "cloudformation:UpdateStack": {
+      "DisableValidation": "boolean",
+      "RoleARN": "string",
+      "StackPolicyURL": "string",
+      "TemplateURL": "string"
+    },
+    "cloudformation:UpdateStackSet": {
+      "TemplateURL": "string"
+    },
+    "cloudformation:ValidateTemplate": {
+      "TemplateURL": "string"
+    },
+    "cloudwatch:CreateResourceMetricsConfiguration": {
+      "ResourceArn": "string"
+    },
+    "cloudwatch:DeleteResourceMetricsConfiguration": {
+      "ResourceArn": "string"
+    },
+    "cloudwatch:GetResourceMetricsConfiguration": {
+      "ResourceArn": "string"
+    },
+    "cloudwatch:PutCompositeAlarm": {
+      "AlarmActions.*": "string"
+    },
+    "cloudwatch:PutLogAlarm": {
+      "AlarmActions.*": "string"
+    },
+    "cloudwatch:PutMetricAlarm": {
+      "AlarmActions.*": "string"
+    },
+    "cloudwatch:PutMetricData": {
+      "Namespace": "string"
+    },
+    "cloudwatch:UpdateResourceMetricsConfiguration": {
+      "ResourceArn": "string"
+    },
+    "codebuild:CreateFleet": {
+      "computeType": "string",
+      "environmentType": "string",
+      "fleetServiceRole": "string",
+      "imageId": "string"
+    },
+    "codebuild:CreateProject": {
+      "autoRetryLimit": "integer",
+      "concurrentBuildLimit": "integer",
+      "encryptionKey": "string"
+    },
+    "codebuild:CreateWebhook": {
+      "buildType": "string",
+      "manualCreation": "boolean"
+    },
+    "codebuild:ImportSourceCredentials": {
+      "authType": "string",
+      "serverType": "string",
+      "shouldOverwrite": "boolean",
+      "token": "string",
+      "username": "string"
+    },
+    "codebuild:StartBuildBatch": {
+      "buildBatchConfigOverride.serviceRole": "string"
+    },
+    "codebuild:UpdateFleet": {
+      "computeType": "string",
+      "environmentType": "string",
+      "fleetServiceRole": "string",
+      "imageId": "string"
+    },
+    "codebuild:UpdateProject": {
+      "autoRetryLimit": "integer",
+      "concurrentBuildLimit": "integer",
+      "encryptionKey": "string"
+    },
+    "codebuild:UpdateProjectVisibility": {
+      "projectVisibility": "string"
+    },
+    "codebuild:UpdateWebhook": {
+      "buildType": "string"
+    },
+    "comprehend:DescribeFlywheelIteration": {
+      "FlywheelIterationId": "string"
+    },
+    "connect:AssociatePhoneNumberContactFlow": {
+      "InstanceId": "string"
+    },
+    "connect:AssociateTrafficDistributionGroupUser": {
+      "InstanceId": "string"
+    },
+    "connect:ClaimPhoneNumber": {
+      "InstanceId": "string"
+    },
+    "connect:CreateContact": {
+      "InstanceId": "string"
+    },
+    "connect:CreateParticipant": {
+      "InstanceId": "string"
+    },
+    "connect:CreateTrafficDistributionGroup": {
+      "InstanceId": "string"
+    },
+    "connect:DisassociatePhoneNumberContactFlow": {
+      "?instanceId": "string"
+    },
+    "connect:DisassociateTrafficDistributionGroupUser": {
+      "?InstanceId": "string"
+    },
+    "connect:GetContactMetrics": {
+      "InstanceId": "string"
+    },
+    "connect:MonitorContact": {
+      "InstanceId": "string"
+    },
+    "connect:PauseContact": {
+      "InstanceId": "string"
+    },
+    "connect:ResumeContact": {
+      "InstanceId": "string"
+    },
+    "connect:SearchAgentStatuses": {
+      "InstanceId": "string"
+    },
+    "connect:SearchContactEvaluations": {
+      "InstanceId": "string"
+    },
+    "connect:SearchContactFlowModules": {
+      "InstanceId": "string"
+    },
+    "connect:SearchContactFlows": {
+      "InstanceId": "string"
+    },
+    "connect:SearchContacts": {
+      "InstanceId": "string"
+    },
+    "connect:SearchDataTables": {
+      "InstanceId": "string"
+    },
+    "connect:SearchEmailAddresses": {
+      "InstanceId": "string"
+    },
+    "connect:SearchEvaluationForms": {
+      "InstanceId": "string"
+    },
+    "connect:SearchHoursOfOperationOverrides": {
+      "InstanceId": "string"
+    },
+    "connect:SearchHoursOfOperations": {
+      "InstanceId": "string"
+    },
+    "connect:SearchMetrics": {
+      "InstanceId": "string"
+    },
+    "connect:SearchNotifications": {
+      "InstanceId": "string"
+    },
+    "connect:SearchPredefinedAttributes": {
+      "InstanceId": "string"
+    },
+    "connect:SearchPrompts": {
+      "InstanceId": "string"
+    },
+    "connect:SearchQueues": {
+      "InstanceId": "string"
+    },
+    "connect:SearchQuickConnects": {
+      "InstanceId": "string"
+    },
+    "connect:SearchResourceTags": {
+      "InstanceId": "string"
+    },
+    "connect:SearchRoutingProfiles": {
+      "InstanceId": "string"
+    },
+    "connect:SearchRules": {
+      "InstanceId": "string"
+    },
+    "connect:SearchSecurityProfiles": {
+      "InstanceId": "string"
+    },
+    "connect:SearchUserHierarchyGroups": {
+      "InstanceId": "string"
+    },
+    "connect:SearchUsers": {
+      "InstanceId": "string"
+    },
+    "connect:SearchViews": {
+      "InstanceId": "string"
+    },
+    "connect:SearchWorkspaceAssociations": {
+      "InstanceId": "string"
+    },
+    "connect:SearchWorkspaces": {
+      "InstanceId": "string"
+    },
+    "connect:StartChatContact": {
+      "InstanceId": "string"
+    },
+    "connect:StartContactMediaProcessing": {
+      "InstanceId": "string"
+    },
+    "connect:StartEmailContact": {
+      "InstanceId": "string"
+    },
+    "connect:StartOutboundChatContact": {
+      "InstanceId": "string"
+    },
+    "connect:StartOutboundEmailContact": {
+      "InstanceId": "string"
+    },
+    "connect:StartScreenSharing": {
+      "InstanceId": "string"
+    },
+    "connect:StartTaskContact": {
+      "InstanceId": "string"
+    },
+    "connect:StartWebRTCContact": {
+      "InstanceId": "string"
+    },
+    "connect:StopContact": {
+      "InstanceId": "string"
+    },
+    "connect:StopContactMediaProcessing": {
+      "InstanceId": "string"
+    },
+    "connect:TagContact": {
+      "InstanceId": "string"
+    },
+    "connect:TransferContact": {
+      "InstanceId": "string"
+    },
+    "connect:UpdateContactAttributes": {
+      "InstanceId": "string"
+    },
+    "connect:UpdateContactSchedule": {
+      "InstanceId": "string"
+    },
+    "connect:UpdateParticipantAuthentication": {
+      "InstanceId": "string"
+    },
+    "connect:UpdatePhoneNumber": {
+      "InstanceId": "string"
+    },
+    "dsql:CreateCluster": {
+      "multiRegionProperties.witnessRegion": "string"
+    },
+    "dsql:UpdateCluster": {
+      "multiRegionProperties.witnessRegion": "string"
+    },
+    "ecs:CreateService": {
+      "serviceConnectConfiguration.namespace": "string"
+    },
+    "ecs:CreateTaskSet": {
+      "cluster": "string",
+      "service": "string"
+    },
+    "ecs:DeleteAttributes": {
+      "cluster": "string"
+    },
+    "ecs:DeleteService": {
+      "cluster": "string"
+    },
+    "ecs:DeleteTaskSet": {
+      "cluster": "string",
+      "service": "string"
+    },
+    "ecs:DescribeContainerInstances": {
+      "cluster": "string"
+    },
+    "ecs:DescribeServices": {
+      "cluster": "string"
+    },
+    "ecs:DescribeTaskSets": {
+      "cluster": "string",
+      "service": "string"
+    },
+    "ecs:DescribeTasks": {
+      "cluster": "string"
+    },
+    "ecs:ExecuteCommand": {
+      "cluster": "string",
+      "task": "string"
+    },
+    "ecs:GetTaskProtection": {
+      "cluster": "string"
+    },
+    "ecs:ListServices": {
+      "cluster": "string"
+    },
+    "ecs:ListServicesByNamespace": {
+      "namespace": "string"
+    },
+    "ecs:ListTasks": {
+      "cluster": "string"
+    },
+    "ecs:PutAttributes": {
+      "cluster": "string"
+    },
+    "ecs:RegisterDaemonTaskDefinition": {
+      "containerDefinitions.*.privileged": "boolean"
+    },
+    "ecs:RegisterTaskDefinition": {
+      "containerDefinitions.*.privileged": "boolean"
+    },
+    "ecs:RunTask": {
+      "cluster": "string"
+    },
+    "ecs:StartTask": {
+      "cluster": "string"
+    },
+    "ecs:StopTask": {
+      "cluster": "string"
+    },
+    "ecs:UpdateContainerAgent": {
+      "cluster": "string"
+    },
+    "ecs:UpdateContainerInstancesState": {
+      "cluster": "string"
+    },
+    "ecs:UpdateService": {
+      "serviceConnectConfiguration.namespace": "string"
+    },
+    "ecs:UpdateServicePrimaryTaskSet": {
+      "cluster": "string"
+    },
+    "ecs:UpdateTaskProtection": {
+      "cluster": "string"
+    },
+    "ecs:UpdateTaskSet": {
+      "cluster": "string",
+      "service": "string"
+    },
+    "eks:AssociateAccessPolicy": {
+      "accessScope.namespaces.*": "string",
+      "policyArn": "string"
+    },
+    "eks:AssociateIdentityProviderConfig": {
+      "oidc.clientId": "string",
+      "oidc.issuerUrl": "string"
+    },
+    "eks:CreateAccessEntry": {
+      "kubernetesGroups.*": "string",
+      "principalArn": "string",
+      "type": "string",
+      "username": "string"
+    },
+    "eks:CreateCluster": {
+      "accessConfig.authenticationMode": "string",
+      "accessConfig.bootstrapClusterCreatorAdminPermissions": "boolean",
+      "bootstrapSelfManagedAddons": "boolean",
+      "deletionProtection": "boolean",
+      "resourcesVpcConfig.controlPlaneEgressMode": "string",
+      "resourcesVpcConfig.endpointPrivateAccess": "boolean",
+      "resourcesVpcConfig.endpointPublicAccess": "boolean",
+      "upgradePolicy.supportType": "string"
+    },
+    "eks:UpdateClusterConfig": {
+      "accessConfig.authenticationMode": "string",
+      "deletionProtection": "boolean",
+      "resourcesVpcConfig.controlPlaneEgressMode": "string",
+      "resourcesVpcConfig.endpointPrivateAccess": "boolean",
+      "resourcesVpcConfig.endpointPublicAccess": "boolean",
+      "upgradePolicy.supportType": "string"
+    },
+    "elasticache:CopySnapshot": {
+      "KmsKeyId": "string"
+    },
+    "elasticache:CreateCacheParameterGroup": {
+      "CacheParameterGroupName": "string"
+    },
+    "elasticache:DeleteCacheParameterGroup": {
+      "CacheParameterGroupName": "string"
+    },
+    "elasticache:ModifyCacheParameterGroup": {
+      "CacheParameterGroupName": "string"
+    },
+    "elasticache:ModifyGlobalReplicationGroup": {
+      "AutomaticFailoverEnabled": "boolean",
+      "CacheNodeType": "string",
+      "EngineVersion": "string"
+    },
+    "elasticache:ResetCacheParameterGroup": {
+      "CacheParameterGroupName": "string"
+    },
+    "elasticfilesystem:CreateFileSystem": {
+      "Encrypted": "boolean"
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "Scheme": "string"
+    },
+    "elasticmapreduce:AddJobFlowSteps": {
+      "ExecutionRoleArn": "string"
+    },
+    "elasticmapreduce:GetClusterSessionCredentials": {
+      "ExecutionRoleArn": "string"
+    },
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": {
+      "ExecutionRoleArn": "string"
+    },
+    "elasticmapreduce:StartSession": {
+      "ExecutionRoleArn": "string"
+    },
+    "emr-containers:CreateManagedEndpoint": {
+      "executionRoleArn": "string"
+    },
+    "emr-containers:StartJobRun": {
+      "executionRoleArn": "string"
+    },
+    "es:CreateDomain": {
+      "VPCOptions.SecurityGroupIds.*": "string",
+      "VPCOptions.SubnetIds.*": "string"
+    },
+    "es:CreateElasticsearchDomain": {
+      "VPCOptions.SecurityGroupIds.*": "string",
+      "VPCOptions.SubnetIds.*": "string"
+    },
+    "events:CreateEndpoint": {
+      "EventBuses.*.EventBusArn": "string"
+    },
+    "events:DeleteResourcePolicy": {
+      "PolicyName": "string"
+    },
+    "events:GetResourcePolicy": {
+      "PolicyName": "string"
+    },
+    "events:PutResourcePolicy": {
+      "PolicyName": "string"
+    },
+    "events:PutRule": {
+      "EventPattern#detail-type.*": "string",
+      "EventPattern#detail.eventTypeCode.*": "string",
+      "EventPattern#detail.service.*": "string",
+      "EventPattern#detail.userIdentity.principalId.*": "string",
+      "EventPattern#source.*": "string"
+    },
+    "events:PutTargets": {
+      "Targets.*.Arn": "string"
+    },
+    "events:UpdateEndpoint": {
+      "EventBuses.*.EventBusArn": "string"
+    },
+    "glue:CreateConnection": {
+      "ConnectionInput.ConnectionType": "string"
+    },
+    "glue:UpdateConnection": {
+      "ConnectionInput.ConnectionType": "string"
+    },
+    "identitystore:UpdateIdentityStore": {
+      "NetworkConfiguration.VpceAccessRequired": "boolean"
+    },
+    "inspector2:CreateFindingsReport": {
+      "s3Destination.expectedBucketOwner": "string"
+    },
+    "inspector2:CreateSbomExport": {
+      "s3Destination.expectedBucketOwner": "string"
+    },
+    "kms:CreateGrant": {
+      "GranteePrincipal": "string",
+      "GranteeServicePrincipal": "string",
+      "RetiringPrincipal": "string",
+      "RetiringServicePrincipal": "string"
+    },
+    "kms:CreateKey": {
+      "BypassPolicyLockoutSafetyCheck": "boolean",
+      "KeySpec": "string",
+      "KeyUsage": "string",
+      "MultiRegion": "boolean"
+    },
+    "kms:Decapsulate": {
+      "EncapsulationAlgorithm": "string"
+    },
+    "kms:Decrypt": {
+      "EncryptionAlgorithm": "string"
+    },
+    "kms:DeriveSharedSecret": {
+      "KeyAgreementAlgorithm": "string"
+    },
+    "kms:EnableKeyRotation": {
+      "RotationPeriodInDays": "integer"
+    },
+    "kms:Encapsulate": {
+      "EncapsulationAlgorithm": "string"
+    },
+    "kms:Encrypt": {
+      "EncryptionAlgorithm": "string"
+    },
+    "kms:GenerateMac": {
+      "MacAlgorithm": "string"
+    },
+    "kms:GetKeyPolicy": {
+      "PolicyName": "string"
+    },
+    "kms:GetParametersForImport": {
+      "WrappingAlgorithm": "string",
+      "WrappingKeySpec": "string"
+    },
+    "kms:ImportKeyMaterial": {
+      "ExpirationModel": "string",
+      "ValidTo": "timestamp"
+    },
+    "kms:PutKeyPolicy": {
+      "BypassPolicyLockoutSafetyCheck": "boolean",
+      "PolicyName": "string"
+    },
+    "kms:ReplicateKey": {
+      "ReplicaRegion": "string"
+    },
+    "kms:Sign": {
+      "MessageType": "string",
+      "SigningAlgorithm": "string"
+    },
+    "kms:UpdatePrimaryRegion": {
+      "PrimaryRegion": "string"
+    },
+    "kms:Verify": {
+      "MessageType": "string",
+      "SigningAlgorithm": "string"
+    },
+    "kms:VerifyMac": {
+      "MacAlgorithm": "string"
+    },
+    "lambda:AddPermission": {
+      "FunctionUrlAuthType": "string",
+      "Principal": "string"
+    },
+    "lambda:CreateCapacityProvider": {
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.SubnetIds.*": "string"
+    },
+    "lambda:CreateFunction": {
+      "CodeSigningConfigArn": "string",
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.SubnetIds.*": "string"
+    },
+    "lambda:CreateNetworkConnector": {
+      "Configuration.VpcEgressConfiguration.SecurityGroupIds.*": "string",
+      "Configuration.VpcEgressConfiguration.SubnetIds.*": "string"
+    },
+    "lambda:CreateWebFunction": {
+      "endpointConfig.authType": "string"
+    },
+    "lambda:CreateWebFunctionEndpoint": {
+      "authType": "string"
+    },
+    "lambda:PutFunctionCodeSigningConfig": {
+      "CodeSigningConfigArn": "string"
+    },
+    "lambda:UpdateFunctionConfiguration": {
+      "VpcConfig.SecurityGroupIds.*": "string",
+      "VpcConfig.SubnetIds.*": "string"
+    },
+    "lambda:UpdateWebFunctionEndpoint": {
+      "authType": "string"
+    },
+    "memorydb:CreateCluster": {
+      "TLSEnabled": "boolean"
+    },
+    "memorydb:CreateMultiRegionCluster": {
+      "TLSEnabled": "boolean"
+    },
+    "oam:CreateLink": {
+      "ResourceTypes.*": "string"
+    },
+    "oam:UpdateLink": {
+      "ResourceTypes.*": "string"
+    },
+    "organizations:DeregisterDelegatedAdministrator": {
+      "ServicePrincipal": "string"
+    },
+    "organizations:DescribeEffectivePolicy": {
+      "PolicyType": "string"
+    },
+    "organizations:DisableAWSServiceAccess": {
+      "ServicePrincipal": "string"
+    },
+    "organizations:DisablePolicyType": {
+      "PolicyType": "string"
+    },
+    "organizations:EnableAWSServiceAccess": {
+      "ServicePrincipal": "string"
+    },
+    "organizations:EnablePolicyType": {
+      "PolicyType": "string"
+    },
+    "organizations:ListAccountsWithInvalidEffectivePolicy": {
+      "PolicyType": "string"
+    },
+    "organizations:ListDelegatedAdministrators": {
+      "ServicePrincipal": "string"
+    },
+    "organizations:ListEffectivePolicyValidationErrors": {
+      "PolicyType": "string"
+    },
+    "organizations:RegisterDelegatedAdministrator": {
+      "ServicePrincipal": "string"
+    },
+    "payment-cryptography:CreateKey": {
+      "DeriveKeyUsage": "string",
+      "KeyAttributes.KeyAlgorithm": "string",
+      "KeyAttributes.KeyClass": "string",
+      "KeyAttributes.KeyUsage": "string"
+    },
+    "payment-cryptography:ExportKey": {
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string",
+      "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier": "string"
+    },
+    "payment-cryptography:ImportKey": {
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string"
+    },
+    "quicksight:CreateAccountSubscription": {
+      "Edition": "string"
+    },
+    "rds:CopyDBSnapshot": {
+      "CopyOptionGroup": "boolean"
+    },
+    "rds:CreateDBCluster": {
+      "DatabaseName": "string",
+      "ManageMasterUserPassword": "boolean",
+      "StorageEncrypted": "boolean"
+    },
+    "rds:CreateDBClusterEndpoint": {
+      "EndpointType": "string"
+    },
+    "rds:CreateDBClusterGroup": {
+      "BackupRetentionPeriod": "integer",
+      "DeletionProtection": "boolean"
+    },
+    "rds:CreateDBInstance": {
+      "BackupTarget": "string",
+      "ManageMasterUserPassword": "boolean",
+      "PubliclyAccessible": "boolean"
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "PubliclyAccessible": "boolean"
+    },
+    "rds:CreateDBShardGroup": {
+      "PubliclyAccessible": "boolean"
+    },
+    "rds:CreateTenantDatabase": {
+      "ManageMasterUserPassword": "boolean"
+    },
+    "rds:ModifyDBCluster": {
+      "ManageMasterUserPassword": "boolean"
+    },
+    "rds:ModifyDBClusterGroup": {
+      "BackupRetentionPeriod": "integer",
+      "DeletionProtection": "boolean",
+      "EngineVersion": "string"
+    },
+    "rds:ModifyDBInstance": {
+      "ManageMasterUserPassword": "boolean"
+    },
+    "rds:ModifyTenantDatabase": {
+      "ManageMasterUserPassword": "boolean"
+    },
+    "rds:RestoreDBClusterFromS3": {
+      "DatabaseName": "string",
+      "ManageMasterUserPassword": "boolean",
+      "StorageEncrypted": "boolean"
+    },
+    "rds:RestoreDBClusterGroupFromSnapshot": {
+      "DeletionProtection": "boolean"
+    },
+    "rds:RestoreDBClusterGroupToPointInTime": {
+      "DeletionProtection": "boolean"
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "BackupTarget": "string",
+      "ManageMasterUserPassword": "boolean",
+      "PubliclyAccessible": "boolean"
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "ManageMasterUserPassword": "boolean",
+      "PubliclyAccessible": "boolean"
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "BackupTarget": "string",
+      "ManageMasterUserPassword": "boolean",
+      "PubliclyAccessible": "boolean"
+    },
+    "redshift-serverless:CreateRoleAssociation": {
+      "roleType": "string"
+    },
+    "redshift-serverless:DeleteRoleAssociation": {
+      "roleType": "string"
+    },
+    "redshift:AssociateDataShareConsumer": {
+      "AllowWrites": "boolean",
+      "ConsumerArn": "string"
+    },
+    "redshift:AuthorizeDataShare": {
+      "AllowWrites": "boolean",
+      "ConsumerIdentifier": "string"
+    },
+    "redshift:DeauthorizeDataShare": {
+      "ConsumerIdentifier": "string"
+    },
+    "redshift:DisassociateDataShareConsumer": {
+      "ConsumerArn": "string"
+    },
+    "redshift:GetClusterCredentials": {
+      "DbName": "string",
+      "DbUser": "string",
+      "DurationSeconds": "integer"
+    },
+    "redshift:GetClusterCredentialsWithIAM": {
+      "DbName": "string",
+      "DurationSeconds": "integer"
+    },
+    "route53:ChangeResourceRecordSets": {
+      "ChangeBatch.Changes.Change.Action": "string",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "string",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "string"
+    },
+    "s3:CreateBucket": {
+      "LocationConstraint": "string"
+    },
+    "s3tables:CreateTable": {
+      "encryptionConfiguration.kmsKeyArn": "string",
+      "encryptionConfiguration.sseAlgorithm": "string"
+    },
+    "s3tables:CreateTableBucket": {
+      "encryptionConfiguration.kmsKeyArn": "string",
+      "encryptionConfiguration.sseAlgorithm": "string"
+    },
+    "s3tables:GetTable": {
+      "?namespace": "string"
+    },
+    "s3tables:ListTableMigrations": {
+      "?namespace": "string"
+    },
+    "s3tables:ListTables": {
+      "?namespace": "string"
+    },
+    "s3tables:PutTableBucketEncryption": {
+      "encryptionConfiguration.kmsKeyArn": "string",
+      "encryptionConfiguration.sseAlgorithm": "string"
+    },
+    "s3tables:PutTableBucketStorageClass": {
+      "storageClassConfiguration.storageClass": "string"
+    },
+    "s3tables:StartTableMigration": {
+      "destinationTable.namespace": "string"
+    },
+    "s3vectors:CreateIndex": {
+      "encryptionConfiguration.kmsKeyArn": "string",
+      "encryptionConfiguration.sseType": "string"
+    },
+    "s3vectors:CreateVectorBucket": {
+      "encryptionConfiguration.kmsKeyArn": "string",
+      "encryptionConfiguration.sseType": "string"
+    },
+    "sagemaker:CreateCluster": {
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "string"
+    },
+    "sagemaker:CreateDataQualityJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:CreateDomain": {
+      "AppNetworkAccessType": "string",
+      "AuthMode": "string"
+    },
+    "sagemaker:CreateFlowDefinition": {
+      "HumanLoopConfig.WorkteamArn": "string"
+    },
+    "sagemaker:CreateLabelingJob": {
+      "HumanTaskConfig.WorkteamArn": "string"
+    },
+    "sagemaker:CreateModelBiasJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:CreateModelExplainabilityJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:CreateModelPackage": {
+      "ModelApprovalStatus": "string"
+    },
+    "sagemaker:CreateModelQualityJobDefinition": {
+      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:CreateMonitoringSchedule": {
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:CreateNotebookInstance": {
+      "AcceleratorTypes.*": "string",
+      "DirectInternetAccess": "string",
+      "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "string",
+      "RootAccess": "string"
+    },
+    "sagemaker:CreateProcessingJob": {
+      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:CreateSpace": {
+      "SpaceSettings.RemoteAccess": "string"
+    },
+    "sagemaker:CreateTrainingJob": {
+      "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemAccessMode": "string",
+      "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemId": "string",
+      "InputDataConfig.*.DataSource.FileSystemDataSource.FileSystemType": "string",
+      "RemoteDebugConfig.EnableRemoteDebug": "boolean",
+      "StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:DescribePipeline": {
+      "PipelineVersionAlias": "string",
+      "PipelineVersionId": "long"
+    },
+    "sagemaker:ListPipelineExecutions": {
+      "PipelineVersionAlias": "string"
+    },
+    "sagemaker:StartPipelineExecution": {
+      "PipelineVersionAlias": "string",
+      "PipelineVersionId": "long"
+    },
+    "sagemaker:UpdateCluster": {
+      "InstanceGroups.*.InstanceRequirements.InstanceTypes.*": "string"
+    },
+    "sagemaker:UpdateDomain": {
+      "AppNetworkAccessType": "string"
+    },
+    "sagemaker:UpdateModelPackage": {
+      "CustomerMetadataPropertiesToRemove.*": "string",
+      "ModelApprovalStatus": "string"
+    },
+    "sagemaker:UpdateMonitoringSchedule": {
+      "MonitoringScheduleConfig.MonitoringJobDefinition.StoppingCondition.MaxRuntimeInSeconds": "integer"
+    },
+    "sagemaker:UpdateNotebookInstance": {
+      "AcceleratorTypes.*": "string",
+      "InstanceMetadataServiceConfiguration.MinimumInstanceMetadataServiceVersion": "string",
+      "RootAccess": "string"
+    },
+    "sagemaker:UpdatePipelineVersion": {
+      "PipelineVersionId": "long"
+    },
+    "sagemaker:UpdateSpace": {
+      "SpaceSettings.RemoteAccess": "string"
+    },
+    "sagemaker:UpdateTrainingJob": {
+      "RemoteDebugConfig.EnableRemoteDebug": "boolean"
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "CrossAccountReplicaARN": "string",
+      "ReplicaRestriction": "string",
+      "ReplicationRoleARN": "string",
+      "SecretId": "string"
+    },
+    "secretsmanager:CancelRotateSecret": {
+      "SecretId": "string"
+    },
+    "secretsmanager:CreateSecret": {
+      "CrossAccountPrimaryARN": "string",
+      "Description": "string",
+      "ForceOverwriteReplicaSecret": "boolean",
+      "Name": "string",
+      "Type": "string"
+    },
+    "secretsmanager:DeleteResourcePolicy": {
+      "PolicyName": "string",
+      "SecretId": "string"
+    },
+    "secretsmanager:DeleteSecret": {
+      "ForceDeleteWithoutRecovery": "boolean",
+      "RecoveryWindowInDays": "long",
+      "SecretId": "string"
+    },
+    "secretsmanager:DescribeSecret": {
+      "SecretId": "string"
+    },
+    "secretsmanager:DisassociateCrossAccountReplica": {
+      "CrossAccountReplicaARN": "string",
+      "SecretId": "string"
+    },
+    "secretsmanager:GetResourcePolicy": {
+      "PolicyName": "string",
+      "SecretId": "string"
+    },
+    "secretsmanager:GetSecretValue": {
+      "SecretId": "string",
+      "VersionId": "string",
+      "VersionStage": "string"
+    },
+    "secretsmanager:ListResourcePolicies": {
+      "SecretId": "string"
+    },
+    "secretsmanager:ListSecretVersionIds": {
+      "SecretId": "string"
+    },
+    "secretsmanager:PutResourcePolicy": {
+      "BlockPublicPolicy": "boolean",
+      "PolicyName": "string",
+      "SecretId": "string"
+    },
+    "secretsmanager:PutSecretValue": {
+      "SecretId": "string"
+    },
+    "secretsmanager:RemoveRegionsFromReplication": {
+      "SecretId": "string"
+    },
+    "secretsmanager:ReplicateSecretToRegions": {
+      "ForceOverwriteReplicaSecret": "boolean",
+      "SecretId": "string"
+    },
+    "secretsmanager:RestoreSecret": {
+      "SecretId": "string"
+    },
+    "secretsmanager:RotateSecret": {
+      "ExternalSecretRotationRoleArn": "string",
+      "RotateImmediately": "boolean",
+      "RotationLambdaARN": "string",
+      "SecretId": "string"
+    },
+    "secretsmanager:StopReplicationToReplica": {
+      "SecretId": "string"
+    },
+    "secretsmanager:TagResource": {
+      "SecretId": "string"
+    },
+    "secretsmanager:UntagResource": {
+      "SecretId": "string"
+    },
+    "secretsmanager:UpdateSecret": {
+      "Description": "string",
+      "KmsKeyId": "string",
+      "SecretId": "string",
+      "Type": "string"
+    },
+    "secretsmanager:UpdateSecretVersionStage": {
+      "SecretId": "string",
+      "VersionStage": "string"
+    },
+    "secretsmanager:ValidateResourcePolicy": {
+      "SecretId": "string"
+    },
+    "servicediscovery:DiscoverInstances": {
+      "NamespaceName": "string",
+      "ServiceName": "string"
+    },
+    "servicediscovery:DiscoverInstancesRevision": {
+      "NamespaceName": "string",
+      "ServiceName": "string"
+    },
+    "ses:AssociateEmailIdentityCertificate": {
+      "FromAddress": "string"
+    },
+    "ses:DisassociateEmailIdentityCertificate": {
+      "FromAddress": "string"
+    },
+    "ses:ListExportJobs": {
+      "ExportSourceType": "string"
+    },
+    "ses:SendBulkEmail": {
+      "TenantName": "string"
+    },
+    "ses:SendEmail": {
+      "TenantName": "string"
+    },
+    "signer:RevokeSigningProfile": {
+      "profileVersion": "string"
+    },
+    "sns:Subscribe": {
+      "Endpoint": "string",
+      "Protocol": "string"
+    },
+    "ssm:CreateDocument": {
+      "DocumentType": "string"
+    },
+    "ssm:CreateResourceDataSync": {
+      "SyncType": "string"
+    },
+    "ssm:DeleteResourceDataSync": {
+      "SyncType": "string"
+    },
+    "ssm:GetParametersByPath": {
+      "Recursive": "boolean"
+    },
+    "ssm:ListResourceDataSync": {
+      "SyncType": "string"
+    },
+    "ssm:PutParameter": {
+      "Overwrite": "boolean",
+      "Policies": "string"
+    },
+    "ssm:StartAutomationExecution": {
+      "DocumentVersion": "string"
+    },
+    "ssm:StartChangeRequestExecution": {
+      "AutoApprove": "boolean"
+    },
+    "ssm:UpdateResourceDataSync": {
+      "SyncType": "string"
+    },
+    "sso:UpdateInstance": {
+      "NetworkConfiguration.VpceAccessRequired": "boolean"
+    },
+    "sts:AssumeRole": {
+      "ExternalId": "string",
+      "RoleSessionName": "string",
+      "SourceIdentity": "string"
+    },
+    "sts:GetScopedCredentials": {
+      "DurationSeconds": "integer"
+    },
+    "sts:GetWebIdentityToken": {
+      "DurationSeconds": "integer",
+      "SigningAlgorithm": "string",
+      "SubjectMode": "string",
+      "TokenType": "string"
+    },
+    "timestream-influxdb:RestoreFromDbBackup": {
+      "restoreMode": "string"
+    },
+    "transcribe:StartCallAnalyticsJob": {
+      "OutputEncryptionKMSKeyId": "string",
+      "OutputLocation": "string"
+    },
+    "transcribe:StartMedicalScribeJob": {
+      "OutputBucketName": "string",
+      "OutputEncryptionKMSKeyId": "string"
+    },
+    "transcribe:StartMedicalTranscriptionJob": {
+      "OutputBucketName": "string",
+      "OutputEncryptionKMSKeyId": "string",
+      "OutputKey": "string"
+    },
+    "transcribe:StartTranscriptionJob": {
+      "OutputBucketName": "string",
+      "OutputEncryptionKMSKeyId": "string",
+      "OutputKey": "string"
+    },
+    "wafv2:DeleteLoggingConfiguration": {
+      "LogScope": "string"
+    },
+    "wafv2:GetLoggingConfiguration": {
+      "LogScope": "string"
+    },
+    "wafv2:ListLoggingConfigurations": {
+      "LogScope": "string"
+    },
+    "wafv2:PutLoggingConfiguration": {
+      "LoggingConfiguration.LogScope": "string"
     }
   },
   "protocols": {
-    "cloudwatch": "smithy-rpc-v2-cbor",
-    "eks": "rest-json",
-    "events": "json",
-    "lambda": "rest-json",
-    "redshift": "query",
-    "route53": "rest-xml",
-    "sts": "query"
+    "acm:RequestCertificate": "json",
+    "acm:UpdateCertificateOptions": "json",
+    "appsync:CreateGraphqlApi": "rest-json",
+    "backup:AssociateBackupVaultMpaApprovalTeam": "rest-json",
+    "backup:CreateLogicallyAirGappedBackupVault": "rest-json",
+    "backup:CreateReportPlan": "rest-json",
+    "backup:PutBackupVaultLockConfiguration": "rest-json",
+    "backup:UpdateRecoveryPointIndexSettings": "rest-json",
+    "backup:UpdateReportPlan": "rest-json",
+    "batch:SubmitServiceJob": "rest-json",
+    "batch:UpdateServiceJob": "rest-json",
+    "bedrock-agentcore:BatchDeleteMemoryRecords": "rest-json",
+    "bedrock-agentcore:CompleteResourceTokenAuth": "rest-json",
+    "bedrock-agentcore:CreateAgentRuntime": "rest-json",
+    "bedrock-agentcore:CreateBrowser": "rest-json",
+    "bedrock-agentcore:CreateCodeInterpreter": "rest-json",
+    "bedrock-agentcore:CreateEvent": "rest-json",
+    "bedrock-agentcore:CreatePaymentManager": "rest-json",
+    "bedrock-agentcore:DeleteMemoryRecord": "rest-json",
+    "bedrock-agentcore:GetMemoryRecord": "rest-json",
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId": "rest-json",
+    "bedrock-agentcore:IngestData": "rest-json",
+    "bedrock-agentcore:ListMemoryRecords": "rest-json",
+    "bedrock-agentcore:RetrieveMemoryRecords": "rest-json",
+    "bedrock-agentcore:UpdateAgentRuntime": "rest-json",
+    "bedrock-agentcore:UpdatePaymentManager": "rest-json",
+    "cloudformation:ContinueUpdateRollback": "query",
+    "cloudformation:CreateChangeSet": "query",
+    "cloudformation:CreateStack": "query",
+    "cloudformation:CreateStackSet": "query",
+    "cloudformation:DeleteChangeSet": "query",
+    "cloudformation:DeleteStack": "query",
+    "cloudformation:DescribeChangeSet": "query",
+    "cloudformation:DescribeChangeSetHooks": "query",
+    "cloudformation:EstimateTemplateCost": "query",
+    "cloudformation:ExecuteChangeSet": "query",
+    "cloudformation:GetTemplateSummary": "query",
+    "cloudformation:RollbackStack": "query",
+    "cloudformation:SetStackPolicy": "query",
+    "cloudformation:UpdateStack": "query",
+    "cloudformation:UpdateStackSet": "query",
+    "cloudformation:ValidateTemplate": "query",
+    "cloudwatch:CreateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:DeleteResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:GetResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutCompositeAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutLogAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutMetricAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutMetricData": "smithy-rpc-v2-cbor",
+    "cloudwatch:UpdateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "codebuild:CreateFleet": "smithy-rpc-v2-cbor",
+    "codebuild:CreateProject": "smithy-rpc-v2-cbor",
+    "codebuild:CreateWebhook": "smithy-rpc-v2-cbor",
+    "codebuild:ImportSourceCredentials": "smithy-rpc-v2-cbor",
+    "codebuild:StartBuildBatch": "smithy-rpc-v2-cbor",
+    "codebuild:UpdateFleet": "smithy-rpc-v2-cbor",
+    "codebuild:UpdateProject": "smithy-rpc-v2-cbor",
+    "codebuild:UpdateProjectVisibility": "smithy-rpc-v2-cbor",
+    "codebuild:UpdateWebhook": "smithy-rpc-v2-cbor",
+    "comprehend:DescribeFlywheelIteration": "smithy-rpc-v2-cbor",
+    "connect:AssociatePhoneNumberContactFlow": "rest-json",
+    "connect:AssociateTrafficDistributionGroupUser": "rest-json",
+    "connect:ClaimPhoneNumber": "rest-json",
+    "connect:CreateContact": "rest-json",
+    "connect:CreateParticipant": "rest-json",
+    "connect:CreateTrafficDistributionGroup": "rest-json",
+    "connect:DisassociatePhoneNumberContactFlow": "rest-json",
+    "connect:DisassociateTrafficDistributionGroupUser": "rest-json",
+    "connect:GetContactMetrics": "rest-json",
+    "connect:MonitorContact": "rest-json",
+    "connect:PauseContact": "rest-json",
+    "connect:ResumeContact": "rest-json",
+    "connect:SearchAgentStatuses": "rest-json",
+    "connect:SearchContactEvaluations": "rest-json",
+    "connect:SearchContactFlowModules": "rest-json",
+    "connect:SearchContactFlows": "rest-json",
+    "connect:SearchContacts": "rest-json",
+    "connect:SearchDataTables": "rest-json",
+    "connect:SearchEmailAddresses": "rest-json",
+    "connect:SearchEvaluationForms": "rest-json",
+    "connect:SearchHoursOfOperationOverrides": "rest-json",
+    "connect:SearchHoursOfOperations": "rest-json",
+    "connect:SearchMetrics": "rest-json",
+    "connect:SearchNotifications": "rest-json",
+    "connect:SearchPredefinedAttributes": "rest-json",
+    "connect:SearchPrompts": "rest-json",
+    "connect:SearchQueues": "rest-json",
+    "connect:SearchQuickConnects": "rest-json",
+    "connect:SearchResourceTags": "rest-json",
+    "connect:SearchRoutingProfiles": "rest-json",
+    "connect:SearchRules": "rest-json",
+    "connect:SearchSecurityProfiles": "rest-json",
+    "connect:SearchUserHierarchyGroups": "rest-json",
+    "connect:SearchUsers": "rest-json",
+    "connect:SearchViews": "rest-json",
+    "connect:SearchWorkspaceAssociations": "rest-json",
+    "connect:SearchWorkspaces": "rest-json",
+    "connect:StartChatContact": "rest-json",
+    "connect:StartContactMediaProcessing": "rest-json",
+    "connect:StartEmailContact": "rest-json",
+    "connect:StartOutboundChatContact": "rest-json",
+    "connect:StartOutboundEmailContact": "rest-json",
+    "connect:StartScreenSharing": "rest-json",
+    "connect:StartTaskContact": "rest-json",
+    "connect:StartWebRTCContact": "rest-json",
+    "connect:StopContact": "rest-json",
+    "connect:StopContactMediaProcessing": "rest-json",
+    "connect:TagContact": "rest-json",
+    "connect:TransferContact": "rest-json",
+    "connect:UpdateContactAttributes": "rest-json",
+    "connect:UpdateContactSchedule": "rest-json",
+    "connect:UpdateParticipantAuthentication": "rest-json",
+    "connect:UpdatePhoneNumber": "rest-json",
+    "dsql:CreateCluster": "rest-json",
+    "dsql:UpdateCluster": "rest-json",
+    "ecs:CreateService": "json",
+    "ecs:CreateTaskSet": "json",
+    "ecs:DeleteAttributes": "json",
+    "ecs:DeleteService": "json",
+    "ecs:DeleteTaskSet": "json",
+    "ecs:DescribeContainerInstances": "json",
+    "ecs:DescribeServices": "json",
+    "ecs:DescribeTaskSets": "json",
+    "ecs:DescribeTasks": "json",
+    "ecs:ExecuteCommand": "json",
+    "ecs:GetTaskProtection": "json",
+    "ecs:ListServices": "json",
+    "ecs:ListServicesByNamespace": "json",
+    "ecs:ListTasks": "json",
+    "ecs:PutAttributes": "json",
+    "ecs:RegisterDaemonTaskDefinition": "json",
+    "ecs:RegisterTaskDefinition": "json",
+    "ecs:RunTask": "json",
+    "ecs:StartTask": "json",
+    "ecs:StopTask": "json",
+    "ecs:UpdateContainerAgent": "json",
+    "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateService": "json",
+    "ecs:UpdateServicePrimaryTaskSet": "json",
+    "ecs:UpdateTaskProtection": "json",
+    "ecs:UpdateTaskSet": "json",
+    "eks:AssociateAccessPolicy": "rest-json",
+    "eks:AssociateIdentityProviderConfig": "rest-json",
+    "eks:CreateAccessEntry": "rest-json",
+    "eks:CreateCluster": "rest-json",
+    "eks:UpdateClusterConfig": "rest-json",
+    "elasticache:CopySnapshot": "query",
+    "elasticache:CreateCacheParameterGroup": "query",
+    "elasticache:DeleteCacheParameterGroup": "query",
+    "elasticache:ModifyCacheParameterGroup": "query",
+    "elasticache:ModifyGlobalReplicationGroup": "query",
+    "elasticache:ResetCacheParameterGroup": "query",
+    "elasticfilesystem:CreateFileSystem": "rest-json",
+    "elasticloadbalancing:CreateLoadBalancer": "query",
+    "elasticmapreduce:AddJobFlowSteps": "json",
+    "elasticmapreduce:GetClusterSessionCredentials": "json",
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": "json",
+    "elasticmapreduce:StartSession": "json",
+    "emr-containers:CreateManagedEndpoint": "rest-json",
+    "emr-containers:StartJobRun": "rest-json",
+    "es:CreateDomain": "rest-json",
+    "es:CreateElasticsearchDomain": "rest-json",
+    "events:CreateEndpoint": "json",
+    "events:DeleteResourcePolicy": "smithy-rpc-v2-cbor",
+    "events:GetResourcePolicy": "smithy-rpc-v2-cbor",
+    "events:PutResourcePolicy": "smithy-rpc-v2-cbor",
+    "events:PutRule": "json",
+    "events:PutTargets": "json",
+    "events:UpdateEndpoint": "json",
+    "glue:CreateConnection": "json",
+    "glue:UpdateConnection": "json",
+    "identitystore:UpdateIdentityStore": "json",
+    "inspector2:CreateFindingsReport": "rest-json",
+    "inspector2:CreateSbomExport": "rest-json",
+    "kms:CreateGrant": "json",
+    "kms:CreateKey": "json",
+    "kms:Decapsulate": "json",
+    "kms:Decrypt": "json",
+    "kms:DeriveSharedSecret": "json",
+    "kms:EnableKeyRotation": "json",
+    "kms:Encapsulate": "json",
+    "kms:Encrypt": "json",
+    "kms:GenerateMac": "json",
+    "kms:GetKeyPolicy": "json",
+    "kms:GetParametersForImport": "json",
+    "kms:ImportKeyMaterial": "json",
+    "kms:PutKeyPolicy": "json",
+    "kms:ReplicateKey": "json",
+    "kms:Sign": "json",
+    "kms:UpdatePrimaryRegion": "json",
+    "kms:Verify": "json",
+    "kms:VerifyMac": "json",
+    "lambda:AddPermission": "rest-json",
+    "lambda:CreateCapacityProvider": "rest-json",
+    "lambda:CreateFunction": "rest-json",
+    "lambda:CreateNetworkConnector": "rest-json",
+    "lambda:CreateWebFunction": "rest-json",
+    "lambda:CreateWebFunctionEndpoint": "rest-json",
+    "lambda:PutFunctionCodeSigningConfig": "rest-json",
+    "lambda:UpdateFunctionConfiguration": "rest-json",
+    "lambda:UpdateWebFunctionEndpoint": "rest-json",
+    "memorydb:CreateCluster": "smithy-rpc-v2-cbor",
+    "memorydb:CreateMultiRegionCluster": "smithy-rpc-v2-cbor",
+    "oam:CreateLink": "rest-json",
+    "oam:UpdateLink": "rest-json",
+    "organizations:DeregisterDelegatedAdministrator": "json",
+    "organizations:DescribeEffectivePolicy": "json",
+    "organizations:DisableAWSServiceAccess": "json",
+    "organizations:DisablePolicyType": "json",
+    "organizations:EnableAWSServiceAccess": "json",
+    "organizations:EnablePolicyType": "json",
+    "organizations:ListAccountsWithInvalidEffectivePolicy": "json",
+    "organizations:ListDelegatedAdministrators": "json",
+    "organizations:ListEffectivePolicyValidationErrors": "json",
+    "organizations:RegisterDelegatedAdministrator": "json",
+    "payment-cryptography:CreateKey": "json",
+    "payment-cryptography:ExportKey": "json",
+    "payment-cryptography:ImportKey": "json",
+    "quicksight:CreateAccountSubscription": "rest-json",
+    "rds:CopyDBSnapshot": "query",
+    "rds:CreateDBCluster": "query",
+    "rds:CreateDBClusterEndpoint": "query",
+    "rds:CreateDBClusterGroup": "query",
+    "rds:CreateDBInstance": "query",
+    "rds:CreateDBInstanceReadReplica": "query",
+    "rds:CreateDBShardGroup": "query",
+    "rds:CreateTenantDatabase": "query",
+    "rds:ModifyDBCluster": "query",
+    "rds:ModifyDBClusterGroup": "query",
+    "rds:ModifyDBInstance": "query",
+    "rds:ModifyTenantDatabase": "query",
+    "rds:RestoreDBClusterFromS3": "query",
+    "rds:RestoreDBClusterGroupFromSnapshot": "query",
+    "rds:RestoreDBClusterGroupToPointInTime": "query",
+    "rds:RestoreDBInstanceFromDBSnapshot": "query",
+    "rds:RestoreDBInstanceFromS3": "query",
+    "rds:RestoreDBInstanceToPointInTime": "query",
+    "redshift-serverless:CreateRoleAssociation": "json",
+    "redshift-serverless:DeleteRoleAssociation": "json",
+    "redshift:AssociateDataShareConsumer": "query",
+    "redshift:AuthorizeDataShare": "query",
+    "redshift:DeauthorizeDataShare": "query",
+    "redshift:DisassociateDataShareConsumer": "query",
+    "redshift:GetClusterCredentials": "query",
+    "redshift:GetClusterCredentialsWithIAM": "query",
+    "route53:AssociateVPCWithHostedZone": "rest-xml",
+    "route53:ChangeResourceRecordSets": "rest-xml",
+    "route53:CreateHostedZone": "rest-xml",
+    "route53:CreateVPCAssociationAuthorization": "rest-xml",
+    "route53:DeleteVPCAssociationAuthorization": "rest-xml",
+    "route53:DisassociateVPCFromHostedZone": "rest-xml",
+    "route53:ListHostedZonesByVPC": "rest-xml",
+    "s3:CreateBucket": "rest-xml",
+    "s3tables:CreateTable": "rest-json",
+    "s3tables:CreateTableBucket": "rest-json",
+    "s3tables:GetTable": "rest-json",
+    "s3tables:ListTableMigrations": "rest-json",
+    "s3tables:ListTables": "rest-json",
+    "s3tables:PutTableBucketEncryption": "rest-json",
+    "s3tables:PutTableBucketStorageClass": "rest-json",
+    "s3tables:StartTableMigration": "rest-json",
+    "s3vectors:CreateIndex": "rest-json",
+    "s3vectors:CreateVectorBucket": "rest-json",
+    "sagemaker:CreateCluster": "json",
+    "sagemaker:CreateDataQualityJobDefinition": "json",
+    "sagemaker:CreateDomain": "json",
+    "sagemaker:CreateFlowDefinition": "json",
+    "sagemaker:CreateLabelingJob": "json",
+    "sagemaker:CreateModelBiasJobDefinition": "json",
+    "sagemaker:CreateModelExplainabilityJobDefinition": "json",
+    "sagemaker:CreateModelPackage": "json",
+    "sagemaker:CreateModelQualityJobDefinition": "json",
+    "sagemaker:CreateMonitoringSchedule": "json",
+    "sagemaker:CreateNotebookInstance": "json",
+    "sagemaker:CreateProcessingJob": "json",
+    "sagemaker:CreateSpace": "json",
+    "sagemaker:CreateTrainingJob": "json",
+    "sagemaker:DescribePipeline": "json",
+    "sagemaker:ListPipelineExecutions": "json",
+    "sagemaker:StartPipelineExecution": "json",
+    "sagemaker:UpdateCluster": "json",
+    "sagemaker:UpdateDomain": "json",
+    "sagemaker:UpdateModelPackage": "json",
+    "sagemaker:UpdateMonitoringSchedule": "json",
+    "sagemaker:UpdateNotebookInstance": "json",
+    "sagemaker:UpdatePipelineVersion": "json",
+    "sagemaker:UpdateSpace": "json",
+    "sagemaker:UpdateTrainingJob": "json",
+    "secretsmanager:AssociateCrossAccountReplica": "json",
+    "secretsmanager:CancelRotateSecret": "json",
+    "secretsmanager:CreateSecret": "json",
+    "secretsmanager:DeleteResourcePolicy": "json",
+    "secretsmanager:DeleteSecret": "json",
+    "secretsmanager:DescribeSecret": "json",
+    "secretsmanager:DisassociateCrossAccountReplica": "json",
+    "secretsmanager:GetResourcePolicy": "json",
+    "secretsmanager:GetSecretValue": "json",
+    "secretsmanager:ListResourcePolicies": "json",
+    "secretsmanager:ListSecretVersionIds": "json",
+    "secretsmanager:PutResourcePolicy": "json",
+    "secretsmanager:PutSecretValue": "json",
+    "secretsmanager:RemoveRegionsFromReplication": "json",
+    "secretsmanager:ReplicateSecretToRegions": "json",
+    "secretsmanager:RestoreSecret": "json",
+    "secretsmanager:RotateSecret": "json",
+    "secretsmanager:StopReplicationToReplica": "json",
+    "secretsmanager:TagResource": "json",
+    "secretsmanager:UntagResource": "json",
+    "secretsmanager:UpdateSecret": "json",
+    "secretsmanager:UpdateSecretVersionStage": "json",
+    "secretsmanager:ValidateResourcePolicy": "json",
+    "servicediscovery:DiscoverInstances": "smithy-rpc-v2-cbor",
+    "servicediscovery:DiscoverInstancesRevision": "smithy-rpc-v2-cbor",
+    "ses:AssociateEmailIdentityCertificate": "rest-json",
+    "ses:DisassociateEmailIdentityCertificate": "rest-json",
+    "ses:ListExportJobs": "rest-json",
+    "ses:SendBulkEmail": "rest-json",
+    "ses:SendEmail": "rest-json",
+    "signer:RevokeSigningProfile": "rest-json",
+    "sns:Subscribe": "query",
+    "ssm:CreateDocument": "json",
+    "ssm:CreateResourceDataSync": "json",
+    "ssm:DeleteResourceDataSync": "json",
+    "ssm:GetParametersByPath": "json",
+    "ssm:ListResourceDataSync": "json",
+    "ssm:PutParameter": "json",
+    "ssm:StartAutomationExecution": "json",
+    "ssm:StartChangeRequestExecution": "json",
+    "ssm:UpdateResourceDataSync": "json",
+    "sso:UpdateInstance": "json",
+    "sts:AssumeRole": "query",
+    "sts:GetScopedCredentials": "query",
+    "sts:GetWebIdentityToken": "query",
+    "timestream-influxdb:RestoreFromDbBackup": "json",
+    "transcribe:StartCallAnalyticsJob": "smithy-rpc-v2-cbor",
+    "transcribe:StartMedicalScribeJob": "smithy-rpc-v2-cbor",
+    "transcribe:StartMedicalTranscriptionJob": "smithy-rpc-v2-cbor",
+    "transcribe:StartTranscriptionJob": "smithy-rpc-v2-cbor",
+    "wafv2:DeleteLoggingConfiguration": "json",
+    "wafv2:GetLoggingConfiguration": "json",
+    "wafv2:ListLoggingConfigurations": "json",
+    "wafv2:PutLoggingConfiguration": "json"
   }
 }

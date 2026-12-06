@@ -712,7 +712,12 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/fetch_eks_conditions.py tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/route53-condition-keys.json tools/aws/fetch_route53_conditions.py \
 	tools/aws/test_fetch_route53_conditions.py tools/aws/sources/sts-source-identity.json \
-	tools/aws/fetch_sts_source_identity.py tools/aws/test_fetch_sts_source_identity.py
+	tools/aws/fetch_sts_source_identity.py tools/aws/test_fetch_sts_source_identity.py \
+	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
+	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
+	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
+	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
+	src/main/resources/aws/dynamodb-condition-keys.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
 	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
@@ -1087,7 +1092,7 @@ s3control-tag-condition-keys-verify: ## Check the S3 Control tag condition actio
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --verify
 
 .PHONY: request-condition-keys-sync request-condition-keys-check request-condition-keys-verify
-request-condition-keys-sync: ## Regenerate the EKS, EventBridge, Lambda Web, Redshift, Route 53 and STS request condition keys from AWS and botocore
+request-condition-keys-sync: ## Regenerate the condition keys read from requests, by name and from vendored pages, from AWS and botocore
 	$(PYTHON) tools/aws/regen_request_condition_keys.py
 request-condition-keys-check: ## Check the request condition key members against pinned botocore
 	$(PYTHON) tools/aws/regen_request_condition_keys.py --check
