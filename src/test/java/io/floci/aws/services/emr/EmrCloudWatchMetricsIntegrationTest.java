@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -26,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A cluster's {@code AWS/ElasticMapReduce} metrics, as a tick at the end of five minutes publishes them, through
- * CloudWatch's API: listed on the cluster's {@code JobFlowId}, and in the five-minute period they stand for. In the
- * {@code immediate} mode no node runs, so only what Floci knows of the cluster is published.
+ * CloudWatch's API: listed on the cluster's {@code JobFlowId}, in the five-minute period they stand for, and
+ * auto-termination's in the minute. In the {@code immediate} mode no node runs, so only what Floci knows of the cluster
+ * is published.
  */
 @QuarkusTest
 class EmrCloudWatchMetricsIntegrationTest {
@@ -40,6 +42,9 @@ class EmrCloudWatchMetricsIntegrationTest {
     @Inject
     CloudWatchMetricsService metricsService;
 
+    @Inject
+    Ec2InstanceTypeCatalog instanceTypes;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -48,6 +53,7 @@ class EmrCloudWatchMetricsIntegrationTest {
     @Test
     void aWaitingClustersMetricsAreInTheFiveMinutesTheyStandFor() {
         String clusterId = emr("RunJobFlow", "{\"Name\":\"metrics\",\"ReleaseLabel\":\"emr-7.5.0\","
+                + "\"AutoTerminationPolicy\":{\"IdleTimeout\":3600},"
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":["
                 + "{\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1},"
                 + "{\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":2}]}}")
@@ -58,13 +64,15 @@ class EmrCloudWatchMetricsIntegrationTest {
             // does not publish.
             Instant end = Instant.now().truncatedTo(ChronoUnit.HOURS).minus(1, ChronoUnit.HOURS);
             Instant start = end.minus(5, ChronoUnit.MINUTES);
-            new EmrMetricsPublisher(emrService, metricsService, true, 0).publish(end.plusSeconds(1));
+            new EmrMetricsPublisher(emrService, metricsService, instanceTypes::defaultVcpus, Runnable::run, true, 0)
+                    .publish(end.plusSeconds(1));
 
             List<String> listed = cloudWatch.listMetrics(request -> request.namespace(NAMESPACE)
                     .dimensions(filter -> filter.name("JobFlowId").value(clusterId))).metrics().stream()
                     .map(Metric::metricName).toList();
-            assertTrue(listed.containsAll(List.of("IsIdle", "CoreNodesRunning", "CoreNodesPending")),
-                    listed.toString());
+            assertTrue(listed.containsAll(List.of("IsIdle", "CoreNodesRunning", "CoreNodesPending",
+                    "TotalNodesRequested", "TotalNodesRunning", "CoreNodesRequested", "AutoTerminationIsClusterIdle",
+                    "TotalNotebookKernels")), listed.toString());
             assertFalse(listed.contains("AppsRunning"), listed.toString());
             assertFalse(listed.contains("TaskNodesRunning"), listed.toString());
 
@@ -76,6 +84,17 @@ class EmrCloudWatchMetricsIntegrationTest {
             assertEquals(start, core.timestamp());
             assertEquals(2.0, core.maximum());
             assertEquals(StandardUnit.COUNT, core.unit());
+            // With auto-termination, the core and task nodes' capacity in nodes, as no managed scaling policy says
+            // otherwise.
+            assertEquals(2.0, onlyDatapoint(cloudWatch, clusterId, "TotalNodesRequested", start, end).maximum());
+            assertEquals(2.0, onlyDatapoint(cloudWatch, clusterId, "TotalNodesRunning", start, end).maximum());
+            // Auto-termination's one-minute metrics, in the minute that ended: idle, with no notebook kernel.
+            Instant minute = end.minus(1, ChronoUnit.MINUTES);
+            Datapoint autoIdle = onlyDatapoint(cloudWatch, clusterId, "AutoTerminationIsClusterIdle", minute, end, 60);
+            assertEquals(minute, autoIdle.timestamp());
+            assertEquals(1.0, autoIdle.maximum());
+            assertEquals(0.0,
+                    onlyDatapoint(cloudWatch, clusterId, "TotalNotebookKernels", minute, end, 60).maximum());
         } finally {
             terminateClusterAndAwaitCleanup(clusterId, emrService);
         }
@@ -83,9 +102,14 @@ class EmrCloudWatchMetricsIntegrationTest {
 
     private static Datapoint onlyDatapoint(CloudWatchClient cloudWatch, String clusterId, String metric,
                                            Instant start, Instant end) {
+        return onlyDatapoint(cloudWatch, clusterId, metric, start, end, 300);
+    }
+
+    private static Datapoint onlyDatapoint(CloudWatchClient cloudWatch, String clusterId, String metric,
+                                           Instant start, Instant end, int period) {
         List<Datapoint> datapoints = cloudWatch.getMetricStatistics(request -> request.namespace(NAMESPACE)
                 .metricName(metric).dimensions(dimension -> dimension.name("JobFlowId").value(clusterId))
-                .startTime(start).endTime(end).period(300).statistics(Statistic.MAXIMUM)).datapoints();
+                .startTime(start).endTime(end).period(period).statistics(Statistic.MAXIMUM)).datapoints();
         assertEquals(1, datapoints.size(), datapoints.toString());
         return datapoints.getFirst();
     }

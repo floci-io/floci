@@ -1388,9 +1388,6 @@ holding the driver and its executors, or a command or a script. The cluster itse
 - **In the `immediate` mode, only steps, notebook executions and sessions keep a cluster busy.** No node runs there,
   so for its `AutoTerminationPolicy` nothing on one counts: YARN applications, HDFS use, application UIs in use and
   `/emr/metricscollector/isbusy` count in the `docker` mode alone.
-- **Only the five-minute cluster metrics are published.** The cluster capacity metrics (`TotalUnitsRequested` and the
-  rest, with managed scaling or auto-termination) and auto-termination's one-minute `AutoTerminationIsClusterIdle`
-  and `TotalNotebookKernels` are not (see [CloudWatch metrics](#cloudwatch-metrics)).
 
 ## CloudWatch metrics {#cloudwatch-metrics}
 
@@ -1429,11 +1426,43 @@ be read, as one fails or reading them takes over 40 seconds, have no `S3Bytes*` 
 | `MissingBlocks`, `CorruptBlocks`, `PendingDeletionBlocks`, `UnderReplicatedBlocks`, `DfsPendingReplicationBlocks`, `TotalLoad` | `Count` | The NameNode's `MissingBlocks`, `CorruptBlocks`, `PendingDeletionBlocks`, `UnderReplicatedBlocks`, `PendingReplicationBlocks` and `TotalLoad` |
 | `CapacityRemainingGB` | `Count` | HDFS's remaining capacity, in GB |
 
+The cluster capacity metrics "are only available when managed scaling or auto-termination is enabled", and Floci
+publishes them in the same five minutes for a cluster with a `ManagedScalingPolicy`, or an `AutoTerminationPolicy` its
+release has. A cluster of instance fleets has them in units (`TotalUnitsRequested` and the rest), and one of instance
+groups in nodes (`TotalNodesRequested`), or in vCPUs (`TotalVCPURequested`) where its `ManagedScalingPolicy`'s
+`UnitType` is `VCPU`.
+
+| Metric | Unit | Value |
+|---|---|---|
+| `TotalUnitsRequested`, `TotalNodesRequested`, `TotalVCPURequested` | `Count` | The capacity the core and task nodes are to have: the fleets' target On-Demand and Spot capacities, or the groups' requested nodes, or their vCPUs |
+| `TotalUnitsRunning`, `TotalNodesRunning`, `TotalVCPURunning` | `Count` | The capacity the core and task nodes have: the fleets' provisioned capacities, or the groups' running nodes, or their vCPUs |
+| `CoreUnitsRequested`, `CoreNodesRequested`, `CoreVCPURequested`, `CoreUnitsRunning`, `CoreVCPURunning` | `Count` | The same for the core nodes, where the cluster has a core fleet or group; in nodes, the running ones are `CoreNodesRunning` |
+| `TaskUnitsRequested`, `TaskNodesRequested`, `TaskVCPURequested`, `TaskUnitsRunning`, `TaskVCPURunning` | `Count` | The same for the task nodes, where the cluster has a task fleet or group; in nodes, the running ones are `TaskNodesRunning` |
+
+A cluster whose `AutoTerminationPolicy` ends it once idle also has auto-termination's two metrics, "emit[ted] ... at a
+one-minute granularity when you enable auto-termination using an auto-termination policy". Floci publishes them at the
+end of each minute, stamped with its start, from what its auto-termination counts, whatever the five-minute metrics'
+node says, as the five-minute read of a node runs apart and does not hold them up. Whether a release has
+auto-termination is as the cluster's Region has it ("In the following AWS Regions, Amazon EMR auto-termination is
+available with Amazon EMR 6.14.0 and higher"). In the `docker` mode, a waiting cluster with nothing Floci holds in hand
+has none until its primary node has answered a look, nor once a look goes unanswered until one is answered again, as
+its idle timeout then waits for one too.
+
+| Metric | Unit | Value |
+|---|---|---|
+| `AutoTerminationIsClusterIdle` | `None` | `0` while a step runs, a notebook execution or a session has not ended, or, in the `docker` mode, the last look auto-termination took at the primary node found it busy; `1` otherwise |
+| `TotalNotebookKernels` | `Count` | The notebook executions running on the cluster; from emr-6.4.0, as "This metric is only available for Amazon EMR versions 6.4.0 and later" |
+
 What the guide leaves open is Floci's reading. The applications and bytes are counted over the five minutes, since the
 CloudWatch user guide's OTel enrichment page types them as sums with delta temporality, and the others as histograms.
-`IsIdle` has the unit `None`, since the guide's "Boolean" is not one of CloudWatch's units. `LiveDataNodes` is taken
-as a share of the DataNodes the NameNode knows. A publication that comes late, as when the machine sleeps, publishes
-only the last five minutes that ended, and the first after Floci starts only five minutes ending in its minute.
+`IsIdle` has the unit `None`, since the guide's "Boolean" is not one of CloudWatch's units, and so does
+`AutoTerminationIsClusterIdle`, which the guide gives no unit. `LiveDataNodes` is taken as a share of the DataNodes the
+NameNode knows. A publication that comes late, as when the machine sleeps, publishes only the last five minutes that
+ended, and the first after Floci starts only five minutes ending in its minute. The capacity totals count the core and
+task nodes, as managed scaling's "limit only applies to the core and task nodes". A cluster of instance groups with no
+`ManagedScalingPolicy` has its capacity in nodes. The vCPUs of an instance type are those EC2's `DescribeInstanceTypes`
+gives as its `DefaultVCpus`, and a cluster with an instance type Floci does not know has no capacity metrics in vCPUs.
+The notebook executions running on a cluster stand for its notebook kernels, as Floci runs no EMR Studio Workspace.
 
 ## EventBridge events
 

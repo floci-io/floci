@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -166,8 +167,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 Region.US_EAST_1)) {
             await().atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(10)).untilAsserted(() -> {
                 for (long period = first; period <= last; period += 300) {
-                    new EmrMetricsPublisher(emrService, metricsService, true, 0)
-                            .publish(Instant.ofEpochSecond(period + 301));
+                    new EmrMetricsPublisher(emrService, metricsService, type -> Optional.empty(), Runnable::run,
+                            true, 0).publish(Instant.ofEpochSecond(period + 301));
                 }
                 assertEquals(WORDS.length(), countedOver(cloudWatch, "S3BytesRead", first, last));
             });

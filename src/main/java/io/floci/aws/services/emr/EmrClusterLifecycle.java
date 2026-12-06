@@ -276,7 +276,7 @@ final class EmrClusterLifecycle {
     boolean advance(EmrCluster cluster, Instant now, String region) {
         boolean changed = false;
         Instant due;
-        while ((due = nextChange(cluster)) != null && !due.isAfter(now)) {
+        while ((due = nextChange(cluster, region)) != null && !due.isAfter(now)) {
             if (WAITING.equals(cluster.getState())) {
                 Instant foundIdle = otherWork.foundIdleAt(cluster);
                 if (foundIdle != null && foundIdle.isBefore(due)) {
@@ -289,8 +289,8 @@ final class EmrClusterLifecycle {
         return changed;
     }
 
-    /** When the cluster's next change falls due, or null while it waits for a call. */
-    Instant nextChange(EmrCluster cluster) {
+    /** When the cluster, in {@code region}, has its next change fall due, or null while it waits for a call. */
+    Instant nextChange(EmrCluster cluster, String region) {
         return switch (cluster.getState()) {
             case STARTING -> cluster.getCreationDateTime().plus(startup.dividedBy(2));
             case BOOTSTRAPPING -> bootstrapTimed(cluster) ? cluster.getCreationDateTime().plus(startup) : null;
@@ -299,7 +299,7 @@ final class EmrClusterLifecycle {
                     .map(step -> step.getStartDateTime().plus(stepRun))
                     .min(Comparator.naturalOrder())
                     .orElse(null);
-            case WAITING -> idleTimeoutEnd(cluster);
+            case WAITING -> idleTimeoutEnd(cluster, region);
             case TERMINATING -> cluster.getTerminatingDateTime().plus(termination);
             default -> null;
         };
@@ -313,8 +313,8 @@ final class EmrClusterLifecycle {
      * you enable auto-termination". Null where it has no policy, its release has no auto-termination, or other work of
      * it runs until it says it is done.
      */
-    private Instant idleTimeoutEnd(EmrCluster cluster) {
-        if (!endsWhenIdle(cluster)) {
+    private Instant idleTimeoutEnd(EmrCluster cluster, String region) {
+        if (!endsWhenIdle(cluster, region)) {
             return null;
         }
         long timeout = idleTimeoutSeconds(cluster.getAutoTerminationPolicy());
@@ -366,10 +366,12 @@ final class EmrClusterLifecycle {
                 && !EmrService.releaseAtLeast(releaseLabel, 6, 0, 0);
     }
 
-    /** Whether the cluster's AutoTerminationPolicy ends it once it is idle long enough: it has one its release has. */
-    static boolean endsWhenIdle(EmrCluster cluster) {
-        return cluster.getAutoTerminationPolicy() != null
-                && autoTerminates(cluster.getReleaseLabel(), cluster.getRegion());
+    /**
+     * Whether the cluster's AutoTerminationPolicy ends it once it is idle long enough: it has one its release has in
+     * {@code region}, the Region it is in, which for a cluster stored without one is the Region it is found in.
+     */
+    static boolean endsWhenIdle(EmrCluster cluster, String region) {
+        return cluster.getAutoTerminationPolicy() != null && autoTerminates(cluster.getReleaseLabel(), region);
     }
 
     /**
