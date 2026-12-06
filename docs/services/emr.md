@@ -274,6 +274,33 @@ values other than these, it results in a validation error." One outside the mode
 framework's `ValidationException`, and another with `ValidationException` in Floci's wording, as the guide gives none.
 The policy is kept and given back as written.
 
+An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
+been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
+hour) when you don't specify an amount"), as the Management Guide says: "When a cluster's idle time equals the
+IdleTimeout value in your auto-termination policy, Amazon EMR terminates the cluster". The cluster is `TERMINATING`,
+then `TERMINATED` with `USER_REQUEST` and "The cluster was idle for its auto-termination policy's idle timeout.". No
+source gives AWS's reason, so the code is the model's for a termination that was asked for, as the policy asks for it
+ahead of time, and the wording is Floci's. Termination protection does not keep the cluster up, Floci's reading: the
+guide says of termination after the steps that "Amazon EMR ignores the termination protection", and its console turns
+both on for a high-availability cluster.
+
+A cluster is idle while it is `WAITING` with no notebook execution running on it and no session that has not ended,
+Floci's reading of the guide's "There are no active YARN applications", "There are no active EMR notebook or EMR Studio
+connections" and "There are no pending steps": a session's Spark Connect server is an application on the cluster, so an
+idle session keeps it up until its own idle timeout ends it. Queries to Presto, Trino, HBase or Phoenix do not, as
+"Auto-termination is not supported when you use non-YARN based applications such as Presto, Trino, or HBase". Its idle
+time counts from the latest of when it was ready, when its last step, notebook execution or session ended, and when its
+policy was last put, as the guide's metrics are emitted "when you enable auto-termination": a `PutAutoTerminationPolicy`
+that replaces a policy starts the count again, and after `RemoveAutoTerminationPolicy` the cluster stays up. A cluster
+whose release has no auto-termination keeps its policy, which never ends it: auto-termination is "available with Amazon
+EMR 5.30.0 and 6.1.0 and higher", and in `ap-east-2`, `ap-southeast-4`, `ap-southeast-5`, `ap-southeast-6`,
+`ap-southeast-7`, `ca-west-1`, `eu-south-2` and `mx-central-1` "with Amazon EMR 6.14.0 and higher". AWS's answer to a
+policy on an earlier release is not documented. An `IdleTimeout` outside 60 to 604800 seconds is refused with
+`ValidationException`, "Auto-termination policy IdleTimeout must be within a minimum of 60 seconds, and a maximum of
+604800 seconds.", one that is not a whole number with `SerializationException`, as every member of the wrong JSON type
+is, and an unknown cluster with `ValidationException` "Cluster id 'j-ZZZZZZZZZZZZZ' is not valid.", by all three policy
+operations, as AWS answers them.
+
 A cluster that is `TERMINATING`, `TERMINATED` or `TERMINATED_WITH_ERRORS` also refuses `ModifyCluster`,
 the four `Set*` setters, and `Put` and `Remove` of its managed scaling, auto-termination and automatic
 scaling policies, with the same "shutting down" message: `ModifyCluster` as `InvalidRequestException`
@@ -1308,6 +1335,10 @@ holding the driver and its executors, or a command or a script. The cluster itse
   namespace, the host's own for `host`. Hive steps there keep an embedded Derby database in the cluster's `/mnt`, so
   only one Hive step at a time can use it, and Spark steps see a Hive step's tables only through the Glue Data
   Catalog. On a cluster's own network, the default, the service runs (see **Storage** and **Hive steps**).
+- **Only steps, notebook executions and sessions keep a cluster busy.** For its `AutoTerminationPolicy`, a cluster is
+  idle even while a YARN application a step left running goes on (`spark.yarn.submit.waitAppCompletion=false`), its HDFS
+  is 10% full or more, an application UI is in use, or a script touches `/emr/metricscollector/isbusy`, all of which the
+  guide's idle criteria count.
 
 ## EventBridge events
 
@@ -1328,6 +1359,7 @@ Each change sends its events:
 | The cluster is ready, or a step completes | the step `COMPLETED`; each step it makes room for `RUNNING`; once none is left, the cluster `WAITING`, or `TERMINATED` with `ALL_STEPS_COMPLETED` when it ends after its steps |
 | A step fails (`docker` runner mode) | the step `FAILED`; then as its `ActionOnFailure` goes: as a completed step, or `CANCELLED` for each step it cancels and the cluster `WAITING`, or `CANCELLED` for each step not yet completed and the cluster `TERMINATED_WITH_ERRORS` with `STEP_FAILURE` |
 | `TerminateJobFlows` | `CANCELLED` for each step not yet completed; the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay, also when a protected cluster fails the call |
+| The cluster has been idle for its `AutoTerminationPolicy`'s idle timeout | the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay |
 | `CancelSteps` | `CANCELLED` for each `PENDING` step it cancels; for a `RUNNING` one, `CANCEL_PENDING`, then `CANCELLED` once its driver is gone (at once in the `immediate` runner mode), and `RUNNING` for the step it makes room for |
 
 A change that falls due between calls, such as a step completing after `step-duration-seconds`, is

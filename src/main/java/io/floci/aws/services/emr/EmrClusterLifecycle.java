@@ -1,11 +1,14 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrErrorDetail;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrStep;
+import tools.jackson.databind.JsonNode;
 
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,7 +29,8 @@ import java.util.regex.Pattern;
  * that leads to it. Without a {@link StepExecution} nothing runs and a step completes by time; with one,
  * a step runs for real, and ends, COMPLETED or FAILED, when {@link #stepEnded} says so. Likewise, with a
  * {@link BootstrapExecution} a cluster with bootstrap actions runs them for real, and is BOOTSTRAPPING until
- * {@link #bootstrapEnded} says they are done.
+ * {@link #bootstrapEnded} says they are done. A WAITING cluster with an AutoTerminationPolicy ends once it has been
+ * idle for the policy's idle timeout.
  */
 final class EmrClusterLifecycle {
 
@@ -57,6 +61,16 @@ final class EmrClusterLifecycle {
     // mrjob's mock EMR.
     private static final String SHUT_DOWN_AS_STEP_FAILED = "Shut down as step failed";
     private static final Pattern RELEASE_LABEL = Pattern.compile("emr-(\\d{1,6})\\.(\\d{1,6})(?:\\..*)?");
+    // The code of a termination someone asked for: TerminateJobFlows', and an AutoTerminationPolicy's, set ahead.
+    static final String USER_REQUEST = "USER_REQUEST";
+    // No source gives AWS's reason for an auto-termination; this wording is Floci's.
+    static final String IDLE_TIMED_OUT = "The cluster was idle for its auto-termination policy's idle timeout.";
+    // "Idle timeout defaults to 60 minutes (one hour) when you don't specify an amount."
+    static final long DEFAULT_IDLE_TIMEOUT_SECONDS = Duration.ofHours(1).toSeconds();
+    // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher".
+    private static final Set<String> AUTO_TERMINATION_FROM_6_14 = Set.of(
+            "ap-east-2", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", // partition-literal: the guide's list
+            "ap-southeast-7", "ca-west-1", "eu-south-2", "mx-central-1"); // partition-literal: the guide's list
 
     private final Duration startup;
     private final Duration stepRun;
@@ -66,6 +80,7 @@ final class EmrClusterLifecycle {
     private final StepExecution execution;
     // Null when a cluster's bootstrap actions are done by time.
     private final BootstrapExecution bootstrapping;
+    private final OtherWork otherWork;
 
     /**
      * Runs the steps a cluster starts, in the {@code docker} runner mode. Each call only sets work going
@@ -102,14 +117,32 @@ final class EmrClusterLifecycle {
         void stop(EmrCluster cluster);
     }
 
+    /**
+     * The work a cluster has in hand besides its steps, which keeps it from being idle for its AutoTerminationPolicy:
+     * the notebook executions run on it, and its sessions.
+     */
+    interface OtherWork {
+
+        /** What {@link #endsAt} gives while some of it runs until it says it is done. */
+        Instant IN_HAND = Instant.MAX;
+
+        /**
+         * When the cluster's other work last ended, or ends by time, which may be past; {@link #IN_HAND} while some of
+         * it runs until it says it is done; null where it has had none.
+         */
+        Instant endsAt(EmrCluster cluster);
+    }
+
     EmrClusterLifecycle(int startupDelaySeconds, int stepDurationSeconds, int terminationDelaySeconds,
-                        EmrEventPublisher events, StepExecution execution, BootstrapExecution bootstrapping) {
+                        EmrEventPublisher events, StepExecution execution, BootstrapExecution bootstrapping,
+                        OtherWork otherWork) {
         this.startup = seconds("cluster-startup-delay-seconds", startupDelaySeconds);
         this.stepRun = seconds("step-duration-seconds", stepDurationSeconds);
         this.termination = seconds("cluster-termination-delay-seconds", terminationDelaySeconds);
         this.events = events;
         this.execution = execution;
         this.bootstrapping = bootstrapping;
+        this.otherWork = otherWork;
     }
 
     private static Duration seconds(String setting, int value) {
@@ -244,9 +277,71 @@ final class EmrClusterLifecycle {
                     .map(step -> step.getStartDateTime().plus(stepRun))
                     .min(Comparator.naturalOrder())
                     .orElse(null);
+            case WAITING -> idleTimeoutEnd(cluster);
             case TERMINATING -> cluster.getTerminatingDateTime().plus(termination);
             default -> null;
         };
+    }
+
+    /**
+     * When a WAITING cluster's AutoTerminationPolicy ends it: "When a cluster's idle time equals the IdleTimeout value
+     * in your auto-termination policy, Amazon EMR terminates the cluster". Its idle time counts from the latest of
+     * when it was ready, when its last step ended, when its other work last ended, and when its policy was last put,
+     * Floci's reading of the guide's "Amazon EMR checks for continuous cluster idleness" with metrics it emits "when
+     * you enable auto-termination". Null where it has no policy, its release has no auto-termination, or other work of
+     * it runs until it says it is done.
+     */
+    private Instant idleTimeoutEnd(EmrCluster cluster) {
+        Long timeout = idleTimeoutSeconds(cluster.getAutoTerminationPolicy());
+        if (timeout == null || !autoTerminates(cluster.getReleaseLabel(), cluster.getRegion())) {
+            return null;
+        }
+        Instant otherEnds = otherWork.endsAt(cluster);
+        if (OtherWork.IN_HAND.equals(otherEnds)) {
+            return null;
+        }
+        Instant since = latest(latest(cluster.getReadyDateTime(), cluster.getAutoTerminationSince()), otherEnds);
+        for (EmrStep step : cluster.getSteps()) {
+            since = latest(since, step.getEndDateTime());
+        }
+        return since == null ? null : since.plusSeconds(timeout);
+    }
+
+    /** The later of two times, either of which may be null. */
+    static Instant latest(Instant first, Instant second) {
+        if (first == null) {
+            return second;
+        }
+        return second == null || first.isAfter(second) ? first : second;
+    }
+
+    /**
+     * The idle timeout, in seconds, of an AutoTerminationPolicy, raw JSON: its IdleTimeout, else an hour, as "Idle
+     * timeout defaults to 60 minutes (one hour) when you don't specify an amount"; null for no policy. A fraction,
+     * which only a policy kept before IdleTimeout was refused one could hold, is rounded up, so the cluster is never
+     * idle for less than it asked.
+     */
+    static Long idleTimeoutSeconds(String policy) {
+        if (policy == null) {
+            return null;
+        }
+        JsonNode idle = EmrService.SNAPSHOT_MAPPER.readTree(policy).path("IdleTimeout");
+        return JsonNodes.canConvertToLong(idle)
+                ? JsonNodes.decimalValue(idle).setScale(0, RoundingMode.CEILING).longValue()
+                : DEFAULT_IDLE_TIMEOUT_SECONDS;
+    }
+
+    /**
+     * Whether a cluster of that release, in that Region, has auto-termination: it is "available with Amazon EMR 5.30.0
+     * and 6.1.0 and higher", and in some Regions only "with Amazon EMR 6.14.0 and higher". A release label of another
+     * form, such as the AWS runtime for Apache Spark's, has it.
+     */
+    static boolean autoTerminates(String releaseLabel, String region) {
+        if (region != null && AUTO_TERMINATION_FROM_6_14.contains(region)) {
+            return EmrService.releaseAtLeast(releaseLabel, 6, 14, 0);
+        }
+        return EmrService.releaseAtLeast(releaseLabel, 6, 1, 0) || EmrService.releaseAtLeast(releaseLabel, 5, 30, 0)
+                && !EmrService.releaseAtLeast(releaseLabel, 6, 0, 0);
     }
 
     private void change(EmrCluster cluster, Instant at, String region) {
@@ -261,6 +356,9 @@ final class EmrClusterLifecycle {
                 }
             }
             case BOOTSTRAPPING -> ready(cluster, at, region);
+            // Termination protection does not keep it up, Floci's reading: as with termination after its steps, "Amazon
+            // EMR ignores the termination protection".
+            case WAITING -> terminate(cluster, USER_REQUEST, IDLE_TIMED_OUT, at, region);
             case RUNNING -> {
                 for (EmrStep step : cluster.getSteps()) {
                     if (RUNNING.equals(step.getState()) && timed(step)
