@@ -4462,7 +4462,8 @@ floci populates:
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.
   The actions and request members come from the same `request-condition-keys.json`.
   `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML` are not signed, so no identity-based policy is
-  evaluated for them. `sts:SourceIdentity` is the `SourceIdentity` an `AssumeRole` passes, or the one its
+  evaluated for them, and the file reads no member of theirs: botocore marks both as served without credentials.
+  `sts:SourceIdentity` is the `SourceIdentity` an `AssumeRole` passes, or the one its
   calling session carries on, read through this file from the IAM user guide's page on source identity, and
   setting one needs `sts:SetSourceIdentity` as well (see [STS](sts.md#source-identity)).
   `sts:TransitiveTagKeys` is not populated for `AssumeRole`: the key is not in this file for the action,

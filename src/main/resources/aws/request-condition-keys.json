@@ -307,11 +307,6 @@
       "sts:SourceIdentity": [
         "SourceIdentity"
       ]
-    },
-    "sts:AssumeRoleWithWebIdentity": {
-      "sts:RoleSessionName": [
-        "RoleSessionName"
-      ]
     }
   },
   "memberShapes": {
@@ -379,9 +374,6 @@
       "ExternalId": "externalIdType",
       "RoleSessionName": "roleSessionNameType",
       "SourceIdentity": "sourceIdentityType"
-    },
-    "sts:AssumeRoleWithWebIdentity": {
-      "RoleSessionName": "roleSessionNameType"
     }
   },
   "protocols": {
