@@ -1903,6 +1903,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return requireInRequestRegion(describeCluster(name), name);
     }
 
+    /** The partition of the request's Region, for an ARN that names no Region, such as an access policy's. */
+    public String requestPartition() {
+        return regionResolver.partitionForRegion(regionResolver.getRegion());
+    }
+
     private Cluster requireInRequestRegion(Cluster cluster, String name) {
         if (!regionResolver.getRegion().equals(resolveClusterRegion(cluster))) {
             throw clusterNotFound(name);
