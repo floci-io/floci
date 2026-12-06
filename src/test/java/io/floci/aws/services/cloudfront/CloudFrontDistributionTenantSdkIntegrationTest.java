@@ -1,18 +1,27 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.CannotDeleteEntityWhileInUseException;
 import software.amazon.awssdk.services.cloudfront.model.Certificate;
 import software.amazon.awssdk.services.cloudfront.model.CreateConnectionGroupResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
+import software.amazon.awssdk.services.cloudfront.model.CreateInvalidationForDistributionTenantResponse;
 import software.amazon.awssdk.services.cloudfront.model.Customizations;
 import software.amazon.awssdk.services.cloudfront.model.DefaultCacheBehavior;
+import software.amazon.awssdk.services.cloudfront.model.DisassociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenant;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenantSummary;
@@ -23,6 +32,7 @@ import software.amazon.awssdk.services.cloudfront.model.GeoRestrictionCustomizat
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantByDomainResponse;
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantResponse;
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
+import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
 import software.amazon.awssdk.services.cloudfront.model.ListDistributionTenantsResponse;
 import software.amazon.awssdk.services.cloudfront.model.NoSuchDistributionException;
 import software.amazon.awssdk.services.cloudfront.model.Origin;
@@ -42,15 +52,18 @@ import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
 import software.amazon.awssdk.services.cloudfront.model.WebAclCustomization;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -65,12 +78,32 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
     @TestHTTPResource("/")
     URI endpoint;
 
+    /** The web ACLs a test made, deleted after it whatever its outcome. */
+    private final List<CreatedWebAcl> webAcls = new ArrayList<>();
+
+    @BeforeAll
+    static void configure() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @AfterEach
+    void deleteWebAcls() {
+        for (CreatedWebAcl acl : webAcls) {
+            RestAssuredJsonUtils.awsAction("AWSWAF_20190729", "DeleteWebACL", "{\"Name\":\"" + acl.name()
+                            + "\",\"Scope\":\"" + acl.scope() + "\",\"Id\":\"" + acl.id() + "\",\"LockToken\":\""
+                            + acl.lockToken() + "\"}")
+                    .then().statusCode(200);
+        }
+        webAcls.clear();
+    }
+
     @Test
     void aTenantRoundTripsEveryMemberAndIsReadableByIdNameArnAndDomain() {
         try (CloudFrontClient client = client()) {
             String distributionId = createDistribution(client, "tenant-only");
             String stamp = stamp();
             String domain = "acme-" + stamp + ".example.com";
+            String aclArn = webAcl("acme-" + stamp, "CLOUDFRONT");
             CreateDistributionTenantResponse created = client.createDistributionTenant(request -> request
                     .distributionId(distributionId)
                     .name("tenant-" + stamp)
@@ -78,7 +111,7 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
                     .tags(Tags.builder().items(Tag.builder().key("env").value("test").build()).build())
                     .customizations(Customizations.builder()
                             .webAcl(WebAclCustomization.builder().action("override")
-                                    .arn("arn:aws:wafv2:us-east-1:000000000000:global/webacl/x/y").build())
+                                    .arn(aclArn).build())
                             .certificate(Certificate.builder()
                                     .arn("arn:aws:acm:us-east-1:000000000000:certificate/abc").build())
                             .geoRestrictions(GeoRestrictionCustomization.builder()
@@ -217,7 +250,7 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
             String first = createDistribution(client, "tenant-only");
             String second = createDistribution(client, "tenant-only");
             String stamp = stamp();
-            String aclArn = "arn:aws:wafv2:us-east-1:000000000000:global/webacl/" + stamp + "/y";
+            String aclArn = webAcl("list-" + stamp, "CLOUDFRONT");
             String certArn = "arn:aws:acm:us-east-1:000000000000:certificate/" + stamp;
             CreateDistributionTenantResponse a = client.createDistributionTenant(request -> request
                     .distributionId(first).name("list-a-" + stamp)
@@ -480,6 +513,180 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
                  | ResourceNotDisabledException | EntityAlreadyExistsException ignored) {
             // teardown only: the emulator state is per-test, so a partially cleaned tenant cannot leak into another test
         }
+    }
+
+    @Test
+    void aWebAclAssociatesWithATenantAndDisassociatesFromIt() {
+        try (CloudFrontClient client = client()) {
+            String distributionId = createDistribution(client, "tenant-only");
+            String stamp = stamp();
+            String aclArn = webAcl("assoc-" + stamp, "CLOUDFRONT");
+            String regionalArn = webAcl("regional-" + stamp, "REGIONAL");
+            CreateDistributionTenantResponse created = client.createDistributionTenant(request -> request
+                    .distributionId(distributionId).name("waf-" + stamp)
+                    .domains(DomainItem.builder().domain("waf-" + stamp + ".example.com").build()));
+            String id = created.distributionTenant().id();
+            try {
+                AssociateDistributionTenantWebAclResponse associated = client.associateDistributionTenantWebACL(
+                        request -> request.id(id).webACLArn(aclArn).ifMatch(created.eTag()));
+                assertEquals(id, associated.id());
+                assertEquals(aclArn, associated.webACLArn());
+                GetDistributionTenantResponse read = client.getDistributionTenant(request -> request.identifier(id));
+                assertEquals(associated.eTag(), read.eTag());
+                assertEquals("override", read.distributionTenant().customizations().webAcl().actionAsString());
+                assertEquals(aclArn, read.distributionTenant().customizations().webAcl().arn());
+
+                AwsServiceException regional = assertAwsError("InvalidArgument", 400,
+                        () -> client.associateDistributionTenantWebACL(
+                                request -> request.id(id).webACLArn(regionalArn).ifMatch(read.eTag())));
+                assertEquals("The specified web ACL isn't valid. Specify a web ACL that was previously validated "
+                        + "and try again.", regional.awsErrorDetails().errorMessage());
+                assertAwsError("PreconditionFailed", 412, () -> client.associateDistributionTenantWebACL(
+                        request -> request.id(id).webACLArn(aclArn).ifMatch(created.eTag())));
+                AwsServiceException malformed = assertAwsError("InvalidArgument", 400,
+                        () -> client.disassociateDistributionTenantWebACL(
+                                request -> request.id("NOSUCHTENANT").ifMatch(read.eTag())));
+                assertEquals("Id format is invalid", malformed.awsErrorDetails().errorMessage());
+
+                DisassociateDistributionTenantWebAclResponse cleared = client.disassociateDistributionTenantWebACL(
+                        request -> request.id(id).ifMatch(read.eTag()));
+                assertEquals(id, cleared.id());
+                GetDistributionTenantResponse after = client.getDistributionTenant(request -> request.identifier(id));
+                assertEquals(cleared.eTag(), after.eTag());
+                assertNull(after.distributionTenant().customizations());
+                assertEquals(after.eTag(), client.disassociateDistributionTenantWebACL(
+                        request -> request.id(id).ifMatch(after.eTag())).eTag());
+            } finally {
+                disableAndDelete(client, id);
+                disableAndDeleteDistribution(client, distributionId);
+            }
+        }
+    }
+
+    @Test
+    void aTenantsInvalidationsAreCreatedReadAndListedMostRecentFirst() {
+        try (CloudFrontClient client = client()) {
+            String distributionId = createDistribution(client, "tenant-only");
+            String stamp = stamp();
+            CreateDistributionTenantResponse created = client.createDistributionTenant(request -> request
+                    .distributionId(distributionId).name("inv-" + stamp)
+                    .domains(DomainItem.builder().domain("inv-" + stamp + ".example.com").build()));
+            String id = created.distributionTenant().id();
+            try {
+                CreateInvalidationForDistributionTenantResponse first = client.createInvalidationForDistributionTenant(
+                        request -> request.id(id).invalidationBatch(batch -> batch.callerReference("a-" + stamp)
+                                .paths(paths -> paths.quantity(1).items("/one/*"))));
+                CreateInvalidationForDistributionTenantResponse second = client.createInvalidationForDistributionTenant(
+                        request -> request.id(id).invalidationBatch(batch -> batch.callerReference("b-" + stamp)
+                                .paths(paths -> paths.quantity(2).items("/two", "/three"))));
+                assertEquals(201, first.sdkHttpResponse().statusCode());
+                assertTrue(first.location().endsWith(
+                        "/2020-05-31/distribution-tenant/" + id + "/invalidation/" + first.invalidation().id()));
+                assertEquals("Completed", first.invalidation().status());
+
+                assertEquals(List.of("/two", "/three"), client.getInvalidationForDistributionTenant(request -> request
+                                .distributionTenantId(id).id(second.invalidation().id()))
+                        .invalidation().invalidationBatch().paths().items());
+                assertEquals(List.of(second.invalidation().id(), first.invalidation().id()),
+                        client.listInvalidationsForDistributionTenant(request -> request.id(id))
+                                .invalidationList().items().stream().map(InvalidationSummary::id).toList());
+
+                AwsServiceException unknown = assertAwsError("EntityNotFound", 404,
+                        () -> client.getInvalidationForDistributionTenant(
+                                request -> request.distributionTenantId(id).id("IDOESNOTEXIST")));
+                assertEquals("The specified invalidation does not exist.", unknown.awsErrorDetails().errorMessage());
+                AwsServiceException malformed = assertAwsError("EntityNotFound", 404,
+                        () -> client.getInvalidationForDistributionTenant(
+                                request -> request.distributionTenantId("NOSUCHTENANT").id("IDOESNOTEXIST")));
+                assertEquals("DistributionTenantId format is invalid", malformed.awsErrorDetails().errorMessage());
+            } finally {
+                disableAndDelete(client, id);
+                disableAndDeleteDistribution(client, distributionId);
+            }
+        }
+    }
+
+    @Test
+    void bothInvalidationRoutesCheckTheBatchAndAnswerAReplayWithTheOriginal() {
+        try (CloudFrontClient client = client()) {
+            String distributionId = createDistribution(client, "tenant-only");
+            String stamp = stamp();
+            String id = client.createDistributionTenant(request -> request.distributionId(distributionId)
+                            .name("batch-" + stamp)
+                            .domains(DomainItem.builder().domain("batch-" + stamp + ".example.com").build()))
+                    .distributionTenant().id();
+            String one = "<Paths><Quantity>1</Quantity><Items><Path>/*</Path></Items></Paths>";
+            try {
+                for (String route : new String[] {"distribution/" + distributionId, "distribution-tenant/" + id}) {
+                    String url = endpoint + "2020-05-31/" + route + "/invalidation";
+                    refusedBatch(url, "", "MalformedXML", missingMember("invalidationBatch"));
+                    refusedBatch(url, batchXml(one), "MalformedXML",
+                            missingMember("invalidationBatch.callerReference"));
+                    refusedBatch(url, batchXml("<CallerReference>r</CallerReference>"), "MalformedXML",
+                            missingMember("invalidationBatch.paths"));
+                    refusedBatch(url, batchXml("<Paths><Items><Path>/*</Path></Items></Paths>"
+                            + "<CallerReference>r</CallerReference>"), "MalformedXML",
+                            missingMember("invalidationBatch.paths.quantity"));
+                    refusedBatch(url, batchXml("<Paths><Quantity>2</Quantity><Items><Path>/*</Path></Items>"
+                            + "</Paths><CallerReference>r</CallerReference>"), "InconsistentQuantities",
+                            "The specified quantity of Paths (2) does not match the actual quantity supplied (1).");
+
+                    String batch = batchXml(one + "<CallerReference>r-" + stamp + "</CallerReference>");
+                    String original = postBatch(url, batch).then().statusCode(201).extract().path("Invalidation.Id");
+                    postBatch(url, batch).then().statusCode(201).body("Invalidation.Id", equalTo(original));
+                    refusedBatch(url, batchXml("<Paths><Quantity>1</Quantity><Items><Path>/index.html</Path>"
+                            + "</Items></Paths><CallerReference>r-" + stamp + "</CallerReference>"),
+                            "InvalidArgument", "Your request contains a caller reference that was used for a "
+                                    + "previous invalidation batch for the same distribution.");
+                    given().when().get(url).then().statusCode(200)
+                            .body("InvalidationList.Quantity", equalTo("1"))
+                            .body("InvalidationList.Items.InvalidationSummary.Id", equalTo(original));
+                }
+                refusedBatch(endpoint + "2020-05-31/distribution-tenant/NOSUCHTENANT/invalidation",
+                        batchXml("<Paths><Quantity>2</Quantity><Items><Path>/*</Path></Items></Paths>"
+                                + "<CallerReference>r</CallerReference>"), "InvalidArgument", "Id format is invalid");
+            } finally {
+                disableAndDelete(client, id);
+                disableAndDeleteDistribution(client, distributionId);
+            }
+        }
+    }
+
+    private static Response postBatch(String url, String body) {
+        return given().contentType("application/xml").body(body).when().post(url);
+    }
+
+    private static void refusedBatch(String url, String body, String code, String message) {
+        postBatch(url, body).then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo(code))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+    }
+
+    private static String batchXml(String members) {
+        return "<InvalidationBatch xmlns=\"" + CLOUDFRONT_NS + "\">" + members + "</InvalidationBatch>";
+    }
+
+    private static String missingMember(String member) {
+        return "1 validation error detected: Value null at '" + member
+                + "' failed to satisfy constraint: Member must not be null";
+    }
+
+    /**
+     * A web ACL of {@code scope} allowing every request, made through the WAFv2 API in us-east-1 and deleted after
+     * the test; its ARN.
+     */
+    private String webAcl(String name, String scope) {
+        JsonPath created = RestAssuredJsonUtils.awsAction("AWSWAF_20190729", "CreateWebACL",
+                        "{\"Name\":\"" + name + "\",\"Scope\":\"" + scope + "\",\"DefaultAction\":{\"Allow\":{}},"
+                                + "\"VisibilityConfig\":{\"SampledRequestsEnabled\":false,"
+                                + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"" + name + "\"}}")
+                .then().statusCode(200).extract().jsonPath();
+        webAcls.add(new CreatedWebAcl(name, scope, created.getString("Summary.Id"),
+                created.getString("Summary.LockToken")));
+        return created.getString("Summary.ARN");
+    }
+
+    private record CreatedWebAcl(String name, String scope, String id, String lockToken) {
     }
 
     private static String stamp() {

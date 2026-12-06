@@ -38,6 +38,7 @@ import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -105,6 +106,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /** UpdateDistributionTenant documents "up to 5 domains" for a tenant. */
     private static final int TENANT_MAX_DOMAINS = 5;
     private static final Set<String> TENANT_WEB_ACL_ACTIONS = Set.of("override", "disable");
+    /**
+     * A distribution tenant Id as CloudFront issues it, {@code dt_} and 27 letters and digits. AWS refuses an Id of
+     * another shape with "Id format is invalid" before it looks the tenant up.
+     */
+    private static final Pattern TENANT_ID = Pattern.compile("dt_[A-Za-z0-9]{27}");
+    private static final int TENANT_ID_SUFFIX_LENGTH = 27;
+    private static final String INVALID_WEB_ACL =
+            "The specified web ACL isn't valid. Specify a web ACL that was previously validated and try again.";
     private static final Set<String> TENANT_GEO_RESTRICTION_TYPES = Set.of("blacklist", "whitelist", "none");
     /** The documented maximum a connection group's Name may reach (AWS's own limit). */
     private static final int CONNECTION_GROUP_NAME_MAX_LENGTH = 256;
@@ -170,6 +179,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
+    private final StorageBackend<String, List<Invalidation>> tenantInvalidationStore;
     private final StorageBackend<String, CachePolicy> cachePolicyStore;
     private final StorageBackend<String, OriginRequestPolicy> orpStore;
     private final StorageBackend<String, ResponseHeadersPolicy> rhpStore;
@@ -190,6 +200,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final IamService iamService;
     private final CertificateReferenceResolver certificates;
     private final CloudFrontKeyValueStoreService keyValueStores;
+    /** Answers whether a web ACL a tenant names exists; null in a unit test that builds this service alone. */
+    private final WafV2Service wafV2;
     private final String configuredDomainSuffix;
     /**
      * Host suffixes under which every distribution is served as {@code <id><suffix>}, whatever
@@ -205,16 +217,17 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver) {
         this(factory, config, regionResolver, null, null,
-                new CloudFrontKeyValueStoreService(factory, regionResolver));
+                new CloudFrontKeyValueStoreService(factory, regionResolver), null);
     }
 
     @Inject
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                              IamService iamService, CertificateReferenceResolver certificates,
-                             CloudFrontKeyValueStoreService keyValueStores) {
+                             CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2) {
         this.iamService = iamService;
         this.certificates = certificates;
         this.keyValueStores = keyValueStores;
+        this.wafV2 = wafV2;
         this.distStore = factory.create("cloudfront", "cloudfront-distributions.json",
                 new TypeReference<Map<String, Distribution>>() {});
         this.connectionGroupStore = factory.create("cloudfront", "cloudfront-connection-groups.json",
@@ -222,6 +235,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         this.tenantStore = factory.create("cloudfront", "cloudfront-distribution-tenants.json",
                 new TypeReference<Map<String, DistributionTenant>>() {});
         this.invalidationStore = factory.create("cloudfront", "cloudfront-invalidations.json",
+                new TypeReference<Map<String, List<Invalidation>>>() {});
+        this.tenantInvalidationStore = factory.create("cloudfront", "cloudfront-tenant-invalidations.json",
                 new TypeReference<Map<String, List<Invalidation>>>() {});
         this.cachePolicyStore = factory.create("cloudfront", "cloudfront-cache-policies.json",
                 new TypeReference<Map<String, CachePolicy>>() {});
@@ -1261,7 +1276,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         String groupId = connectionGroupId == null || connectionGroupId.isBlank()
                 ? ensureDefaultConnectionGroup().getId()
                 : getConnectionGroup(connectionGroupId).getId();
-        validateTenantCustomizations(customizations);
+        validateTenantCustomizations(customizations, null);
         validateTenantParameters(parameters);
         for (DistributionTenant existing : tenantStore.scan(k -> true)) {
             if (name.equals(existing.getName())) {
@@ -1271,7 +1286,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
         ensureTenantDomainsAvailable(domains, null);
         DistributionTenant tenant = new DistributionTenant();
-        String id = "dt_" + randomIdSuffix(24);
+        String id = "dt_" + randomIdSuffix(TENANT_ID_SUFFIX_LENGTH);
         tenant.setId(id);
         tenant.setArn(regionResolver.buildGlobalArn("cloudfront", "distribution-tenant/" + id));
         tenant.setName(name);
@@ -1358,7 +1373,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
         String groupId = connectionGroupId == null || connectionGroupId.isBlank() ? null
                 : getConnectionGroup(connectionGroupId).getId();
-        validateTenantCustomizations(customizations);
+        validateTenantCustomizations(customizations,
+                tenant.getCustomizations() == null ? null : tenant.getCustomizations().getWebAclArn());
         validateTenantParameters(parameters);
         if (distributionId != null && !distributionId.isBlank()) {
             tenant.setDistributionId(distributionId);
@@ -1378,13 +1394,66 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (enabled != null) {
             tenant.setEnabled(enabled);
         }
-        tenant.setLastModifiedTime(Instant.now());
-        tenant.setEtag("E" + randomIdSuffix(12));
-        tenantStore.put(id, tenant);
-        return tenant;
+        return saveTenantChange(tenant);
     }
 
     public synchronized void deleteDistributionTenant(String id, String ifMatch) {
+        DistributionTenant tenant = requireTenantForWrite(id, ifMatch);
+        if (Boolean.TRUE.equals(tenant.getEnabled())) {
+            throw new AwsException("ResourceNotDisabled",
+                    "You must disable the distribution tenant before you can delete it.", 409);
+        }
+        tenantStore.delete(id);
+        tenantInvalidationStore.delete(id);
+        tagStore.delete(tenant.getArn());
+    }
+
+    /**
+     * Sets {@code webAclArn} as the tenant's web ACL override, which GetDistributionTenant then reads back as
+     * {@code Customizations.WebAcl}. The checks run in the order AWS answers them: the Id's shape, the If-Match
+     * header, the tenant, its ETag, then the web ACL.
+     */
+    public synchronized DistributionTenant associateDistributionTenantWebAcl(String id, String webAclArn,
+                                                                             String ifMatch) {
+        DistributionTenant tenant = requireTenantForWrite(id, ifMatch);
+        requireValidWebAcl(webAclArn);
+        TenantCustomizations customizations = tenant.getCustomizations() == null
+                ? new TenantCustomizations() : tenant.getCustomizations();
+        customizations.setWebAclAction("override");
+        customizations.setWebAclArn(webAclArn);
+        tenant.setCustomizations(customizations);
+        return saveTenantChange(tenant);
+    }
+
+    /**
+     * Removes the tenant's web ACL override. A tenant with no web ACL is left as it is and the call still
+     * succeeds, as AWS answers it; a {@code disable} customization names no web ACL, so it stays.
+     */
+    public synchronized DistributionTenant disassociateDistributionTenantWebAcl(String id, String ifMatch) {
+        DistributionTenant tenant = requireTenantForWrite(id, ifMatch);
+        TenantCustomizations customizations = tenant.getCustomizations();
+        if (customizations == null || customizations.getWebAclArn() == null) {
+            return tenant;
+        }
+        customizations.setWebAclAction(null);
+        customizations.setWebAclArn(null);
+        tenant.setCustomizations(customizations.isEmpty() ? null : customizations);
+        return saveTenantChange(tenant);
+    }
+
+    private DistributionTenant saveTenantChange(DistributionTenant tenant) {
+        tenant.setLastModifiedTime(Instant.now());
+        tenant.setEtag("E" + randomIdSuffix(12));
+        tenantStore.put(tenant.getId(), tenant);
+        return tenant;
+    }
+
+    /**
+     * The tenant a write guarded by If-Match acts on, checked in the order AWS answers Delete and the web ACL
+     * calls.
+     */
+    private DistributionTenant requireTenantForWrite(String id, String ifMatch) {
+        requireTenantIdFormat(id);
         requireIfMatch(ifMatch);
         DistributionTenant tenant = requireDistributionTenant(id);
         if (!tenant.getEtag().equals(ifMatch)) {
@@ -1392,12 +1461,32 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "Your request is missing requirements for this operation. Update your request and try again.",
                     412);
         }
-        if (Boolean.TRUE.equals(tenant.getEnabled())) {
-            throw new AwsException("ResourceNotDisabled",
-                    "You must disable the distribution tenant before you can delete it.", 409);
+        return tenant;
+    }
+
+    private void requireTenantIdFormat(String id) {
+        if (!wellFormedOrStoredTenantId(id)) {
+            throw new AwsException("InvalidArgument", "Id format is invalid", 400);
         }
-        tenantStore.delete(id);
-        tagStore.delete(tenant.getArn());
+    }
+
+    /**
+     * Whether {@code id} has the shape of a tenant Id, or names a tenant stored before Floci issued Ids of that
+     * shape, which stays reachable.
+     */
+    private boolean wellFormedOrStoredTenantId(String id) {
+        return id != null && (TENANT_ID.matcher(id).matches() || tenantStore.get(id).isPresent());
+    }
+
+    /**
+     * A web ACL a tenant uses must be a {@code CLOUDFRONT}-scope web ACL of the account that exists. AWS refuses
+     * any other ARN, a {@code REGIONAL} web ACL's included, with InvalidArgument.
+     */
+    private void requireValidWebAcl(String webAclArn) {
+        if (webAclArn == null || webAclArn.isBlank()
+                || wafV2 != null && !wafV2.cloudFrontWebAclExists(webAclArn)) {
+            throw new AwsException("InvalidArgument", INVALID_WEB_ACL, 400);
+        }
     }
 
     public List<DistributionTenant> listDistributionTenants(String marker, int maxItems,
@@ -1539,7 +1628,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return false;
     }
 
-    private static void validateTenantCustomizations(TenantCustomizations customizations) {
+    /**
+     * {@code keptWebAclArn} is the web ACL the tenant already uses, which is not checked again: WAFv2 lets that web
+     * ACL be deleted, and an update that sends the stored customizations back unchanged still goes through.
+     */
+    private void validateTenantCustomizations(TenantCustomizations customizations, String keptWebAclArn) {
         if (customizations == null) {
             return;
         }
@@ -1549,6 +1642,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (customizations.getWebAclAction() != null
                 && !TENANT_WEB_ACL_ACTIONS.contains(customizations.getWebAclAction())) {
             throw new AwsException("InvalidArgument", "The WebAcl Action specified is not valid.", 400);
+        }
+        if (customizations.getWebAclArn() != null && !customizations.getWebAclArn().equals(keptWebAclArn)) {
+            requireValidWebAcl(customizations.getWebAclArn());
         }
         if (customizations.getGeoRestrictionType() != null
                 && !TENANT_GEO_RESTRICTION_TYPES.contains(customizations.getGeoRestrictionType())) {
@@ -1574,13 +1670,31 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized Invalidation createInvalidation(String distributionId, Invalidation inv) {
         getDistribution(distributionId);
+        return appendInvalidation(invalidationStore, distributionId, inv);
+    }
+
+    /**
+     * Records {@code inv} under {@code key}, unless the key already holds a batch with its CallerReference. AWS
+     * answers a replay of the same paths with the original invalidation, and the reference with other paths with
+     * InvalidArgument; a reference is only compared within one distribution or tenant.
+     */
+    private static Invalidation appendInvalidation(StorageBackend<String, List<Invalidation>> store, String key,
+                                                   Invalidation inv) {
+        for (Invalidation existing : store.get(key).orElse(List.of())) {
+            if (Objects.equals(existing.getCallerReference(), inv.getCallerReference())) {
+                if (pathSet(existing).equals(pathSet(inv))) {
+                    return existing;
+                }
+                throw new AwsException("InvalidArgument", "Your request contains a caller reference that was used "
+                        + "for a previous invalidation batch for the same distribution.", 400);
+            }
+        }
         inv.setId(generateInvalidationId());
         inv.setStatus("Completed");
         inv.setCreateTime(Instant.now());
-        List<Invalidation> list = new ArrayList<>(
-                invalidationStore.get(distributionId).orElse(new ArrayList<>()));
+        List<Invalidation> list = new ArrayList<>(store.get(key).orElse(new ArrayList<>()));
         list.add(inv);
-        invalidationStore.put(distributionId, list);
+        store.put(key, list);
         return inv;
     }
 
@@ -1598,6 +1712,48 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         getDistribution(distributionId);
         List<Invalidation> all = new ArrayList<>(
                 invalidationStore.get(distributionId).orElse(List.of()));
+        return paginate(all, marker, maxItems, Invalidation::getId);
+    }
+
+    // ── Distribution tenant invalidations ─────────────────────────────────────
+
+    private static Set<String> pathSet(Invalidation inv) {
+        return inv.getPaths() == null ? Set.of() : new HashSet<>(inv.getPaths());
+    }
+
+    /**
+     * Checks in the order AWS answers: the tenant Id format, then the batch {@code readBatch} parses, then whether
+     * the tenant exists.
+     */
+    public synchronized Invalidation createInvalidationForDistributionTenant(String tenantId,
+                                                                             Supplier<Invalidation> readBatch) {
+        requireTenantIdFormat(tenantId);
+        Invalidation inv = readBatch.get();
+        requireDistributionTenant(tenantId);
+        return appendInvalidation(tenantInvalidationStore, tenantId, inv);
+    }
+
+    /**
+     * AWS answers an Id not shaped like a tenant's, and an invalidation the tenant does not have, with
+     * EntityNotFound, as recorded GetInvalidationForDistributionTenant answers show.
+     */
+    public Invalidation getInvalidationForDistributionTenant(String tenantId, String invId) {
+        if (!wellFormedOrStoredTenantId(tenantId)) {
+            throw new AwsException("EntityNotFound", "DistributionTenantId format is invalid", 404);
+        }
+        requireDistributionTenant(tenantId);
+        return tenantInvalidationStore.get(tenantId).orElse(List.of()).stream()
+                .filter(i -> i.getId().equals(invId))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("EntityNotFound",
+                        "The specified invalidation does not exist.", 404));
+    }
+
+    /** The tenant's invalidations, most recent first, the order AWS lists them in. */
+    public List<Invalidation> listInvalidationsForDistributionTenant(String tenantId, String marker, int maxItems) {
+        requireDistributionTenant(tenantId);
+        List<Invalidation> all = new ArrayList<>(
+                tenantInvalidationStore.get(tenantId).orElse(List.of()).reversed());
         return paginate(all, marker, maxItems, Invalidation::getId);
     }
 

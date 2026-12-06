@@ -57,8 +57,8 @@ and answer `InvalidIfMatchVersion` without it, `PreconditionFailed` on a stale v
 
 A distribution tenant is a customer of a multi-tenant distribution: it carries its own domains, a
 connection group, and optional parameters and customizations. The tenants' data plane (serving by
-tenant domain), tenant invalidations, WAF association operations and managed certificate details are
-not implemented.
+tenant domain), managed certificates (`GetManagedCertificateDetails`), `VerifyDnsConfiguration` and
+`ListDomainConflicts` are not implemented.
 
 | Operation | Method | Path |
 |---|---|---|
@@ -69,6 +69,11 @@ not implemented.
 | `DeleteDistributionTenant` | DELETE | `/2020-05-31/distribution-tenant/{Id}` |
 | `ListDistributionTenants` | POST | `/2020-05-31/distribution-tenants` |
 | `ListDistributionTenantsByCustomization` | POST | `/2020-05-31/distribution-tenants-by-customization` |
+| `AssociateDistributionTenantWebACL` | PUT | `/2020-05-31/distribution-tenant/{Id}/associate-web-acl` |
+| `DisassociateDistributionTenantWebACL` | PUT | `/2020-05-31/distribution-tenant/{Id}/disassociate-web-acl` |
+| `CreateInvalidationForDistributionTenant` | POST | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
+| `GetInvalidationForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{DistributionTenantId}/invalidation/{Id}` |
+| `ListInvalidationsForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
 
 The service model does not spell every outcome out, so these are Floci's readings of it:
 
@@ -80,8 +85,12 @@ The service model does not spell every outcome out, so these are Floci's reading
 - `Name` is unique per account (`EntityAlreadyExists`), fixed after creation, and held to the
   pattern the request shape declares. A tenant is addressable by its id, name or ARN in
   `GetDistributionTenant`; `UpdateDistributionTenant` and `DeleteDistributionTenant` take the id.
-  Ids are `dt_` followed by 24 characters, like connection group ids. The ARN names the account of
-  the request, as a connection group's does.
+  Ids are `dt_` followed by 27 letters and digits, the shape CloudFront issues. `DeleteDistributionTenant`,
+  the web ACL operations and `CreateInvalidationForDistributionTenant` refuse an id of another shape with
+  `InvalidArgument` ("Id format is invalid") before they check `If-Match` or look the tenant up, and
+  `GetInvalidationForDistributionTenant` answers it with `EntityNotFound` ("DistributionTenantId format is
+  invalid"), as recorded AWS answers show. A tenant an earlier Floci stored under a 24-character id stays
+  reachable. The ARN names the account of the request, as a connection group's does.
 - At least one domain is required, and a tenant has up to 5 (the limit `UpdateDistributionTenant`
   documents), answered with `EntityLimitExceeded` beyond that. A domain is unique, ignoring case,
   across all tenants and all distribution `Aliases` (`CNAMEAlreadyExists`), in both directions: a
@@ -96,7 +105,12 @@ The service model does not spell every outcome out, so these are Floci's reading
   `tenant-only` distribution or connection group.
 - `Parameters` and `Customizations` are validated for shape only (`Name` and `Value` are required,
   parameter name pattern and value length, `WebAcl.Action` is required with a `WebAcl` and
-  `GeoRestrictions.RestrictionType` is held to its enumeration); each failure is `InvalidArgument`. A distribution's
+  `GeoRestrictions.RestrictionType` is held to its enumeration); each failure is `InvalidArgument`. A
+  `WebAcl.Arn` must name a `CLOUDFRONT`-scope web ACL of the account that exists in WAFv2; any other ARN, a
+  `REGIONAL` web ACL's included, is `InvalidArgument` ("The specified web ACL isn't valid. Specify a web ACL
+  that was previously validated and try again."), on create, update and association alike. An update that
+  keeps the web ACL the tenant already has is not checked again, so it still goes through when that web ACL
+  has since been deleted in WAFv2. A distribution's
   `TenantConfig.ParameterDefinitions` is limited to five entries, matching CloudFront's quota for
   parameters per multi-tenant distribution. Definitions are stored and returned, but tenant
   parameters are not checked against the distribution. `ManagedCertificateRequest` is accepted and
@@ -111,6 +125,16 @@ The service model does not spell every outcome out, so these are Floci's reading
 - Tags use the CloudFront tag operations on the tenant's ARN, and are removed with the tenant. The
   `Domains` and `Parameters` lists declare no member name, so the SDKs read their items as `member`
   elements, which is how Floci writes them; a request is read by position.
+- `AssociateDistributionTenantWebACL` makes the web ACL the tenant's `Customizations.WebAcl` override
+  (`Action: override`), which `GetDistributionTenant` and `ListDistributionTenantsByCustomization` then
+  read. `DisassociateDistributionTenantWebACL` removes an override; a tenant without one is left as it is
+  and keeps its `ETag`, and a `disable` customization, which names no web ACL, stays. Both require
+  `If-Match`, checked as `DeleteDistributionTenant` checks it, and answer with the tenant's new `ETag`.
+- A tenant's invalidations are kept apart from its distribution's, and complete at once
+  (`Status: Completed`), as a distribution's do. `ListInvalidationsForDistributionTenant` lists them most
+  recent first, as AWS does, and takes `Marker` and `MaxItems`. An invalidation the tenant does not have is
+  `EntityNotFound` ("The specified invalidation does not exist."). Deleting the tenant removes its
+  invalidations.
 - `DeleteConnectionGroup` answers `CannotDeleteEntityWhileInUse` for a group that a tenant still
   references, after the `If-Match` checks and the default-group refusal and before the
   `ResourceNotDisabled` check.
@@ -316,6 +340,15 @@ These operations store what they are given and return it, so code that manages t
   response headers policy IDs are UUIDs, as they are on AWS.
 - ARNs are global — no region segment: `arn:aws:cloudfront::{accountId}:distribution/{id}`.
 - Invalidations are immediately marked `Completed`.
+- `CreateInvalidation` and `CreateInvalidationForDistributionTenant` check the batch as AWS does: a missing
+  `InvalidationBatch`, `CallerReference`, `Paths` or `Paths.Quantity` is `MalformedXML` ("1 validation error
+  detected: Value null at 'invalidationBatch.callerReference' failed to satisfy constraint: Member must not be
+  null", naming the missing member), and a `Quantity` that is not the number of paths given is
+  `InconsistentQuantities` ("The specified quantity of Paths (2) does not match the actual quantity supplied
+  (1)."). A batch that repeats a `CallerReference` with the same paths answers with the original invalidation;
+  the same `CallerReference` with other paths is `InvalidArgument` ("Your request contains a caller reference
+  that was used for a previous invalidation batch for the same distribution."). A reference is only compared
+  with the batches of the same distribution or tenant. A tenant's Id format is checked before its batch.
 - `DeleteDistribution` returns `DistributionNotDisabled` (409) if `Enabled` is `true` in the config.
 - All mutating operations (`PUT`, `DELETE`) require an `If-Match` header containing the current
   `ETag`. Response headers policies, public keys, and key groups distinguish a missing header
@@ -793,9 +826,9 @@ signatures must still return 403. Verify those cases through the proxy after con
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - VPC origins, Anycast IP lists
-- Serving a `tenant-only` distribution by a tenant's domain, tenant invalidations, web ACL
-  association and managed certificate details (`CreateInvalidationForDistributionTenant`,
-  `AssociateDistributionTenantWebACL`, `GetManagedCertificateDetails`, etc.)
+- Serving a `tenant-only` distribution by a tenant's domain, managed certificates
+  (`ManagedCertificateRequest`, `GetManagedCertificateDetails`), `VerifyDnsConfiguration` and
+  `ListDomainConflicts`
 - Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not

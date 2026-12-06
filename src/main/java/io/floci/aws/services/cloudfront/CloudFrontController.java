@@ -460,6 +460,87 @@ public class CloudFrontController {
         }
     }
 
+    @PUT
+    @Path("/distribution-tenant/{Id}/associate-web-acl")
+    public Response associateDistributionTenantWebAcl(@PathParam("Id") String id,
+                                                      @HeaderParam("If-Match") String ifMatch,
+                                                      String body) {
+        try {
+            XmlParser.XmlElement request =
+                    XmlParser.extractElementTree(body, "AssociateDistributionTenantWebACLRequest");
+            String webAclArn = tenantText(request, "WebACLArn");
+            DistributionTenant tenant = service.associateDistributionTenantWebAcl(id, webAclArn, ifMatch);
+            String xml = new XmlBuilder()
+                    .start("AssociateDistributionTenantWebACLResult", NS)
+                    .elem("Id", tenant.getId())
+                    .elem("WebACLArn", webAclArn)
+                    .end("AssociateDistributionTenantWebACLResult")
+                    .build();
+            return Response.ok(xml, XML).header("ETag", tenant.getEtag()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @PUT
+    @Path("/distribution-tenant/{Id}/disassociate-web-acl")
+    public Response disassociateDistributionTenantWebAcl(@PathParam("Id") String id,
+                                                         @HeaderParam("If-Match") String ifMatch) {
+        try {
+            DistributionTenant tenant = service.disassociateDistributionTenantWebAcl(id, ifMatch);
+            String xml = new XmlBuilder()
+                    .start("DisassociateDistributionTenantWebACLResult", NS)
+                    .elem("Id", tenant.getId())
+                    .end("DisassociateDistributionTenantWebACLResult")
+                    .build();
+            return Response.ok(xml, XML).header("ETag", tenant.getEtag()).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/distribution-tenant/{Id}/invalidation")
+    public Response createInvalidationForDistributionTenant(@PathParam("Id") String id, String body) {
+        try {
+            Invalidation inv = service.createInvalidationForDistributionTenant(id, () -> parseInvalidation(body));
+            return Response.created(
+                            URI.create("/2020-05-31/distribution-tenant/" + id + "/invalidation/" + inv.getId()))
+                    .type(XML)
+                    .entity(xmlInvalidation(inv))
+                    .build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/distribution-tenant/{DistributionTenantId}/invalidation/{Id}")
+    public Response getInvalidationForDistributionTenant(@PathParam("DistributionTenantId") String tenantId,
+                                                         @PathParam("Id") String invId) {
+        try {
+            return Response.ok(xmlInvalidation(service.getInvalidationForDistributionTenant(tenantId, invId)), XML)
+                    .build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/distribution-tenant/{Id}/invalidation")
+    public Response listInvalidationsForDistributionTenant(@PathParam("Id") String id,
+                                                           @QueryParam("Marker") String marker,
+                                                           @QueryParam("MaxItems") @DefaultValue("100") int maxItems) {
+        try {
+            Page<Invalidation> page = page(
+                    service.listInvalidationsForDistributionTenant(id, marker, paginationFetchLimit(maxItems)),
+                    maxItems, Invalidation::getId);
+            return invalidationListResponse(page, marker, maxItems);
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
     private static int pageSizeOf(Integer maxItems) {
         return maxItems == null ? 100 : maxItems;
     }
@@ -483,15 +564,10 @@ public class CloudFrontController {
         try {
             Invalidation inv = parseInvalidation(body);
             inv = service.createInvalidation(id, inv);
-            String xml = new XmlBuilder()
-                    .start("Invalidation", NS)
-                    .raw(xmlInvalidationBody(inv))
-                    .end("Invalidation")
-                    .build();
             return Response.created(
                             URI.create("/2020-05-31/distribution/" + id + "/invalidation/" + inv.getId()))
                     .type(XML)
-                    .entity(xml)
+                    .entity(xmlInvalidation(inv))
                     .build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -503,13 +579,7 @@ public class CloudFrontController {
     public Response getInvalidation(@PathParam("Id") String id,
                                     @PathParam("InvId") String invId) {
         try {
-            Invalidation inv = service.getInvalidation(id, invId);
-            String xml = new XmlBuilder()
-                    .start("Invalidation", NS)
-                    .raw(xmlInvalidationBody(inv))
-                    .end("Invalidation")
-                    .build();
-            return Response.ok(xml, XML).build();
+            return Response.ok(xmlInvalidation(service.getInvalidation(id, invId)), XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
@@ -524,27 +594,30 @@ public class CloudFrontController {
             Page<Invalidation> page = page(
                     service.listInvalidations(id, marker, paginationFetchLimit(maxItems)),
                     maxItems, Invalidation::getId);
-
-            XmlBuilder xml = new XmlBuilder()
-                    .start("InvalidationList", NS)
-                    .elem("Marker", marker != null ? marker : "")
-                    .elem("NextMarker", page.nextMarker())
-                    .elem("MaxItems", maxItems)
-                    .elem("IsTruncated", page.truncated())
-                    .elem("Quantity", page.items().size())
-                    .start("Items");
-            for (Invalidation inv : page.items()) {
-                xml.start("InvalidationSummary")
-                        .elem("Id", inv.getId())
-                        .elem("Status", inv.getStatus())
-                        .elem("CreateTime", inv.getCreateTime() != null ? inv.getCreateTime().toString() : "")
-                        .end("InvalidationSummary");
-            }
-            xml.end("Items").end("InvalidationList");
-            return Response.ok(xml.build(), XML).build();
+            return invalidationListResponse(page, marker, maxItems);
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    private static Response invalidationListResponse(Page<Invalidation> page, String marker, int maxItems) {
+        XmlBuilder xml = new XmlBuilder()
+                .start("InvalidationList", NS)
+                .elem("Marker", marker != null ? marker : "")
+                .elem("NextMarker", page.nextMarker())
+                .elem("MaxItems", maxItems)
+                .elem("IsTruncated", page.truncated())
+                .elem("Quantity", page.items().size())
+                .start("Items");
+        for (Invalidation inv : page.items()) {
+            xml.start("InvalidationSummary")
+                    .elem("Id", inv.getId())
+                    .elem("Status", inv.getStatus())
+                    .elem("CreateTime", inv.getCreateTime() != null ? inv.getCreateTime().toString() : "")
+                    .end("InvalidationSummary");
+        }
+        xml.end("Items").end("InvalidationList");
+        return Response.ok(xml.build(), XML).build();
     }
 
     // ── Cache Policies ────────────────────────────────────────────────────────
@@ -2779,6 +2852,14 @@ public class CloudFrontController {
         return xml.build();
     }
 
+    private String xmlInvalidation(Invalidation inv) {
+        return new XmlBuilder()
+                .start("Invalidation", NS)
+                .raw(xmlInvalidationBody(inv))
+                .end("Invalidation")
+                .build();
+    }
+
     private String xmlInvalidationBody(Invalidation inv) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("Id", inv.getId())
@@ -4153,11 +4234,52 @@ public class CloudFrontController {
         return result;
     }
 
-    private Invalidation parseInvalidation(String body) {
+    /**
+     * The batch a CreateInvalidation or CreateInvalidationForDistributionTenant request carries, checked as AWS
+     * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML, and a Quantity that
+     * is not the number of paths given is InconsistentQuantities.
+     */
+    private static Invalidation parseInvalidation(String body) {
+        XmlParser.XmlElement batch = XmlParser.extractElementTree(body, "InvalidationBatch");
+        if (batch == null) {
+            throw missingInvalidationMember("invalidationBatch");
+        }
+        String callerReference = directChildText(batch, "CallerReference");
+        if (callerReference == null) {
+            throw missingInvalidationMember("invalidationBatch.callerReference");
+        }
+        XmlParser.XmlElement paths = batch.child("Paths");
+        if (paths == null) {
+            throw missingInvalidationMember("invalidationBatch.paths");
+        }
+        String quantity = directChildText(paths, "Quantity");
+        if (quantity == null) {
+            throw missingInvalidationMember("invalidationBatch.paths.quantity");
+        }
+        XmlParser.XmlElement items = paths.child("Items");
+        List<String> pathItems = items == null ? List.of() : items.children().stream()
+                .filter(child -> "Path".equals(child.name()))
+                .map(XmlParser.XmlElement::rawText)
+                .toList();
+        int declared;
+        try {
+            declared = Integer.parseInt(quantity.trim());
+        } catch (NumberFormatException e) {
+            throw inconsistentQuantities();
+        }
+        if (declared != pathItems.size()) {
+            throw new AwsException("InconsistentQuantities", "The specified quantity of Paths (" + declared
+                    + ") does not match the actual quantity supplied (" + pathItems.size() + ").", 400);
+        }
         Invalidation inv = new Invalidation();
-        inv.setCallerReference(XmlParser.extractFirst(body, "CallerReference", null));
-        inv.setPaths(XmlParser.extractAll(body, "Path"));
+        inv.setCallerReference(callerReference);
+        inv.setPaths(pathItems);
         return inv;
+    }
+
+    private static AwsException missingInvalidationMember(String member) {
+        return new AwsException("MalformedXML", "1 validation error detected: Value null at '" + member
+                + "' failed to satisfy constraint: Member must not be null", 400);
     }
 
     /**

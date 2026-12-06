@@ -2,6 +2,7 @@ package com.floci.test;
 
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.AssociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
 import software.amazon.awssdk.services.cloudfront.model.DefaultCacheBehavior;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
@@ -11,7 +12,9 @@ import software.amazon.awssdk.services.cloudfront.model.EntityAlreadyExistsExcep
 import software.amazon.awssdk.services.cloudfront.model.EntityNotFoundException;
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantByDomainResponse;
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantResponse;
+import software.amazon.awssdk.services.cloudfront.model.InvalidArgumentException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
+import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
 import software.amazon.awssdk.services.cloudfront.model.NoSuchDistributionException;
 import software.amazon.awssdk.services.cloudfront.model.Origin;
 import software.amazon.awssdk.services.cloudfront.model.Origins;
@@ -20,10 +23,19 @@ import software.amazon.awssdk.services.cloudfront.model.PreconditionFailedExcept
 import software.amazon.awssdk.services.cloudfront.model.ResourceNotDisabledException;
 import software.amazon.awssdk.services.cloudfront.model.S3OriginConfig;
 import software.amazon.awssdk.services.cloudfront.model.ViewerCertificate;
+import software.amazon.awssdk.services.wafv2.Wafv2Client;
+import software.amazon.awssdk.services.wafv2.model.AllowAction;
+import software.amazon.awssdk.services.wafv2.model.DefaultAction;
+import software.amazon.awssdk.services.wafv2.model.Scope;
+import software.amazon.awssdk.services.wafv2.model.VisibilityConfig;
+import software.amazon.awssdk.services.wafv2.model.WebACLSummary;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,6 +109,75 @@ class CloudFrontDistributionTenantTest {
             } finally {
                 disableAndDelete(cloudFront, tenantId);
                 disableAndDeleteDistribution(cloudFront, distributionId);
+            }
+        }
+    }
+
+    @Test
+    void associatesAWebAclWithATenantAndInvalidatesItsPathsWithTheAwsSdk() {
+        String unique = TestFixtures.uniqueName();
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
+             Wafv2Client waf = TestFixtures.wafv2Client()) {
+            String aclName = "compat-tenant-acl-" + unique;
+            WebACLSummary acl = waf.createWebACL(request -> request
+                            .name(aclName).scope(Scope.CLOUDFRONT)
+                            .defaultAction(DefaultAction.builder().allow(AllowAction.builder().build()).build())
+                            .visibilityConfig(VisibilityConfig.builder().sampledRequestsEnabled(false)
+                                    .cloudWatchMetricsEnabled(false).metricName("acl").build()))
+                    .summary();
+            String aclArn = acl.arn();
+            String distributionId = cloudFront.createDistribution(request -> request
+                            .distributionConfig(tenantOnlyConfig("extras-" + unique)))
+                    .distribution().id();
+            String tenantId = null;
+            try {
+                CreateDistributionTenantResponse created = cloudFront.createDistributionTenant(request -> request
+                        .distributionId(distributionId)
+                        .name("compat-extras-" + unique)
+                        .domains(DomainItem.builder().domain("extras-" + unique + ".example.com").build()));
+                tenantId = created.distributionTenant().id();
+                String id = tenantId;
+
+                AssociateDistributionTenantWebAclResponse associated = cloudFront.associateDistributionTenantWebACL(
+                        request -> request.id(id).webACLArn(aclArn).ifMatch(created.eTag()));
+                assertEquals(aclArn, associated.webACLArn());
+                assertEquals(aclArn, cloudFront.getDistributionTenant(request -> request.identifier(id))
+                        .distributionTenant().customizations().webAcl().arn());
+                InvalidArgumentException missing = assertThrows(InvalidArgumentException.class,
+                        () -> cloudFront.associateDistributionTenantWebACL(request -> request.id(id)
+                                .ifMatch(associated.eTag()).webACLArn("arn:aws:wafv2:us-east-1:000000000000:"
+                                        + "global/webacl/missing/00000000-0000-0000-0000-000000000000")));
+                assertEquals("The specified web ACL isn't valid. Specify a web ACL that was previously validated "
+                        + "and try again.", missing.awsErrorDetails().errorMessage());
+                assertThrows(PreconditionFailedException.class, () -> cloudFront.disassociateDistributionTenantWebACL(
+                        request -> request.id(id).ifMatch(created.eTag())));
+                cloudFront.disassociateDistributionTenantWebACL(request -> request.id(id).ifMatch(associated.eTag()));
+                assertNull(cloudFront.getDistributionTenant(request -> request.identifier(id))
+                        .distributionTenant().customizations());
+
+                String first = cloudFront.createInvalidationForDistributionTenant(request -> request.id(id)
+                                .invalidationBatch(batch -> batch.callerReference("compat-a-" + unique)
+                                        .paths(paths -> paths.quantity(1).items("/one/*"))))
+                        .invalidation().id();
+                String second = cloudFront.createInvalidationForDistributionTenant(request -> request.id(id)
+                                .invalidationBatch(batch -> batch.callerReference("compat-b-" + unique)
+                                        .paths(paths -> paths.quantity(1).items("/two/*"))))
+                        .invalidation().id();
+                assertEquals(first, cloudFront.createInvalidationForDistributionTenant(request -> request.id(id)
+                                .invalidationBatch(batch -> batch.callerReference("compat-a-" + unique)
+                                        .paths(paths -> paths.quantity(1).items("/one/*"))))
+                        .invalidation().id());
+                assertEquals(List.of("/one/*"), cloudFront.getInvalidationForDistributionTenant(request -> request
+                                .distributionTenantId(id).id(first))
+                        .invalidation().invalidationBatch().paths().items());
+                assertEquals(List.of(second, first), cloudFront.listInvalidationsForDistributionTenant(
+                                request -> request.id(id))
+                        .invalidationList().items().stream().map(InvalidationSummary::id).toList());
+            } finally {
+                disableAndDelete(cloudFront, tenantId);
+                disableAndDeleteDistribution(cloudFront, distributionId);
+                waf.deleteWebACL(request -> request.name(aclName).scope(Scope.CLOUDFRONT).id(acl.id())
+                        .lockToken(acl.lockToken()));
             }
         }
     }
